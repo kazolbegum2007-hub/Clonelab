@@ -171,9 +171,25 @@ class AppsRepository {
 
             if (installResult.success) {
                 AppLogger.success("INSTALL", "Package install succeeded for ${installResult.packageName} (virtual user $userId)")
-                restorePackageBackupIfPresent(installResult.packageName, userId)
+                // The app is already installed at this point. A backup-restore problem must not
+                // be reported as an install failure (and must not skip the sort-list update);
+                // the backup is kept on disk so the restore can be retried.
+                var restoreError: Exception? = null
+                try {
+                    restorePackageBackupIfPresent(installResult.packageName, userId)
+                } catch (e: Exception) {
+                    restoreError = e
+                    AppLogger.failure("RESTORE", "Saved data could not be restored for ${installResult.packageName} (virtual user $userId)", e)
+                }
                 updateAppSortList(userId, installResult.packageName, true)
-                resultLiveData.postValue(getString(R.string.install_success))
+                resultLiveData.postValue(
+                    if (restoreError == null) {
+                        getString(R.string.install_success)
+                    } else {
+                        getString(R.string.install_success) + " (" + getString(R.string.restore_data_failed) +
+                                ": " + (restoreError.message ?: restoreError.javaClass.simpleName) + ")"
+                    }
+                )
             } else {
                 AppLogger.failure("INSTALL", "Package install failed for source type ${if (URLUtil.isValidUrl(source)) "URL" else "local file"}, virtual user $userId: ${installResult.msg}")
                 resultLiveData.postValue(getString(R.string.install_fail, installResult.msg))
@@ -306,7 +322,23 @@ class AppsRepository {
         }
     }
 
+    /**
+     * minSdk is 21, so java.nio.file.Files is unavailable. A symlink is detected by comparing
+     * the canonical path of the entry with the canonical parent + its name.
+     */
+    private fun isSymlink(file: File): Boolean {
+        return try {
+            val parent = file.parentFile ?: return false
+            File(parent.canonicalFile, file.name).let { it.canonicalPath != it.absolutePath }
+        } catch (e: IOException) {
+            true
+        }
+    }
+
     private fun copyRecursively(source: File, destination: File) {
+        // Guest apps may create symlinks inside their data dir. Following them could loop forever
+        // or copy data that is not part of this clone, so they are skipped.
+        if (isSymlink(source)) return
         if (source.isDirectory) {
             if (!destination.exists() && !destination.mkdirs()) throw IOException("Cannot create ${destination.path}")
             source.listFiles()?.forEach { child -> copyRecursively(child, File(destination, child.name)) }
@@ -317,7 +349,8 @@ class AppsRepository {
     }
 
     private fun deleteRecursively(file: File) {
-        if (file.isDirectory) file.listFiles()?.forEach { deleteRecursively(it) }
+        // Never descend into a symlinked directory: that would delete the link target's contents.
+        if (file.isDirectory && !isSymlink(file)) file.listFiles()?.forEach { deleteRecursively(it) }
         if (file.exists() && !file.delete()) throw IOException("Cannot delete ${file.path}")
     }
 

@@ -59,6 +59,7 @@
     <string name="install_fail">Installed Failed: %s</string>
     <string name="install_fail_no_msg">Installed Failed</string>
     <string name="uninstall_success">Uninstalled Successfully</string>
+    <string name="restore_data_failed">saved data could not be restored; the backup is kept</string>
     <string name="uninstall_fail">Uninstalled Failed</string>
     <string name="uninstall_app">Uninstall App</string>
     <string name="uninstall_app_hint">Uninstall %s, and relevant data will be cleared after uninstallation?</string>
