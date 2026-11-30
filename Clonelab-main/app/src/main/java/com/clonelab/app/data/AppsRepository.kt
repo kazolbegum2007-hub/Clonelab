@@ -1,0 +1,423 @@
+package com.clonelab.app.data
+
+import android.content.pm.ApplicationInfo
+import android.net.Uri
+import android.util.Log
+import android.webkit.URLUtil
+import androidx.core.content.edit
+import androidx.lifecycle.MutableLiveData
+import top.niunaijun.blackbox.BlackBoxCore
+import top.niunaijun.blackbox.BlackBoxCore.getPackageManager
+import top.niunaijun.blackbox.core.env.BEnvironment
+import top.niunaijun.blackbox.hotfix.HotfixManager
+import top.niunaijun.blackbox.utils.AbiUtils
+import top.niunaijun.blackbox.utils.FileUtils
+import com.clonelab.app.R
+import com.clonelab.app.app.App
+import com.clonelab.app.app.AppManager
+import com.clonelab.app.bean.AppInfo
+import com.clonelab.app.bean.InstalledAppBean
+import com.clonelab.app.util.getString
+import java.io.File
+import java.io.IOException
+import com.clonelab.app.data.profile.VirtualProfileStore
+
+
+/**
+ *
+ * @Description:
+ * @Author: wukaicheng
+ * @CreateDate: 2021/4/29 23:05
+ */
+
+class AppsRepository {
+    val TAG: String = "AppsRepository"
+    private var mInstalledList = mutableListOf<AppInfo>()
+
+    fun previewInstallList() {
+        synchronized(mInstalledList) {
+            val installedApplications: List<ApplicationInfo> =
+                getPackageManager().getInstalledApplications(0)
+            val installedList = mutableListOf<AppInfo>()
+
+            for (installedApplication in installedApplications) {
+                val file = File(installedApplication.sourceDir)
+
+                if ((installedApplication.flags and ApplicationInfo.FLAG_SYSTEM) != 0) continue
+
+                if (!AbiUtils.isSupport(file)) continue
+
+                val isXpModule = BlackBoxCore.get().isXposedModule(file)
+
+                val info = AppInfo(
+                    installedApplication.loadLabel(getPackageManager()).toString(),
+                    installedApplication.loadIcon(getPackageManager()),
+                    installedApplication.packageName,
+                    installedApplication.sourceDir,
+                    isXpModule
+                )
+                installedList.add(info)
+            }
+            this.mInstalledList.clear()
+            this.mInstalledList.addAll(installedList)
+        }
+
+
+    }
+
+    fun getInstalledAppList(
+        userID: Int,
+        loadingLiveData: MutableLiveData<Boolean>,
+        appsLiveData: MutableLiveData<List<InstalledAppBean>>
+    ) {
+        loadingLiveData.postValue(true)
+        synchronized(mInstalledList) {
+            val blackBoxCore = BlackBoxCore.get()
+            Log.d(TAG, mInstalledList.joinToString(","))
+            val newInstalledList = mInstalledList.map {
+                InstalledAppBean(
+                    it.name,
+                    it.icon,
+                    it.packageName,
+                    it.sourceDir,
+                    blackBoxCore.isInstalled(it.packageName, userID)
+                )
+            }
+            appsLiveData.postValue(newInstalledList)
+            loadingLiveData.postValue(false)
+
+
+        }
+
+    }
+
+    fun getInstalledModuleList(
+        loadingLiveData: MutableLiveData<Boolean>,
+        appsLiveData: MutableLiveData<List<InstalledAppBean>>
+    ) {
+
+        loadingLiveData.postValue(true)
+        synchronized(mInstalledList) {
+            val blackBoxCore = BlackBoxCore.get()
+            val moduleList = mInstalledList.filter {
+                it.isXpModule
+            }.map {
+                InstalledAppBean(
+                    it.name,
+                    it.icon,
+                    it.packageName,
+                    it.sourceDir,
+                    blackBoxCore.isInstalledXposedModule(it.packageName)
+                )
+            }
+            appsLiveData.postValue(moduleList)
+            loadingLiveData.postValue(false)
+        }
+
+    }
+
+
+    fun getVmInstallList(userId: Int, appsLiveData: MutableLiveData<List<AppInfo>>) {
+        val sortListData =
+            AppManager.mRemarkSharedPreferences.getString("AppList$userId", "")
+        val sortList = sortListData?.split(",")
+
+        val applicationList = BlackBoxCore.get().getInstalledApplications(0, userId)
+
+        val appInfoList = mutableListOf<AppInfo>()
+        applicationList.also {
+            if (sortList.isNullOrEmpty()) {
+                return@also
+            }
+            it.sortWith(AppsSortComparator(sortList))
+
+        }.forEach {
+            val info = AppInfo(
+                it.loadLabel(getPackageManager()).toString(),
+                it.loadIcon(getPackageManager()),
+                it.packageName,
+                it.sourceDir,
+                isInstalledXpModule(it.packageName)
+            )
+
+            appInfoList.add(info)
+        }
+
+
+        appsLiveData.postValue(appInfoList)
+    }
+
+    private fun isInstalledXpModule(packageName: String): Boolean {
+        BlackBoxCore.get().installedXPModules.forEach {
+            if (packageName == it.packageName) {
+                return@isInstalledXpModule true
+            }
+        }
+
+        return false
+    }
+
+
+    fun installApk(source: String, userId: Int, resultLiveData: MutableLiveData<String>) {
+        val blackBoxCore = BlackBoxCore.get()
+        try {
+            val installResult = if (URLUtil.isValidUrl(source)) {
+                val uri = Uri.parse(source)
+                blackBoxCore.installPackageAsUser(uri, userId)
+            } else {
+                blackBoxCore.installPackageAsUser(source, userId)
+            }
+
+            if (installResult.success) {
+                restorePackageBackupIfPresent(installResult.packageName, userId)
+                updateAppSortList(userId, installResult.packageName, true)
+                resultLiveData.postValue(getString(R.string.install_success))
+            } else {
+                resultLiveData.postValue(getString(R.string.install_fail, installResult.msg))
+            }
+        } catch (e: Exception) {
+            resultLiveData.postValue(getString(R.string.install_fail, e.message ?: e.javaClass.simpleName))
+        }
+        scanUser()
+    }
+
+    fun unInstall(
+        packageName: String,
+        userID: Int,
+        keepData: Boolean,
+        resultLiveData: MutableLiveData<String>
+    ) {
+        try {
+            val backupDir = getPackageBackupDir(packageName, userID)
+            // Preserve an existing backup until uninstall has definitely succeeded.
+            // A failed uninstall must not destroy the user's last recoverable copy.
+            if (keepData) backupPackageData(packageName, userID, backupDir)
+            BlackBoxCore.get().uninstallPackageAsUser(packageName, userID)
+            if (BlackBoxCore.get().isInstalled(packageName, userID)) {
+                throw IOException("Uninstall did not complete")
+            }
+            updateAppSortList(userID, packageName, false)
+            // Keep the virtual user/profile even when its last app is removed.
+            if (keepData) {
+                VirtualProfileStore.getOrCreate(App.getContext(), userID)
+            } else {
+                deleteRecursively(backupDir)
+                VirtualProfileStore.createFresh(App.getContext(), userID)
+            }
+            resultLiveData.postValue(getString(R.string.uninstall_success))
+        } catch (e: Exception) {
+            resultLiveData.postValue(getString(R.string.uninstall_fail) + ": " + (e.message ?: e.javaClass.simpleName))
+        }
+    }
+
+    private fun getPackageBackupDir(packageName: String, userId: Int): File {
+        return File(App.getContext().filesDir, "clone_backups/u$userId/$packageName")
+    }
+
+    /**
+     * Copies only the selected virtual app's private container data into CloneLab's
+     * private storage. A completed marker is written last and the temporary folder
+     * is renamed into place, so an interrupted backup is never treated as valid.
+     */
+    private fun backupPackageData(packageName: String, userId: Int, backupDir: File) {
+        validateBackupIdentity(packageName, userId)
+        val internal = BEnvironment.getDataDir(packageName, userId)
+        val deviceEncrypted = BEnvironment.getDeDataDir(packageName, userId)
+        val external = BEnvironment.getExternalDataDir(packageName, userId)
+        if (!internal.exists() && !deviceEncrypted.exists() && !external.exists()) {
+            throw IOException("No app data found to preserve")
+        }
+
+        val pending = File(backupDir.parentFile, backupDir.name + ".pending")
+        deleteRecursively(pending)
+        if (!pending.mkdirs()) throw IOException("Cannot create backup staging directory")
+        try {
+            if (internal.exists()) copyRecursively(internal, File(pending, "internal"))
+            if (deviceEncrypted.exists()) copyRecursively(deviceEncrypted, File(pending, "device_encrypted"))
+            if (external.exists()) copyRecursively(external, File(pending, "external"))
+            File(pending, "backup_complete").writeText(
+                listOf("CloneLab backup v2", userId.toString(), packageName, System.currentTimeMillis().toString())
+                    .joinToString("\n")
+            )
+            val previous = File(backupDir.parentFile, backupDir.name + ".previous")
+            deleteRecursively(previous)
+            if (backupDir.exists() && !backupDir.renameTo(previous)) {
+                throw IOException("Cannot rotate previous backup")
+            }
+            if (!pending.renameTo(backupDir)) {
+                if (previous.exists()) previous.renameTo(backupDir)
+                throw IOException("Cannot finalize app data backup")
+            }
+            deleteRecursively(previous)
+        } catch (e: Exception) {
+            deleteRecursively(pending)
+            throw e
+        }
+    }
+
+    private fun restorePackageBackupIfPresent(packageName: String, userId: Int) {
+        validateBackupIdentity(packageName, userId)
+        val backupDir = getPackageBackupDir(packageName, userId)
+        val marker = File(backupDir, "backup_complete")
+        if (!marker.isFile) return
+        val fields = marker.readLines()
+        if (fields.size < 3 || fields[0] != "CloneLab backup v2" ||
+            fields[1] != userId.toString() || fields[2] != packageName) {
+            throw IOException("Backup does not match this clone profile")
+        }
+
+        // Restore each section through a staging directory. Keep the backup until all
+        // sections have been restored successfully, allowing a retry after interruption.
+        restoreBackupSection(File(backupDir, "internal"), BEnvironment.getDataDir(packageName, userId))
+        restoreBackupSection(File(backupDir, "device_encrypted"), BEnvironment.getDeDataDir(packageName, userId))
+        restoreBackupSection(File(backupDir, "external"), BEnvironment.getExternalDataDir(packageName, userId))
+        deleteRecursively(backupDir)
+    }
+
+    private fun restoreBackupSection(source: File, destination: File) {
+        if (!source.exists()) return
+        val staging = File(destination.parentFile, destination.name + ".clonelab_restore")
+        val previous = File(destination.parentFile, destination.name + ".clonelab_previous")
+        deleteRecursively(staging)
+        deleteRecursively(previous)
+        copyRecursively(source, staging)
+        if (destination.exists() && !destination.renameTo(previous)) {
+            deleteRecursively(staging)
+            throw IOException("Cannot stage existing app data")
+        }
+        if (!staging.renameTo(destination)) {
+            if (previous.exists()) previous.renameTo(destination)
+            deleteRecursively(staging)
+            throw IOException("Cannot restore app data")
+        }
+        deleteRecursively(previous)
+    }
+
+    private fun validateBackupIdentity(packageName: String, userId: Int) {
+        if (userId < 0) throw IOException("Invalid clone user")
+        if (!packageName.matches(Regex("[A-Za-z0-9_]+(\\.[A-Za-z0-9_]+)+"))) {
+            throw IOException("Invalid package name")
+        }
+    }
+
+    private fun copyRecursively(source: File, destination: File) {
+        if (source.isDirectory) {
+            if (!destination.exists() && !destination.mkdirs()) throw IOException("Cannot create ${destination.path}")
+            source.listFiles()?.forEach { child -> copyRecursively(child, File(destination, child.name)) }
+        } else {
+            destination.parentFile?.let { if (!it.exists() && !it.mkdirs()) throw IOException("Cannot create ${it.path}") }
+            source.inputStream().use { input -> destination.outputStream().use { output -> input.copyTo(output) } }
+        }
+    }
+
+    private fun deleteRecursively(file: File) {
+        if (file.isDirectory) file.listFiles()?.forEach { deleteRecursively(it) }
+        if (file.exists() && !file.delete()) throw IOException("Cannot delete ${file.path}")
+    }
+
+
+    fun launchApk(packageName: String, userId: Int, launchLiveData: MutableLiveData<Boolean>) {
+        val result = BlackBoxCore.get().launchApk(packageName, userId)
+        launchLiveData.postValue(result)
+    }
+
+
+    fun clearApkData(packageName: String, userID: Int, resultLiveData: MutableLiveData<String>) {
+        try {
+            BlackBoxCore.get().clearPackage(packageName, userID)
+            resultLiveData.postValue(getString(R.string.clear_success))
+        } catch (e: Exception) {
+            resultLiveData.postValue(getString(R.string.clear_fail))
+        }
+    }
+
+    /**
+     * 热修复补丁：宿主把用户选择的 dex 拷进 blackbox 根目录 hotfix/u<userId>/<pkg>.dex，
+     * 分身进程每次启动时由 HotfixManager 前插到应用类加载器的 dexElements
+     */
+    fun getHotfixPatch(userId: Int, packageName: String): File? {
+        val patch = BEnvironment.getHotfixPatchFile(userId, packageName)
+        return if (patch.isFile) patch else null
+    }
+
+    fun saveHotfixPatch(userId: Int, packageName: String, uri: Uri, resultLiveData: MutableLiveData<String>) {
+        try {
+            val patch = BEnvironment.getHotfixPatchFile(userId, packageName)
+            FileUtils.mkdirs(patch.parentFile!!.absolutePath)
+            App.getContext().contentResolver.openInputStream(uri)!!.use { input ->
+                patch.outputStream().use { output ->
+                    input.copyTo(output)
+                }
+            }
+            // 覆盖旧补丁后清掉旧 odex 缓存，避免新旧内容不一致
+            HotfixManager.clearOdexCache(packageName, userId)
+            resultLiveData.postValue(getString(R.string.hotfix_saved))
+        } catch (e: Exception) {
+            resultLiveData.postValue(getString(R.string.hotfix_save_fail, e.message ?: e.javaClass.simpleName))
+        }
+    }
+
+    fun clearHotfixPatch(userId: Int, packageName: String, resultLiveData: MutableLiveData<String>) {
+        try {
+            if (!BEnvironment.getHotfixPatchFile(userId, packageName).exists()) {
+                resultLiveData.postValue(getString(R.string.hotfix_none))
+                return
+            }
+            HotfixManager.clearPatch(packageName, userId)
+            resultLiveData.postValue(getString(R.string.hotfix_cleared))
+        } catch (e: Exception) {
+            resultLiveData.postValue(getString(R.string.hotfix_clear_fail))
+        }
+    }
+
+    /**
+     * Preserve empty virtual users so their profile metadata remains available
+     * after an app is uninstalled. The user can explicitly remove a profile later.
+     */
+    private fun scanUser() {
+        BlackBoxCore.get().users.forEach { user ->
+            VirtualProfileStore.getOrCreate(App.getContext(), user.id)
+        }
+    }
+
+
+    /**
+     * 更新排序列表
+     * @param userID Int
+     * @param pkg String
+     * @param isAdd Boolean true是添加，false是移除
+     */
+    private fun updateAppSortList(userID: Int, pkg: String, isAdd: Boolean) {
+
+        val savedSortList =
+            AppManager.mRemarkSharedPreferences.getString("AppList$userID", "")
+
+        val sortList = linkedSetOf<String>()
+        if (savedSortList != null) {
+            sortList.addAll(savedSortList.split(","))
+        }
+
+        if (isAdd) {
+            sortList.add(pkg)
+        } else {
+            sortList.remove(pkg)
+        }
+
+        AppManager.mRemarkSharedPreferences.edit {
+            putString("AppList$userID", sortList.joinToString(","))
+        }
+
+    }
+
+    /**
+     * 保存排序后的apk顺序
+     */
+    fun updateApkOrder(userID: Int, dataList: List<AppInfo>) {
+        AppManager.mRemarkSharedPreferences.edit {
+            putString("AppList$userID",
+                dataList.joinToString(",") { it.packageName })
+        }
+
+    }
+
+}
