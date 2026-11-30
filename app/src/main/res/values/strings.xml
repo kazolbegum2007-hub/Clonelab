@@ -78,6 +78,8 @@
     <string name="cannot_create_shortcut">This desktop does not support creating shortcuts</string>
     <string name="uninstall_module_toast">Please uninstall the xposed module in the Module Manager</string>
     <string name="other">Others</string>
+    <string name="diagnostic_logs_title">Diagnostics / Logs</string>
+    <string name="diagnostic_logs_summary">View app events, successes, failures and error details; export logs as TXT</string>
     <string name="daemon_enable">Daemon</string>
     <string name="gms_manager">GMS Manager</string>
     <string name="jump_gms">Go to Gms Manager</string>

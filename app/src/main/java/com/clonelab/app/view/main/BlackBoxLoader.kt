@@ -9,6 +9,7 @@ import top.niunaijun.blackbox.app.configuration.AppLifecycleCallback
 import top.niunaijun.blackbox.app.configuration.ClientConfiguration
 import com.clonelab.app.app.App
 import com.clonelab.app.biz.cache.AppSharedPreferenceDelegate
+import com.clonelab.app.util.AppLogger
 import java.io.File
 
 /**
@@ -84,6 +85,7 @@ class BlackBoxLoader {
                 userId: Int
             ) {
                 Log.d(TAG, "beforeApplicationOnCreate: pkg $packageName, processName $processName")
+                AppLogger.info("VIRTUAL_APP_LIFECYCLE", "Virtual app create started: package=$packageName, process=$processName, user=$userId")
             }
 
             override fun afterApplicationOnCreate(
@@ -93,6 +95,7 @@ class BlackBoxLoader {
                 userId: Int
             ) {
                 Log.d(TAG, "afterApplicationOnCreate: pkg $packageName, processName $processName")
+                AppLogger.success("VIRTUAL_APP_LIFECYCLE", "Virtual app initialized: package=$packageName, process=$processName, user=$userId")
 //                RockerManager.init(application,userId)
             }
         })

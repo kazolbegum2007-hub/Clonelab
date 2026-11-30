@@ -3,6 +3,7 @@ package com.clonelab.app.app
 import android.content.Context
 import android.content.SharedPreferences
 import com.clonelab.app.view.main.BlackBoxLoader
+import com.clonelab.app.util.AppLogger
 
 object AppManager {
     @JvmStatic
@@ -25,6 +26,7 @@ object AppManager {
             mBlackBoxLoader.attachBaseContext(context)
             mBlackBoxLoader.addLifecycleCallback()
         } catch (e: Exception) {
+            AppLogger.failure("CORE_INIT", "BlackBox core attach failed", e)
             e.printStackTrace()
         }
     }

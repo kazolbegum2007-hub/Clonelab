@@ -51,6 +51,11 @@ class SettingFragment : PreferenceFragmentCompat() {
         }
         initGms()
 
+        findPreference<Preference>("diagnostic_logs")?.setOnPreferenceClickListener {
+            startActivity(Intent(requireActivity(), LogsActivity::class.java))
+            true
+        }
+
         invalidHideState{
             val xpHidePreference: Preference = (findPreference("xp_hide")!!)
             val hideXposed = AppManager.mBlackBoxLoader.hideXposed()

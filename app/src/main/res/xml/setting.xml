@@ -20,6 +20,11 @@
     <PreferenceCategory app:title="@string/other">
 
         <Preference
+                app:key="diagnostic_logs"
+                app:title="@string/diagnostic_logs_title"
+                app:summary="@string/diagnostic_logs_summary" />
+
+        <Preference
                 android:key="gms_manager"
                 android:title="@string/gms_manager"
                 android:summary="@string/jump_gms"/>

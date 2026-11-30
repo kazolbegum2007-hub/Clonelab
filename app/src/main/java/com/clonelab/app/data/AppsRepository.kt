@@ -18,6 +18,7 @@ import com.clonelab.app.app.AppManager
 import com.clonelab.app.bean.AppInfo
 import com.clonelab.app.bean.InstalledAppBean
 import com.clonelab.app.util.getString
+import com.clonelab.app.util.AppLogger
 import java.io.File
 import java.io.IOException
 import com.clonelab.app.data.profile.VirtualProfileStore
@@ -169,13 +170,16 @@ class AppsRepository {
             }
 
             if (installResult.success) {
+                AppLogger.success("INSTALL", "Package install succeeded for ${installResult.packageName} (virtual user $userId)")
                 restorePackageBackupIfPresent(installResult.packageName, userId)
                 updateAppSortList(userId, installResult.packageName, true)
                 resultLiveData.postValue(getString(R.string.install_success))
             } else {
+                AppLogger.failure("INSTALL", "Package install failed for source type ${if (URLUtil.isValidUrl(source)) "URL" else "local file"}, virtual user $userId: ${installResult.msg}")
                 resultLiveData.postValue(getString(R.string.install_fail, installResult.msg))
             }
         } catch (e: Exception) {
+            AppLogger.failure("INSTALL", "Package install threw an exception for virtual user $userId", e)
             resultLiveData.postValue(getString(R.string.install_fail, e.message ?: e.javaClass.simpleName))
         }
         scanUser()
@@ -204,8 +208,10 @@ class AppsRepository {
                 deleteRecursively(backupDir)
                 VirtualProfileStore.createFresh(App.getContext(), userID)
             }
+            AppLogger.success("UNINSTALL", "Uninstall succeeded for $packageName (virtual user $userID; keepData=$keepData)")
             resultLiveData.postValue(getString(R.string.uninstall_success))
         } catch (e: Exception) {
+            AppLogger.failure("UNINSTALL", "Uninstall failed for $packageName (virtual user $userID; keepData=$keepData)", e)
             resultLiveData.postValue(getString(R.string.uninstall_fail) + ": " + (e.message ?: e.javaClass.simpleName))
         }
     }
@@ -317,16 +323,25 @@ class AppsRepository {
 
 
     fun launchApk(packageName: String, userId: Int, launchLiveData: MutableLiveData<Boolean>) {
-        val result = BlackBoxCore.get().launchApk(packageName, userId)
-        launchLiveData.postValue(result)
+        try {
+            val result = BlackBoxCore.get().launchApk(packageName, userId)
+            if (result) AppLogger.success("LAUNCH", "Launch succeeded for $packageName (virtual user $userId)")
+            else AppLogger.failure("LAUNCH", "Launch returned false for $packageName (virtual user $userId)")
+            launchLiveData.postValue(result)
+        } catch (e: Exception) {
+            AppLogger.failure("LAUNCH", "Launch threw an exception for $packageName (virtual user $userId)", e)
+            launchLiveData.postValue(false)
+        }
     }
 
 
     fun clearApkData(packageName: String, userID: Int, resultLiveData: MutableLiveData<String>) {
         try {
             BlackBoxCore.get().clearPackage(packageName, userID)
+            AppLogger.success("CLEAR_DATA", "Data cleared for $packageName (virtual user $userID)")
             resultLiveData.postValue(getString(R.string.clear_success))
         } catch (e: Exception) {
+            AppLogger.failure("CLEAR_DATA", "Could not clear data for $packageName (virtual user $userID)", e)
             resultLiveData.postValue(getString(R.string.clear_fail))
         }
     }
@@ -351,8 +366,10 @@ class AppsRepository {
             }
             // 覆盖旧补丁后清掉旧 odex 缓存，避免新旧内容不一致
             HotfixManager.clearOdexCache(packageName, userId)
+            AppLogger.success("HOTFIX_SAVE", "Patch saved for $packageName (virtual user $userId)")
             resultLiveData.postValue(getString(R.string.hotfix_saved))
         } catch (e: Exception) {
+            AppLogger.failure("HOTFIX_SAVE", "Patch save failed for $packageName (virtual user $userId)", e)
             resultLiveData.postValue(getString(R.string.hotfix_save_fail, e.message ?: e.javaClass.simpleName))
         }
     }
@@ -364,8 +381,10 @@ class AppsRepository {
                 return
             }
             HotfixManager.clearPatch(packageName, userId)
+            AppLogger.success("HOTFIX_CLEAR", "Patch removed for $packageName (virtual user $userId)")
             resultLiveData.postValue(getString(R.string.hotfix_cleared))
         } catch (e: Exception) {
+            AppLogger.failure("HOTFIX_CLEAR", "Patch removal failed for $packageName (virtual user $userId)", e)
             resultLiveData.postValue(getString(R.string.hotfix_clear_fail))
         }
     }
