@@ -263,11 +263,22 @@ class AppsFragment : Fragment() {
 
     private fun unInstallApk(info: AppInfo) {
         MaterialDialog(requireContext()).show {
-            title(R.string.uninstall_app)
-            message(text = getString(R.string.uninstall_app_hint, info.name))
-            positiveButton(R.string.done) {
+            title(text = getString(R.string.uninstall_app))
+            message(text = getString(R.string.uninstall_profile_choice, info.name))
+            positiveButton(text = getString(R.string.keep_profile_data)) {
                 showLoading()
-                viewModel.unInstall(info.packageName, userID)
+                viewModel.unInstall(info.packageName, userID, true)
+            }
+            neutralButton(text = getString(R.string.fresh_profile_next_install)) {
+                MaterialDialog(requireContext()).show {
+                    title(text = getString(R.string.fresh_profile_confirm_title))
+                    message(text = getString(R.string.fresh_profile_confirm_message))
+                    positiveButton(R.string.done) {
+                        showLoading()
+                        viewModel.unInstall(info.packageName, userID, false)
+                    }
+                    negativeButton(R.string.cancel)
+                }
             }
             negativeButton(R.string.cancel)
         }

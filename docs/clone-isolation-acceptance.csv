@@ -1,0 +1,7 @@
+Test ID,Scenario,Expected Result,Status
+ISO-01,User 1 and User 2 profile metadata,Each virtual user has a distinct persistent Profile ID and test token,NOT RUN - device required
+ISO-02,Keep Data uninstall and reinstall,Same user's app data is restored after reinstall,NOT RUN - device required
+ISO-03,Fresh Profile uninstall and reinstall,Previous backup is removed and a new test profile is generated,NOT RUN - device required
+ISO-04,Cross-user isolation,User 1 cannot see or restore User 2 data,NOT RUN - device required
+ISO-05,Interrupted backup or restore,Incomplete backup is not accepted and a valid backup remains retryable,NOT RUN - device required
+ISO-06,Android build,CloneLab64Debug compiles successfully,NOT RUN - Gradle download blocked by DNS

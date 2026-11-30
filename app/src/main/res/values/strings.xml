@@ -62,6 +62,11 @@
     <string name="uninstall_fail">Uninstalled Failed</string>
     <string name="uninstall_app">Uninstall App</string>
     <string name="uninstall_app_hint">Uninstall %s, and relevant data will be cleared after uninstallation?</string>
+    <string name="uninstall_profile_choice">Choose how CloneLab should handle %1$s data for this virtual user.</string>
+    <string name="keep_profile_data">Keep data &amp; profile</string>
+    <string name="fresh_profile_next_install">Fresh profile next install</string>
+    <string name="fresh_profile_confirm_title">Start fresh next time?</string>
+    <string name="fresh_profile_confirm_message">The saved backup for this app will be deleted. The next installation starts with empty app data, and this virtual user's test profile token will be regenerated. This does not change hardware identifiers.</string>
     <string name="uninstall_module">Uninstall Module</string>
     <string name="uninstall_module_hint">Do you want to uninstall this module? It will no longer work after uninstallation?</string>
     <string name="remove_success">Removed Successfully</string>

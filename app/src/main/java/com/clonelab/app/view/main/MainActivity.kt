@@ -16,6 +16,7 @@ import top.niunaijun.blackbox.fake.frameworks.BXposedManager
 import com.clonelab.app.R
 import com.clonelab.app.app.App
 import com.clonelab.app.app.AppManager
+import com.clonelab.app.data.profile.VirtualProfileStore
 import com.clonelab.app.databinding.ActivityMainBinding
 import com.clonelab.app.util.Resolution
 import com.clonelab.app.util.inflate
@@ -49,6 +50,15 @@ class MainActivity : LoadingActivity() {
     private fun initToolbarSubTitle() {
         updateUserRemark(0)
         //hack code
+        viewBinding.toolbarLayout.toolbar.getChildAt(1).setOnLongClickListener {
+            val profile = VirtualProfileStore.getOrCreate(this, currentUser)
+            MaterialDialog(this).show {
+                title(text = "Virtual profile · User $currentUser")
+                message(text = "Profile ID: ${profile.profileId}\nTest token: ${profile.testToken}\n\nThese are CloneLab-owned test values. They do not change the phone's IMEI, serial number, or biometric hardware identity.")
+                positiveButton(R.string.done)
+            }
+            true
+        }
         viewBinding.toolbarLayout.toolbar.getChildAt(1).setOnClickListener {
             MaterialDialog(this).show {
                 title(res = R.string.userRemark)
@@ -71,10 +81,13 @@ class MainActivity : LoadingActivity() {
 
         val userList = BlackBoxCore.get().users
         userList.forEach {
+            VirtualProfileStore.getOrCreate(this, it.id)
             fragmentList.add(AppsFragment.newInstance(it.id))
         }
 
         currentUser = userList.firstOrNull()?.id ?: 0
+        VirtualProfileStore.getOrCreate(this, currentUser)
+        VirtualProfileStore.getOrCreate(this, userList.size)
         fragmentList.add(AppsFragment.newInstance(userList.size))
 
         mViewPagerAdapter = ViewPagerAdapter(this)
@@ -86,6 +99,7 @@ class MainActivity : LoadingActivity() {
             override fun onPageSelected(position: Int) {
                 super.onPageSelected(position)
                 currentUser = fragmentList[position].userID
+                VirtualProfileStore.getOrCreate(this@MainActivity, currentUser)
                 updateUserRemark(currentUser)
                 showFloatButton(true)
             }

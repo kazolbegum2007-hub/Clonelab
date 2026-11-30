@@ -19,6 +19,8 @@ import com.clonelab.app.bean.AppInfo
 import com.clonelab.app.bean.InstalledAppBean
 import com.clonelab.app.util.getString
 import java.io.File
+import java.io.IOException
+import com.clonelab.app.data.profile.VirtualProfileStore
 
 
 /**
@@ -167,6 +169,7 @@ class AppsRepository {
             }
 
             if (installResult.success) {
+                restorePackageBackupIfPresent(installResult.packageName, userId)
                 updateAppSortList(userId, installResult.packageName, true)
                 resultLiveData.postValue(getString(R.string.install_success))
             } else {
@@ -178,15 +181,138 @@ class AppsRepository {
         scanUser()
     }
 
-    fun unInstall(packageName: String, userID: Int, resultLiveData: MutableLiveData<String>) {
+    fun unInstall(
+        packageName: String,
+        userID: Int,
+        keepData: Boolean,
+        resultLiveData: MutableLiveData<String>
+    ) {
         try {
+            val backupDir = getPackageBackupDir(packageName, userID)
+            // Preserve an existing backup until uninstall has definitely succeeded.
+            // A failed uninstall must not destroy the user's last recoverable copy.
+            if (keepData) backupPackageData(packageName, userID, backupDir)
             BlackBoxCore.get().uninstallPackageAsUser(packageName, userID)
+            if (BlackBoxCore.get().isInstalled(packageName, userID)) {
+                throw IOException("Uninstall did not complete")
+            }
             updateAppSortList(userID, packageName, false)
-            scanUser()
+            // Keep the virtual user/profile even when its last app is removed.
+            if (keepData) {
+                VirtualProfileStore.getOrCreate(App.getContext(), userID)
+            } else {
+                deleteRecursively(backupDir)
+                VirtualProfileStore.createFresh(App.getContext(), userID)
+            }
             resultLiveData.postValue(getString(R.string.uninstall_success))
         } catch (e: Exception) {
-            resultLiveData.postValue(getString(R.string.uninstall_fail))
+            resultLiveData.postValue(getString(R.string.uninstall_fail) + ": " + (e.message ?: e.javaClass.simpleName))
         }
+    }
+
+    private fun getPackageBackupDir(packageName: String, userId: Int): File {
+        return File(App.getContext().filesDir, "clone_backups/u$userId/$packageName")
+    }
+
+    /**
+     * Copies only the selected virtual app's private container data into CloneLab's
+     * private storage. A completed marker is written last and the temporary folder
+     * is renamed into place, so an interrupted backup is never treated as valid.
+     */
+    private fun backupPackageData(packageName: String, userId: Int, backupDir: File) {
+        validateBackupIdentity(packageName, userId)
+        val internal = BEnvironment.getDataDir(packageName, userId)
+        val deviceEncrypted = BEnvironment.getDeDataDir(packageName, userId)
+        val external = BEnvironment.getExternalDataDir(packageName, userId)
+        if (!internal.exists() && !deviceEncrypted.exists() && !external.exists()) {
+            throw IOException("No app data found to preserve")
+        }
+
+        val pending = File(backupDir.parentFile, backupDir.name + ".pending")
+        deleteRecursively(pending)
+        if (!pending.mkdirs()) throw IOException("Cannot create backup staging directory")
+        try {
+            if (internal.exists()) copyRecursively(internal, File(pending, "internal"))
+            if (deviceEncrypted.exists()) copyRecursively(deviceEncrypted, File(pending, "device_encrypted"))
+            if (external.exists()) copyRecursively(external, File(pending, "external"))
+            File(pending, "backup_complete").writeText(
+                listOf("CloneLab backup v2", userId.toString(), packageName, System.currentTimeMillis().toString())
+                    .joinToString("\n")
+            )
+            val previous = File(backupDir.parentFile, backupDir.name + ".previous")
+            deleteRecursively(previous)
+            if (backupDir.exists() && !backupDir.renameTo(previous)) {
+                throw IOException("Cannot rotate previous backup")
+            }
+            if (!pending.renameTo(backupDir)) {
+                if (previous.exists()) previous.renameTo(backupDir)
+                throw IOException("Cannot finalize app data backup")
+            }
+            deleteRecursively(previous)
+        } catch (e: Exception) {
+            deleteRecursively(pending)
+            throw e
+        }
+    }
+
+    private fun restorePackageBackupIfPresent(packageName: String, userId: Int) {
+        validateBackupIdentity(packageName, userId)
+        val backupDir = getPackageBackupDir(packageName, userId)
+        val marker = File(backupDir, "backup_complete")
+        if (!marker.isFile) return
+        val fields = marker.readLines()
+        if (fields.size < 3 || fields[0] != "CloneLab backup v2" ||
+            fields[1] != userId.toString() || fields[2] != packageName) {
+            throw IOException("Backup does not match this clone profile")
+        }
+
+        // Restore each section through a staging directory. Keep the backup until all
+        // sections have been restored successfully, allowing a retry after interruption.
+        restoreBackupSection(File(backupDir, "internal"), BEnvironment.getDataDir(packageName, userId))
+        restoreBackupSection(File(backupDir, "device_encrypted"), BEnvironment.getDeDataDir(packageName, userId))
+        restoreBackupSection(File(backupDir, "external"), BEnvironment.getExternalDataDir(packageName, userId))
+        deleteRecursively(backupDir)
+    }
+
+    private fun restoreBackupSection(source: File, destination: File) {
+        if (!source.exists()) return
+        val staging = File(destination.parentFile, destination.name + ".clonelab_restore")
+        val previous = File(destination.parentFile, destination.name + ".clonelab_previous")
+        deleteRecursively(staging)
+        deleteRecursively(previous)
+        copyRecursively(source, staging)
+        if (destination.exists() && !destination.renameTo(previous)) {
+            deleteRecursively(staging)
+            throw IOException("Cannot stage existing app data")
+        }
+        if (!staging.renameTo(destination)) {
+            if (previous.exists()) previous.renameTo(destination)
+            deleteRecursively(staging)
+            throw IOException("Cannot restore app data")
+        }
+        deleteRecursively(previous)
+    }
+
+    private fun validateBackupIdentity(packageName: String, userId: Int) {
+        if (userId < 0) throw IOException("Invalid clone user")
+        if (!packageName.matches(Regex("[A-Za-z0-9_]+(\\.[A-Za-z0-9_]+)+"))) {
+            throw IOException("Invalid package name")
+        }
+    }
+
+    private fun copyRecursively(source: File, destination: File) {
+        if (source.isDirectory) {
+            if (!destination.exists() && !destination.mkdirs()) throw IOException("Cannot create ${destination.path}")
+            source.listFiles()?.forEach { child -> copyRecursively(child, File(destination, child.name)) }
+        } else {
+            destination.parentFile?.let { if (!it.exists() && !it.mkdirs()) throw IOException("Cannot create ${it.path}") }
+            source.inputStream().use { input -> destination.outputStream().use { output -> input.copyTo(output) } }
+        }
+    }
+
+    private fun deleteRecursively(file: File) {
+        if (file.isDirectory) file.listFiles()?.forEach { deleteRecursively(it) }
+        if (file.exists() && !file.delete()) throw IOException("Cannot delete ${file.path}")
     }
 
 
@@ -245,26 +371,12 @@ class AppsRepository {
     }
 
     /**
-     * 倒序递归扫描用户，
-     * 如果用户是空的，就删除用户，删除用户备注，删除应用排序列表
+     * Preserve empty virtual users so their profile metadata remains available
+     * after an app is uninstalled. The user can explicitly remove a profile later.
      */
     private fun scanUser() {
-        val blackBoxCore = BlackBoxCore.get()
-        val userList = blackBoxCore.users
-
-        if (userList.isEmpty()) {
-            return
-        }
-
-        val id = userList.last().id
-
-        if (blackBoxCore.getInstalledApplications(0, id).isEmpty()) {
-            blackBoxCore.deleteUser(id)
-            AppManager.mRemarkSharedPreferences.edit {
-                remove("Remark$id")
-                remove("AppList$id")
-            }
-            scanUser()
+        BlackBoxCore.get().users.forEach { user ->
+            VirtualProfileStore.getOrCreate(App.getContext(), user.id)
         }
     }
 
