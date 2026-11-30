@@ -11,7 +11,7 @@
     <string name="tg_group">Telegram Group</string>
     <string name="fake_location">Fake Location(Preview)</string>
     <string name="real_location">Real Location</string>
-    <string name="set_location">Set Fake Location Successfully:%s-%s</string>
+    <string name="set_location">Set Fake Location Successfully:%1$s-%2$s</string>
     <string name="close_fake_location">Disable FakeLocation</string>
     <string name="close_app_fake_location">Disable FakeLocation for %s</string>
     <string name="close_fake_location_success">Disable FakeLocation for %s Successfully</string>
@@ -66,7 +66,7 @@
     <string name="keep_profile_data">Keep data &amp; profile</string>
     <string name="fresh_profile_next_install">Fresh profile next install</string>
     <string name="fresh_profile_confirm_title">Start fresh next time?</string>
-    <string name="fresh_profile_confirm_message">The saved backup for this app will be deleted. The next installation starts with empty app data, and this virtual user's test profile token will be regenerated. This does not change hardware identifiers.</string>
+    <string name="fresh_profile_confirm_message">The saved backup for this app will be deleted. The next installation starts with empty app data, and this virtual user&apos;s test profile token will be regenerated. This does not change hardware identifiers.</string>
     <string name="uninstall_module">Uninstall Module</string>
     <string name="uninstall_module_hint">Do you want to uninstall this module? It will no longer work after uninstallation?</string>
     <string name="remove_success">Removed Successfully</string>
