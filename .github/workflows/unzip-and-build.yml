@@ -6,6 +6,7 @@ on:
       - 'clonelab-step1.zip'
 permissions:
   contents: write
+  workflows: write
 jobs:
   unzip-and-build:
     runs-on: ubuntu-latest
