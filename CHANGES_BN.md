@@ -61,6 +61,13 @@ System logcat শুধু CloneLab-এর UID-র লগ দেখায় —
 ক্র্যাশ তাই এখানে আসবে না, শুধু ক্লোনেরটাই আসবে। এটা NOT_DONE.md-তেও
 লেখা আছে।
 
+## Patch 3 হটফিক্স (2026-12-01, বিল্ড লগ থেকে ধরা)
+প্রথম Patch 3 বিল্ড GitHub Actions-এ `mergeCloneLab64DebugResources`-এ
+ফেল করেছিল — AAPT: `strings.xml`-এ ৩টা unescaped apostrophe (লাইন ৬৮, ৯৭,
+১০৪: `user's`, `phone's` x২)। Android-এর স্ট্রিংয়ে `'` লিখতে `\'` লিখতে
+হয়। এই জিপে ওই ৩টা ঠিক করা আছে। এটা আমার লেখা স্ট্রিংয়ের ভুল ছিল —
+XML পার্সার এটা ধরে না, AAPT ধরে। আবার বিল্ড চালান।
+
 ## Patch 3 টেস্ট করার তালিকা (ফোনে)
 1. Settings > Diagnostic Logs খুলুন — "App log" আগের মতো দেখায় কিনা।
 2. "System logcat" চাপুন — লোডিংয়ের পর CloneLab-এর লগ লাইন আসে কিনা।

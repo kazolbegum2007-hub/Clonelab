@@ -65,7 +65,7 @@
     <string name="keep_profile_data">Keep data &amp; profile</string>
     <string name="fresh_profile_next_install">Fresh profile next install</string>
     <string name="fresh_profile_confirm_title">Start fresh next time?</string>
-    <string name="fresh_profile_confirm_message">The saved backup for this app will be deleted. The next installation starts with empty app data, and this virtual user's profile ID will be regenerated. This does not change hardware identifiers.</string>
+    <string name="fresh_profile_confirm_message">The saved backup for this app will be deleted. The next installation starts with empty app data, and this virtual user\'s profile ID will be regenerated. This does not change hardware identifiers.</string>
     <string name="uninstall_module">Uninstall Module</string>
     <string name="uninstall_module_hint">Do you want to uninstall this module? It will no longer work after uninstallation?</string>
     <string name="remove_success">Removed Successfully</string>
@@ -94,14 +94,14 @@
     <string name="restart_later">Later</string>
     <string name="hotfix_invalid">Invalid patch file. Choose a .dex file or a .apk/.jar file.</string>
     <string name="virtual_profile_title">Virtual profile · User %1$d</string>
-    <string name="virtual_profile_message">Profile ID: %1$s\nRemark: %2$s\n\nThis ID ties saved app-data backups to this virtual user. It does not change the phone's IMEI, serial number, or biometric hardware identity.</string>
+    <string name="virtual_profile_message">Profile ID: %1$s\nRemark: %2$s\n\nThis ID ties saved app-data backups to this virtual user. It does not change the phone\'s IMEI, serial number, or biometric hardware identity.</string>
     <string name="add_xposed_module">Add Xposed module</string>
     <string name="diagnostics_app_log">App log</string>
     <string name="diagnostics_system_log">System logcat</string>
     <string name="diagnostics_system_log_loading">Loading system log…</string>
     <string name="diagnostics_system_log_empty">No system log lines for CloneLab yet. Open a cloned app first, then tap Refresh.</string>
     <string name="diagnostics_system_log_failed">Could not read system log: %1$s</string>
-    <string name="diagnostics_system_log_readonly">System log comes from the phone's log buffer and cannot be cleared here.</string>
+    <string name="diagnostics_system_log_readonly">System log comes from the phone\'s log buffer and cannot be cleared here.</string>
     <string name="fake_global_location">Set global location</string>
     <string name="fake_global_hint">Pick a location on the map. Every cloned app in this user will then use that one global location.</string>
     <string name="fake_global_applied">Global location applied to all apps in this user</string>
