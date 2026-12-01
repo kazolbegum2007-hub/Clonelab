@@ -25,6 +25,9 @@
   সাপোর্ট করে না, `setApplicationLocales` ক্র্যাশ এড়াতে গিলে ফেলা
   হয়। UI বানিয়ে দিলেও ইঞ্জিন সেটা ফেলে দিত — সেটা আবার নামে-থাকা
   ফিচার হতো।
+  আপডেট (Patch 4, 2026-12-01): `getApplicationLocales` *পড়া* এখন
+  আর ক্র্যাশ করে না — খালি LocaleList ফেরত দেওয়া হয়, সিস্টেম
+  ডিফল্ট ভাষা চলে। কিন্তু per-clone ভাষা *সেট* করা এখনো সমর্থিত নয়।
 
 ## ৪. VirtualProfile কে ইঞ্জিনে জোর করে পাঠানো — করা হয়নি
 `VirtualProfileStore`-এর profileId শুধু অ্যাপের SharedPreferences-এ

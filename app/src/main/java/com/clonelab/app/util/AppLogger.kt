@@ -60,7 +60,12 @@ object AppLogger {
         return buildString {
             if (previous.exists()) append(previous.readText(Charsets.UTF_8)).append("\n--- CURRENT LOG ---\n")
             if (current.exists()) append(current.readText(Charsets.UTF_8))
-            if (isEmpty()) append("No diagnostic events recorded yet.")
+            if (isEmpty()) {
+                append("No diagnostic events recorded yet.")
+                append("\nIf CloneLab has already been used, the log file may have been cleared,")
+                append("\nor writing to it failed - search System logcat for")
+                append("\n'Unable to write diagnostic log' to confirm.")
+            }
         }
     }
 

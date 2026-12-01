@@ -1,6 +1,7 @@
 package top.niunaijun.blackbox.fake.service;
 
 import android.content.Context;
+import android.os.LocaleList;
 
 import java.lang.reflect.Method;
 
@@ -16,6 +17,13 @@ import top.niunaijun.blackbox.fake.hook.ProxyMethod;
  * （如哔哩哔哩 Localization 类初始化）拖入 ExceptionInInitializerError →
  * NoClassDefFoundError 连锁崩溃。
  * 容器暂不支持 per-app 语言设置，这里吞掉该调用保证应用不崩溃。
+ *
+ * getApplicationLocales 同样会崩溃：真实 LocaleManagerService 要求
+ * READ_APP_SPECIFIC_LOCALES 权限，虚拟 UID 没有这个权限，所以转发后
+ * SecurityException 抛出，调用方（Compose 登录页等）直接 FATAL EXCEPTION
+ * 退出。克隆里本来就没有 per-app 语言设置，所以这里转发不做，直接返回
+ * 空 LocaleList（即“未设置”，系统默认语言生效）——应用不再崩溃，
+ * 但 per-clone 语言设置仍然不支持。
  */
 public class ILocaleManagerProxy extends BinderInvocationStub {
     public static final String TAG = "ILocaleManagerProxy";
@@ -45,6 +53,16 @@ public class ILocaleManagerProxy extends BinderInvocationStub {
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             // 忽略语言设置请求，避免 SecurityException 引发调用方初始化失败
             return null;
+        }
+    }
+
+    @ProxyMethod("getApplicationLocales")
+    public static class GetApplicationLocales extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            // 真实服务会以 READ_APP_SPECIFIC_LOCALES 缺失为由 SecurityException
+            // 抛出；克隆里 per-app 语言本来未设置，所以空列表返回（系统默认生效）
+            return new LocaleList();
         }
     }
 }

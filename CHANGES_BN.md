@@ -61,6 +61,39 @@ System logcat শুধু CloneLab-এর UID-র লগ দেখায় —
 ক্র্যাশ তাই এখানে আসবে না, শুধু ক্লোনেরটাই আসবে। এটা NOT_DONE.md-তেও
 লেখা আছে।
 
+## Patch 4 — Meto ক্র্যাশের আসল কারণ ও ফিক্স (2026-12-01)
+ফোনের Diagnostics এক্সপোর্ট থেকে ধরা গেছে — Patch 3-এর System logcat
+কাজ করেছে, এটাই প্রমাণ।
+
+**ক্র্যাশটা কী ছিল:**
+- অ্যাপ: `com.metokj.meto` (Meto) — 10:42:13-এ দুইবার FATAL EXCEPTION,
+  একই কারণে (10:42:05-এ আগের চেষ্টাটাও একইভাবে মরেছিল)।
+- লাইন: `java.lang.SecurityException: getApplicationLocales: Neither user
+  10742 nor current process has android.permission.READ_APP_SPECIFIC_LOCALES.`
+- পথ: Meto-র লগইন পেজ (Compose) `LocaleManager.getApplicationLocales()`
+  ডাকে → BlackBox প্রক্সি আসল সিস্টেম সার্ভিসে পাঠিয়ে দেয় → সিস্টেম
+  `READ_APP_SPECIFIC_LOCALES` পারমিশন নেই বলে SecurityException ছোড়ে →
+  main থ্রেডে FATAL EXCEPTION → প্রসেস মরে → অটো ব্যাক।
+- এটা Meto-র একার দোষ না: Android 13+ টার্গেট করা যে কোনো অ্যাপ
+  লগইন/স্টার্টআপে per-app locale পড়তে গেলেই একইভাবে মরবে।
+
+**ফিক্স:**
+- `ILocaleManagerProxy`-তে `getApplicationLocales` হুক যোগ করা হয়েছে:
+  আর আসল সার্ভিসে পাঠানো হয় না, সরাসরি খালি `LocaleList` ফেরত দেয়
+  (মানে "per-app ভাষা সেট করা নেই", সিস্টেম ডিফল্ট ভাষা চলবে)।
+  এতে ক্র্যাশ থামে, কিন্তু per-clone ভাষা সেট করা এখনো সম্ভব না —
+  `setApplicationLocales` আগের মতোই উপেক্ষা করা হয়।
+- App log খালি থাকলে এখন এক্সপোর্টে কারণ খোঁজার হদিস লেখা থাকবে
+  (`AppLogger.read` — Clear করা হয়েছিল, নাকি লেখা ফেল করেছে
+  System logcat-এ `Unable to write diagnostic log` খুঁজে দেখতে হবে)।
+
+**ফোনে টেস্ট:**
+1. Meto ক্লোন খুলুন — লগইন পেজ আসা উচিত, অটো ব্যাক হওয়া উচিত না।
+2. Diagnostics > System logcat-এ আর `READ_APP_SPECIFIC_LOCALES`
+   SecurityException থাকা উচিত না।
+3. অন্য যে অ্যাপগুলো লগইন/স্টার্টআপে মরত, সেগুলোও আবার চেষ্টা করুন —
+   একই কারণ হলে এখন খুলবে।
+
 ## Patch 3 হটফিক্স (2026-12-01, বিল্ড লগ থেকে ধরা)
 প্রথম Patch 3 বিল্ড GitHub Actions-এ `mergeCloneLab64DebugResources`-এ
 ফেল করেছিল — AAPT: `strings.xml`-এ ৩টা unescaped apostrophe (লাইন ৬৮, ৯৭,
