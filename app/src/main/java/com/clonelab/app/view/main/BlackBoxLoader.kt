@@ -8,6 +8,7 @@ import top.niunaijun.blackbox.app.BActivityThread
 import top.niunaijun.blackbox.app.configuration.AppLifecycleCallback
 import top.niunaijun.blackbox.app.configuration.ClientConfiguration
 import com.clonelab.app.app.App
+import com.clonelab.app.app.rocker.RockerManager
 import com.clonelab.app.biz.cache.AppSharedPreferenceDelegate
 import com.clonelab.app.util.AppLogger
 import java.io.File
@@ -96,7 +97,7 @@ class BlackBoxLoader {
             ) {
                 Log.d(TAG, "afterApplicationOnCreate: pkg $packageName, processName $processName")
                 AppLogger.success("VIRTUAL_APP_LIFECYCLE", "Virtual app initialized: package=$packageName, process=$processName, user=$userId")
-//                RockerManager.init(application,userId)
+                RockerManager.init(application, userId)
             }
         })
     }
@@ -120,8 +121,13 @@ class BlackBoxLoader {
             }
 
             override fun requestInstallPackage(file: File?, userId: Int): Boolean {
-                val packageInfo =
-                    context.packageManager.getPackageArchiveInfo(file!!.absolutePath, 0)
+                // Deliberately refused: installs requested from inside a clone are
+                // not handled by CloneLab. Returning false tells the engine the
+                // host did not handle the request, instead of silently pretending
+                // the package was installed. See NOT_DONE.md.
+                if (file == null || !file.isFile) {
+                    return false
+                }
                 return false
             }
         })

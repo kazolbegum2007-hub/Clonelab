@@ -5,6 +5,8 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.launch
 import top.niunaijun.blackbox.BlackBoxCore
+import com.clonelab.app.R
+import com.clonelab.app.util.toast
 
 /**
  *
@@ -20,8 +22,22 @@ class ShortcutActivity:AppCompatActivity() {
         val pkg = intent.getStringExtra("pkg")
         val userID = intent.getIntExtra("userId",0)
 
+        if (pkg.isNullOrEmpty()) {
+            toast(R.string.start_fail)
+            finish()
+            return
+        }
+        if (!BlackBoxCore.get().isInstalled(pkg, userID)) {
+            toast(R.string.start_fail)
+            finish()
+            return
+        }
+
         lifecycleScope.launch {
-            BlackBoxCore.get().launchApk(pkg,userID)
+            val launched = BlackBoxCore.get().launchApk(pkg, userID)
+            if (!launched) {
+                toast(R.string.start_fail)
+            }
             finish()
         }
     }

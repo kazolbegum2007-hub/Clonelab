@@ -18,11 +18,12 @@
         <activity
             android:name=".view.fake.FollowMyLocationOverlay"
             android:exported="false" />
-        <activity android:name=".view.setting.SettingActivity" />
+        <activity android:name=".view.setting.SettingActivity" android:exported="false" />
         <activity android:name=".view.setting.LogsActivity" android:exported="false" />
-        <activity android:name=".view.gms.GmsManagerActivity" />
+        <activity android:name=".view.gms.GmsManagerActivity" android:exported="false" />
         <activity
             android:name=".view.main.WelcomeActivity"
+            android:exported="true"
             android:launchMode="singleTop"
             android:theme="@style/WelcomeTheme">
             <intent-filter>
@@ -31,15 +32,17 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
-        <activity android:name=".view.list.ListActivity" />
-        <activity android:name=".view.fake.FakeManagerActivity" />
-        <activity android:name=".view.xp.XpActivity" />
-        <activity android:name=".view.chook.LibcHookActivity" />
+        <activity android:name=".view.list.ListActivity" android:exported="false" />
+        <activity android:name=".view.fake.FakeManagerActivity" android:exported="false" />
+        <activity android:name=".view.xp.XpActivity" android:exported="false" />
+        <activity android:name=".view.chook.LibcHookActivity" android:exported="false" />
         <activity
             android:name=".view.main.ShortcutActivity"
             android:excludeFromRecents="true"
             android:exported="true" />
-        <activity android:name=".view.main.MainActivity">
+        <activity
+            android:name=".view.main.MainActivity"
+            android:exported="false">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
             </intent-filter>

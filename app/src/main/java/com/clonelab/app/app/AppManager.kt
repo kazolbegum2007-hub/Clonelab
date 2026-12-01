@@ -33,8 +33,5 @@ object AppManager {
 
     fun doOnCreate(context: Context) {
         mBlackBoxLoader.doOnCreate(context)
-        initThirdService(context)
     }
-
-    private fun initThirdService(context: Context) {}
 }

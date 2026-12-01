@@ -1,4 +1,8 @@
 name: Auto Unzip
+# NOTE: WORKFLOW_PAT must be set in the repo secrets. It is a fine-grained PAT
+# with contents:write for this repo. Without it checkout/push fails here.
+# Commits made by this workflow say 'Auto extracted', so this workflow
+# does not re-trigger itself on its own commit.
 
 on: [push]
 

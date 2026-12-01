@@ -17,17 +17,27 @@ class App : Application() {
 
         @SuppressLint("StaticFieldLeak")
         @Volatile
-        private lateinit var mContext: Context
+        private var mContext: Context? = null
 
         @JvmStatic
         fun getContext(): Context {
             return mContext
+                ?: throw IllegalStateException("App.getContext() called before attachBaseContext()")
+        }
+
+        @JvmStatic
+        fun isAttached(): Boolean {
+            return mContext != null
         }
     }
 
     override fun attachBaseContext(base: Context?) {
+        if (base == null) {
+            super.attachBaseContext(null)
+            return
+        }
         super.attachBaseContext(base)
-        mContext = base!!
+        mContext = base
         AppLogger.initialize(base)
         AppLogger.info("LIFECYCLE", "attachBaseContext completed")
         AppManager.doAttachBaseContext(base)
@@ -42,7 +52,7 @@ class App : Application() {
             previousHandler?.uncaughtException(thread, throwable)
         }
         try {
-            AppManager.doOnCreate(mContext)
+            AppManager.doOnCreate(getContext())
             AppLogger.success("STARTUP", "AppManager initialization completed")
         } catch (error: Throwable) {
             AppLogger.failure("STARTUP", "AppManager initialization failed", error)

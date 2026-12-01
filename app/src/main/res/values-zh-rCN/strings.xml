@@ -56,6 +56,7 @@
     <string name="add_shortcut_fail_msg">若添加失败，请前往系统设置，为CloneLab打开"创建桌面快捷方式"的权限</string>
     <string name="no_reminders">不再提醒</string>
     <string name="install_success">安装成功</string>
+    <string name="restore_data_failed">保存的数据无法恢复；备份已保留</string>
     <string name="install_fail">安装失败 : %s</string>
     <string name="install_fail_no_msg">安装失败</string>
     <string name="uninstall_success">卸载成功</string>

@@ -89,4 +89,14 @@
     <string name="disable_gms">Disable Service</string>
     <string name="disable_gms_hint">Clear the current Google service environment? Google service data will be cleared.</string>
     <string name="no_gms">Currently, there is no Google service environment on mobile phones.</string>
+    <string name="gms_not_available_hint">CloneLab cannot download Google services. Install Google Play services on this phone first (from the Play Store or the phone maker), then open GMS Manager again. Until then the clones cannot use Google services.</string>
+    <string name="restart_to_apply_title">Restart CloneLab?</string>
+    <string name="restart_to_apply_message">This setting only takes effect after CloneLab restarts. Restart now?</string>
+    <string name="restart_now">Restart now</string>
+    <string name="restart_later">Later</string>
+    <string name="hotfix_invalid">Invalid patch file. Choose a .dex file or a .apk/.jar file.</string>
+    <string name="fake_global_location">Set global location</string>
+    <string name="fake_global_hint">Pick a location on the map. Every cloned app in this user will then use that one global location.</string>
+    <string name="fake_global_applied">Global location applied to all apps in this user</string>
+    <string name="storage_permission_denied">Storage permission denied. Map tiles may not be cached offline, but the map still works online.</string>
 </resources>

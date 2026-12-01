@@ -37,6 +37,16 @@ class FakeLocationRepository {
         BLocationManager.get().setLocation(userId, pkg, location)
     }
 
+    fun setGlobalLocation(location: BLocation) {
+        BLocationManager.get().setGlobalLocation(location)
+    }
+
+    fun applyGlobalPattern(userId: Int, packageNames: List<String>) {
+        for (pkg in packageNames) {
+            BLocationManager.get().setPattern(userId, pkg, BLocationManager.GLOBAL_MODE)
+        }
+    }
+
     fun getInstalledAppList(
         userID: Int,
         appsFakeLiveData: MutableLiveData<List<FakeLocationBean>>

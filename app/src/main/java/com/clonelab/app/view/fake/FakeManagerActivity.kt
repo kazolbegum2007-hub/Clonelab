@@ -1,11 +1,10 @@
 package com.clonelab.app.view.fake
 
-import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 import android.view.Menu
-import android.view.inputmethod.InputMethodManager
+import android.view.MenuItem
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.lifecycle.ViewModelProvider
 import androidx.recyclerview.widget.LinearLayoutManager
@@ -32,7 +31,6 @@ class FakeManagerActivity : BaseActivity() {
 
     private val viewBinding: ActivityListBinding by inflate()
 
-    //    private lateinit var mAdapter: ListAdapter
     private lateinit var mAdapter: RVAdapter<FakeLocationBean>
 
     private lateinit var viewModel: FakeLocationViewModel
@@ -76,6 +74,20 @@ class FakeManagerActivity : BaseActivity() {
                 item.fakeLocationPattern = BLocationManager.CLOSE_MODE
                 mAdapter.replaceAt(position,item)
             }
+        }
+    }
+
+    private fun openGlobalLocationPicker() {
+        MaterialDialog(this).show {
+            title(R.string.fake_global_location)
+            message(R.string.fake_global_hint)
+            positiveButton(R.string.done) {
+                val intent = Intent(this@FakeManagerActivity, FollowMyLocationOverlay::class.java)
+                intent.putExtra("location", BLocationManager.get().getGlobalLocation())
+                intent.putExtra("pkg", GLOBAL_PICK_PKG)
+                locationResult.launch(intent)
+            }
+            negativeButton(R.string.cancel)
         }
     }
 
@@ -131,12 +143,18 @@ class FakeManagerActivity : BaseActivity() {
                 it.data?.let { data ->
                     val latitude = data.getDoubleExtra("latitude", 0.0)
                     val longitude = data.getDoubleExtra("longitude", 0.0)
-                    val pkg = data.getStringExtra("pkg")
+                    val pkg = data.getStringExtra("pkg") ?: return@let
+                    val location = BLocation(latitude, longitude)
 
-                    viewModel.setPattern(currentUserID(), pkg, BLocationManager.OWN_MODE)
-                    viewModel.setLocation(currentUserID(), pkg, BLocation(latitude, longitude))
-
-                    toast(getString(R.string.set_location,latitude.toString(), longitude.toString()))
+                    if (pkg == GLOBAL_PICK_PKG) {
+                        viewModel.setGlobalLocation(location)
+                        viewModel.applyGlobalPattern(currentUserID(), appList.map { bean -> bean.packageName })
+                        toast(getString(R.string.fake_global_applied))
+                    } else {
+                        viewModel.setPattern(currentUserID(), pkg, BLocationManager.OWN_MODE)
+                        viewModel.setLocation(currentUserID(), pkg, location)
+                        toast(getString(R.string.set_location,latitude.toString(), longitude.toString()))
+                    }
 
                     loadAppList()
                 }
@@ -152,16 +170,6 @@ class FakeManagerActivity : BaseActivity() {
         mAdapter.setItems(newList)
     }
 
-    private fun finishWithResult(source: String) {
-        intent.putExtra("source", source)
-        setResult(Activity.RESULT_OK, intent)
-        val imm: InputMethodManager = getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager
-        window.peekDecorView()?.run {
-            imm.hideSoftInputFromWindow(windowToken, 0)
-        }
-        finish()
-    }
-
 
     override fun onBackPressed() {
         if (viewBinding.searchView.isSearchOpen) {
@@ -175,7 +183,17 @@ class FakeManagerActivity : BaseActivity() {
         menuInflater.inflate(R.menu.menu_search, menu)
         val item = menu!!.findItem(R.id.list_search)
         viewBinding.searchView.setMenuItem(item)
+        menu.add(Menu.NONE, MENU_GLOBAL_LOCATION, Menu.NONE, R.string.fake_global_location)
+            .setShowAsAction(MenuItem.SHOW_AS_ACTION_NEVER)
         return true
+    }
+
+    override fun onOptionsItemSelected(item: MenuItem): Boolean {
+        if (item.itemId == MENU_GLOBAL_LOCATION) {
+            openGlobalLocationPicker()
+            return true
+        }
+        return super.onOptionsItemSelected(item)
     }
 
 
@@ -184,5 +202,8 @@ class FakeManagerActivity : BaseActivity() {
             val intent = Intent(context, FakeManagerActivity::class.java)
             context.startActivity(intent)
         }
+
+        private const val GLOBAL_PICK_PKG = "__clonelab_global__"
+        private const val MENU_GLOBAL_LOCATION = Menu.FIRST + 1
     }
 }

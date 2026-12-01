@@ -395,14 +395,28 @@ class AppsRepository {
         return if (patch.isFile) patch else null
     }
 
+    private fun isValidHotfixPatch(bytes: ByteArray): Boolean {
+        if (bytes.isEmpty()) return false
+        // .dex files start with the bytes "dex" + 0x0A; .apk/.jar files are ZIP files starting with "PK" + 0x03 0x04.
+        val isDex = bytes.size >= 4 && bytes[0] == 0x64.toByte() && bytes[1] == 0x65.toByte() && bytes[2] == 0x78.toByte() && bytes[3] == 0x0A.toByte()
+        val isZip = bytes.size >= 4 && bytes[0] == 0x50.toByte() && bytes[1] == 0x4B.toByte() && bytes[2] == 0x03.toByte() && bytes[3] == 0x04.toByte()
+        return isDex || isZip
+    }
+
     fun saveHotfixPatch(userId: Int, packageName: String, uri: Uri, resultLiveData: MutableLiveData<String>) {
         try {
             val patch = BEnvironment.getHotfixPatchFile(userId, packageName)
-            FileUtils.mkdirs(patch.parentFile!!.absolutePath)
-            App.getContext().contentResolver.openInputStream(uri)!!.use { input ->
-                patch.outputStream().use { output ->
-                    input.copyTo(output)
-                }
+            val parent = patch.parentFile
+                ?: throw IOException("Cannot resolve hotfix directory for $packageName")
+            FileUtils.mkdirs(parent.absolutePath)
+            val inputStream = App.getContext().contentResolver.openInputStream(uri)
+                ?: throw IOException(getString(R.string.hotfix_save_fail, "cannot open the picked file"))
+            val bytes = inputStream.use { it.readBytes() }
+            if (!isValidHotfixPatch(bytes)) {
+                throw IOException(getString(R.string.hotfix_invalid))
+            }
+            patch.outputStream().use { output ->
+                output.write(bytes)
             }
             // 覆盖旧补丁后清掉旧 odex 缓存，避免新旧内容不一致
             HotfixManager.clearOdexCache(packageName, userId)

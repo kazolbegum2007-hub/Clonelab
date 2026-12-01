@@ -34,4 +34,16 @@ class FakeLocationViewModel(private val mRepo: FakeLocationRepository) : BaseVie
         }
     }
 
+    fun setGlobalLocation(location: BLocation) {
+        launchOnUI {
+            mRepo.setGlobalLocation(location)
+        }
+    }
+
+    fun applyGlobalPattern(userId: Int, packageNames: List<String>) {
+        launchOnUI {
+            mRepo.applyGlobalPattern(userId, packageNames)
+        }
+    }
+
 }
