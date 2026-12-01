@@ -92,6 +92,12 @@ public class ITelephonyManagerProxy extends BinderInvocationStub {
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
 //                MethodParameterUtils.replaceFirstAppPkg(args);
 //                return method.invoke(who, args);
+            // Per-user MEID from the profile when set, otherwise the
+            // long-standing fixed fake value (never the real MEID).
+            String meid = VirtualUserSettings.getMeid();
+            if (meid != null && !meid.isEmpty()) {
+                return meid;
+            }
             return Md5Utils.md5(BlackBoxCore.getHostPkg());
         }
     }
@@ -109,6 +115,12 @@ public class ITelephonyManagerProxy extends BinderInvocationStub {
     public static class getLine1NumberForDisplay extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            // Per-user phone number from the profile when set, otherwise
+            // no number (never the real number).
+            String number = VirtualUserSettings.getPhoneNumber();
+            if (number != null && !number.isEmpty()) {
+                return number;
+            }
             return null;
         }
     }
@@ -117,6 +129,12 @@ public class ITelephonyManagerProxy extends BinderInvocationStub {
     public static class GetSubscriberId extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            // Per-user IMSI from the profile when set, otherwise the
+            // long-standing fixed fake value (never the real IMSI).
+            String imsi = VirtualUserSettings.getImsi();
+            if (imsi != null && !imsi.isEmpty()) {
+                return imsi;
+            }
             return Md5Utils.md5(BlackBoxCore.getHostPkg());
         }
     }

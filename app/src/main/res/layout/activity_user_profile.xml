@@ -33,6 +33,13 @@
                     android:textSize="14sp" />
 
             <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:text="@string/user_profile_applies_hint"
+                    android:textSize="14sp" />
+
+            <TextView
                     android:id="@+id/language_label"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
@@ -225,6 +232,129 @@
                         android:layout_marginStart="8dp"
                         android:text="@string/user_profile_generate" />
             </LinearLayout>
+
+            <TextView
+                    android:id="@+id/meid_label"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="16dp"
+                    android:text="@string/user_profile_meid"
+                    android:textSize="16sp" />
+
+            <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:text="@string/user_profile_meid_hint"
+                    android:textSize="14sp" />
+
+            <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:orientation="horizontal">
+
+                <EditText
+                        android:id="@+id/meid_edit"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:hint="@string/user_profile_meid_hint_short"
+                        android:inputType="textNoSuggestions"
+                        android:maxLength="14" />
+
+                <Button
+                        android:id="@+id/generate_meid_button"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="8dp"
+                        android:text="@string/user_profile_generate" />
+            </LinearLayout>
+
+            <TextView
+                    android:id="@+id/imsi_label"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="16dp"
+                    android:text="@string/user_profile_imsi"
+                    android:textSize="16sp" />
+
+            <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:text="@string/user_profile_imsi_hint"
+                    android:textSize="14sp" />
+
+            <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:orientation="horizontal">
+
+                <EditText
+                        android:id="@+id/imsi_edit"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:hint="@string/user_profile_imsi_hint_short"
+                        android:inputType="number"
+                        android:maxLength="15" />
+
+                <Button
+                        android:id="@+id/generate_imsi_button"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="8dp"
+                        android:text="@string/user_profile_generate" />
+            </LinearLayout>
+
+            <TextView
+                    android:id="@+id/phone_number_label"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="16dp"
+                    android:text="@string/user_profile_phone_number"
+                    android:textSize="16sp" />
+
+            <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:text="@string/user_profile_phone_number_hint"
+                    android:textSize="14sp" />
+
+            <EditText
+                    android:id="@+id/phone_number_edit"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:hint="@string/user_profile_phone_number_hint_short"
+                    android:inputType="phone" />
+
+            <TextView
+                    android:id="@+id/wifi_ssid_label"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="16dp"
+                    android:text="@string/user_profile_wifi_ssid"
+                    android:textSize="16sp" />
+
+            <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:text="@string/user_profile_wifi_ssid_hint"
+                    android:textSize="14sp" />
+
+            <EditText
+                    android:id="@+id/wifi_ssid_edit"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:hint="@string/user_profile_wifi_ssid_hint_short"
+                    android:inputType="text"
+                    android:maxLength="32" />
 
             <TextView
                     android:id="@+id/proxy_label"

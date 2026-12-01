@@ -151,6 +151,18 @@ class BlackBoxLoader {
             settings.imei?.let { imei ->
                 VirtualUserSettings.setImei(imei)
             } ?: VirtualUserSettings.setImei(null)
+            settings.meid?.let { meid ->
+                VirtualUserSettings.setMeid(meid)
+            } ?: VirtualUserSettings.setMeid(null)
+            settings.imsi?.let { imsi ->
+                VirtualUserSettings.setImsi(imsi)
+            } ?: VirtualUserSettings.setImsi(null)
+            settings.phoneNumber?.let { number ->
+                VirtualUserSettings.setPhoneNumber(number)
+            } ?: VirtualUserSettings.setPhoneNumber(null)
+            settings.wifiSsid?.let { ssid ->
+                VirtualUserSettings.setSsid(ssid)
+            } ?: VirtualUserSettings.setSsid(null)
             // Optional HTTP(S) proxy for this user. Only stacks that
             // honour the JVM proxy properties use it (HttpURLConnection,
             // OkHttp); WebView and raw sockets ignore it, and it needs a

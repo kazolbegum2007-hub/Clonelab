@@ -102,4 +102,21 @@
     <string name="user_profile_imei_hint">15 位數字（含有效校驗位）。留空則使用內建的虛擬 IMEI。</string>
     <string name="user_profile_imei_hint_short">例如 490154203237518</string>
     <string name="user_profile_invalid_imei">IMEI 必須是 15 位數字且校驗位有效。請用「產生」。</string>
+    <string name="user_profile_applies_hint">這些設定適用於複製到該使用者的所有應用。變更在每個應用下次啟動時生效。</string>
+    <string name="user_profile_meid">MEID</string>
+    <string name="user_profile_meid_hint">14 位十六進位字元。留空則使用內建的虛擬 MEID。</string>
+    <string name="user_profile_meid_hint_short">例如 a0000012345678</string>
+    <string name="user_profile_imsi">IMSI</string>
+    <string name="user_profile_imsi_hint">15 位數字。留空則使用內建的虛擬 IMSI。</string>
+    <string name="user_profile_imsi_hint_short">例如 310260123456789</string>
+    <string name="user_profile_phone_number">電話號碼</string>
+    <string name="user_profile_phone_number_hint">會顯示給詢問電話號碼的應用。留空則表示沒有號碼。</string>
+    <string name="user_profile_phone_number_hint_short">例如 +8801712345678</string>
+    <string name="user_profile_wifi_ssid">Wi-Fi 網路名稱（SSID）</string>
+    <string name="user_profile_wifi_ssid_hint">留空則為 BlackBox_Wifi。</string>
+    <string name="user_profile_wifi_ssid_hint_short">例如 MyWifi</string>
+    <string name="user_profile_invalid_meid">MEID 必須是 14 位十六進位字元（0-9，a-f）。</string>
+    <string name="user_profile_invalid_imsi">IMSI 必須是 15 位數字。</string>
+    <string name="user_profile_invalid_phone_number">電話號碼須為 7-15 位數字，可選以 + 開頭。</string>
+    <string name="user_profile_invalid_wifi_ssid">Wi-Fi 名稱須為 32 個字元以內。</string>
 </resources>

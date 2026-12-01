@@ -42,6 +42,10 @@ object VirtualProfileStore {
         val proxyHost: String?,
         val proxyPort: Int?,
         val imei: String?,
+        val meid: String?,
+        val imsi: String?,
+        val phoneNumber: String?,
+        val wifiSsid: String?,
         val configured: Boolean
     )
 
@@ -61,6 +65,10 @@ object VirtualProfileStore {
             androidId = prefs.getString("${key}_android_id", null)?.takeIf { it.isNotBlank() },
             wifiMac = prefs.getString("${key}_wifi_mac", null)?.takeIf { it.isNotBlank() },
             imei = prefs.getString("${key}_imei", null)?.takeIf { it.isNotBlank() },
+            meid = prefs.getString("${key}_meid", null)?.takeIf { it.isNotBlank() },
+            imsi = prefs.getString("${key}_imsi", null)?.takeIf { it.isNotBlank() },
+            phoneNumber = prefs.getString("${key}_phone", null)?.takeIf { it.isNotBlank() },
+            wifiSsid = prefs.getString("${key}_wifi_ssid", null)?.takeIf { it.isNotBlank() },
             proxyHost = prefs.getString("${key}_proxy_host", null)?.takeIf { it.isNotBlank() },
             proxyPort = prefs.getInt("${key}_proxy_port", -1).takeIf { it in 1..65535 },
             configured = prefs.getBoolean("${key}_configured", false)
@@ -95,6 +103,14 @@ object VirtualProfileStore {
         else edit.putInt("${key}_proxy_port", settings.proxyPort)
         if (settings.imei.isNullOrBlank()) edit.remove("${key}_imei")
         else edit.putString("${key}_imei", settings.imei)
+        if (settings.meid.isNullOrBlank()) edit.remove("${key}_meid")
+        else edit.putString("${key}_meid", settings.meid)
+        if (settings.imsi.isNullOrBlank()) edit.remove("${key}_imsi")
+        else edit.putString("${key}_imsi", settings.imsi)
+        if (settings.phoneNumber.isNullOrBlank()) edit.remove("${key}_phone")
+        else edit.putString("${key}_phone", settings.phoneNumber)
+        if (settings.wifiSsid.isNullOrBlank()) edit.remove("${key}_wifi_ssid")
+        else edit.putString("${key}_wifi_ssid", settings.wifiSsid)
         return edit.commit()
     }
 

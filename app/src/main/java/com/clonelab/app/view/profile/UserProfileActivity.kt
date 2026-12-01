@@ -8,6 +8,7 @@ import android.widget.ArrayAdapter
 import androidx.activity.result.contract.ActivityResultContracts
 import top.niunaijun.blackbox.entity.location.BLocation
 import com.clonelab.app.R
+import com.clonelab.app.data.FakeLocationRepository
 import com.clonelab.app.data.profile.VirtualProfileStore
 import com.clonelab.app.databinding.ActivityUserProfileBinding
 import com.clonelab.app.util.inflate
@@ -18,13 +19,20 @@ import java.util.TimeZone
 
 /**
  * Per-virtual-user profile: language, timezone, country, a default fake
- * location, a custom Android ID, a custom Wi-Fi MAC and an optional
- * HTTP(S) proxy. Nothing here is fixed: every field can be set, changed
- * or cleared from this screen, and an empty field means "use the
- * default" (the phone's own value, or the built-in fake MAC).
- * Language/timezone/country/Android ID/MAC/proxy/IMEI are applied when
- * the clone's process starts (BlackBoxLoader); the default location is
- * applied when an app is installed into the user (AppsRepository).
+ * location, a custom Android ID, a custom Wi-Fi MAC, an optional
+ * HTTP(S) proxy, a custom IMEI / MEID / IMSI, a phone number and a
+ * Wi-Fi network name. Nothing here is fixed: every field can be set,
+ * changed or cleared from this screen, and an empty field means "use
+ * the default" (the phone's own value, or the built-in fake value).
+ *
+ * One profile per user: every app cloned into this user gets the same
+ * profile, and editing the profile changes it for all of them.
+ * Language/timezone/country/Android ID/MAC/proxy/IMEI/MEID/IMSI/phone
+ * number/SSID are applied when the clone's process starts
+ * (BlackBoxLoader), so a running clone picks them up the next time it
+ * starts; the default location is applied at install time
+ * (AppsRepository) and, when it changes, re-applied to apps still on
+ * the old default (FakeLocationRepository).
  * The device model is deliberately NOT here — per-clone model is not
  * supported (see NOT_DONE.md).
  */
@@ -148,6 +156,16 @@ class UserProfileActivity : LoadingActivity() {
         viewBinding.generateImeiButton.setOnClickListener {
             viewBinding.imeiEdit.setText(generateImei())
         }
+        viewBinding.meidEdit.setText(settings.meid ?: "")
+        viewBinding.generateMeidButton.setOnClickListener {
+            viewBinding.meidEdit.setText(generateMeid())
+        }
+        viewBinding.imsiEdit.setText(settings.imsi ?: "")
+        viewBinding.generateImsiButton.setOnClickListener {
+            viewBinding.imsiEdit.setText(generateImsi())
+        }
+        viewBinding.phoneNumberEdit.setText(settings.phoneNumber ?: "")
+        viewBinding.wifiSsidEdit.setText(settings.wifiSsid ?: "")
 
         viewBinding.chooseLocationButton.setOnClickListener { openMapPicker() }
         viewBinding.clearLocationButton.setOnClickListener {
@@ -169,6 +187,10 @@ class UserProfileActivity : LoadingActivity() {
             viewBinding.proxyHostEdit.setText("")
             viewBinding.proxyPortEdit.setText("")
             viewBinding.imeiEdit.setText("")
+            viewBinding.meidEdit.setText("")
+            viewBinding.imsiEdit.setText("")
+            viewBinding.phoneNumberEdit.setText("")
+            viewBinding.wifiSsidEdit.setText("")
         }
     }
 
@@ -263,6 +285,21 @@ class UserProfileActivity : LoadingActivity() {
         return digits.joinToString("") + check
     }
 
+    /** 14 hex characters. */
+    private fun generateMeid(): String {
+        val bytes = ByteArray(7)
+        java.security.SecureRandom().nextBytes(bytes)
+        return bytes.joinToString("") { "%02x".format(it) }
+    }
+
+    /** 15 digits; the first is never zero. */
+    private fun generateImsi(): String {
+        val random = java.security.SecureRandom()
+        val digits = IntArray(15) { random.nextInt(10) }
+        if (digits[0] == 0) digits[0] = 1 + random.nextInt(9)
+        return digits.joinToString("")
+    }
+
     private fun isValidImei(imei: String): Boolean {
         if (!imei.matches(Regex("[0-9]{15}"))) return false
         var sum = 0
@@ -295,6 +332,27 @@ class UserProfileActivity : LoadingActivity() {
             toast(R.string.user_profile_invalid_imei)
             return
         }
+        val meid = viewBinding.meidEdit.text.toString().trim().lowercase()
+        if (meid.isNotEmpty() && !meid.matches(Regex("[0-9a-f]{14}"))) {
+            toast(R.string.user_profile_invalid_meid)
+            return
+        }
+        val imsi = viewBinding.imsiEdit.text.toString().trim()
+        if (imsi.isNotEmpty() && !imsi.matches(Regex("[0-9]{15}"))) {
+            toast(R.string.user_profile_invalid_imsi)
+            return
+        }
+        val phoneNumber = viewBinding.phoneNumberEdit.text.toString()
+            .trim().replace(" ", "").replace("-", "")
+        if (phoneNumber.isNotEmpty() && !phoneNumber.matches(Regex("\\+?[0-9]{7,15}"))) {
+            toast(R.string.user_profile_invalid_phone_number)
+            return
+        }
+        val wifiSsid = viewBinding.wifiSsidEdit.text.toString().trim()
+        if (wifiSsid.length > 32) {
+            toast(R.string.user_profile_invalid_wifi_ssid)
+            return
+        }
         val proxyHost = viewBinding.proxyHostEdit.text.toString().trim()
         val proxyPortText = viewBinding.proxyPortEdit.text.toString().trim()
         val proxyPort = proxyPortText.toIntOrNull()
@@ -318,9 +376,24 @@ class UserProfileActivity : LoadingActivity() {
             proxyHost = proxyHost.ifEmpty { null },
             proxyPort = if (proxyHost.isEmpty()) null else (proxyPort ?: 8080),
             imei = imei.ifEmpty { null },
+            meid = meid.ifEmpty { null },
+            imsi = imsi.ifEmpty { null },
+            phoneNumber = phoneNumber.ifEmpty { null },
+            wifiSsid = wifiSsid.ifEmpty { null },
             configured = true
         )
+        // The old default location, so apps still on it can be moved to
+        // the new one below. Read before saving, when it is still old.
+        val oldSettings = VirtualProfileStore.getSettings(this, currentUserID())
         if (VirtualProfileStore.saveSettings(this, settings)) {
+            // A changed default location reaches apps already installed
+            // in this user, not just apps installed later. Apps with
+            // their own location, or with location off, are untouched.
+            FakeLocationRepository().applyDefaultLocationToUser(
+                currentUserID(),
+                oldSettings.locationLatitude, oldSettings.locationLongitude,
+                settings.locationLatitude, settings.locationLongitude
+            )
             toast(R.string.user_profile_saved)
             val result = Intent().putExtra(EXTRA_USER_ID, currentUserID())
             setResult(Activity.RESULT_OK, result)

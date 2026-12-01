@@ -47,6 +47,40 @@ class FakeLocationRepository {
         }
     }
 
+    /**
+     * When the profile's default location changes, move every app that is
+     * still on the OLD default to the new one. Apps the user gave their
+     * own location (different coordinates) or turned off (CLOSE_MODE) are
+     * left alone, and when there was no old default nothing was ever
+     * auto-applied, so nothing moves. Called from the profile screen
+     * after saving, so a profile change reaches apps already installed
+     * in this user — not just apps installed later.
+     */
+    fun applyDefaultLocationToUser(
+        userId: Int,
+        oldLatitude: Double?,
+        oldLongitude: Double?,
+        newLatitude: Double?,
+        newLongitude: Double?
+    ) {
+        if (newLatitude == null || newLongitude == null) return
+        if (oldLatitude == null || oldLongitude == null) return
+        if (oldLatitude == newLatitude && oldLongitude == newLongitude) return
+        try {
+            val installed = BlackBoxCore.get().getInstalledApplications(0, userId)
+            for (app in installed) {
+                val pkg = app.packageName
+                if (BLocationManager.get().getPattern(userId, pkg) != BLocationManager.OWN_MODE) continue
+                val current = BLocationManager.get().getLocation(userId, pkg) ?: continue
+                if (current.latitude == oldLatitude && current.longitude == oldLongitude) {
+                    BLocationManager.get().setLocation(userId, pkg, BLocation(newLatitude, newLongitude))
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Could not re-apply default location for user $userId", e)
+        }
+    }
+
     fun getInstalledAppList(
         userID: Int,
         appsFakeLiveData: MutableLiveData<List<FakeLocationBean>>

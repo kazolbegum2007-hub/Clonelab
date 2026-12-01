@@ -63,7 +63,13 @@ public class IWifiManagerProxy extends BinderInvocationStub {
             }
             BRWifiInfo.get(wifiInfo)._set_mBSSID(mac);
             BRWifiInfo.get(wifiInfo)._set_mMacAddress(mac);
-            BRWifiInfo.get(wifiInfo)._set_mWifiSsid(BRWifiSsid.get().createFromAsciiEncoded("BlackBox_Wifi"));
+            // Per-user network name from the profile when set, otherwise
+            // the long-standing fake name.
+            String ssid = VirtualUserSettings.getSsid();
+            if (ssid == null || ssid.isEmpty()) {
+                ssid = "BlackBox_Wifi";
+            }
+            BRWifiInfo.get(wifiInfo)._set_mWifiSsid(BRWifiSsid.get().createFromAsciiEncoded(ssid));
             return wifiInfo;
         }
 

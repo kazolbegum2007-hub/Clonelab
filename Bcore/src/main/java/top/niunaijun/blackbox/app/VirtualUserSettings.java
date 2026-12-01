@@ -18,6 +18,10 @@ public class VirtualUserSettings {
     private static volatile String sAndroidId;
     private static volatile String sMacAddress;
     private static volatile String sImei;
+    private static volatile String sMeid;
+    private static volatile String sImsi;
+    private static volatile String sPhoneNumber;
+    private static volatile String sSsid;
 
     public static void setLocaleTag(String tag) {
         sLocaleTag = tag;
@@ -59,11 +63,47 @@ public class VirtualUserSettings {
         return sImei;
     }
 
+    public static void setMeid(String meid) {
+        sMeid = meid;
+    }
+
+    public static String getMeid() {
+        return sMeid;
+    }
+
+    public static void setImsi(String imsi) {
+        sImsi = imsi;
+    }
+
+    public static String getImsi() {
+        return sImsi;
+    }
+
+    public static void setPhoneNumber(String phoneNumber) {
+        sPhoneNumber = phoneNumber;
+    }
+
+    public static String getPhoneNumber() {
+        return sPhoneNumber;
+    }
+
+    public static void setSsid(String ssid) {
+        sSsid = ssid;
+    }
+
+    public static String getSsid() {
+        return sSsid;
+    }
+
     public static void clear() {
         sLocaleTag = null;
         sCountryCode = null;
         sAndroidId = null;
         sMacAddress = null;
         sImei = null;
+        sMeid = null;
+        sImsi = null;
+        sPhoneNumber = null;
+        sSsid = null;
     }
 }
