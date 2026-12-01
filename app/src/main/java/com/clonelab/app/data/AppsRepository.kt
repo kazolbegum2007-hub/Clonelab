@@ -410,11 +410,40 @@ class AppsRepository {
     fun clearApkData(packageName: String, userID: Int, resultLiveData: MutableLiveData<String>) {
         try {
             BlackBoxCore.get().clearPackage(packageName, userID)
+            deleteSharedAppFolders(packageName, userID)
             AppLogger.success("CLEAR_DATA", "Data cleared for $packageName (virtual user $userID)")
             resultLiveData.postValue(getString(R.string.clear_success))
         } catch (e: Exception) {
             AppLogger.failure("CLEAR_DATA", "Could not clear data for $packageName (virtual user $userID)", e)
             resultLiveData.postValue(getString(R.string.clear_fail))
+        }
+    }
+
+    /**
+     * Shared-storage files (Patch 17): the engine clear wipes the
+     * app's private, device-encrypted and app-specific external
+     * dirs, but not the app's own folders on shared storage — a
+     * token or UUID file written to /sdcard/<package>/ or
+     * Android/media/<package>/ survives clear-data and can log the
+     * old account back in. Delete exactly those app-named folders
+     * (nothing shared with other apps). Never fails the clear.
+     */
+    private fun deleteSharedAppFolders(packageName: String, userId: Int) {
+        try {
+            val externalRoot = BEnvironment.getExternalUserDir(userId)
+            for (relative in listOf(
+                "Android/media/$packageName",
+                "Android/obb/$packageName",
+                packageName
+            )) {
+                val dir = File(externalRoot, relative)
+                if (dir.isDirectory) {
+                    dir.deleteRecursively()
+                    AppLogger.info("CLEAR_DATA", "Deleted shared folder $relative for $packageName (virtual user $userId)")
+                }
+            }
+        } catch (e: Exception) {
+            AppLogger.failure("CLEAR_DATA", "Could not delete shared folders for $packageName (virtual user $userId)", e)
         }
     }
 

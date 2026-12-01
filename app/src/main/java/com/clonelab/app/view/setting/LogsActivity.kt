@@ -141,7 +141,7 @@ class LogsActivity : AppCompatActivity() {
         out.append("Values the hooks report for each virtual user, computed with the same rules the engine uses.\n")
         out.append("Device model (real, NOT faked): ")
             .append(android.os.Build.MODEL).append(" / ").append(android.os.Build.BRAND).append("\n")
-        out.append("Also NOT faked: public IP, wlan MAC via NetworkInterface, camera/mic/sensors, cell info when fake location is off.\n\n")
+        out.append("Also NOT faked: public IP, camera/mic/sensors, native model/CPU reads (model-level only — every phone of this model reports the same).\n\n")
         val fakeId = Md5Utils.md5(BlackBoxCore.getHostPkg()) ?: "(unknown)"
         val userIds = try {
             BlackBoxCore.get().getUsers().map { it.id }.sorted()
@@ -168,6 +168,20 @@ class LogsActivity : AppCompatActivity() {
             out.append("SIM serial: ").append(VirtualUserSettings.effectiveSimSerial(s.imsi)).append("\n")
             out.append("Widevine device ID: ").append(VirtualUserSettings.effectiveWidevineHex(userId, s.widevineId))
             out.append(if (s.widevineId != null) " (from profile)" else " (auto per-user, never the real one)").append("\n")
+            out.append("Device name: ").append(VirtualUserSettings.effectiveDeviceName(s.deviceName)).append("\n")
+            val screen = if (s.screenWidth != null && s.screenHeight != null && s.screenDensityDpi != null) {
+                "${s.screenWidth} x ${s.screenHeight} @ ${s.screenDensityDpi} dpi"
+            } else {
+                "system default (real screen)"
+            }
+            out.append("Screen: ").append(screen).append("\n")
+            out.append("Wi-Fi scan results: (none — empty)\n")
+            out.append("Saved Wi-Fi networks: (none — empty)\n")
+            out.append("Subscriptions: (none)\n")
+            out.append("Bluetooth bonded devices: (none)\n")
+            out.append("Bluetooth address: 02:00:00:00:00:00\n")
+            out.append("Local IP: ").append(VirtualUserSettings.DEFAULT_FAKE_IP).append(" (fake)\n")
+            out.append("/sys wlan MAC: ").append(s.wifiMac ?: "ac:62:5a:82:65:c4 (built-in fake, not set)").append("\n")
             val proxy = if (s.proxyHost != null) "${s.proxyHost}:${s.proxyPort ?: 8080}" else "(none)"
             out.append("Proxy: ").append(proxy).append("\n")
             val location = if (s.locationLatitude != null && s.locationLongitude != null) {
@@ -175,7 +189,8 @@ class LogsActivity : AppCompatActivity() {
             } else {
                 "(not set)"
             }
-            out.append("Default location: ").append(location).append("\n\n")
+            out.append("Default location: ").append(location).append("\n")
+            out.append("Fake location: turns ON for this user's apps when a default location is saved (pattern OWN_MODE)\n\n")
         }
         return out.toString()
     }

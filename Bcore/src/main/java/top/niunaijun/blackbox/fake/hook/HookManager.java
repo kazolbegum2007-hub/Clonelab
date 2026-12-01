@@ -35,9 +35,11 @@ import top.niunaijun.blackbox.fake.service.INotificationManagerProxy;
 import top.niunaijun.blackbox.fake.service.IPackageManagerProxy;
 import top.niunaijun.blackbox.fake.service.IPermissionManagerProxy;
 import top.niunaijun.blackbox.fake.service.IPersistentDataBlockServiceProxy;
+import top.niunaijun.blackbox.fake.service.IBluetoothManagerProxy;
 import top.niunaijun.blackbox.fake.service.IPhoneSubInfoProxy;
 import top.niunaijun.blackbox.fake.service.IPowerManagerProxy;
 import top.niunaijun.blackbox.fake.service.IShortcutManagerProxy;
+import top.niunaijun.blackbox.fake.service.ISubProxy;
 import top.niunaijun.blackbox.fake.service.IStorageManagerProxy;
 import top.niunaijun.blackbox.fake.service.IStorageStatsManagerProxy;
 import top.niunaijun.blackbox.fake.service.ISystemUpdateProxy;
@@ -114,6 +116,8 @@ public class HookManager {
             * */
             addInjector(new IWifiManagerProxy());
             addInjector(new IWifiScannerProxy());
+            addInjector(new ISubProxy());
+            addInjector(new IBluetoothManagerProxy());
             // 12.0
             if (BuildCompat.isS()) {
                 addInjector(new IActivityClientProxy(null));

@@ -48,13 +48,22 @@ class FakeLocationRepository {
     }
 
     /**
-     * When the profile's default location changes, move every app that is
-     * still on the OLD default to the new one. Apps the user gave their
-     * own location (different coordinates) or turned off (CLOSE_MODE) are
-     * left alone, and when there was no old default nothing was ever
-     * auto-applied, so nothing moves. Called from the profile screen
-     * after saving, so a profile change reaches apps already installed
-     * in this user — not just apps installed later.
+     * When the profile's default location is set or changes, make
+     * every app in this user report it — including apps installed
+     * before the profile existed. Apps still on the OLD default move
+     * to the new one, and apps whose fake location is still OFF
+     * (CLOSE_MODE, the install default) are switched ON with the new
+     * location. That last part is the point: an app installed before
+     * Patch 5 never got the install-time apply, so its pattern is
+     * still CLOSE_MODE and it reports the phone's real GPS and cell
+     * info until a profile save turns it on. Apps the user gave
+     * their own location (different coordinates, OWN_MODE) and apps
+     * on GLOBAL_MODE are left alone. Called from the profile screen
+     * after saving. Saving a profile with a default location turns
+     * fake location on for every app in that user that does not
+     * already have its own location — to keep one app on the real
+     * location, set it to CLOSE in its own Fake Location menu
+     * after saving the profile.
      */
     fun applyDefaultLocationToUser(
         userId: Int,
@@ -64,13 +73,20 @@ class FakeLocationRepository {
         newLongitude: Double?
     ) {
         if (newLatitude == null || newLongitude == null) return
-        if (oldLatitude == null || oldLongitude == null) return
-        if (oldLatitude == newLatitude && oldLongitude == newLongitude) return
+        if (oldLatitude != null && oldLongitude != null
+            && oldLatitude == newLatitude && oldLongitude == newLongitude) return
         try {
             val installed = BlackBoxCore.get().getInstalledApplications(0, userId)
             for (app in installed) {
                 val pkg = app.packageName
-                if (BLocationManager.get().getPattern(userId, pkg) != BLocationManager.OWN_MODE) continue
+                val pattern = BLocationManager.get().getPattern(userId, pkg)
+                if (pattern == BLocationManager.CLOSE_MODE) {
+                    BLocationManager.get().setPattern(userId, pkg, BLocationManager.OWN_MODE)
+                    BLocationManager.get().setLocation(userId, pkg, BLocation(newLatitude, newLongitude))
+                    continue
+                }
+                if (pattern != BLocationManager.OWN_MODE) continue
+                if (oldLatitude == null || oldLongitude == null) continue
                 val current = BLocationManager.get().getLocation(userId, pkg) ?: continue
                 if (current.latitude == oldLatitude && current.longitude == oldLongitude) {
                     BLocationManager.get().setLocation(userId, pkg, BLocation(newLatitude, newLongitude))

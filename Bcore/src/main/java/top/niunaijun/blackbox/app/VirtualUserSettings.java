@@ -33,6 +33,10 @@ public class VirtualUserSettings {
     private static volatile String sPhoneNumber;
     private static volatile String sSsid;
     private static volatile String sWidevineId;
+    private static volatile String sDeviceName;
+    private static volatile Integer sScreenWidth;
+    private static volatile Integer sScreenHeight;
+    private static volatile Integer sScreenDensityDpi;
 
     public static void setLocaleTag(String tag) {
         sLocaleTag = tag;
@@ -148,6 +152,64 @@ public class VirtualUserSettings {
         return sWidevineId;
     }
 
+    public static void setDeviceName(String deviceName) {
+        sDeviceName = deviceName;
+    }
+
+    public static String getDeviceName() {
+        return sDeviceName;
+    }
+
+    /**
+     * The device name a clone reports (Settings.Global.DEVICE_NAME
+     * and the Bluetooth name). A value set in the profile wins; empty
+     * means the neutral name "Android" — never the phone's real
+     * name, which is usually the model (e.g. "iQOO I2302T").
+     */
+    public static String effectiveDeviceName(String deviceName) {
+        if (deviceName != null && !deviceName.isEmpty()) {
+            return deviceName;
+        }
+        return "Android";
+    }
+
+    /**
+     * The fixed private IP a clone reports in WifiInfo. A private
+     * address is shared by millions of networks, so one fixed value
+     * is fine; it is never the phone's real local IP.
+     */
+    public static final String DEFAULT_FAKE_IP = "192.168.1.100";
+
+    /**
+     * The screen a clone reports (null = the phone's real screen).
+     * Width/height in pixels, density in dpi. Set from the profile;
+     * only the main display (id 0) is faked, and the real window
+     * frame is left alone, so the app still fills the real screen.
+     */
+    public static void setScreenWidth(Integer width) {
+        sScreenWidth = width;
+    }
+
+    public static Integer getScreenWidth() {
+        return sScreenWidth;
+    }
+
+    public static void setScreenHeight(Integer height) {
+        sScreenHeight = height;
+    }
+
+    public static Integer getScreenHeight() {
+        return sScreenHeight;
+    }
+
+    public static void setScreenDensityDpi(Integer dpi) {
+        sScreenDensityDpi = dpi;
+    }
+
+    public static Integer getScreenDensityDpi() {
+        return sScreenDensityDpi;
+    }
+
     public static void clear() {
         sLocaleTag = null;
         sCountryCode = null;
@@ -159,6 +221,10 @@ public class VirtualUserSettings {
         sPhoneNumber = null;
         sSsid = null;
         sWidevineId = null;
+        sDeviceName = null;
+        sScreenWidth = null;
+        sScreenHeight = null;
+        sScreenDensityDpi = null;
     }
 
     /**

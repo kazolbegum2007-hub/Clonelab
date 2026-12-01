@@ -47,6 +47,10 @@ object VirtualProfileStore {
         val phoneNumber: String?,
         val wifiSsid: String?,
         val widevineId: String?,
+        val deviceName: String?,
+        val screenWidth: Int?,
+        val screenHeight: Int?,
+        val screenDensityDpi: Int?,
         val configured: Boolean
     )
 
@@ -71,6 +75,10 @@ object VirtualProfileStore {
             phoneNumber = prefs.getString("${key}_phone", null)?.takeIf { it.isNotBlank() },
             wifiSsid = prefs.getString("${key}_wifi_ssid", null)?.takeIf { it.isNotBlank() },
             widevineId = prefs.getString("${key}_widevine_id", null)?.takeIf { it.isNotBlank() },
+            deviceName = prefs.getString("${key}_device_name", null)?.takeIf { it.isNotBlank() },
+            screenWidth = prefs.getInt("${key}_screen_w", -1).takeIf { it > 0 },
+            screenHeight = prefs.getInt("${key}_screen_h", -1).takeIf { it > 0 },
+            screenDensityDpi = prefs.getInt("${key}_screen_dpi", -1).takeIf { it > 0 },
             proxyHost = prefs.getString("${key}_proxy_host", null)?.takeIf { it.isNotBlank() },
             proxyPort = prefs.getInt("${key}_proxy_port", -1).takeIf { it in 1..65535 },
             configured = prefs.getBoolean("${key}_configured", false)
@@ -115,6 +123,15 @@ object VirtualProfileStore {
         else edit.putString("${key}_wifi_ssid", settings.wifiSsid)
         if (settings.widevineId.isNullOrBlank()) edit.remove("${key}_widevine_id")
         else edit.putString("${key}_widevine_id", settings.widevineId)
+        if (settings.deviceName.isNullOrBlank()) edit.remove("${key}_device_name")
+        else edit.putString("${key}_device_name", settings.deviceName)
+        if (settings.screenWidth == null || settings.screenHeight == null || settings.screenDensityDpi == null) {
+            edit.remove("${key}_screen_w").remove("${key}_screen_h").remove("${key}_screen_dpi")
+        } else {
+            edit.putInt("${key}_screen_w", settings.screenWidth)
+            edit.putInt("${key}_screen_h", settings.screenHeight)
+            edit.putInt("${key}_screen_dpi", settings.screenDensityDpi)
+        }
         return edit.commit()
     }
 

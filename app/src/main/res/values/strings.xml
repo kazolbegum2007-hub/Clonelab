@@ -114,7 +114,7 @@
     <string name="user_profile_language">Language</string>
     <string name="user_profile_timezone">Timezone</string>
     <string name="user_profile_country">Country</string>
-    <string name="user_profile_country_hint">Picking a country fills language, timezone, phone number, IMSI and the default location (the capital) for that country. You can still change any of them.</string>
+    <string name="user_profile_country_hint">Picking a country fills language, timezone, phone number, IMSI and the default location (the capital) for that country, and generates a device name and a screen if they are still empty. You can still change any of them.</string>
     <string name="user_profile_country_filled">Filled in for %1$s — you can still change any field before saving.</string>
     <string name="user_profile_location">Default location</string>
     <string name="user_profile_system_default">System default</string>
@@ -156,6 +156,12 @@
     <string name="user_profile_widevine_id_hint">32 hex characters. Empty means a per-user ID is made up automatically — never the phone\'s real one. Generate a new one after clearing data for a fresh identity.</string>
     <string name="user_profile_widevine_id_hint_short">e.g. 9f3ac21b7e5d4086a1b2c3d4e5f6a7b8</string>
     <string name="user_profile_invalid_widevine_id">Widevine ID must be 32 hex characters (0-9, a-f).</string>
+    <string name="user_profile_device_name">Device name</string>
+    <string name="user_profile_device_name_hint">The name clones report as the device name and Bluetooth name. Empty means the neutral name “Android” — never the phone\\'s real name (usually the model).</string>
+    <string name="user_profile_device_name_hint_short">e.g. Android</string>
+    <string name="user_profile_invalid_device_name">Device name must be 32 characters or fewer.</string>
+    <string name="user_profile_screen">Screen size</string>
+    <string name="user_profile_screen_hint">The resolution and density clones report. System default means the phone\\'s real screen. A faked size can make an app lay out slightly differently — set it back to System default if an app\\'s UI looks wrong.</string>
     <string name="user_profile_phone_number">Phone number</string>
     <string name="user_profile_phone_number_hint">Shown to apps that ask for the phone number. Empty means no number.</string>
     <string name="user_profile_phone_number_hint_short">e.g. +8801712345678</string>

@@ -177,6 +177,20 @@ class UserProfileActivity : LoadingActivity() {
         "PH" to CountryDefaults("en", "Asia/Singapore", "63", 10, 9, 9, 14.5995, 120.9842)
     )
 
+    // Screen presets the clone reports instead of the phone's real
+    // resolution and density. The first entry is System default (the
+    // real screen); the rest are common Android resolutions with
+    // their usual density. A faked size can make an app lay out
+    // slightly differently, so System default stays the safe choice.
+    private val screenOptions = listOf(
+        null to "System default",
+        Triple(1080, 2400, 420) to "1080 × 2400 · 420 dpi",
+        Triple(720, 1600, 320) to "720 × 1600 · 320 dpi",
+        Triple(1440, 3200, 560) to "1440 × 3200 · 560 dpi",
+        Triple(1080, 2340, 420) to "1080 × 2340 · 420 dpi",
+        Triple(720, 1520, 320) to "720 × 1520 · 320 dpi"
+    )
+
     private val locationResult =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
             if (it.resultCode == Activity.RESULT_OK) {
@@ -198,6 +212,7 @@ class UserProfileActivity : LoadingActivity() {
         setupSpinner(viewBinding.languageSpinner, languageOptions.map { it.second })
         setupSpinner(viewBinding.timezoneSpinner, timezoneOptions.map { it.second })
         setupSpinner(viewBinding.countrySpinner, countryOptions.map { it.second })
+        setupSpinner(viewBinding.screenSpinner, screenOptions.map { it.second })
 
         val settings = VirtualProfileStore.getSettings(this, currentUserID())
         viewBinding.languageSpinner.setSelection(indexOf(languageOptions, settings.languageTag))
@@ -249,6 +264,15 @@ class UserProfileActivity : LoadingActivity() {
         viewBinding.generatePhoneButton.setOnClickListener {
             viewBinding.phoneNumberEdit.setText(generatePhoneNumber())
         }
+        viewBinding.deviceNameEdit.setText(settings.deviceName ?: "")
+        viewBinding.generateDeviceNameButton.setOnClickListener {
+            viewBinding.deviceNameEdit.setText(generateDeviceName())
+        }
+        viewBinding.screenSpinner.setSelection(screenIndex(settings.screenWidth, settings.screenHeight, settings.screenDensityDpi))
+        viewBinding.generateScreenButton.setOnClickListener {
+            val preset = generateScreen()
+            viewBinding.screenSpinner.setSelection(screenOptions.indexOfFirst { it.first == preset })
+        }
         viewBinding.wifiSsidEdit.setText(settings.wifiSsid ?: "")
 
         viewBinding.chooseLocationButton.setOnClickListener { openMapPicker() }
@@ -276,6 +300,8 @@ class UserProfileActivity : LoadingActivity() {
             viewBinding.imsiEdit.setText("")
             viewBinding.widevineIdEdit.setText("")
             viewBinding.phoneNumberEdit.setText("")
+            viewBinding.deviceNameEdit.setText("")
+            viewBinding.screenSpinner.setSelection(0)
             viewBinding.wifiSsidEdit.setText("")
         }
     }
@@ -336,15 +362,28 @@ class UserProfileActivity : LoadingActivity() {
     private fun selectedCountry(): String? =
         countryOptions[viewBinding.countrySpinner.selectedItemPosition].first
 
+    private fun selectedScreen(): Triple<Int, Int, Int>? =
+        screenOptions[viewBinding.screenSpinner.selectedItemPosition].first
+
+    private fun screenIndex(width: Int?, height: Int?, dpi: Int?): Int {
+        if (width == null || height == null || dpi == null) return 0
+        val index = screenOptions.indexOfFirst {
+            it.first?.first == width && it.first?.second == height && it.first?.third == dpi
+        }
+        return if (index >= 0) index else 0
+    }
+
     /**
      * Fills everything that belongs to a country when the user picks
      * one: language, timezone, phone number, IMSI and the default
      * location (the capital's coordinates) follow the country, and
-     * any identity field still empty gets a generated value. Fields
-     * already filled stay editable — change anything before saving,
-     * including picking another point on the map. Only runs when the
-     * country actually changes, never on screen load and never for
-     * the same country twice.
+     * any identity field still empty gets a generated value — that
+     * includes the device name and the screen (a random preset when
+     * it is still on System default). Fields already filled stay
+     * editable — change anything before saving, including picking
+     * another point on the map. Only runs when the country actually
+     * changes, never on screen load and never for the same country
+     * twice.
      */
     private fun applyCountryDefaults(countryCode: String) {
         val defaults = countryDefaults[countryCode] ?: return
@@ -360,6 +399,11 @@ class UserProfileActivity : LoadingActivity() {
         if (viewBinding.imeiEdit.text.isNullOrBlank()) viewBinding.imeiEdit.setText(generateImei())
         if (viewBinding.meidEdit.text.isNullOrBlank()) viewBinding.meidEdit.setText(generateMeid())
         if (viewBinding.widevineIdEdit.text.isNullOrBlank()) viewBinding.widevineIdEdit.setText(generateWidevineId())
+        if (viewBinding.deviceNameEdit.text.isNullOrBlank()) viewBinding.deviceNameEdit.setText(generateDeviceName())
+        if (viewBinding.screenSpinner.selectedItemPosition == 0) {
+            val preset = generateScreen()
+            viewBinding.screenSpinner.setSelection(screenOptions.indexOfFirst { it.first == preset })
+        }
         val label = countryOptions.firstOrNull { it.first == countryCode }?.second ?: countryCode
         toast(getString(R.string.user_profile_country_filled, label))
     }
@@ -417,6 +461,18 @@ class UserProfileActivity : LoadingActivity() {
         val bytes = ByteArray(7)
         java.security.SecureRandom().nextBytes(bytes)
         return bytes.joinToString("") { "%02x".format(it) }
+    }
+
+    /** A neutral device name that claims no model. */
+    private fun generateDeviceName(): String {
+        val names = listOf("Android", "My Phone", "Android Phone", "Mobile", "Phone")
+        return names[java.security.SecureRandom().nextInt(names.size)]
+    }
+
+    /** A random screen preset (never System default). */
+    private fun generateScreen(): Triple<Int, Int, Int> {
+        val presets = screenOptions.mapNotNull { it.first }
+        return presets[java.security.SecureRandom().nextInt(presets.size)]
     }
 
     /** 16 random bytes as 32 hex characters. */
@@ -497,6 +553,12 @@ class UserProfileActivity : LoadingActivity() {
             toast(R.string.user_profile_invalid_wifi_ssid)
             return
         }
+        val deviceName = viewBinding.deviceNameEdit.text.toString().trim()
+        if (deviceName.length > 32) {
+            toast(R.string.user_profile_invalid_device_name)
+            return
+        }
+        val screen = selectedScreen()
         val proxyHost = viewBinding.proxyHostEdit.text.toString().trim()
         val proxyPortText = viewBinding.proxyPortEdit.text.toString().trim()
         val proxyPort = proxyPortText.toIntOrNull()
@@ -525,6 +587,10 @@ class UserProfileActivity : LoadingActivity() {
             phoneNumber = phoneNumber.ifEmpty { null },
             wifiSsid = wifiSsid.ifEmpty { null },
             widevineId = widevineId.ifEmpty { null },
+            deviceName = deviceName.ifEmpty { null },
+            screenWidth = screen?.first,
+            screenHeight = screen?.second,
+            screenDensityDpi = screen?.third,
             configured = true
         )
         // The old default location, so apps still on it can be moved to

@@ -5,6 +5,8 @@ import android.net.wifi.WifiInfo;
 import android.util.Log;
 
 import java.lang.reflect.Method;
+import java.net.InetAddress;
+import java.util.ArrayList;
 
 import black.android.net.wifi.BRIWifiManagerStub;
 import black.android.net.wifi.BRWifiInfo;
@@ -70,6 +72,26 @@ public class IWifiManagerProxy extends BinderInvocationStub {
                 ssid = "BlackBox_Wifi";
             }
             BRWifiInfo.get(wifiInfo)._set_mWifiSsid(BRWifiSsid.get().createFromAsciiEncoded(ssid));
+            // The local IP is not faked by the reflection mirror, so
+            // set the field directly. A fixed private address
+            // (VirtualUserSettings.DEFAULT_FAKE_IP): it is shared by
+            // millions of networks, and never the phone's real local
+            // IP. Best effort — if the field moves on some Android
+            // version, the MAC/SSID above still hold and the real IP
+            // simply stays. Note: apps that use the local IP for
+            // real LAN discovery (casting, local play) will see this
+            // address instead of the real one.
+            try {
+                String[] parts = VirtualUserSettings.DEFAULT_FAKE_IP.split("\\.");
+                byte[] addr = new byte[4];
+                for (int i = 0; i < 4; i++) {
+                    addr[i] = (byte) Integer.parseInt(parts[i]);
+                }
+                java.lang.reflect.Field ipField = WifiInfo.class.getDeclaredField("mIpAddress");
+                ipField.setAccessible(true);
+                ipField.set(wifiInfo, InetAddress.getByAddress(addr));
+            } catch (Throwable ignored) {
+            }
             return wifiInfo;
         }
 
@@ -91,6 +113,29 @@ public class IWifiManagerProxy extends BinderInvocationStub {
                 rs = rs | intSlice;
             }
             return rs;
+        }
+    }
+
+    /**
+     * Saved Wi-Fi networks (Patch 17): the clone has no saved
+     * networks, so the phone's real home SSIDs never leak. An empty
+     * list is a normal answer (a fresh device), so apps handle it.
+     * getPrivilegedConfiguredNetworks is the system-only variant; a
+     * name that does not exist on this version simply never matches.
+     */
+    @ProxyMethod("getConfiguredNetworks")
+    public static class GetConfiguredNetworks extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            return new ArrayList<>();
+        }
+    }
+
+    @ProxyMethod("getPrivilegedConfiguredNetworks")
+    public static class GetPrivilegedConfiguredNetworks extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            return new ArrayList<>();
         }
     }
 }

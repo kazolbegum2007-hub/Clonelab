@@ -66,6 +66,14 @@ public class SystemProviderStub extends ClassInvocationStub implements BContentP
         if (androidIdResult != null) {
             return androidIdResult;
         }
+        // Device name (Patch 17): Settings.Global.DEVICE_NAME is
+        // usually the phone model ("iQOO I2302T"), so it is always
+        // answered with the profile name, or the neutral "Android"
+        // when none is set — never the phone's real name.
+        Object deviceNameResult = interceptDeviceName(method, args);
+        if (deviceNameResult != null) {
+            return deviceNameResult;
+        }
         if (args != null && args.length > 0) {
             Object arg = args[0];
             if (arg instanceof String) {
@@ -141,6 +149,70 @@ public class SystemProviderStub extends ClassInvocationStub implements BContentP
                 MatrixCursor cursor = new MatrixCursor(
                         new String[]{"_id", "name", "value"});
                 cursor.addRow(new Object[]{0, "android_id", androidId});
+                return cursor;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Returns a faked device-name result when the call reads
+     * Settings.Global.DEVICE_NAME, otherwise null. Unlike the
+     * Android ID intercept, this one always answers: the value is
+     * the profile name when set, else the neutral "Android" — the
+     * phone's real name is never reported. Same position-independent
+     * argument scan as interceptAndroidId: call() is
+     * ("GET_global", "device_name") and query() carries
+     * "device_name" in its selection args.
+     */
+    private Object interceptDeviceName(Method method, Object[] args) {
+        String deviceName = VirtualUserSettings.effectiveDeviceName(
+                VirtualUserSettings.getDeviceName());
+        if (args == null) {
+            return null;
+        }
+        if ("call".equals(method.getName())) {
+            for (int i = 0; i + 1 < args.length; i++) {
+                if ("GET_global".equals(args[i]) && "device_name".equals(args[i + 1])) {
+                    Bundle result = new Bundle();
+                    result.putString("value", deviceName);
+                    return result;
+                }
+            }
+            return null;
+        }
+        if ("query".equals(method.getName())) {
+            boolean isSettings = false;
+            boolean wantsDeviceName = false;
+            for (Object arg : args) {
+                if (arg instanceof Uri) {
+                    if ("settings".equals(((Uri) arg).getAuthority())) {
+                        isSettings = true;
+                    }
+                }
+                if (arg instanceof String[]) {
+                    for (String value : (String[]) arg) {
+                        if ("device_name".equals(value)) {
+                            wantsDeviceName = true;
+                        }
+                    }
+                }
+                if (arg instanceof Bundle) {
+                    String[] selectionArgs = ((Bundle) arg).getStringArray(
+                            "android:query-arg-sql-selection-args");
+                    if (selectionArgs != null) {
+                        for (String value : selectionArgs) {
+                            if ("device_name".equals(value)) {
+                                wantsDeviceName = true;
+                            }
+                        }
+                    }
+                }
+            }
+            if (isSettings && wantsDeviceName) {
+                MatrixCursor cursor = new MatrixCursor(
+                        new String[]{"_id", "name", "value"});
+                cursor.addRow(new Object[]{0, "device_name", deviceName});
                 return cursor;
             }
         }

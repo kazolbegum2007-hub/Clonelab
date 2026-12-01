@@ -9,6 +9,8 @@ import top.niunaijun.blackbox.app.BActivityThread
 import top.niunaijun.blackbox.app.VirtualUserSettings
 import top.niunaijun.blackbox.app.configuration.AppLifecycleCallback
 import top.niunaijun.blackbox.app.configuration.ClientConfiguration
+import top.niunaijun.blackbox.core.IOCore
+import top.niunaijun.blackbox.core.env.BEnvironment
 import com.clonelab.app.app.App
 import com.clonelab.app.app.rocker.RockerManager
 import com.clonelab.app.biz.cache.AppSharedPreferenceDelegate
@@ -166,6 +168,16 @@ class BlackBoxLoader {
             settings.widevineId?.let { id ->
                 VirtualUserSettings.setWidevineId(id)
             } ?: VirtualUserSettings.setWidevineId(null)
+            settings.deviceName?.let { name ->
+                VirtualUserSettings.setDeviceName(name)
+            } ?: VirtualUserSettings.setDeviceName(null)
+            VirtualUserSettings.setScreenWidth(settings.screenWidth)
+            VirtualUserSettings.setScreenHeight(settings.screenHeight)
+            VirtualUserSettings.setScreenDensityDpi(settings.screenDensityDpi)
+            // /sys MAC (Patch 17): point the sysfs file at a fake one
+            // holding this user's MAC, so a direct file read gets the
+            // profile MAC, not the phone's real wlan0 address.
+            redirectSysWlanMac(userId, settings)
             // Optional HTTP(S) proxy for this user. Only stacks that
             // honour the JVM proxy properties use it (HttpURLConnection,
             // OkHttp); WebView and raw sockets ignore it, and it needs a
@@ -180,6 +192,33 @@ class BlackBoxLoader {
             }
         } catch (e: Throwable) {
             Log.w(TAG, "Failed to apply user profile for user $userId", e)
+        }
+    }
+
+    /**
+     * Redirects /sys/class/net/wlan0/address at a fake file holding
+     * this user's MAC (Patch 17). Pine Java hooks cannot intercept a
+     * file read, but BlackBox's IO redirect can: the rule maps the
+     * sysfs path to the fake file, and both the native open() hook
+     * and the Java libcore hook consult the same rule list.
+     * The fake file lives under the virtual root (…/blackbox/…),
+     * which IOCore never redirects (any path containing "/blackbox/"
+     * passes through unchanged), so the read reaches the fake file
+     * instead of being redirected again. Best effort: if anything
+     * here fails, the Pine NetworkInterface hook still fakes the MAC
+     * for Java callers, and only a direct sysfs read would see the
+     * real one.
+     */
+    private fun redirectSysWlanMac(userId: Int, settings: VirtualProfileStore.Settings) {
+        try {
+            val mac = settings.wifiMac?.takeIf { it.isNotBlank() }
+                ?: VirtualUserSettings.DEFAULT_FAKE_MAC
+            val fakeFile = File(BEnvironment.getUserDir(userId), "fake_sys_wlan0_address")
+            fakeFile.parentFile?.mkdirs()
+            fakeFile.writeText(mac.toLowerCase(Locale.US) + "\n")
+            IOCore.get().addRedirect("/sys/class/net/wlan0/address", fakeFile.absolutePath)
+        } catch (e: Throwable) {
+            Log.w(TAG, "Failed to redirect /sys wlan MAC for user $userId", e)
         }
     }
 
