@@ -53,13 +53,26 @@ public class ITelephonyManagerProxy extends BinderInvocationStub {
         return false;
     }
 
+    /**
+     * The IMEI this clone reports: the virtual user's custom IMEI from
+     * its profile when one is set, otherwise the long-standing fixed
+     * fake value (an MD5 of the host package — never the real IMEI).
+     */
+    private static String deviceId() {
+        String imei = VirtualUserSettings.getImei();
+        if (imei != null && !imei.isEmpty()) {
+            return imei;
+        }
+        return Md5Utils.md5(BlackBoxCore.getHostPkg());
+    }
+
     @ProxyMethod("getDeviceId")
     public static class GetDeviceId extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
 //                MethodParameterUtils.replaceFirstAppPkg(args);
 //                return method.invoke(who, args);
-            return Md5Utils.md5(BlackBoxCore.getHostPkg());
+            return deviceId();
         }
     }
 
@@ -69,7 +82,7 @@ public class ITelephonyManagerProxy extends BinderInvocationStub {
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
 //                MethodParameterUtils.replaceFirstAppPkg(args);
 //                return method.invoke(who, args);
-            return Md5Utils.md5(BlackBoxCore.getHostPkg());
+            return deviceId();
         }
     }
 
@@ -112,7 +125,7 @@ public class ITelephonyManagerProxy extends BinderInvocationStub {
     public static class GetDeviceIdWithFeature extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            return Md5Utils.md5(BlackBoxCore.getHostPkg());
+            return deviceId();
         }
     }
 

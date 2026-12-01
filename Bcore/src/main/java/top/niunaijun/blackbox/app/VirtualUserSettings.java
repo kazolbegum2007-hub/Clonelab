@@ -17,6 +17,7 @@ public class VirtualUserSettings {
     private static volatile String sCountryCode;
     private static volatile String sAndroidId;
     private static volatile String sMacAddress;
+    private static volatile String sImei;
 
     public static void setLocaleTag(String tag) {
         sLocaleTag = tag;
@@ -50,10 +51,19 @@ public class VirtualUserSettings {
         return sMacAddress;
     }
 
+    public static void setImei(String imei) {
+        sImei = imei;
+    }
+
+    public static String getImei() {
+        return sImei;
+    }
+
     public static void clear() {
         sLocaleTag = null;
         sCountryCode = null;
         sAndroidId = null;
         sMacAddress = null;
+        sImei = null;
     }
 }

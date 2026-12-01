@@ -22,11 +22,11 @@ import java.util.TimeZone
  * HTTP(S) proxy. Nothing here is fixed: every field can be set, changed
  * or cleared from this screen, and an empty field means "use the
  * default" (the phone's own value, or the built-in fake MAC).
- * Language/timezone/country/Android ID/MAC/proxy are applied when the
- * clone's process starts (BlackBoxLoader); the default location is
+ * Language/timezone/country/Android ID/MAC/proxy/IMEI are applied when
+ * the clone's process starts (BlackBoxLoader); the default location is
  * applied when an app is installed into the user (AppsRepository).
- * The device model / IMEI are deliberately NOT here — per-clone device
- * identity beyond Android ID / MAC is not supported (see NOT_DONE.md).
+ * The device model is deliberately NOT here — per-clone model is not
+ * supported (see NOT_DONE.md).
  */
 class UserProfileActivity : LoadingActivity() {
 
@@ -144,6 +144,10 @@ class UserProfileActivity : LoadingActivity() {
         viewBinding.generateMacButton.setOnClickListener {
             viewBinding.wifiMacEdit.setText(generateMac())
         }
+        viewBinding.imeiEdit.setText(settings.imei ?: "")
+        viewBinding.generateImeiButton.setOnClickListener {
+            viewBinding.imeiEdit.setText(generateImei())
+        }
 
         viewBinding.chooseLocationButton.setOnClickListener { openMapPicker() }
         viewBinding.clearLocationButton.setOnClickListener {
@@ -164,6 +168,7 @@ class UserProfileActivity : LoadingActivity() {
             viewBinding.wifiMacEdit.setText("")
             viewBinding.proxyHostEdit.setText("")
             viewBinding.proxyPortEdit.setText("")
+            viewBinding.imeiEdit.setText("")
         }
     }
 
@@ -237,6 +242,43 @@ class UserProfileActivity : LoadingActivity() {
         return bytes.joinToString(":") { "%02x".format(it) }
     }
 
+    /** 15 digits with a valid Luhn check digit. */
+    private fun generateImei(): String {
+        val random = java.security.SecureRandom()
+        val digits = IntArray(14) { random.nextInt(10) }
+        var sum = 0
+        for (i in digits.indices) {
+            var d = digits[i]
+            // The 14 digits will sit at indices 0..13 of the final
+            // 15-digit IMEI; validation doubles the odd indices
+            // (1, 3, 5, ...), so the check digit is computed the
+            // same way here.
+            if (i % 2 == 1) {
+                d *= 2
+                if (d > 9) d -= 9
+            }
+            sum += d
+        }
+        val check = (10 - sum % 10) % 10
+        return digits.joinToString("") + check
+    }
+
+    private fun isValidImei(imei: String): Boolean {
+        if (!imei.matches(Regex("[0-9]{15}"))) return false
+        var sum = 0
+        for (i in imei.indices) {
+            var d = imei[i] - '0'
+            // Double digits at positions 2, 4, ... from the right
+            // (indices 1, 3, 5, ... of the 15-digit string).
+            if (i % 2 == 1) {
+                d *= 2
+                if (d > 9) d -= 9
+            }
+            sum += d
+        }
+        return sum % 10 == 0
+    }
+
     private fun saveAndFinish() {
         val androidId = viewBinding.androidIdEdit.text.toString().trim().lowercase()
         if (androidId.isNotEmpty() && !androidId.matches(Regex("[0-9a-f]{16}"))) {
@@ -246,6 +288,11 @@ class UserProfileActivity : LoadingActivity() {
         val wifiMac = viewBinding.wifiMacEdit.text.toString().trim().lowercase()
         if (wifiMac.isNotEmpty() && !wifiMac.matches(Regex("([0-9a-f]{2}:){5}[0-9a-f]{2}"))) {
             toast(R.string.user_profile_invalid_mac)
+            return
+        }
+        val imei = viewBinding.imeiEdit.text.toString().trim()
+        if (imei.isNotEmpty() && !isValidImei(imei)) {
+            toast(R.string.user_profile_invalid_imei)
             return
         }
         val proxyHost = viewBinding.proxyHostEdit.text.toString().trim()
@@ -270,6 +317,7 @@ class UserProfileActivity : LoadingActivity() {
             wifiMac = wifiMac.ifEmpty { null },
             proxyHost = proxyHost.ifEmpty { null },
             proxyPort = if (proxyHost.isEmpty()) null else (proxyPort ?: 8080),
+            imei = imei.ifEmpty { null },
             configured = true
         )
         if (VirtualProfileStore.saveSettings(this, settings)) {

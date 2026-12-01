@@ -137,4 +137,8 @@
     <string name="user_profile_invalid_android_id">Android ID must be 16 hex characters (0-9, a-f).</string>
     <string name="user_profile_invalid_mac">MAC must look like aa:bb:cc:dd:ee:ff.</string>
     <string name="user_profile_invalid_proxy">Proxy port must be 1-65535, and a port needs a host.</string>
+    <string name="user_profile_imei">IMEI</string>
+    <string name="user_profile_imei_hint">15 digits with a valid check digit. Empty means the built-in fake IMEI.</string>
+    <string name="user_profile_imei_hint_short">e.g. 490154203237518</string>
+    <string name="user_profile_invalid_imei">IMEI must be 15 digits with a valid check digit. Use Generate.</string>
 </resources>

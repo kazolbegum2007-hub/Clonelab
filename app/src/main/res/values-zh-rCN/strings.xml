@@ -118,4 +118,8 @@
     <string name="user_profile_invalid_android_id">Android ID 必须是 16 位十六进制字符（0-9，a-f）。</string>
     <string name="user_profile_invalid_mac">MAC 格式应为 aa:bb:cc:dd:ee:ff。</string>
     <string name="user_profile_invalid_proxy">代理端口须为 1-65535，且填写端口时须填写主机。</string>
+    <string name="user_profile_imei">IMEI</string>
+    <string name="user_profile_imei_hint">15 位数字（含有效校验位）。留空则使用内置的虚拟 IMEI。</string>
+    <string name="user_profile_imei_hint_short">例如 490154203237518</string>
+    <string name="user_profile_invalid_imei">IMEI 必须是 15 位数字且校验位有效。请用“生成”。</string>
 </resources>

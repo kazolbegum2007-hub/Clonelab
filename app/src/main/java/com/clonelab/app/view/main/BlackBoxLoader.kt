@@ -148,6 +148,9 @@ class BlackBoxLoader {
             settings.wifiMac?.let { mac ->
                 VirtualUserSettings.setMacAddress(mac)
             } ?: VirtualUserSettings.setMacAddress(null)
+            settings.imei?.let { imei ->
+                VirtualUserSettings.setImei(imei)
+            } ?: VirtualUserSettings.setImei(null)
             // Optional HTTP(S) proxy for this user. Only stacks that
             // honour the JVM proxy properties use it (HttpURLConnection,
             // OkHttp); WebView and raw sockets ignore it, and it needs a
