@@ -149,13 +149,7 @@ class AppsRepository {
     }
 
     private fun isInstalledXpModule(packageName: String): Boolean {
-        BlackBoxCore.get().installedXPModules.forEach {
-            if (packageName == it.packageName) {
-                return@isInstalledXpModule true
-            }
-        }
-
-        return false
+        return BlackBoxCore.get().installedXPModules.any { packageName == it.packageName }
     }
 
 
@@ -257,6 +251,9 @@ class AppsRepository {
             if (internal.exists()) copyRecursively(internal, File(pending, "internal"))
             if (deviceEncrypted.exists()) copyRecursively(deviceEncrypted, File(pending, "device_encrypted"))
             if (external.exists()) copyRecursively(external, File(pending, "external"))
+            // Keep the per-app hot-fix patch too: uninstalling removes it from the virtual environment.
+            val hotfixPatch = BEnvironment.getHotfixPatchFile(userId, packageName)
+            if (hotfixPatch.isFile) copyRecursively(hotfixPatch, File(pending, "hotfix.dex"))
             File(pending, "backup_complete").writeText(
                 listOf("CloneLab backup v2", userId.toString(), packageName, System.currentTimeMillis().toString())
                     .joinToString("\n")
@@ -293,7 +290,17 @@ class AppsRepository {
         restoreBackupSection(File(backupDir, "internal"), BEnvironment.getDataDir(packageName, userId))
         restoreBackupSection(File(backupDir, "device_encrypted"), BEnvironment.getDeDataDir(packageName, userId))
         restoreBackupSection(File(backupDir, "external"), BEnvironment.getExternalDataDir(packageName, userId))
+        restoreHotfixPatch(File(backupDir, "hotfix.dex"), packageName, userId)
         deleteRecursively(backupDir)
+    }
+
+    private fun restoreHotfixPatch(savedPatch: File, packageName: String, userId: Int) {
+        if (!savedPatch.isFile) return
+        val target = BEnvironment.getHotfixPatchFile(userId, packageName)
+        target.parentFile?.let { if (!it.exists() && !it.mkdirs()) throw IOException("Cannot create ${it.path}") }
+        savedPatch.inputStream().use { input -> target.outputStream().use { output -> input.copyTo(output) } }
+        // A restored patch replaces whatever was there: drop the stale odex cache.
+        HotfixManager.clearOdexCache(packageName, userId)
     }
 
     private fun restoreBackupSection(source: File, destination: File) {
