@@ -17,14 +17,16 @@ import com.clonelab.app.view.fake.FollowMyLocationOverlay
 import java.util.TimeZone
 
 /**
- * Per-virtual-user profile: language, timezone, country and a default
- * fake location. These are set once for a user and then apply to every
- * app cloned into that user: language/timezone/country are applied when
- * the clone's process starts (BlackBoxLoader), the default location is
+ * Per-virtual-user profile: language, timezone, country, a default fake
+ * location, a custom Android ID, a custom Wi-Fi MAC and an optional
+ * HTTP(S) proxy. Nothing here is fixed: every field can be set, changed
+ * or cleared from this screen, and an empty field means "use the
+ * default" (the phone's own value, or the built-in fake MAC).
+ * Language/timezone/country/Android ID/MAC/proxy are applied when the
+ * clone's process starts (BlackBoxLoader); the default location is
  * applied when an app is installed into the user (AppsRepository).
- * Every field may stay on system default. The device model / fingerprint
- * is deliberately NOT here — per-clone device identity is not supported
- * (see NOT_DONE.md).
+ * The device model / IMEI are deliberately NOT here — per-clone device
+ * identity beyond Android ID / MAC is not supported (see NOT_DONE.md).
  */
 class UserProfileActivity : LoadingActivity() {
 
@@ -132,6 +134,16 @@ class UserProfileActivity : LoadingActivity() {
         pendingLatitude = settings.locationLatitude
         pendingLongitude = settings.locationLongitude
         updateLocationText()
+        viewBinding.androidIdEdit.setText(settings.androidId ?: "")
+        viewBinding.wifiMacEdit.setText(settings.wifiMac ?: "")
+        viewBinding.proxyHostEdit.setText(settings.proxyHost ?: "")
+        viewBinding.proxyPortEdit.setText(settings.proxyPort?.toString() ?: "")
+        viewBinding.generateAndroidIdButton.setOnClickListener {
+            viewBinding.androidIdEdit.setText(generateAndroidId())
+        }
+        viewBinding.generateMacButton.setOnClickListener {
+            viewBinding.wifiMacEdit.setText(generateMac())
+        }
 
         viewBinding.chooseLocationButton.setOnClickListener { openMapPicker() }
         viewBinding.clearLocationButton.setOnClickListener {
@@ -148,6 +160,10 @@ class UserProfileActivity : LoadingActivity() {
             pendingLatitude = null
             pendingLongitude = null
             updateLocationText()
+            viewBinding.androidIdEdit.setText("")
+            viewBinding.wifiMacEdit.setText("")
+            viewBinding.proxyHostEdit.setText("")
+            viewBinding.proxyPortEdit.setText("")
         }
     }
 
@@ -207,7 +223,42 @@ class UserProfileActivity : LoadingActivity() {
     private fun selectedCountry(): String? =
         countryOptions[viewBinding.countrySpinner.selectedItemPosition].first
 
+    private fun generateAndroidId(): String {
+        val bytes = ByteArray(8)
+        java.security.SecureRandom().nextBytes(bytes)
+        return bytes.joinToString("") { "%02x".format(it) }
+    }
+
+    private fun generateMac(): String {
+        val bytes = ByteArray(6)
+        java.security.SecureRandom().nextBytes(bytes)
+        // Locally administered, unicast: second hex digit is 2, 6, A or E.
+        bytes[0] = (bytes[0].toInt() and 0xFE or 0x02).toByte()
+        return bytes.joinToString(":") { "%02x".format(it) }
+    }
+
     private fun saveAndFinish() {
+        val androidId = viewBinding.androidIdEdit.text.toString().trim().lowercase()
+        if (androidId.isNotEmpty() && !androidId.matches(Regex("[0-9a-f]{16}"))) {
+            toast(R.string.user_profile_invalid_android_id)
+            return
+        }
+        val wifiMac = viewBinding.wifiMacEdit.text.toString().trim().lowercase()
+        if (wifiMac.isNotEmpty() && !wifiMac.matches(Regex("([0-9a-f]{2}:){5}[0-9a-f]{2}"))) {
+            toast(R.string.user_profile_invalid_mac)
+            return
+        }
+        val proxyHost = viewBinding.proxyHostEdit.text.toString().trim()
+        val proxyPortText = viewBinding.proxyPortEdit.text.toString().trim()
+        val proxyPort = proxyPortText.toIntOrNull()
+        if (proxyHost.isEmpty() && proxyPortText.isNotEmpty()) {
+            toast(R.string.user_profile_invalid_proxy)
+            return
+        }
+        if (proxyPortText.isNotEmpty() && (proxyPort == null || proxyPort !in 1..65535)) {
+            toast(R.string.user_profile_invalid_proxy)
+            return
+        }
         val settings = VirtualProfileStore.Settings(
             userId = currentUserID(),
             languageTag = selectedLanguage(),
@@ -215,6 +266,10 @@ class UserProfileActivity : LoadingActivity() {
             countryCode = selectedCountry(),
             locationLatitude = pendingLatitude,
             locationLongitude = pendingLongitude,
+            androidId = androidId.ifEmpty { null },
+            wifiMac = wifiMac.ifEmpty { null },
+            proxyHost = proxyHost.ifEmpty { null },
+            proxyPort = if (proxyHost.isEmpty()) null else (proxyPort ?: 8080),
             configured = true
         )
         if (VirtualProfileStore.saveSettings(this, settings)) {

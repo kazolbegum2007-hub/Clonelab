@@ -104,4 +104,18 @@
     <string name="user_profile_reset">恢复系统默认</string>
     <string name="user_profile_saved">资料已保存</string>
     <string name="user_profile_save_failed">无法保存资料</string>
+    <string name="user_profile_android_id">Android ID</string>
+    <string name="user_profile_android_id_hint">16 位十六进制字符。留空则使用手机真实的 Android ID。</string>
+    <string name="user_profile_android_id_hint_short">例如 9f3ac21b7e5d4086</string>
+    <string name="user_profile_generate">生成</string>
+    <string name="user_profile_wifi_mac">Wi-Fi MAC 地址</string>
+    <string name="user_profile_wifi_mac_hint">留空则使用内置的虚拟 MAC。</string>
+    <string name="user_profile_wifi_mac_hint_short">例如 aa:bb:cc:dd:ee:ff</string>
+    <string name="user_profile_proxy">代理（可选）</string>
+    <string name="user_profile_proxy_hint">仅 HTTP(S) 流量使用代理。WebView 与直接连接不受影响。需要你自己的代理服务器。</string>
+    <string name="user_profile_proxy_host_hint">代理主机，例如 192.168.1.10</string>
+    <string name="user_profile_proxy_port_hint">端口，例如 8080</string>
+    <string name="user_profile_invalid_android_id">Android ID 必须是 16 位十六进制字符（0-9，a-f）。</string>
+    <string name="user_profile_invalid_mac">MAC 格式应为 aa:bb:cc:dd:ee:ff。</string>
+    <string name="user_profile_invalid_proxy">代理端口须为 1-65535，且填写端口时须填写主机。</string>
 </resources>

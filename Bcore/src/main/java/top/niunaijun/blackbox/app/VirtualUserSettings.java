@@ -2,17 +2,21 @@ package top.niunaijun.blackbox.app;
 
 /**
  * Holds the per-virtual-user settings chosen in CloneLab's user profile
- * (language tag and country code) for the current virtual-app process.
+ * (language tag, country code, Android ID, Wi-Fi MAC) for the current
+ * virtual-app process.
  *
  * Set once by BlackBoxLoader before the cloned app starts, read by the
- * locale / telephony service proxies in the same process. Process-local
- * only: every clone process sets its own values from its own userId,
- * so one user's settings can never leak into another user's clone.
- * Both values are null when the user left that setting on system default.
+ * locale / telephony / settings / Wi-Fi service proxies in the same
+ * process. Process-local only: every clone process sets its own values
+ * from its own userId, so one user's settings can never leak into
+ * another user's clone. A value is null when the user left that setting
+ * on system default (or, for the MAC, on the built-in fake value).
  */
 public class VirtualUserSettings {
     private static volatile String sLocaleTag;
     private static volatile String sCountryCode;
+    private static volatile String sAndroidId;
+    private static volatile String sMacAddress;
 
     public static void setLocaleTag(String tag) {
         sLocaleTag = tag;
@@ -30,8 +34,26 @@ public class VirtualUserSettings {
         return sCountryCode;
     }
 
+    public static void setAndroidId(String androidId) {
+        sAndroidId = androidId;
+    }
+
+    public static String getAndroidId() {
+        return sAndroidId;
+    }
+
+    public static void setMacAddress(String macAddress) {
+        sMacAddress = macAddress;
+    }
+
+    public static String getMacAddress() {
+        return sMacAddress;
+    }
+
     public static void clear() {
         sLocaleTag = null;
         sCountryCode = null;
+        sAndroidId = null;
+        sMacAddress = null;
     }
 }

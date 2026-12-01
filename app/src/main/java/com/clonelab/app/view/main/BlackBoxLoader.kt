@@ -142,6 +142,24 @@ class BlackBoxLoader {
             settings.countryCode?.let { code ->
                 VirtualUserSettings.setCountryCode(code)
             } ?: VirtualUserSettings.setCountryCode(null)
+            settings.androidId?.let { id ->
+                VirtualUserSettings.setAndroidId(id)
+            } ?: VirtualUserSettings.setAndroidId(null)
+            settings.wifiMac?.let { mac ->
+                VirtualUserSettings.setMacAddress(mac)
+            } ?: VirtualUserSettings.setMacAddress(null)
+            // Optional HTTP(S) proxy for this user. Only stacks that
+            // honour the JVM proxy properties use it (HttpURLConnection,
+            // OkHttp); WebView and raw sockets ignore it, and it needs a
+            // proxy server of the user's own — nothing is proxied to a
+            // built-in server.
+            settings.proxyHost?.takeIf { it.isNotBlank() }?.let { host ->
+                val port = settings.proxyPort ?: 8080
+                System.setProperty("http.proxyHost", host)
+                System.setProperty("http.proxyPort", port.toString())
+                System.setProperty("https.proxyHost", host)
+                System.setProperty("https.proxyPort", port.toString())
+            }
         } catch (e: Throwable) {
             Log.w(TAG, "Failed to apply user profile for user $userId", e)
         }

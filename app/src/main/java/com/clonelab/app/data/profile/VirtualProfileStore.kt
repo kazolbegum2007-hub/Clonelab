@@ -37,6 +37,10 @@ object VirtualProfileStore {
         val countryCode: String?,
         val locationLatitude: Double?,
         val locationLongitude: Double?,
+        val androidId: String?,
+        val wifiMac: String?,
+        val proxyHost: String?,
+        val proxyPort: Int?,
         val configured: Boolean
     )
 
@@ -53,6 +57,10 @@ object VirtualProfileStore {
             countryCode = prefs.getString("${key}_country", null)?.takeIf { it.isNotBlank() },
             locationLatitude = prefs.getString("${key}_loc_lat", null)?.toDoubleOrNull(),
             locationLongitude = prefs.getString("${key}_loc_lng", null)?.toDoubleOrNull(),
+            androidId = prefs.getString("${key}_android_id", null)?.takeIf { it.isNotBlank() },
+            wifiMac = prefs.getString("${key}_wifi_mac", null)?.takeIf { it.isNotBlank() },
+            proxyHost = prefs.getString("${key}_proxy_host", null)?.takeIf { it.isNotBlank() },
+            proxyPort = prefs.getInt("${key}_proxy_port", -1).takeIf { it in 1..65535 },
             configured = prefs.getBoolean("${key}_configured", false)
         )
     }
@@ -75,6 +83,14 @@ object VirtualProfileStore {
             edit.putString("${key}_loc_lat", settings.locationLatitude.toString())
             edit.putString("${key}_loc_lng", settings.locationLongitude.toString())
         }
+        if (settings.androidId.isNullOrBlank()) edit.remove("${key}_android_id")
+        else edit.putString("${key}_android_id", settings.androidId)
+        if (settings.wifiMac.isNullOrBlank()) edit.remove("${key}_wifi_mac")
+        else edit.putString("${key}_wifi_mac", settings.wifiMac)
+        if (settings.proxyHost.isNullOrBlank()) edit.remove("${key}_proxy_host")
+        else edit.putString("${key}_proxy_host", settings.proxyHost)
+        if (settings.proxyPort == null) edit.remove("${key}_proxy_port")
+        else edit.putInt("${key}_proxy_port", settings.proxyPort)
         return edit.commit()
     }
 

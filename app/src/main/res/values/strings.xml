@@ -123,4 +123,18 @@
     <string name="user_profile_reset">Reset to system defaults</string>
     <string name="user_profile_saved">Profile saved</string>
     <string name="user_profile_save_failed">Could not save profile</string>
+    <string name="user_profile_android_id">Android ID</string>
+    <string name="user_profile_android_id_hint">16 hex characters. Empty means the phone\'s real Android ID.</string>
+    <string name="user_profile_android_id_hint_short">e.g. 9f3ac21b7e5d4086</string>
+    <string name="user_profile_generate">Generate</string>
+    <string name="user_profile_wifi_mac">Wi-Fi MAC address</string>
+    <string name="user_profile_wifi_mac_hint">Empty means the built-in fake MAC.</string>
+    <string name="user_profile_wifi_mac_hint_short">e.g. aa:bb:cc:dd:ee:ff</string>
+    <string name="user_profile_proxy">Proxy (optional)</string>
+    <string name="user_profile_proxy_hint">Only HTTP(S) traffic uses it. WebView and direct connections ignore it. Needs a proxy server of your own.</string>
+    <string name="user_profile_proxy_host_hint">Proxy host, e.g. 192.168.1.10</string>
+    <string name="user_profile_proxy_port_hint">Port, e.g. 8080</string>
+    <string name="user_profile_invalid_android_id">Android ID must be 16 hex characters (0-9, a-f).</string>
+    <string name="user_profile_invalid_mac">MAC must look like aa:bb:cc:dd:ee:ff.</string>
+    <string name="user_profile_invalid_proxy">Proxy port must be 1-65535, and a port needs a host.</string>
 </resources>

@@ -112,6 +112,113 @@
                         android:text="@string/user_profile_clear_location" />
             </LinearLayout>
 
+            <TextView
+                    android:id="@+id/android_id_label"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="16dp"
+                    android:text="@string/user_profile_android_id"
+                    android:textSize="16sp" />
+
+            <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:text="@string/user_profile_android_id_hint"
+                    android:textSize="14sp" />
+
+            <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:orientation="horizontal">
+
+                <EditText
+                        android:id="@+id/android_id_edit"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:hint="@string/user_profile_android_id_hint_short"
+                        android:inputType="textNoSuggestions"
+                        android:maxLength="16" />
+
+                <Button
+                        android:id="@+id/generate_android_id_button"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="8dp"
+                        android:text="@string/user_profile_generate" />
+            </LinearLayout>
+
+            <TextView
+                    android:id="@+id/wifi_mac_label"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="16dp"
+                    android:text="@string/user_profile_wifi_mac"
+                    android:textSize="16sp" />
+
+            <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:text="@string/user_profile_wifi_mac_hint"
+                    android:textSize="14sp" />
+
+            <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:orientation="horizontal">
+
+                <EditText
+                        android:id="@+id/wifi_mac_edit"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:hint="@string/user_profile_wifi_mac_hint_short"
+                        android:inputType="textNoSuggestions"
+                        android:maxLength="17" />
+
+                <Button
+                        android:id="@+id/generate_mac_button"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="8dp"
+                        android:text="@string/user_profile_generate" />
+            </LinearLayout>
+
+            <TextView
+                    android:id="@+id/proxy_label"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="16dp"
+                    android:text="@string/user_profile_proxy"
+                    android:textSize="16sp" />
+
+            <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:text="@string/user_profile_proxy_hint"
+                    android:textSize="14sp" />
+
+            <EditText
+                    android:id="@+id/proxy_host_edit"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:hint="@string/user_profile_proxy_host_hint"
+                    android:inputType="textUri" />
+
+            <EditText
+                    android:id="@+id/proxy_port_edit"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:hint="@string/user_profile_proxy_port_hint"
+                    android:inputType="number" />
+
             <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
