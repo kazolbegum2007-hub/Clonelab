@@ -98,6 +98,8 @@
     <string name="add_xposed_module">Add Xposed module</string>
     <string name="diagnostics_app_log">App log</string>
     <string name="diagnostics_system_log">System logcat</string>
+    <string name="diagnostics_identity">Identity</string>
+    <string name="diagnostics_identity_readonly">Identity values come from the user profile and cannot be cleared here.</string>
     <string name="diagnostics_system_log_loading">Loading system log…</string>
     <string name="diagnostics_system_log_empty">No system log lines for CloneLab yet. Open a cloned app first, then tap Refresh.</string>
     <string name="diagnostics_system_log_failed">Could not read system log: %1$s</string>
@@ -112,6 +114,8 @@
     <string name="user_profile_language">Language</string>
     <string name="user_profile_timezone">Timezone</string>
     <string name="user_profile_country">Country</string>
+    <string name="user_profile_country_hint">Picking a country fills language, timezone, phone number, IMSI and the default location (the capital) for that country. You can still change any of them.</string>
+    <string name="user_profile_country_filled">Filled in for %1$s — you can still change any field before saving.</string>
     <string name="user_profile_location">Default location</string>
     <string name="user_profile_system_default">System default</string>
     <string name="user_profile_location_not_set">Not set — clones use their own location settings.</string>
@@ -148,6 +152,10 @@
     <string name="user_profile_imsi">IMSI</string>
     <string name="user_profile_imsi_hint">15 digits. Empty means the built-in fake IMSI.</string>
     <string name="user_profile_imsi_hint_short">e.g. 310260123456789</string>
+    <string name="user_profile_widevine_id">Widevine device ID</string>
+    <string name="user_profile_widevine_id_hint">32 hex characters. Empty means a per-user ID is made up automatically — never the phone\'s real one. Generate a new one after clearing data for a fresh identity.</string>
+    <string name="user_profile_widevine_id_hint_short">e.g. 9f3ac21b7e5d4086a1b2c3d4e5f6a7b8</string>
+    <string name="user_profile_invalid_widevine_id">Widevine ID must be 32 hex characters (0-9, a-f).</string>
     <string name="user_profile_phone_number">Phone number</string>
     <string name="user_profile_phone_number_hint">Shown to apps that ask for the phone number. Empty means no number.</string>
     <string name="user_profile_phone_number_hint_short">e.g. +8801712345678</string>

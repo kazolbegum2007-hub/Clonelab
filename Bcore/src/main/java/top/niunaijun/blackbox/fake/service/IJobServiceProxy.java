@@ -64,6 +64,15 @@ public class IJobServiceProxy extends BinderInvocationStub {
     public static class Cancel extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            // A null job id used to NPE here when (Integer) args[0] was
+            // unboxed into the primitive int (seen in the wild as a
+            // Firebase worker-thread NPE at $Proxy95.cancel — caught by
+            // the app, so non-fatal, but the same family as the Patch 10
+            // query crash). A cancel that carries no job id cancels
+            // nothing.
+            if (args == null || args.length == 0 || args[0] == null) {
+                return null;
+            }
             args[0] = BlackBoxCore.getBJobManager()
                     .cancel(BActivityThread.getAppConfig().processName, (Integer) args[0]);
             return method.invoke(who, args);

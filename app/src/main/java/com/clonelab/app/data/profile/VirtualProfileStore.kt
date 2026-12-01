@@ -46,6 +46,7 @@ object VirtualProfileStore {
         val imsi: String?,
         val phoneNumber: String?,
         val wifiSsid: String?,
+        val widevineId: String?,
         val configured: Boolean
     )
 
@@ -69,6 +70,7 @@ object VirtualProfileStore {
             imsi = prefs.getString("${key}_imsi", null)?.takeIf { it.isNotBlank() },
             phoneNumber = prefs.getString("${key}_phone", null)?.takeIf { it.isNotBlank() },
             wifiSsid = prefs.getString("${key}_wifi_ssid", null)?.takeIf { it.isNotBlank() },
+            widevineId = prefs.getString("${key}_widevine_id", null)?.takeIf { it.isNotBlank() },
             proxyHost = prefs.getString("${key}_proxy_host", null)?.takeIf { it.isNotBlank() },
             proxyPort = prefs.getInt("${key}_proxy_port", -1).takeIf { it in 1..65535 },
             configured = prefs.getBoolean("${key}_configured", false)
@@ -111,6 +113,8 @@ object VirtualProfileStore {
         else edit.putString("${key}_phone", settings.phoneNumber)
         if (settings.wifiSsid.isNullOrBlank()) edit.remove("${key}_wifi_ssid")
         else edit.putString("${key}_wifi_ssid", settings.wifiSsid)
+        if (settings.widevineId.isNullOrBlank()) edit.remove("${key}_widevine_id")
+        else edit.putString("${key}_widevine_id", settings.widevineId)
         return edit.commit()
     }
 

@@ -82,6 +82,13 @@
                     android:layout_marginTop="4dp" />
 
             <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:text="@string/user_profile_country_hint"
+                    android:textSize="14sp" />
+
+            <TextView
                     android:id="@+id/location_label"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
@@ -310,6 +317,44 @@
             </LinearLayout>
 
             <TextView
+                    android:id="@+id/widevine_id_label"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="16dp"
+                    android:text="@string/user_profile_widevine_id"
+                    android:textSize="16sp" />
+
+            <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:text="@string/user_profile_widevine_id_hint"
+                    android:textSize="14sp" />
+
+            <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:orientation="horizontal">
+
+                <EditText
+                        android:id="@+id/widevine_id_edit"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:hint="@string/user_profile_widevine_id_hint_short"
+                        android:inputType="text"
+                        android:maxLength="32" />
+
+                <Button
+                        android:id="@+id/generate_widevine_id_button"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="8dp"
+                        android:text="@string/user_profile_generate" />
+            </LinearLayout>
+
+            <TextView
                     android:id="@+id/phone_number_label"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
@@ -324,13 +369,27 @@
                     android:text="@string/user_profile_phone_number_hint"
                     android:textSize="14sp" />
 
-            <EditText
-                    android:id="@+id/phone_number_edit"
+            <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="4dp"
-                    android:hint="@string/user_profile_phone_number_hint_short"
-                    android:inputType="phone" />
+                    android:orientation="horizontal">
+
+                <EditText
+                        android:id="@+id/phone_number_edit"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:hint="@string/user_profile_phone_number_hint_short"
+                        android:inputType="phone" />
+
+                <Button
+                        android:id="@+id/generate_phone_button"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="8dp"
+                        android:text="@string/user_profile_generate" />
+            </LinearLayout>
 
             <TextView
                     android:id="@+id/wifi_ssid_label"

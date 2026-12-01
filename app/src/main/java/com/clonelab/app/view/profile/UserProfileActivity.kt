@@ -15,6 +15,7 @@ import com.clonelab.app.util.inflate
 import com.clonelab.app.util.toast
 import com.clonelab.app.view.base.LoadingActivity
 import com.clonelab.app.view.fake.FollowMyLocationOverlay
+import top.niunaijun.blackbox.app.VirtualUserSettings
 import java.util.TimeZone
 
 /**
@@ -33,6 +34,10 @@ import java.util.TimeZone
  * starts; the default location is applied at install time
  * (AppsRepository) and, when it changes, re-applied to apps still on
  * the old default (FakeLocationRepository).
+ * Picking a country fills the country-specific fields for it
+ * (language, timezone, phone number, IMSI, default location) and
+ * generates any identity field still empty; every field stays
+ * editable afterwards.
  * The device model is deliberately NOT here — per-clone model is not
  * supported (see NOT_DONE.md).
  */
@@ -42,6 +47,11 @@ class UserProfileActivity : LoadingActivity() {
 
     private var pendingLatitude: Double? = null
     private var pendingLongitude: Double? = null
+
+    // Guards the country auto-fill: the spinner fires once when the
+    // screen loads, and re-picking the same country must not refill.
+    private var countrySpinnerReady = false
+    private var lastAppliedCountry: String? = null
 
     private val languageOptions = listOf(
         null to "System default",
@@ -113,6 +123,60 @@ class UserProfileActivity : LoadingActivity() {
         "PH" to "Philippines (PH)"
     )
 
+    private data class CountryDefaults(
+        val languageTag: String,
+        val timezoneId: String,
+        val dialCode: String,
+        val subscriberDigits: Int,
+        val firstDigitMin: Int,
+        val firstDigitMax: Int,
+        val latitude: Double,
+        val longitude: Double
+    )
+
+    // Per-country defaults used when the user picks a country: the
+    // language and timezone for that country, the phone format (dial
+    // code + how many digits, and what the first digit can be), and
+    // the capital city's coordinates as the default fake location.
+    // Timezones are the ones the timezone spinner offers; where the
+    // exact zone is missing, the same-offset zone is used. Languages
+    // fall back to English where the list has no matching language.
+    private val countryDefaults = mapOf(
+        "BD" to CountryDefaults("bn", "Asia/Dhaka", "880", 10, 1, 1, 23.8103, 90.4125),
+        "IN" to CountryDefaults("hi", "Asia/Kolkata", "91", 10, 6, 9, 28.6139, 77.2090),
+        "PK" to CountryDefaults("ur", "Asia/Karachi", "92", 10, 3, 3, 33.6844, 73.0479),
+        "FI" to CountryDefaults("en", "Europe/Helsinki", "358", 9, 4, 5, 60.1699, 24.9384),
+        "GB" to CountryDefaults("en", "Europe/London", "44", 10, 7, 7, 51.5074, -0.1278),
+        "US" to CountryDefaults("en", "America/New_York", "1", 10, 2, 9, 38.9072, -77.0369),
+        "DE" to CountryDefaults("de", "Europe/Berlin", "49", 10, 1, 1, 52.5200, 13.4050),
+        "FR" to CountryDefaults("fr", "Europe/Paris", "33", 9, 6, 7, 48.8566, 2.3522),
+        "ES" to CountryDefaults("es", "Europe/Paris", "34", 9, 6, 6, 40.4168, -3.7038),
+        "IT" to CountryDefaults("it", "Europe/Paris", "39", 10, 3, 3, 41.9028, 12.4964),
+        "NL" to CountryDefaults("en", "Europe/Berlin", "31", 9, 6, 6, 52.3676, 4.9041),
+        "SE" to CountryDefaults("en", "Europe/Berlin", "46", 9, 7, 7, 59.3293, 18.0686),
+        "NO" to CountryDefaults("en", "Europe/Berlin", "47", 8, 9, 9, 59.9139, 10.7522),
+        "DK" to CountryDefaults("en", "Europe/Berlin", "45", 8, 2, 9, 55.6761, 12.5683),
+        "RU" to CountryDefaults("ru", "Europe/Moscow", "7", 10, 9, 9, 55.7558, 37.6173),
+        "UA" to CountryDefaults("ru", "Europe/Kyiv", "380", 9, 6, 6, 50.4501, 30.5234),
+        "TR" to CountryDefaults("tr", "Asia/Istanbul", "90", 10, 5, 5, 39.9334, 32.8597),
+        "SA" to CountryDefaults("ar", "Asia/Istanbul", "966", 9, 5, 5, 24.7136, 46.6753),
+        "AE" to CountryDefaults("ar", "Asia/Dubai", "971", 9, 5, 5, 24.4539, 54.3773),
+        "EG" to CountryDefaults("ar", "Africa/Cairo", "20", 10, 1, 1, 30.0444, 31.2357),
+        "NG" to CountryDefaults("en", "Africa/Lagos", "234", 10, 8, 8, 9.0579, 7.4951),
+        "BR" to CountryDefaults("pt", "America/Sao_Paulo", "55", 11, 9, 9, -15.8267, -47.9218),
+        "MX" to CountryDefaults("es", "America/Mexico_City", "52", 11, 1, 1, 19.4326, -99.1332),
+        "CA" to CountryDefaults("en", "America/New_York", "1", 10, 2, 9, 45.4215, -75.6972),
+        "AU" to CountryDefaults("en", "Australia/Sydney", "61", 9, 4, 4, -35.2809, 149.1300),
+        "JP" to CountryDefaults("en", "Asia/Tokyo", "81", 10, 8, 9, 35.6762, 139.6503),
+        "KR" to CountryDefaults("en", "Asia/Seoul", "82", 10, 1, 1, 37.5665, 126.9780),
+        "CN" to CountryDefaults("zh", "Asia/Shanghai", "86", 11, 1, 1, 39.9042, 116.4074),
+        "ID" to CountryDefaults("id", "Asia/Jakarta", "62", 10, 8, 8, -6.2088, 106.8456),
+        "MY" to CountryDefaults("en", "Asia/Singapore", "60", 9, 1, 1, 3.1390, 101.6869),
+        "TH" to CountryDefaults("en", "Asia/Bangkok", "66", 9, 8, 8, 13.7563, 100.5018),
+        "VN" to CountryDefaults("en", "Asia/Bangkok", "84", 9, 9, 9, 21.0278, 105.8342),
+        "PH" to CountryDefaults("en", "Asia/Singapore", "63", 10, 9, 9, 14.5995, 120.9842)
+    )
+
     private val locationResult =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
             if (it.resultCode == Activity.RESULT_OK) {
@@ -139,6 +203,19 @@ class UserProfileActivity : LoadingActivity() {
         viewBinding.languageSpinner.setSelection(indexOf(languageOptions, settings.languageTag))
         viewBinding.timezoneSpinner.setSelection(indexOf(timezoneOptions, settings.timezoneId))
         viewBinding.countrySpinner.setSelection(indexOf(countryOptions, settings.countryCode))
+        lastAppliedCountry = settings.countryCode
+        viewBinding.countrySpinner.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: android.view.View?, position: Int, id: Long) {
+                if (!countrySpinnerReady) return
+                val code = countryOptions[position].first ?: return
+                if (code == lastAppliedCountry) return
+                lastAppliedCountry = code
+                applyCountryDefaults(code)
+            }
+
+            override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {}
+        }
+        countrySpinnerReady = true
         pendingLatitude = settings.locationLatitude
         pendingLongitude = settings.locationLongitude
         updateLocationText()
@@ -164,7 +241,14 @@ class UserProfileActivity : LoadingActivity() {
         viewBinding.generateImsiButton.setOnClickListener {
             viewBinding.imsiEdit.setText(generateImsi())
         }
+        viewBinding.widevineIdEdit.setText(settings.widevineId ?: "")
+        viewBinding.generateWidevineIdButton.setOnClickListener {
+            viewBinding.widevineIdEdit.setText(generateWidevineId())
+        }
         viewBinding.phoneNumberEdit.setText(settings.phoneNumber ?: "")
+        viewBinding.generatePhoneButton.setOnClickListener {
+            viewBinding.phoneNumberEdit.setText(generatePhoneNumber())
+        }
         viewBinding.wifiSsidEdit.setText(settings.wifiSsid ?: "")
 
         viewBinding.chooseLocationButton.setOnClickListener { openMapPicker() }
@@ -178,6 +262,7 @@ class UserProfileActivity : LoadingActivity() {
         viewBinding.resetButton.setOnClickListener {
             viewBinding.languageSpinner.setSelection(0)
             viewBinding.timezoneSpinner.setSelection(0)
+            lastAppliedCountry = null
             viewBinding.countrySpinner.setSelection(0)
             pendingLatitude = null
             pendingLongitude = null
@@ -189,6 +274,7 @@ class UserProfileActivity : LoadingActivity() {
             viewBinding.imeiEdit.setText("")
             viewBinding.meidEdit.setText("")
             viewBinding.imsiEdit.setText("")
+            viewBinding.widevineIdEdit.setText("")
             viewBinding.phoneNumberEdit.setText("")
             viewBinding.wifiSsidEdit.setText("")
         }
@@ -250,6 +336,47 @@ class UserProfileActivity : LoadingActivity() {
     private fun selectedCountry(): String? =
         countryOptions[viewBinding.countrySpinner.selectedItemPosition].first
 
+    /**
+     * Fills everything that belongs to a country when the user picks
+     * one: language, timezone, phone number, IMSI and the default
+     * location (the capital's coordinates) follow the country, and
+     * any identity field still empty gets a generated value. Fields
+     * already filled stay editable — change anything before saving,
+     * including picking another point on the map. Only runs when the
+     * country actually changes, never on screen load and never for
+     * the same country twice.
+     */
+    private fun applyCountryDefaults(countryCode: String) {
+        val defaults = countryDefaults[countryCode] ?: return
+        viewBinding.languageSpinner.setSelection(indexOf(languageOptions, defaults.languageTag))
+        viewBinding.timezoneSpinner.setSelection(indexOf(timezoneOptions, defaults.timezoneId))
+        viewBinding.phoneNumberEdit.setText(generatePhoneNumber(countryCode))
+        viewBinding.imsiEdit.setText(generateImsi(countryCode))
+        pendingLatitude = defaults.latitude
+        pendingLongitude = defaults.longitude
+        updateLocationText()
+        if (viewBinding.androidIdEdit.text.isNullOrBlank()) viewBinding.androidIdEdit.setText(generateAndroidId())
+        if (viewBinding.wifiMacEdit.text.isNullOrBlank()) viewBinding.wifiMacEdit.setText(generateMac())
+        if (viewBinding.imeiEdit.text.isNullOrBlank()) viewBinding.imeiEdit.setText(generateImei())
+        if (viewBinding.meidEdit.text.isNullOrBlank()) viewBinding.meidEdit.setText(generateMeid())
+        if (viewBinding.widevineIdEdit.text.isNullOrBlank()) viewBinding.widevineIdEdit.setText(generateWidevineId())
+        val label = countryOptions.firstOrNull { it.first == countryCode }?.second ?: countryCode
+        toast(getString(R.string.user_profile_country_filled, label))
+    }
+
+    /** A phone number for the selected country: dial code + a plausible mobile number. No country means a plain 10-digit number. */
+    private fun generatePhoneNumber(countryCode: String? = selectedCountry()): String {
+        val random = java.security.SecureRandom()
+        val defaults = countryCode?.let { countryDefaults[it] }
+        if (defaults == null) {
+            val digits = IntArray(10) { if (it == 0) 1 + random.nextInt(9) else random.nextInt(10) }
+            return digits.joinToString("")
+        }
+        val first = defaults.firstDigitMin + random.nextInt(defaults.firstDigitMax - defaults.firstDigitMin + 1)
+        val rest = IntArray(defaults.subscriberDigits - 1) { random.nextInt(10) }
+        return "+" + defaults.dialCode + first + rest.joinToString("")
+    }
+
     private fun generateAndroidId(): String {
         val bytes = ByteArray(8)
         java.security.SecureRandom().nextBytes(bytes)
@@ -292,9 +419,21 @@ class UserProfileActivity : LoadingActivity() {
         return bytes.joinToString("") { "%02x".format(it) }
     }
 
-    /** 15 digits; the first is never zero. */
-    private fun generateImsi(): String {
+    /** 16 random bytes as 32 hex characters. */
+    private fun generateWidevineId(): String {
+        val bytes = ByteArray(16)
+        java.security.SecureRandom().nextBytes(bytes)
+        return bytes.joinToString("") { "%02x".format(it) }
+    }
+
+    /** 15 digits. With a country, MCC + "01" + 10 random digits, so the IMSI matches the country; without one, 15 random digits, the first never zero. */
+    private fun generateImsi(countryCode: String? = selectedCountry()): String {
         val random = java.security.SecureRandom()
+        val mcc = countryCode?.let { VirtualUserSettings.mccForCountry(it) }
+        if (mcc != null) {
+            val digits = IntArray(10) { random.nextInt(10) }
+            return mcc + "01" + digits.joinToString("")
+        }
         val digits = IntArray(15) { random.nextInt(10) }
         if (digits[0] == 0) digits[0] = 1 + random.nextInt(9)
         return digits.joinToString("")
@@ -342,6 +481,11 @@ class UserProfileActivity : LoadingActivity() {
             toast(R.string.user_profile_invalid_imsi)
             return
         }
+        val widevineId = viewBinding.widevineIdEdit.text.toString().trim().toLowerCase()
+        if (widevineId.isNotEmpty() && !widevineId.matches(Regex("[0-9a-f]{32}"))) {
+            toast(R.string.user_profile_invalid_widevine_id)
+            return
+        }
         val phoneNumber = viewBinding.phoneNumberEdit.text.toString()
             .trim().replace(" ", "").replace("-", "")
         if (phoneNumber.isNotEmpty() && !phoneNumber.matches(Regex("\\+?[0-9]{7,15}"))) {
@@ -380,6 +524,7 @@ class UserProfileActivity : LoadingActivity() {
             imsi = imsi.ifEmpty { null },
             phoneNumber = phoneNumber.ifEmpty { null },
             wifiSsid = wifiSsid.ifEmpty { null },
+            widevineId = widevineId.ifEmpty { null },
             configured = true
         )
         // The old default location, so apps still on it can be moved to

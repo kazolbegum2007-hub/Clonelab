@@ -9,6 +9,8 @@
     <string name="add_xposed_module">新增 Xposed 模組</string>
     <string name="diagnostics_app_log">應用日誌</string>
     <string name="diagnostics_system_log">系統日誌</string>
+    <string name="diagnostics_identity">身分資訊</string>
+    <string name="diagnostics_identity_readonly">身分資訊來自使用者資料，不能在這裡清除。</string>
     <string name="diagnostics_system_log_loading">正在載入系統日誌…</string>
     <string name="diagnostics_system_log_empty">暫無 CloneLab 的系統日誌。先開啟一個分身應用，再點重新整理。</string>
     <string name="diagnostics_system_log_failed">無法讀取系統日誌：%1$s</string>
@@ -73,6 +75,8 @@
     <string name="user_profile_language">語言</string>
     <string name="user_profile_timezone">時區</string>
     <string name="user_profile_country">國家</string>
+    <string name="user_profile_country_hint">選擇國家後，會按該國自動填寫語言、時區、電話號碼、IMSI 和預設位置（首都），仍可逐項修改。</string>
+    <string name="user_profile_country_filled">已按 %1$s 填好——儲存前仍可修改任何一項。</string>
     <string name="user_profile_location">預設位置</string>
     <string name="user_profile_system_default">系統預設</string>
     <string name="user_profile_location_not_set">未設定——複製的應用程式使用自己的位置設定。</string>
@@ -107,6 +111,10 @@
     <string name="user_profile_meid_hint">14 位十六進位字元。留空則使用內建的虛擬 MEID。</string>
     <string name="user_profile_meid_hint_short">例如 a0000012345678</string>
     <string name="user_profile_imsi">IMSI</string>
+    <string name="user_profile_widevine_id">Widevine 裝置 ID</string>
+    <string name="user_profile_widevine_id_hint">32 個十六進位字元。留空則自動產生每個使用者的 ID——絕不是手機的真實 ID。清除資料後想換個新身分時，點「產生」換一個。</string>
+    <string name="user_profile_widevine_id_hint_short">例如 9f3ac21b7e5d4086a1b2c3d4e5f6a7b8</string>
+    <string name="user_profile_invalid_widevine_id">Widevine ID 必須是 32 個十六進位字元（0-9，a-f）。</string>
     <string name="user_profile_imsi_hint">15 位數字。留空則使用內建的虛擬 IMSI。</string>
     <string name="user_profile_imsi_hint_short">例如 310260123456789</string>
     <string name="user_profile_phone_number">電話號碼</string>

@@ -1,5 +1,10 @@
 package top.niunaijun.blackbox.app;
 
+import java.util.Locale;
+
+import top.niunaijun.blackbox.BlackBoxCore;
+import top.niunaijun.blackbox.utils.Md5Utils;
+
 /**
  * Holds the per-virtual-user settings chosen in CloneLab's user profile
  * (language tag, country code, Android ID, Wi-Fi MAC) for the current
@@ -11,6 +16,11 @@ package top.niunaijun.blackbox.app;
  * from its own userId, so one user's settings can never leak into
  * another user's clone. A value is null when the user left that setting
  * on system default (or, for the MAC, on the built-in fake value).
+ *
+ * The effective* helpers below are the single source of truth for the
+ * values the hooks report: the telephony / MediaDrm hooks call them,
+ * and the Diagnostics identity view calls them too, so what the user
+ * sees in Diagnostics is exactly what a clone reports.
  */
 public class VirtualUserSettings {
     private static volatile String sLocaleTag;
@@ -22,6 +32,7 @@ public class VirtualUserSettings {
     private static volatile String sImsi;
     private static volatile String sPhoneNumber;
     private static volatile String sSsid;
+    private static volatile String sWidevineId;
 
     public static void setLocaleTag(String tag) {
         sLocaleTag = tag;
@@ -95,6 +106,14 @@ public class VirtualUserSettings {
         return sSsid;
     }
 
+    public static void setWidevineId(String widevineId) {
+        sWidevineId = widevineId;
+    }
+
+    public static String getWidevineId() {
+        return sWidevineId;
+    }
+
     public static void clear() {
         sLocaleTag = null;
         sCountryCode = null;
@@ -105,5 +124,134 @@ public class VirtualUserSettings {
         sImsi = null;
         sPhoneNumber = null;
         sSsid = null;
+        sWidevineId = null;
+    }
+
+    /**
+     * The operator code (MCC+MNC, e.g. "47001") a clone reports for
+     * these settings. Follows the profile country when one is set
+     * (MCC table + "01"), otherwise the first 5 digits of a custom
+     * IMSI, otherwise null — the caller then falls back to the real
+     * operator, as before. The real code leaks the country (470 =
+     * Bangladesh) and the carrier, so a clone with a foreign profile
+     * country must not report it.
+     */
+    public static String effectiveOperatorCode(String countryCode, String imsi) {
+        if (countryCode != null && !countryCode.isEmpty()) {
+            String mcc = mccForCountry(countryCode.toUpperCase(Locale.US));
+            if (mcc != null) {
+                return mcc + "01";
+            }
+        }
+        if (imsi != null && imsi.length() >= 5) {
+            return imsi.substring(0, 5);
+        }
+        return null;
+    }
+
+    // Public so the profile screen can build a country-consistent IMSI
+    // (MCC prefix) for the selected country.
+    public static String mccForCountry(String country) {
+        switch (country) {
+            case "BD": return "470";
+            case "IN": return "404";
+            case "PK": return "410";
+            case "FI": return "244";
+            case "GB": return "234";
+            case "US": return "310";
+            case "DE": return "262";
+            case "FR": return "208";
+            case "ES": return "214";
+            case "IT": return "222";
+            case "NL": return "204";
+            case "SE": return "240";
+            case "NO": return "242";
+            case "DK": return "238";
+            case "RU": return "250";
+            case "UA": return "255";
+            case "TR": return "286";
+            case "SA": return "420";
+            case "AE": return "424";
+            case "EG": return "602";
+            case "NG": return "621";
+            case "BR": return "724";
+            case "MX": return "334";
+            case "CA": return "302";
+            case "AU": return "505";
+            case "JP": return "440";
+            case "KR": return "450";
+            case "CN": return "460";
+            case "ID": return "510";
+            case "MY": return "502";
+            case "TH": return "520";
+            case "VN": return "452";
+            case "PH": return "515";
+            default: return null;
+        }
+    }
+
+    /**
+     * The SIM serial (ICCID) a clone reports for this IMSI: "89" +
+     * the first 15 IMSI digits + "01" when a custom IMSI is set, else
+     * a fixed fake. Never the real serial.
+     */
+    public static String effectiveSimSerial(String imsi) {
+        if (imsi != null && imsi.length() >= 15) {
+            return "89" + imsi.substring(0, 15) + "01";
+        }
+        return "8991000000000000000";
+    }
+
+    public static boolean isWidevineHex(String value) {
+        if (value == null || value.length() != 32) {
+            return false;
+        }
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            boolean hex = (c >= '0' && c <= '9')
+                    || (c >= 'a' && c <= 'f')
+                    || (c >= 'A' && c <= 'F');
+            if (!hex) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * The Widevine device ID (32 hex characters) a clone reports.
+     * A value set in the profile wins, so the user can regenerate it
+     * for a fresh identity. Otherwise a stable per-user ID is derived
+     * from the user and the host package — never the phone's real
+     * hardware ID, so clearing a clone's data alone never brings the
+     * real ID back. Identical bytes to the Patch 12 MD5 fallback.
+     */
+    public static String effectiveWidevineHex(int userId, String widevineHex) {
+        if (isWidevineHex(widevineHex)) {
+            return widevineHex.toLowerCase(Locale.US);
+        }
+        String md5 = Md5Utils.md5("widevine-device-id:" + userId + ":"
+                + BlackBoxCore.getHostPkg());
+        if (md5 == null) {
+            return "00000000000000000000000000000000";
+        }
+        return md5.toLowerCase(Locale.US);
+    }
+
+    public static byte[] effectiveWidevineId(int userId, String widevineHex) {
+        return hexToBytes(effectiveWidevineHex(userId, widevineHex));
+    }
+
+    private static byte[] hexToBytes(String hex) {
+        if (hex == null) {
+            return new byte[16];
+        }
+        byte[] out = new byte[hex.length() / 2];
+        for (int i = 0; i < out.length; i++) {
+            int hi = Character.digit(hex.charAt(i * 2), 16);
+            int lo = Character.digit(hex.charAt(i * 2 + 1), 16);
+            out[i] = (byte) ((hi << 4) + lo);
+        }
+        return out;
     }
 }

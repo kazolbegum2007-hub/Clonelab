@@ -163,6 +163,9 @@ class BlackBoxLoader {
             settings.wifiSsid?.let { ssid ->
                 VirtualUserSettings.setSsid(ssid)
             } ?: VirtualUserSettings.setSsid(null)
+            settings.widevineId?.let { id ->
+                VirtualUserSettings.setWidevineId(id)
+            } ?: VirtualUserSettings.setWidevineId(null)
             // Optional HTTP(S) proxy for this user. Only stacks that
             // honour the JVM proxy properties use it (HttpURLConnection,
             // OkHttp); WebView and raw sockets ignore it, and it needs a

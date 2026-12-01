@@ -373,6 +373,7 @@ public class BActivityThread extends IBActivityThread.Stub {
         assert packageContext != null;
         IOCore.get().enableRedirect(packageContext);
         fakeStorageManagerStatus();
+        fakeWidevineDeviceId();
 
         AppBindData bindData = new AppBindData();
         bindData.appInfo = applicationInfo;
@@ -480,6 +481,51 @@ public class BActivityThread extends IBActivityThread.Stub {
         } catch (Throwable e) {
             Slog.e(TAG, "fake isExternalStorageManager failed", e);
         }
+    }
+
+    /**
+     * Widevine (MediaDrm) device ID: MediaDrm.getPropertyByteArray(
+     * PROPERTY_DEVICE_UNIQUE_ID) returns a hardware-backed per-device
+     * unique ID. It is the same in every clone and on the host phone,
+     * it survives clearing the clone's data (it is derived from
+     * hardware, not stored in the app's data), and any app can read it
+     * with no permission — which is why an old account kept coming
+     * back even with a cleared clone and a fully faked profile (the
+     * first Quick Start tap reports "device info is not reported",
+     * the second logs the old account in through this channel).
+     * Give each virtual user its own stable fake ID (the value set in
+     * the profile when one is set, otherwise MD5 of the user and the
+     * host package, 16 bytes like the real one), so clones no longer
+     * share the host's hardware ID — and so the user can regenerate
+     * the profile value for a fresh identity after clearing data.
+     * Every other property passes through untouched. If DRM video
+     * ever stops playing, this hook is the first suspect.
+     */
+    private void fakeWidevineDeviceId() {
+        try {
+            Method method = android.media.MediaDrm.class.getMethod(
+                    "getPropertyByteArray", String.class);
+            Pine.hook(method, new MethodHook() {
+                @Override
+                public void beforeCall(Pine.CallFrame callFrame) {
+                    try {
+                        Object[] args = callFrame.args;
+                        if (args != null && args.length > 0
+                                && android.media.MediaDrm.PROPERTY_DEVICE_UNIQUE_ID.equals(args[0])) {
+                            callFrame.setResult(fakeWidevineId());
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
+            });
+        } catch (Throwable e) {
+            Slog.e(TAG, "fake Widevine device ID failed", e);
+        }
+    }
+
+    private byte[] fakeWidevineId() {
+        return VirtualUserSettings.effectiveWidevineId(
+                getUserId(), VirtualUserSettings.getWidevineId());
     }
 
     public void loadXposed(Context context) {

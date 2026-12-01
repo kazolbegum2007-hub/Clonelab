@@ -75,58 +75,12 @@ public class ITelephonyManagerProxy extends BinderInvocationStub {
      * carrier, so a clone with a foreign profile country must not
      * report it.
      */
+    // The MCC table and the rule live in VirtualUserSettings, so the
+    // Diagnostics identity view reports exactly what this hook does.
     private static String operatorCode() {
-        String country = VirtualUserSettings.getCountryCode();
-        if (country != null && !country.isEmpty()) {
-            String mcc = mccForCountry(country.toUpperCase(Locale.US));
-            if (mcc != null) {
-                return mcc + "01";
-            }
-        }
-        String imsi = VirtualUserSettings.getImsi();
-        if (imsi != null && imsi.length() >= 5) {
-            return imsi.substring(0, 5);
-        }
-        return null;
-    }
-
-    private static String mccForCountry(String country) {
-        switch (country) {
-            case "BD": return "470";
-            case "IN": return "404";
-            case "PK": return "410";
-            case "FI": return "244";
-            case "GB": return "234";
-            case "US": return "310";
-            case "DE": return "262";
-            case "FR": return "208";
-            case "ES": return "214";
-            case "IT": return "222";
-            case "NL": return "204";
-            case "SE": return "240";
-            case "NO": return "242";
-            case "DK": return "238";
-            case "RU": return "250";
-            case "UA": return "255";
-            case "TR": return "286";
-            case "SA": return "420";
-            case "AE": return "424";
-            case "EG": return "602";
-            case "NG": return "621";
-            case "BR": return "724";
-            case "MX": return "334";
-            case "CA": return "302";
-            case "AU": return "505";
-            case "JP": return "440";
-            case "KR": return "450";
-            case "CN": return "460";
-            case "ID": return "510";
-            case "MY": return "502";
-            case "TH": return "520";
-            case "VN": return "452";
-            case "PH": return "515";
-            default: return null;
-        }
+        return VirtualUserSettings.effectiveOperatorCode(
+                VirtualUserSettings.getCountryCode(),
+                VirtualUserSettings.getImsi());
     }
 
     /**
@@ -136,12 +90,10 @@ public class ITelephonyManagerProxy extends BinderInvocationStub {
      * read the real serial anyway without a system permission; this
      * only removes the doubt.)
      */
+    // The rule lives in VirtualUserSettings, so the Diagnostics
+    // identity view reports exactly what this hook does.
     private static String simSerial() {
-        String imsi = VirtualUserSettings.getImsi();
-        if (imsi != null && imsi.length() >= 15) {
-            return "89" + imsi.substring(0, 15) + "01";
-        }
-        return "8991000000000000000";
+        return VirtualUserSettings.effectiveSimSerial(VirtualUserSettings.getImsi());
     }
 
     @ProxyMethod("getDeviceId")
