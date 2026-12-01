@@ -54,16 +54,11 @@ class FakeLocationRepository {
         val installedList = mutableListOf<FakeLocationBean>()
         val installedApplications: List<ApplicationInfo> =
             BlackBoxCore.get().getInstalledApplications(0, userID)
-        // List<ApplicationInfo> -> List<FakeLocationBean>
+        // List<ApplicationInfo> -> List<FakeLocationBean>. No system-app or
+        // ABI filter here on purpose: this list only ever contains apps the
+        // user installed into the virtual environment, so every entry is a
+        // real clone that can use a fake location.
         for (installedApplication in installedApplications) {
-//            val file = File(installedApplication.sourceDir)
-//
-//            if ((installedApplication.flags and ApplicationInfo.FLAG_SYSTEM) != 0) continue
-//
-//            if (!AbiUtils.isSupport(file)) continue
-//
-//            val isXpModule = BlackBoxCore.get().isXposedModule(file)
-
             val info = FakeLocationBean(
                 userID,
                 installedApplication.loadLabel(BlackBoxCore.getPackageManager()).toString(),

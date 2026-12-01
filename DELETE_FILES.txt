@@ -1,0 +1,13 @@
+# CloneLab — ডিলিট করার ফাইলের তালিকা (Patch 2)
+# কেন জিপ দিয়ে ডিলিট হয় না: আনজিপ শুধু ফাইল Replace/Add করে, ডিলিট করে না।
+# তাই এই ৭টি ফাইল নিজে ডিলিট করতে হবে — GitHub ওয়েবে ফাইল খুলে Delete চাপুন,
+# অথবা রেপোর রুটে টার্মিনালে নিচের কমান্ড চালান:
+#   grep -v '^#' DELETE_FILES.txt | xargs rm -f
+# শুধু '#' দিয়ে শুরু লাইন বাদে বাকি লাইনগুলোই ফাইলের পাথ।
+assets/multiw.gif
+assets/banner.png
+android-mirror/src/test/java/top/niunaijun/android_mirror/ExampleUnitTest.java
+Bcore/pine-core/src/main/cpp/external/xz-embedded/userspace/boottest.c
+Bcore/pine-core/src/main/cpp/external/xz-embedded/userspace/buftest.c
+Bcore/pine-core/src/main/cpp/external/xz-embedded/userspace/bytetest.c
+Bcore/pine-core/src/main/cpp/external/xz-embedded/linux/lib/xz/xz_dec_test.c

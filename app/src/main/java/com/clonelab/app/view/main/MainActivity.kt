@@ -2,7 +2,6 @@ package com.clonelab.app.view.main
 
 import android.content.Context
 import android.content.Intent
-import android.net.Uri
 import android.os.Bundle
 import android.view.Menu
 import android.view.MenuItem
@@ -49,31 +48,40 @@ class MainActivity : LoadingActivity() {
 
     private fun initToolbarSubTitle() {
         updateUserRemark(0)
-        //hack code
-        viewBinding.toolbarLayout.toolbar.getChildAt(1).setOnLongClickListener {
-            val profile = VirtualProfileStore.getOrCreate(this, currentUser)
-            MaterialDialog(this).show {
-                title(text = "Virtual profile · User $currentUser")
-                message(text = "Profile ID: ${profile.profileId}\nTest token: ${profile.testToken}\n\nThese are CloneLab-owned test values. They do not change the phone's IMEI, serial number, or biometric hardware identity.")
-                positiveButton(R.string.done)
-            }
+        viewBinding.toolbarLayout.toolbar.setOnClickListener {
+            openRemarkDialog()
+        }
+        viewBinding.toolbarLayout.toolbar.setOnLongClickListener {
+            showProfileDialog()
             true
         }
-        viewBinding.toolbarLayout.toolbar.getChildAt(1).setOnClickListener {
-            MaterialDialog(this).show {
-                title(res = R.string.userRemark)
-                input(
-                    hintRes = R.string.userRemark,
-                    prefill = viewBinding.toolbarLayout.toolbar.subtitle
-                ) { _, input ->
-                    AppManager.mRemarkSharedPreferences.edit {
-                        putString("Remark$currentUser", input.toString())
-                        viewBinding.toolbarLayout.toolbar.subtitle = input
-                    }
+    }
+
+    private fun openRemarkDialog() {
+        MaterialDialog(this).show {
+            title(res = R.string.userRemark)
+            input(
+                hintRes = R.string.userRemark,
+                prefill = viewBinding.toolbarLayout.toolbar.subtitle
+            ) { _, input ->
+                AppManager.mRemarkSharedPreferences.edit {
+                    putString("Remark$currentUser", input.toString())
+                    viewBinding.toolbarLayout.toolbar.subtitle = input
                 }
-                positiveButton(res = R.string.done)
-                negativeButton(res = R.string.cancel)
             }
+            positiveButton(res = R.string.done)
+            negativeButton(res = R.string.cancel)
+        }
+    }
+
+    private fun showProfileDialog() {
+        val profile = VirtualProfileStore.getOrCreate(this, currentUser)
+        val remark = AppManager.mRemarkSharedPreferences
+            .getString("Remark$currentUser", "User $currentUser") ?: "User $currentUser"
+        MaterialDialog(this).show {
+            title(text = getString(R.string.virtual_profile_title, currentUser))
+            message(text = getString(R.string.virtual_profile_message, profile.profileId, remark))
+            positiveButton(R.string.done)
         }
     }
 
@@ -171,24 +179,11 @@ class MainActivity : LoadingActivity() {
 
     override fun onOptionsItemSelected(item: MenuItem?): Boolean {
         when (item?.itemId) {
-            R.id.main_git -> {
-                val intent =
-                    Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/FBlackBox/BlackBox"))
-                startActivity(intent)
-            }
-
             R.id.main_setting -> {
                 SettingActivity.start(this)
             }
 
-            R.id.main_tg -> {
-                val intent =
-                    Intent(Intent.ACTION_VIEW, Uri.parse("https://t.me/fvblackbox"))
-                startActivity(intent)
-            }
-
             R.id.fake_location -> {
-//                toast("Still Developing")
                 val intent = Intent(this, FakeManagerActivity::class.java)
                 intent.putExtra("userID", currentUser)
                 startActivity(intent)

@@ -1,15 +1,120 @@
 # CloneLab Patch — কী বদলানো হয়েছে
 
 বেস: `Clonelab-main__4__0_u1er.zip`-এর বাইরের (নতুন) কপি — `Clonelab-main/`।
-এই প্যাচ জিপে শুধু বদলানো আর নতুন ফাইল আছে। রেপো রুটে আনজিপ করলেই
-Replace / Add হয়ে যাবে। ভেতরে `Clonelab-main/Clonelab-main/` নেস্টেড
-ফোল্ডার নেই।
+এই প্যাচ জিপে শুধু বদলানো আর নতুন ফাইল আছে, Patch 1 + Patch 2 মিলিয়ে
+একটাই জিপ। রেপো রুটে আনজিপ করলেই Replace / Add হয়ে যাবে। ভেতরে
+`Clonelab-main/Clonelab-main/` নেস্টেড ফোল্ডার নেই।
 
 ## কীভাবে লাগাবেন
 1. রেপো রুটে এই জিপ আনজিপ করুন (overwrite করুন)।
-2. GitHub-এ push করুন, অথবা `unzip-and-build.yml` চালান।
-3. নতুন APK বানিয়ে আগেরটা uninstall করে ইনস্টল করুন, তারপর নিচের
+2. `DELETE_FILES.txt`-এর ৭টি ফাইল ডিলিট করুন (জিপ দিয়ে ডিলিট হয় না —
+   ফাইলটাতেই নির্দেশনা আছে)।
+3. GitHub-এ push করুন, অথবা `unzip-and-build.yml` চালান।
+4. নতুন APK বানিয়ে আগেরটা uninstall করে ইনস্টল করুন, তারপর নিচের
    টেস্টগুলো করুন।
+
+# Patch 2 — ডেমো/টেস্ট সরিয়ে বাস্তব কাজ (2026-12-01)
+
+## ১. VirtualProfile — টেস্ট টোকেন বাদ, profileId এখন ব্যাকআপের পরিচয়
+- `app/src/main/java/com/clonelab/app/data/profile/VirtualProfileStore.kt` —
+  `testToken` ফিল্ড পুরো বাদ। এখন প্রোফাইলে শুধু `profileId` আর
+  `createdAt` থাকে। পুরনো ইনস্টলে থেকে যাওয়া `*_test_token` মান
+  `getOrCreate` / `createFresh` চালালেই SharedPreferences থেকে মুছে যায়।
+  profileId কখনো ইঞ্জিনে বা ক্লোন অ্যাপে পাঠানো হয় না — NOT_DONE.md-র
+  নিষেধ এখনো বহাল। এর একটাই বাস্তব কাজ: ব্যাকআপের মালিকানা।
+- `app/src/main/java/com/clonelab/app/data/AppsRepository.kt` —
+  ব্যাকআপ মার্কার এখন `CloneLab backup v3`: ভেতরে `userId`,
+  `packageName` আর `profileId` থাকে। রিস্টোরের সময় মার্কারের profileId
+  বর্তমান প্রোফাইলের সঙ্গে মেলানো হয় — না মিললে
+  `Backup does not match this clone profile` দিয়ে রিস্টোর থামে। পুরনো
+  v2 মার্কারের ব্যাকআপ (Patch 1-এর আগের) এখনো রিস্টোর হয়, কারণ
+  সেগুলোতে profileId ছিল না। "Fresh profile next install" করলে
+  profileId নতুন হয়, তাই পুরনো ব্যাকআপ আর ওই ফ্রেশ প্রোফাইলে রিস্টোর
+  হয় না — এটাই ফ্রেশ মানে।
+- `app/src/main/java/com/clonelab/app/view/main/MainActivity.kt` —
+  টুলবার লং-প্রেসে আগে "Profile ID / Test token" দেখাতো। এখন আসল
+  প্রোফাইল ডায়ালগ দেখায়: Profile ID, রিমার্ক, আর এই ID কী কাজে লাগে
+  (ব্যাকআপের মালিকানা) — নতুন স্ট্রিং `virtual_profile_title`,
+  `virtual_profile_message`।
+- `fresh_profile_confirm_message` স্ট্রিং থেকে "test profile token"
+  লেখা বাদ — এখন "profile ID will be regenerated"।
+
+## ২. ম্যাপের হাংঝো ডিফল্ট বাদ — ট্যাপ না করলে কিছু সেভ হয় না
+- `app/src/main/java/com/clonelab/app/view/fake/FollowMyLocationOverlay.kt` —
+  আগে কোনো লোকেশন না থাকলে ম্যাপ চীনের হাংঝো (30.2736, 120.1563)-তে
+  খুলতো, আর ট্যাপ না করে ব্যাক চাপলেও ওই হাংঝোকেই বেছে নেওয়া লোকেশন
+  হিসেবে ফেরত দিতো। এখন: লোকেশন না থাকলে ম্যাপ ওয়ার্ল্ড ভিউতে খোলে
+  (zoom 3.0, কেন্দ্র 0,0), কোনো মার্কার থাকে না, কিছুই বাছা হয় না।
+  ট্যাপ বা লং-প্রেস করলে তবেই জায়গা বাছা হয় (`pickLocation`)। ব্যাক
+  চাপলে বাছা থাকলে সেই জায়গা ফেরে, না থাকলে `RESULT_CANCELED` ফেরে —
+  FakeManagerActivity তখন কিছু সেট করে না। পুরনো কমেন্ট-করা লাইনগুলোও
+  বাদ দেওয়া হয়েছে। আগের লোকেশন থাকলে সেটাই দেখায় (zoom 12.5)।
+
+## ৩. TODO, কমেন্ট-কোড, (Preview) — সব বাদ
+- `app/src/main/res/layout/activity_xp.xml` — ফ্লোটিং বাটনের
+  `contentDescription="TODO"` বাদ, এখন `@string/add_xposed_module`
+  ("Add Xposed module")।
+- `app/src/main/res/layout/base_empty.xml` — খালি-ছবির
+  `contentDescription="TODO"` বাদ, এখন `@string/empty_empty`।
+- `app/src/main/java/com/clonelab/app/view/main/MainActivity.kt` —
+  `// toast("Still Developing")` কমেন্ট বাদ।
+- `app/src/main/java/com/clonelab/app/data/FakeLocationRepository.kt` —
+  সিস্টেম অ্যাপ / ABI ফিল্টারের কমেন্ট-করা কোড বাদ। ফিল্টার ফিরিয়ে আনা
+  হয়নি ইচ্ছা করে: এই লিস্টে শুধু user-এর ক্লোন করা অ্যাপই থাকে, তাই
+  প্রতিটি এন্ট্রিই বাস্তব ক্লোন — কারণটা কমেন্টে লেখা আছে।
+- `fake_location` স্ট্রিং — ইংরেজি `Fake Location(Preview)` এখন
+  `Fake Location`, চীনা `(预览版)` / `（預覽）` বাদ।
+
+## ৪. GMS — কিছু না বসলেও "Installed Successfully" বাদ
+- `Bcore/src/main/java/top/niunaijun/blackbox/core/GmsCore.java` —
+  `installPackages()` এখন বসা প্যাকেজ গোনে। হোস্টে গুগল প্যাকেজ না
+  থাকলে বা একটাও না বসলে `installError` ফেরত দেয় ("No Google
+  packages are installed on this phone...")। আগে `InstallResult`
+  `success` ডিফল্ট `true` থাকায় খালি রানেও সাকসেস দেখাতো। GMS
+  রিপোজিটরি আগে থেকেই `!success` হলে `install_fail` দেখায়, তাই
+  এখন আসল ফেল মেসেজটাই দেখাবে। আংশিক ফেল হলে আগের মতোই সেই ফেল ফেরে,
+  আর ফেল হলে `installGApps` আগের মতো GMS আনইনস্টল করে পরিষ্কার করে।
+
+## ৫. টুলবারের `getChildAt(1)` হ্যাক বাদ
+- `MainActivity.kt` — `initToolbarSubTitle()` এখন টুলবারের ওপরেই
+  `setOnClickListener` / `setOnLongClickListener` ধরে — চাইল্ড নম্বর
+  দিয়ে নয়। ক্লিক করলে রিমার্ক এডিট ডায়ালগ খোলে (`openRemarkDialog`,
+  আগের কোডটাই, শুধু আলাদা ফাংশনে), লং-প্রেস করলে প্রোফাইল ডায়ালগ
+  খোলে। কোনো ফোনে টুলবারের চাইল্ড অর্ডার বদলালেও আর ভাঙবে না।
+
+## ৬. মেনুর আপস্ট্রিম লিংক বাদ
+- `app/src/main/res/menu/menu_main.xml`, `MainActivity.kt` —
+  `main_git` (github.com/FBlackBox/BlackBox) আর `main_tg`
+  (t.me/fvblackbox) মেনু আইটেম বাদ। এগুলো আপস্ট্রিম লেখকের পেজ,
+  CloneLab-এর না। `open_source_path` / `tg_group` স্ট্রিং তিন ভাষা
+  থেকেই বাদ দেওয়া হয়েছে। `android.net.Uri` ইমপোর্টও আর লাগে না
+  বলে বাদ দেওয়া হয়েছে।
+
+## ৭. অব্যবহৃত ফাইল — ডিলিটের তালিকা
+- `DELETE_FILES.txt` (নতুন, রেপো রুট) — ৭টি ফাইল:
+  `assets/multiw.gif` (৫.৭ MB, কোডে কোথাও ব্যবহার হয় না),
+  `assets/banner.png`, `android-mirror/.../ExampleUnitTest.java`
+  (২+২=৪ টেস্ট), Pine xz-এর ৪টি টেস্ট `.c` ফাইল। CMakeLists শুধু
+  ৩টি xz সোর্স (`xz_crc32`, `xz_dec_lzma2`, `xz_dec_stream`) বিল্ড
+  করে, তাই টেস্ট ফাইলগুলো APK-তে যায় না — তবু রেপোতে থাকা মানে
+  ডেমো/টেস্ট থাকা। জিপ দিয়ে ডিলিট হয় না বলে ফাইলটাতে GitHub ওয়েব
+  আর টার্মিনাল — দুইভাবেই ডিলিটের নির্দেশনা আছে।
+
+## Patch 2 টেস্ট করার তালিকা (ফোনে)
+1. টুলবারে ট্যাপ করলে রিমার্ক এডিট খোলে কিনা; লং-প্রেস করলে প্রোফাইল
+   ডায়ালগে Profile ID আর রিমার্ক আসে কিনা, "Test token" লেখা আর
+   কোথাও নেই কিনা।
+2. অ্যাপ আনইনস্টল করে `Keep data` দিয়ে আবার ইনস্টল করলে আগের ডেটা
+   ফেরে কিনা (v3 ব্যাকআপ); `Fresh profile next install` দিয়ে
+   ইনস্টল করলে ডেটা খালি শুরু হয় কিনা।
+3. Fake Location ম্যাপ খুলে কিছু না ট্যাপ করে ব্যাক চাপলে ক্লোন
+   অ্যাপের লোকেশন বদলায় না কিনা; ট্যাপ করলে সেই জায়গাই সেট হয় কিনা।
+4. GMS নেই এমন ফোনে GMS ইনস্টল চাপলে এখন "Installed Successfully"
+   না এসে আসল ফেল মেসেজ আসে কিনা।
+5. মেনুতে Open Source / Telegram Group আর নেই কিনা; Settings,
+   Fake Location, Refresh process আগের মতো কাজ করে কিনা।
+
+# Patch 1 — বাগ ফিক্স আর অসম্পূর্ণ ফিচার (2026-12-01)
 
 ## বাগ ফিক্স
 
@@ -97,7 +202,7 @@ Replace / Add হয়ে যাবে। ভেতরে `Clonelab-main/Clonel
   (NOT_DONE.md দেখুন), তবে `BlackBoxLoader.kt`-এ এখন পরিষ্কার কমেন্ট
   আছে কেন false, আর `file` null / ফাইল না থাকলে আগেই false ফেরে।
 
-## টেস্ট করার তালিকা (ফোনে)
+## Patch 1 টেস্ট করার তালিকা (ফোনে)
 1. অ্যাপ খোলে কিনা, Telegram ক্লোন হয় কিনা (আগের মতো)।
 2. Settings > Hide Root / Daemon বদলে `Restart now` চাপলে অ্যাপ
    রিস্টার্ট হয় কিনা, আর সেটিং টিকে থাকে কিনা।

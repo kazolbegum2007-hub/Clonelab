@@ -35,88 +35,85 @@ class FollowMyLocationOverlay : AppCompatActivity() {
 
     private val binding: ActivityOsmdroidBinding by inflate()
 
-    lateinit var startPoint: GeoPoint
+    private var startPoint: GeoPoint? = null
+
+    private var hasPickedLocation = false
+
+    private lateinit var startMarker: Marker
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        //handle permissions first, before map is created. not depicted here
-
-        //load/initialize the osmdroid configuration, this can be done
-        // This won't work unless you have imported this: org.osmdroid.config.Configuration.*
         Configuration.getInstance().load(this, PreferenceManager.getDefaultSharedPreferences(this))
         requestTileCachePermissionIfNeeded()
-        //setting this before the layout is inflated is a good idea
-        //it 'should' ensure that the map has a writable location for the map cache, even without permissions
-        //if no tiles are displayed, you can try overriding the cache path using Configuration.getInstance().setCachePath
-        //see also StorageUtils
-        //note, the load method also sets the HTTP User Agent to your application's package name, if you abuse osm's
-        //tile servers will get you banned based on this string.
 
-        //inflate and create the map
         setContentView(binding.root)
 
         val location: BLocation? = intent.getParcelableExtra("location")
 
-        startPoint = if (location == null) {
-            GeoPoint(30.2736, 120.1563)
-        } else {
-            GeoPoint(location.latitude, location.longitude)
-        }
-
-
-        val startMarker = Marker(binding.map)
-        startMarker.position = startPoint
+        startMarker = Marker(binding.map)
         startMarker.setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM)
 
-        binding.map.overlays.add(startMarker)
+        val mapController = binding.map.controller
+        if (location != null) {
+            pickLocation(GeoPoint(location.latitude, location.longitude), showToast = false)
+            mapController.setZoom(12.5)
+            mapController.setCenter(startPoint)
+        } else {
+            // No fake location set yet: show the world map with no marker
+            // and no invented default city. Nothing is picked until the
+            // user taps the map, so pressing back cancels instead of
+            // silently saving a location the user never chose.
+            mapController.setZoom(3.0)
+            mapController.setCenter(GeoPoint(0.0, 0.0))
+        }
+
         val mReceive: MapEventsReceiver = object : MapEventsReceiver {
             override fun singleTapConfirmedHelper(p: GeoPoint): Boolean {
-                startPoint = p
-                startMarker.position = p
-                startMarker.setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM)
-                binding.map.overlays.add(startMarker)
-                toast(p.latitude.toString() + " - " + p.longitude)
-                return false
+                pickLocation(p, showToast = true)
+                return true
             }
 
             override fun longPressHelper(p: GeoPoint): Boolean {
-                startPoint = p
-                startMarker.position = p
-                startMarker.setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM)
-                binding.map.overlays.add(startMarker)
-                toast(p.latitude.toString() + " - " + p.longitude)
+                pickLocation(p, showToast = true)
                 return true
             }
         }
         binding.map.overlays.add(MapEventsOverlay(mReceive))
-        val mapController = binding.map.controller
-        mapController.setZoom(12.5)
-//        val startPoint = GeoPoint(30.2736, 120.1563)
-        mapController.setCenter(startPoint)
         binding.map.setTileSource(TileSourceFactory.MAPNIK)
     }
 
+    private fun pickLocation(point: GeoPoint, showToast: Boolean) {
+        startPoint = point
+        hasPickedLocation = true
+        startMarker.position = point
+        if (!binding.map.overlays.contains(startMarker)) {
+            binding.map.overlays.add(startMarker)
+        }
+        binding.map.invalidate()
+        if (showToast) {
+            toast(point.latitude.toString() + " - " + point.longitude)
+        }
+    }
+
     override fun onBackPressed() {
-        finishWithResult(startPoint)
+        val point = startPoint
+        if (hasPickedLocation && point != null) {
+            finishWithResult(point)
+        } else {
+            setResult(Activity.RESULT_CANCELED)
+            finish()
+        }
     }
 
     override fun onResume() {
         super.onResume()
-        //this will refresh the osmdroid configuration on resuming.
-        //if you make changes to the configuration, use
-        //SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(this)
-        //Configuration.getInstance().load(this, PreferenceManager.getDefaultSharedPreferences(this))
-        binding.map.onResume() //needed for compass, my location overlays, v6.0.0 and up
+        binding.map.onResume()
     }
 
     override fun onPause() {
         super.onPause()
-        //this will refresh the osmdroid configuration on resuming.
-        //if you make changes to the configuration, use
-        //SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(this)
-        //Configuration.getInstance().save(this, prefs)
-        binding.map.onPause()  //needed for compass, my location overlays, v6.0.0 and up
+        binding.map.onPause()
     }
 
     private fun requestTileCachePermissionIfNeeded() {

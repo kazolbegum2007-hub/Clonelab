@@ -48,20 +48,31 @@ public class GmsCore {
 
     private static InstallResult installPackages(Set<String> list, int userId) {
         BlackBoxCore blackBoxCore = BlackBoxCore.get();
+        int present = 0;
         for (String packageName : list) {
             if (blackBoxCore.isInstalled(packageName, userId)) {
+                present++;
                 continue;
             }
             try {
                 BlackBoxCore.getContext().getPackageManager().getApplicationInfo(packageName, 0);
             } catch (PackageManager.NameNotFoundException e) {
-                // Ignore
+                // This Google package is not on the host phone, so there is
+                // nothing to clone for it. Skipped, not counted as installed.
                 continue;
             }
             InstallResult installResult = blackBoxCore.installPackageAsUser(packageName, userId);
             if (!installResult.success) {
                 return installResult;
             }
+            present++;
+        }
+        if (present == 0) {
+            // installResult.success defaults to true, so an empty run used
+            // to report "Installed Successfully" while nothing was
+            // installed at all. Report the real outcome instead.
+            return new InstallResult().installError(
+                    "No Google packages are installed on this phone, so there was nothing to install into the clone.");
         }
         return new InstallResult();
     }

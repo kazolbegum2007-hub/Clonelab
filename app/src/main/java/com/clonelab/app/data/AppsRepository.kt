@@ -254,8 +254,9 @@ class AppsRepository {
             // Keep the per-app hot-fix patch too: uninstalling removes it from the virtual environment.
             val hotfixPatch = BEnvironment.getHotfixPatchFile(userId, packageName)
             if (hotfixPatch.isFile) copyRecursively(hotfixPatch, File(pending, "hotfix.dex"))
+            val profileId = VirtualProfileStore.getOrCreate(App.getContext(), userId).profileId
             File(pending, "backup_complete").writeText(
-                listOf("CloneLab backup v2", userId.toString(), packageName, System.currentTimeMillis().toString())
+                listOf("CloneLab backup v3", userId.toString(), packageName, profileId, System.currentTimeMillis().toString())
                     .joinToString("\n")
             )
             val previous = File(backupDir.parentFile, backupDir.name + ".previous")
@@ -280,8 +281,12 @@ class AppsRepository {
         val marker = File(backupDir, "backup_complete")
         if (!marker.isFile) return
         val fields = marker.readLines()
-        if (fields.size < 3 || fields[0] != "CloneLab backup v2" ||
-            fields[1] != userId.toString() || fields[2] != packageName) {
+        val profileId = VirtualProfileStore.getOrCreate(App.getContext(), userId).profileId
+        val isV2 = fields.size >= 3 && fields[0] == "CloneLab backup v2" &&
+            fields[1] == userId.toString() && fields[2] == packageName
+        val isV3 = fields.size >= 4 && fields[0] == "CloneLab backup v3" &&
+            fields[1] == userId.toString() && fields[2] == packageName && fields[3] == profileId
+        if (!isV2 && !isV3) {
             throw IOException("Backup does not match this clone profile")
         }
 
@@ -444,8 +449,9 @@ class AppsRepository {
     }
 
     /**
-     * Preserve empty virtual users so their profile metadata remains available
-     * after an app is uninstalled. The user can explicitly remove a profile later.
+     * Make sure every virtual user has a stable profileId, so a backup made
+     * for that user can still be recognised (and restored) after an app is
+     * uninstalled. Without this a restore could not tell whose backup it is.
      */
     private fun scanUser() {
         BlackBoxCore.get().users.forEach { user ->
