@@ -1,6 +1,7 @@
 package top.niunaijun.blackbox.fake.service;
 
 import android.app.job.JobInfo;
+import android.app.job.JobScheduler;
 import android.content.Context;
 import android.os.IBinder;
 
@@ -47,6 +48,13 @@ public class IJobServiceProxy extends BinderInvocationStub {
             JobInfo jobInfo = (JobInfo) args[0];
             JobInfo proxyJobInfo = BlackBoxCore.getBJobManager()
                     .schedule(jobInfo);
+            if (proxyJobInfo == null) {
+                // The black service could not schedule the job (or the
+                // JobInfo was null). Passing null to the real scheduler
+                // would crash the app, so report failure instead — the
+                // app just sees "job not scheduled" and carries on.
+                return JobScheduler.RESULT_FAILURE;
+            }
             args[0] = proxyJobInfo;
             return method.invoke(who, args);
         }
@@ -79,6 +87,12 @@ public class IJobServiceProxy extends BinderInvocationStub {
             JobInfo jobInfo = (JobInfo) args[0];
             JobInfo proxyJobInfo = BlackBoxCore.getBJobManager()
                     .schedule(jobInfo);
+            if (proxyJobInfo == null) {
+                // Same as Schedule above: a null proxy job must not reach
+                // the real scheduler (it would crash the app). WhatsApp
+                // Business hit this during its startup init.
+                return JobScheduler.RESULT_FAILURE;
+            }
             args[0] = proxyJobInfo;
             return method.invoke(who, args);
         }

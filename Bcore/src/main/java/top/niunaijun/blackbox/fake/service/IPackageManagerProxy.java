@@ -272,8 +272,11 @@ public class IPackageManagerProxy extends BinderInvocationStub {
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             Intent intent = MethodParameterUtils.getFirstParam(args, Intent.class);
             String type = MethodParameterUtils.getFirstParam(args, String.class);
-            Integer flags = MethodParameterUtils.getFirstParam(args, Number.class) != null
-                    ? ((Number) MethodParameterUtils.getFirstParam(args, Number.class)).intValue() : null;
+            // toIntValue returns 0 when the argument is missing or null,
+            // so a null flags value can never be unboxed into the primitive
+            // int below (that NPE crashed WhatsApp Business at startup).
+            int flags = MethodParameterUtils.toIntValue(
+                    MethodParameterUtils.getFirstParam(args, Number.class));
             List<ResolveInfo> resolves = BlackBoxCore.getBPackageManager().queryBroadcastReceivers(intent, flags, type, BActivityThread.getUserId());
             Slog.d(TAG, "queryIntentReceivers: " + resolves);
 

@@ -33,6 +33,11 @@ public class BJobManager extends BlackManager<IBJobManagerService> {
             return getService().schedule(info, BActivityThread.getUserId());
         } catch (RemoteException e) {
             e.printStackTrace();
+        } catch (RuntimeException e) {
+            // A failure in the black process (e.g. a null JobInfo) used to
+            // propagate up and crash the clone; the caller treats null as
+            // "not scheduled" instead.
+            e.printStackTrace();
         }
         return null;
     }

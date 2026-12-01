@@ -61,7 +61,13 @@ public class ArrayUtils {
 			int N = -1;
 			for (Object one : array) {
 				N++;
-				if (one != null && type == one.getClass()) {
+				// Exact-class match (type == one.getClass()) never matches
+				// a superclass or interface, so getFirstParam(args,
+				// Number.class) always returned null for an Integer/Long
+				// argument — and QueryBroadcastReceivers then unboxed that
+				// null into an int and crashed every app that calls
+				// queryBroadcastReceivers (WhatsApp Business at startup).
+				if (one != null && type.isInstance(one)) {
 					return N;
 				}
 			}

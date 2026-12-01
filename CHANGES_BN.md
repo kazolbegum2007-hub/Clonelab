@@ -72,6 +72,41 @@ System logcat শুধু CloneLab-এর UID-র লগ দেখায় —
 আসবে না; তবে এর পরের ধাপে আরও এরর আসতে পারে, কারণ এখানেই
 বিল্ড থেমে গিয়েছিল।
 
+## Patch 10 — WhatsApp Business স্টার্টআপ ক্র্যাশ (2026-12-01)
+Diagnostics export #4 (12:23, user 2 আর user 0 — দুই জায়গাতেই
+একই ক্র্যাশ) থেকে দুটো আলাদা ক্র্যাশ ধরা পড়েছে, দুটোই
+WhatsApp-এর স্টার্টআপ init (`AbstractAppShellDelegate`) চলার
+সময়, দুটোই CloneLab-এর নিজের হুকের ভেতরে।
+
+**ক্র্যাশ ১ — queryBroadcastReceivers NPE:**
+- `IPackageManagerProxy$QueryBroadcastReceivers` লাইন ২৭৭:
+  `queryBroadcastReceivers(intent, flags, ...)`-এ `flags` ছিল
+  null Integer, আর সার্ভার পদ্ধতিটা primitive int নেয় — null
+  unbox করতে গিয়ে NPE।
+- মূল কারণ: `ArrayUtils.indexOfFirst` ক্লাস মেলাতো হুবহু
+  (`type == one.getClass()`) — তাই `getFirstParam(args,
+  Number.class)` Integer/Long কখনো খুঁজে পেত না, সবসময়
+  null ফেরত দিত। এই হুক ডাকলেই ক্র্যাশ — WhatsApp স্টার্টআপে
+  এটা ডাকে বলেই খুলেই বন্ধ হয়ে যেত।
+- ফিক্স: `indexOfFirst` এখন `type.isInstance(one)` ব্যবহার
+  করে (সুপারক্লাস/ইন্টারফেসও মেলে); হুকটাও এখন
+  `toIntValue` দিয়ে primitive int নেয় (null হলে 0)।
+
+**ক্র্যাশ ২ — JobScheduler NPE:**
+- WhatsApp init-এ একটা Job schedule করতে গিয়ে ব্ল্যাক
+  প্রসেসের `BJobManagerService.schedule`-এ `info.getService()`
+  ডাকায় NPE — JobInfo null (বা service ছাড়া) এসেছিল।
+- ফিক্স: সার্ভার এখন null JobInfo/service পেলে চুপচাপ
+  ফেরত দেয়; `BJobManager.schedule` RuntimeException-ও ধরে;
+  `schedule`/`enqueue` হুক দুটো proxy job null হলে আসল
+  scheduler-কে null না দিয়ে `RESULT_FAILURE` ফেরত দেয় —
+  অ্যাপ শুধু "job schedule হয়নি" দেখে, ক্র্যাশ করে না।
+
+**টেস্ট:** এই প্যাচ দিয়ে বিল্ড করে WhatsApp Business খুলুন
+— EULA/রেজিস্ট্রেশন স্ক্রিন আসা উচিত। নম্বর যাচাই (SMS)
+আলাদা ধাপ — ক্লোনে SMS যাচাই নাও চলতে পারে, সেটা এই
+ক্র্যাশ-ফিক্সের বাইরে।
+
 ## Patch 9 — Android ID হুকের আসল বাগ (2026-12-01)
 ব্যবহারকারী পুরো প্রজেক্ট পাঠিয়ে লাইন ধরে ধরে যাচাই করতে
 বলেছিলেন — প্রোফাইল অনুযায়ী ডাটা ঠিকমতো যায় কিনা। যাচাইয়ে

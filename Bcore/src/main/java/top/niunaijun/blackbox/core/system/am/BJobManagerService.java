@@ -42,6 +42,13 @@ public class BJobManagerService extends IBJobManagerService.Stub implements ISys
 
     @Override
     public JobInfo schedule(JobInfo info, int userId) throws RemoteException {
+        // A null JobInfo (or one without a service) used to NPE here at
+        // info.getService() and kill the calling clone process — WhatsApp
+        // Business hit this during startup init. Nothing to schedule then;
+        // hand the job back unchanged and let the caller decide.
+        if (info == null || info.getService() == null) {
+            return info;
+        }
         ComponentName componentName = info.getService();
         Intent intent = new Intent();
         intent.setComponent(componentName);
