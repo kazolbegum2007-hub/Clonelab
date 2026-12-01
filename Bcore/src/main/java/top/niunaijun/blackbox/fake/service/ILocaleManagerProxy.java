@@ -3,6 +3,11 @@ package top.niunaijun.blackbox.fake.service;
 import android.content.Context;
 import android.os.LocaleList;
 
+import java.util.Locale;
+
+import top.niunaijun.blackbox.app.VirtualUserSettings;
+import android.os.LocaleList;
+
 import java.lang.reflect.Method;
 
 import black.android.app.BRILocaleManagerStub;
@@ -61,8 +66,13 @@ public class ILocaleManagerProxy extends BinderInvocationStub {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             // 真实服务会以 READ_APP_SPECIFIC_LOCALES 缺失为由 SecurityException
-            // 抛出；克隆里 per-app 语言本来未设置，所以空列表返回（系统默认生效）
-            return new LocaleList();
+            // 抛出，所以这里不转发。用户在该虚拟用户里选了语言时，返回该语言
+            // （即“已设置 per-app 语言”）；没选时返回空列表（系统默认生效）。
+            String tag = VirtualUserSettings.getLocaleTag();
+            if (tag == null || tag.isEmpty()) {
+                return new LocaleList();
+            }
+            return new LocaleList(Locale.forLanguageTag(tag));
         }
     }
 }

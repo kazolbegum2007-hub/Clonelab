@@ -24,6 +24,7 @@ import com.clonelab.app.view.apps.AppsFragment
 import com.clonelab.app.view.base.LoadingActivity
 import com.clonelab.app.view.fake.FakeManagerActivity
 import com.clonelab.app.view.list.ListActivity
+import com.clonelab.app.view.profile.UserProfileActivity
 import com.clonelab.app.view.setting.SettingActivity
 
 
@@ -81,6 +82,9 @@ class MainActivity : LoadingActivity() {
         MaterialDialog(this).show {
             title(text = getString(R.string.virtual_profile_title, currentUser))
             message(text = getString(R.string.virtual_profile_message, profile.profileId, remark))
+            neutralButton(R.string.user_profile_settings) {
+                UserProfileActivity.start(this@MainActivity, currentUser)
+            }
             positiveButton(R.string.done)
         }
     }
@@ -118,11 +122,37 @@ class MainActivity : LoadingActivity() {
     private fun initFab() {
         viewBinding.fab.setOnClickListener {
             val userId = viewBinding.viewPager.currentItem
-            val intent = Intent(this, ListActivity::class.java)
-            intent.putExtra("userID", userId)
-            apkPathResult.launch(intent)
+            // The trailing page is a user that does not exist yet: cloning
+            // into it creates it. Ask for this user's profile first, so
+            // language / timezone / country / default location are set
+            // before the first clone is installed into it.
+            val isNewUserPage = userId >= BlackBoxCore.get().users.size
+            if (isNewUserPage && !VirtualProfileStore.getSettings(this, userId).configured) {
+                profileResult.launch(UserProfileActivity.newIntent(this, userId))
+            } else {
+                openAppPicker(userId)
+            }
         }
     }
+
+    private fun openAppPicker(userId: Int) {
+        val intent = Intent(this, ListActivity::class.java)
+        intent.putExtra("userID", userId)
+        apkPathResult.launch(intent)
+    }
+
+    private val profileResult =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+            if (it.resultCode == RESULT_OK) {
+                val userId = it.data?.getIntExtra(
+                    UserProfileActivity.EXTRA_USER_ID,
+                    viewBinding.viewPager.currentItem
+                ) ?: viewBinding.viewPager.currentItem
+                openAppPicker(userId)
+            }
+            // Back pressed on the profile screen: stay on the page and
+            // install nothing. The prompt appears again next time.
+        }
 
     fun showFloatButton(show: Boolean) {
         val tranY: Float = Resolution.convertDpToPixel(120F, App.getContext())

@@ -28,6 +28,12 @@
   আপডেট (Patch 4, 2026-12-01): `getApplicationLocales` *পড়া* এখন
   আর ক্র্যাশ করে না — খালি LocaleList ফেরত দেওয়া হয়, সিস্টেম
   ডিফল্ট ভাষা চলে। কিন্তু per-clone ভাষা *সেট* করা এখনো সমর্থিত নয়।
+  আপডেট (Patch 5, 2026-12-01): প্রতি ইউজারের প্রোফাইল ভাষা এখন
+  প্রসেস-লেভেলে লাগানো হয় (`Locale.setDefault()` + অ্যাপের resources-এ
+  `updateConfiguration`, আর `getApplicationLocales` ওই ভাষা ফেরত দেয়)।
+  এটা Java-লেভেলের সমাধান — `setApplicationLocales` দিয়ে সিস্টেমকে
+  per-app ভাষা জানানো এখনো হয় না, আর টাইমজোনও শুধু Java-লেভেলে
+  (`TimeZone.setDefault()`) কাজ করে, নেটিভ পড়ায় নয়।
 
 ## ৪. VirtualProfile কে ইঞ্জিনে জোর করে পাঠানো — করা হয়নি
 `VirtualProfileStore`-এর profileId শুধু অ্যাপের SharedPreferences-এ

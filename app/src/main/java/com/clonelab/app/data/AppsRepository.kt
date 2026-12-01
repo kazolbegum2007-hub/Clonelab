@@ -9,6 +9,8 @@ import androidx.lifecycle.MutableLiveData
 import top.niunaijun.blackbox.BlackBoxCore
 import top.niunaijun.blackbox.BlackBoxCore.getPackageManager
 import top.niunaijun.blackbox.core.env.BEnvironment
+import top.niunaijun.blackbox.entity.location.BLocation
+import top.niunaijun.blackbox.fake.frameworks.BLocationManager
 import top.niunaijun.blackbox.hotfix.HotfixManager
 import top.niunaijun.blackbox.utils.AbiUtils
 import top.niunaijun.blackbox.utils.FileUtils
@@ -176,6 +178,7 @@ class AppsRepository {
                     AppLogger.failure("RESTORE", "Saved data could not be restored for ${installResult.packageName} (virtual user $userId)", e)
                 }
                 updateAppSortList(userId, installResult.packageName, true)
+                applyUserDefaultLocation(userId, installResult.packageName)
                 resultLiveData.postValue(
                     if (restoreError == null) {
                         getString(R.string.install_success)
@@ -193,6 +196,30 @@ class AppsRepository {
             resultLiveData.postValue(getString(R.string.install_fail, e.message ?: e.javaClass.simpleName))
         }
         scanUser()
+    }
+
+    /**
+     * If this virtual user has a default location saved in its profile,
+     * give the freshly installed clone that location (OWN mode). Only
+     * when the app has no fake-location pattern of its own yet (fresh
+     * installs start at CLOSE_MODE), so a per-app choice the user made
+     * later is never overwritten. A location failure never fails the
+     * install itself.
+     */
+    private fun applyUserDefaultLocation(userId: Int, packageName: String) {
+        try {
+            val settings = VirtualProfileStore.getSettings(App.getContext(), userId)
+            val latitude = settings.locationLatitude
+            val longitude = settings.locationLongitude
+            if (latitude == null || longitude == null) return
+            val locationManager = BLocationManager.get()
+            if (locationManager.getPattern(userId, packageName) != BLocationManager.CLOSE_MODE) return
+            locationManager.setLocation(userId, packageName, BLocation(latitude, longitude))
+            locationManager.setPattern(userId, packageName, BLocationManager.OWN_MODE)
+            AppLogger.success("FAKE_LOCATION", "Applied user $userId default location to $packageName")
+        } catch (e: Exception) {
+            AppLogger.failure("FAKE_LOCATION", "Could not apply user default location to $packageName (virtual user $userId)", e)
+        }
     }
 
     fun unInstall(

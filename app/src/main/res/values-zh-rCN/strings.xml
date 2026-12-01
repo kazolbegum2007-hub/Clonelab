@@ -87,4 +87,21 @@
     <string name="disable_gms">关闭服务</string>
     <string name="disable_gms_hint">是否清除当前Google服务环境？Google服务数据将被清空。</string>
     <string name="no_gms">当前手机没有Google服务环境。</string>
+    <string name="user_profile">用户资料</string>
+    <string name="user_profile_settings">资料设置</string>
+    <string name="user_profile_hint">这些设置将应用于克隆到该用户的所有应用。保持系统默认即使用手机自身的值。</string>
+    <string name="user_profile_language">语言</string>
+    <string name="user_profile_timezone">时区</string>
+    <string name="user_profile_country">国家</string>
+    <string name="user_profile_location">默认位置</string>
+    <string name="user_profile_system_default">系统默认</string>
+    <string name="user_profile_location_not_set">未设置——克隆应用使用自己的位置设置。</string>
+    <string name="user_profile_location_set">默认位置：%1$s，%2$s</string>
+    <string name="user_profile_choose_on_map">在地图上选择</string>
+    <string name="user_profile_clear_location">清除</string>
+    <string name="user_profile_save">保存</string>
+    <string name="user_profile_skip">跳过</string>
+    <string name="user_profile_reset">恢复系统默认</string>
+    <string name="user_profile_saved">资料已保存</string>
+    <string name="user_profile_save_failed">无法保存资料</string>
 </resources>

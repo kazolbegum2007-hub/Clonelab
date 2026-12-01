@@ -34,6 +34,7 @@
         </activity>
         <activity android:name=".view.list.ListActivity" android:exported="false" />
         <activity android:name=".view.fake.FakeManagerActivity" android:exported="false" />
+        <activity android:name=".view.profile.UserProfileActivity" android:exported="false" />
         <activity android:name=".view.xp.XpActivity" android:exported="false" />
         <activity android:name=".view.chook.LibcHookActivity" android:exported="false" />
         <activity

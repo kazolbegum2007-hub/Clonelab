@@ -2,16 +2,21 @@ package com.clonelab.app.view.main
 
 import android.app.Application
 import android.content.Context
+import android.content.res.Configuration
 import android.util.Log
 import top.niunaijun.blackbox.BlackBoxCore
 import top.niunaijun.blackbox.app.BActivityThread
+import top.niunaijun.blackbox.app.VirtualUserSettings
 import top.niunaijun.blackbox.app.configuration.AppLifecycleCallback
 import top.niunaijun.blackbox.app.configuration.ClientConfiguration
 import com.clonelab.app.app.App
 import com.clonelab.app.app.rocker.RockerManager
 import com.clonelab.app.biz.cache.AppSharedPreferenceDelegate
+import com.clonelab.app.data.profile.VirtualProfileStore
 import com.clonelab.app.util.AppLogger
 import java.io.File
+import java.util.Locale
+import java.util.TimeZone
 
 /**
  *
@@ -81,6 +86,13 @@ class BlackBoxLoader {
                 // clone died during startup, and the System logcat view
                 // shows why.
                 AppLogger.info("VIRTUAL_APP_LIFECYCLE", "Virtual app process starting: package=$packageName, process=$processName, user=$userId")
+                // This runs in the virtual-app process, before the clone's
+                // Application exists. Apply this virtual user's profile
+                // (language / timezone / country) here so the clone reads
+                // them from the start. Prefs are read through the host
+                // context: the `context` argument belongs to the cloned
+                // package, whose prefs would be the wrong file.
+                applyUserProfile(userId)
             }
 
 
@@ -92,6 +104,7 @@ class BlackBoxLoader {
             ) {
                 Log.d(TAG, "beforeApplicationOnCreate: pkg $packageName, processName $processName")
                 AppLogger.info("VIRTUAL_APP_LIFECYCLE", "Virtual app create started: package=$packageName, process=$processName, user=$userId")
+                applyLocaleToResources(application, userId)
             }
 
             override fun afterApplicationOnCreate(
@@ -105,6 +118,56 @@ class BlackBoxLoader {
                 RockerManager.init(application, userId)
             }
         })
+    }
+
+    /**
+     * Applies the virtual user's profile inside the clone's own process.
+     * Runs before the clone's Application is created, so Locale/TimeZone
+     * defaults are already in place when app code first reads them.
+     * Best effort: Java-level reads (Locale.getDefault,
+     * TimeZone.getDefault) see the values; native code that reads the
+     * system timezone directly does not. Never throws into the engine.
+     */
+    private fun applyUserProfile(userId: Int) {
+        try {
+            val hostContext = BlackBoxCore.getContext() ?: return
+            val settings = VirtualProfileStore.getSettings(hostContext, userId)
+            settings.languageTag?.let { tag ->
+                Locale.setDefault(Locale.forLanguageTag(tag))
+                VirtualUserSettings.setLocaleTag(tag)
+            } ?: VirtualUserSettings.setLocaleTag(null)
+            settings.timezoneId?.let { zoneId ->
+                TimeZone.setDefault(TimeZone.getTimeZone(zoneId))
+            }
+            settings.countryCode?.let { code ->
+                VirtualUserSettings.setCountryCode(code)
+            } ?: VirtualUserSettings.setCountryCode(null)
+        } catch (e: Throwable) {
+            Log.w(TAG, "Failed to apply user profile for user $userId", e)
+        }
+    }
+
+    /**
+     * Applies the user's language to the clone Application's resources
+     * (so getString() returns that language), right after the
+     * Application is created and before its onCreate runs. Best effort:
+     * activities created later normally inherit this configuration, but
+     * apps that re-read the system configuration can still fall back.
+     */
+    private fun applyLocaleToResources(application: Application?, userId: Int) {
+        if (application == null) return
+        try {
+            val hostContext = BlackBoxCore.getContext() ?: return
+            val tag = VirtualProfileStore.getSettings(hostContext, userId).languageTag
+            if (tag.isNullOrBlank()) return
+            val locale = Locale.forLanguageTag(tag)
+            val config = Configuration(application.resources.configuration)
+            config.setLocale(locale)
+            @Suppress("DEPRECATION")
+            application.resources.updateConfiguration(config, application.resources.displayMetrics)
+        } catch (e: Throwable) {
+            Log.w(TAG, "Failed to apply locale to app resources", e)
+        }
     }
 
     fun attachBaseContext(context: Context) {

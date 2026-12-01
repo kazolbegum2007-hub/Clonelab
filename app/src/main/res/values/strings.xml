@@ -106,4 +106,21 @@
     <string name="fake_global_hint">Pick a location on the map. Every cloned app in this user will then use that one global location.</string>
     <string name="fake_global_applied">Global location applied to all apps in this user</string>
     <string name="storage_permission_denied">Storage permission denied. Map tiles may not be cached offline, but the map still works online.</string>
+    <string name="user_profile">User profile</string>
+    <string name="user_profile_settings">Profile settings</string>
+    <string name="user_profile_hint">These settings apply to every app cloned into this user. Leave a field on system default to keep the phone\'s own value.</string>
+    <string name="user_profile_language">Language</string>
+    <string name="user_profile_timezone">Timezone</string>
+    <string name="user_profile_country">Country</string>
+    <string name="user_profile_location">Default location</string>
+    <string name="user_profile_system_default">System default</string>
+    <string name="user_profile_location_not_set">Not set — clones use their own location settings.</string>
+    <string name="user_profile_location_set">Default location: %1$s, %2$s</string>
+    <string name="user_profile_choose_on_map">Choose on map</string>
+    <string name="user_profile_clear_location">Clear</string>
+    <string name="user_profile_save">Save</string>
+    <string name="user_profile_skip">Skip</string>
+    <string name="user_profile_reset">Reset to system defaults</string>
+    <string name="user_profile_saved">Profile saved</string>
+    <string name="user_profile_save_failed">Could not save profile</string>
 </resources>

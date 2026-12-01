@@ -67,4 +67,21 @@
     <string name="disable_gms">禁用服務</string>
     <string name="disable_gms_hint">清除當前的穀歌服務環境？ 穀歌服務數據將被清除。</string>
     <string name="no_gms">現時，手機上沒有穀歌服務環境。</string>
+    <string name="user_profile">使用者資料</string>
+    <string name="user_profile_settings">資料設定</string>
+    <string name="user_profile_hint">這些設定將套用到複製到該使用者的所有應用程式。保持系統預設即使用手機本身的值。</string>
+    <string name="user_profile_language">語言</string>
+    <string name="user_profile_timezone">時區</string>
+    <string name="user_profile_country">國家</string>
+    <string name="user_profile_location">預設位置</string>
+    <string name="user_profile_system_default">系統預設</string>
+    <string name="user_profile_location_not_set">未設定——複製的應用程式使用自己的位置設定。</string>
+    <string name="user_profile_location_set">預設位置：%1$s，%2$s</string>
+    <string name="user_profile_choose_on_map">在地圖上選擇</string>
+    <string name="user_profile_clear_location">清除</string>
+    <string name="user_profile_save">儲存</string>
+    <string name="user_profile_skip">略過</string>
+    <string name="user_profile_reset">恢復系統預設</string>
+    <string name="user_profile_saved">資料已儲存</string>
+    <string name="user_profile_save_failed">無法儲存資料</string>
 </resources>

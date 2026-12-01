@@ -8,11 +8,13 @@ import android.util.Log;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.util.List;
+import java.util.Locale;
 
 import black.android.os.BRServiceManager;
 import black.com.android.internal.telephony.BRITelephonyStub;
 import top.niunaijun.blackbox.BlackBoxCore;
 import top.niunaijun.blackbox.app.BActivityThread;
+import top.niunaijun.blackbox.app.VirtualUserSettings;
 import top.niunaijun.blackbox.entity.location.BCell;
 import top.niunaijun.blackbox.fake.frameworks.BLocationManager;
 import top.niunaijun.blackbox.fake.hook.BinderInvocationStub;
@@ -144,6 +146,58 @@ public class ITelephonyManagerProxy extends BinderInvocationStub {
             } catch (Throwable e) {
                 return null;
             }
+        }
+    }
+
+    // 用户在该虚拟用户里选了国家时，SIM / 网络国家码返回该国家；
+    // 没选时走真实实现。Android 要求返回小写 ISO 国家码（如 "bd"）。
+    // 两个名字都挂上：binder 层的方法名版本不同（带 / 不带 ForPhone），
+    // 不存在的名字只是永远匹配不到，不会崩溃。
+    @ProxyMethod("getSimCountryIso")
+    public static class GetSimCountryIso extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            String country = VirtualUserSettings.getCountryCode();
+            if (country != null && !country.isEmpty()) {
+                return country.toLowerCase(Locale.US);
+            }
+            return method.invoke(who, args);
+        }
+    }
+
+    @ProxyMethod("getSimCountryIsoForPhone")
+    public static class GetSimCountryIsoForPhone extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            String country = VirtualUserSettings.getCountryCode();
+            if (country != null && !country.isEmpty()) {
+                return country.toLowerCase(Locale.US);
+            }
+            return method.invoke(who, args);
+        }
+    }
+
+    @ProxyMethod("getNetworkCountryIso")
+    public static class GetNetworkCountryIso extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            String country = VirtualUserSettings.getCountryCode();
+            if (country != null && !country.isEmpty()) {
+                return country.toLowerCase(Locale.US);
+            }
+            return method.invoke(who, args);
+        }
+    }
+
+    @ProxyMethod("getNetworkCountryIsoForPhone")
+    public static class GetNetworkCountryIsoForPhone extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            String country = VirtualUserSettings.getCountryCode();
+            if (country != null && !country.isEmpty()) {
+                return country.toLowerCase(Locale.US);
+            }
+            return method.invoke(who, args);
         }
     }
 

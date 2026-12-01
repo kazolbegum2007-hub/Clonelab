@@ -23,6 +23,61 @@ object VirtualProfileStore {
         val createdAt: Long
     )
 
+    /**
+     * Settings the user chose for one virtual user: language, timezone,
+     * country and a default fake location. Every field is nullable and
+     * means "use the phone's system value" when null. [configured] is
+     * true once the user has seen the profile screen (saved or skipped),
+     * so the new-user prompt is not shown again for this user.
+     */
+    data class Settings(
+        val userId: Int,
+        val languageTag: String?,
+        val timezoneId: String?,
+        val countryCode: String?,
+        val locationLatitude: Double?,
+        val locationLongitude: Double?,
+        val configured: Boolean
+    )
+
+    /** Read-only: never creates a profile and never writes. Safe to call
+     * from a virtual-app process (same UID, same prefs file). */
+    @Synchronized
+    fun getSettings(context: Context, userId: Int): Settings {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val key = "user_$userId"
+        return Settings(
+            userId = userId,
+            languageTag = prefs.getString("${key}_language", null)?.takeIf { it.isNotBlank() },
+            timezoneId = prefs.getString("${key}_timezone", null)?.takeIf { it.isNotBlank() },
+            countryCode = prefs.getString("${key}_country", null)?.takeIf { it.isNotBlank() },
+            locationLatitude = prefs.getString("${key}_loc_lat", null)?.toDoubleOrNull(),
+            locationLongitude = prefs.getString("${key}_loc_lng", null)?.toDoubleOrNull(),
+            configured = prefs.getBoolean("${key}_configured", false)
+        )
+    }
+
+    @Synchronized
+    fun saveSettings(context: Context, settings: Settings): Boolean {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val key = "user_${settings.userId}"
+        val edit = prefs.edit()
+            .putBoolean("${key}_configured", settings.configured)
+        if (settings.languageTag.isNullOrBlank()) edit.remove("${key}_language")
+        else edit.putString("${key}_language", settings.languageTag)
+        if (settings.timezoneId.isNullOrBlank()) edit.remove("${key}_timezone")
+        else edit.putString("${key}_timezone", settings.timezoneId)
+        if (settings.countryCode.isNullOrBlank()) edit.remove("${key}_country")
+        else edit.putString("${key}_country", settings.countryCode)
+        if (settings.locationLatitude == null || settings.locationLongitude == null) {
+            edit.remove("${key}_loc_lat").remove("${key}_loc_lng")
+        } else {
+            edit.putString("${key}_loc_lat", settings.locationLatitude.toString())
+            edit.putString("${key}_loc_lng", settings.locationLongitude.toString())
+        }
+        return edit.commit()
+    }
+
     @Synchronized
     fun getOrCreate(context: Context, userId: Int): Profile {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
