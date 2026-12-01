@@ -317,12 +317,12 @@ class UserProfileActivity : LoadingActivity() {
     }
 
     private fun saveAndFinish() {
-        val androidId = viewBinding.androidIdEdit.text.toString().trim().lowercase()
+        val androidId = viewBinding.androidIdEdit.text.toString().trim().toLowerCase()
         if (androidId.isNotEmpty() && !androidId.matches(Regex("[0-9a-f]{16}"))) {
             toast(R.string.user_profile_invalid_android_id)
             return
         }
-        val wifiMac = viewBinding.wifiMacEdit.text.toString().trim().lowercase()
+        val wifiMac = viewBinding.wifiMacEdit.text.toString().trim().toLowerCase()
         if (wifiMac.isNotEmpty() && !wifiMac.matches(Regex("([0-9a-f]{2}:){5}[0-9a-f]{2}"))) {
             toast(R.string.user_profile_invalid_mac)
             return
@@ -332,7 +332,7 @@ class UserProfileActivity : LoadingActivity() {
             toast(R.string.user_profile_invalid_imei)
             return
         }
-        val meid = viewBinding.meidEdit.text.toString().trim().lowercase()
+        val meid = viewBinding.meidEdit.text.toString().trim().toLowerCase()
         if (meid.isNotEmpty() && !meid.matches(Regex("[0-9a-f]{14}"))) {
             toast(R.string.user_profile_invalid_meid)
             return
