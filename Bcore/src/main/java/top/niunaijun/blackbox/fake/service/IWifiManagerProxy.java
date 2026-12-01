@@ -59,7 +59,7 @@ public class IWifiManagerProxy extends BinderInvocationStub {
             // long-standing built-in fake value (never the real MAC).
             String mac = VirtualUserSettings.getMacAddress();
             if (mac == null || mac.isEmpty()) {
-                mac = "ac:62:5a:82:65:c4";
+                mac = VirtualUserSettings.DEFAULT_FAKE_MAC;
             }
             BRWifiInfo.get(wifiInfo)._set_mBSSID(mac);
             BRWifiInfo.get(wifiInfo)._set_mMacAddress(mac);

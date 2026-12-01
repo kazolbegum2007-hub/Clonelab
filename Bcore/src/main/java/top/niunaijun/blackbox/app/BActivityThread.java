@@ -374,6 +374,7 @@ public class BActivityThread extends IBActivityThread.Stub {
         IOCore.get().enableRedirect(packageContext);
         fakeStorageManagerStatus();
         fakeWidevineDeviceId();
+        fakeWlanMac();
 
         AppBindData bindData = new AppBindData();
         bindData.appInfo = applicationInfo;
@@ -526,6 +527,42 @@ public class BActivityThread extends IBActivityThread.Stub {
     private byte[] fakeWidevineId() {
         return VirtualUserSettings.effectiveWidevineId(
                 getUserId(), VirtualUserSettings.getWidevineId());
+    }
+
+    /**
+     * Fake the Wi-Fi MAC the way an app reads it from the network
+     * stack: NetworkInterface.getHardwareAddress() on wlan0 now
+     * returns the profile MAC (the same value WifiInfo reports, so
+     * the two never disagree), or the built-in fake when the profile
+     * has none. Other interfaces pass through untouched, and the
+     * real IP addresses are never changed — faking them would break
+     * networking. If an app misbehaves after this, this hook is the
+     * first suspect.
+     */
+    private void fakeWlanMac() {
+        try {
+            Method method = java.net.NetworkInterface.class.getMethod(
+                    "getHardwareAddress");
+            Pine.hook(method, new MethodHook() {
+                @Override
+                public void beforeCall(Pine.CallFrame callFrame) {
+                    try {
+                        Object target = callFrame.thisObject;
+                        if (target instanceof java.net.NetworkInterface) {
+                            String name = ((java.net.NetworkInterface) target).getName();
+                            if ("wlan0".equals(name)) {
+                                callFrame.setResult(VirtualUserSettings
+                                        .effectiveMacAddressBytes(
+                                                VirtualUserSettings.getMacAddress()));
+                            }
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
+            });
+        } catch (Throwable e) {
+            Slog.e(TAG, "fake wlan MAC failed", e);
+        }
     }
 
     public void loadXposed(Context context) {

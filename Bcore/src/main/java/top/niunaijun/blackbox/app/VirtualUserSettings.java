@@ -66,6 +66,40 @@ public class VirtualUserSettings {
         return sMacAddress;
     }
 
+    /**
+     * The built-in fake Wi-Fi MAC, used whenever the profile has no
+     * custom MAC. It is the same value IWifiManagerProxy has always
+     * reported for WifiInfo, so the two sources never disagree.
+     */
+    public static final String DEFAULT_FAKE_MAC = "ac:62:5a:82:65:c4";
+
+    /**
+     * The MAC the clones report as 6 bytes: the profile value when
+     * set (format "xx:xx:xx:xx:xx:xx"), otherwise the built-in
+     * fake. Never the phone's real MAC.
+     */
+    public static byte[] effectiveMacAddressBytes(String macAddress) {
+        byte[] fallback = new byte[]{
+                (byte) 0xac, (byte) 0x62, (byte) 0x5a,
+                (byte) 0x82, (byte) 0x65, (byte) 0xc4};
+        if (macAddress == null || macAddress.isEmpty()) {
+            return fallback;
+        }
+        try {
+            String[] parts = macAddress.split(":");
+            if (parts.length != 6) {
+                return fallback;
+            }
+            byte[] result = new byte[6];
+            for (int i = 0; i < 6; i++) {
+                result[i] = (byte) Integer.parseInt(parts[i], 16);
+            }
+            return result;
+        } catch (Throwable ignored) {
+            return fallback;
+        }
+    }
+
     public static void setImei(String imei) {
         sImei = imei;
     }
