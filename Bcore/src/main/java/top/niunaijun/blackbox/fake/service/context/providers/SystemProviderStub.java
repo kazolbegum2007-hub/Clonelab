@@ -81,38 +81,67 @@ public class SystemProviderStub extends ClassInvocationStub implements BContentP
      * Returns a faked Android ID result when the call reads
      * Settings.Secure.ANDROID_ID and this user has a custom one,
      * otherwise null (forward to the real provider as before).
+     *
+     * The argument layout differs by Android version, so nothing here
+     * assumes a fixed position: up to Android 10,
+     * call(callingPkg, method, arg, extras); from Android 11,
+     * call(callingPkg, attributionSource, method, arg, extras).
+     * The old code checked args[1]/args[2], which on Android 11+ is
+     * the AttributionSource and the method name — so the intercept
+     * never fired and every clone got the phone's real Android ID.
+     * The same holds for query(), whose selection args moved into a
+     * Bundle ("android:query-arg-sql-selection-args") from Android 11.
      */
     private Object interceptAndroidId(Method method, Object[] args) {
         String androidId = VirtualUserSettings.getAndroidId();
         if (androidId == null || androidId.isEmpty() || args == null) {
             return null;
         }
-        if ("call".equals(method.getName()) && args.length >= 3
-                && "GET_secure".equals(args[1]) && "android_id".equals(args[2])) {
-            // SettingsProvider.call answers GET_* with a Bundle whose
-            // "value" entry holds the setting.
-            Bundle result = new Bundle();
-            result.putString("value", androidId);
-            return result;
+        if ("call".equals(method.getName())) {
+            for (int i = 0; i + 1 < args.length; i++) {
+                if ("GET_secure".equals(args[i]) && "android_id".equals(args[i + 1])) {
+                    // SettingsProvider.call answers GET_* with a Bundle whose
+                    // "value" entry holds the setting.
+                    Bundle result = new Bundle();
+                    result.putString("value", androidId);
+                    return result;
+                }
+            }
+            return null;
         }
         if ("query".equals(method.getName())) {
+            boolean isSettings = false;
+            boolean wantsAndroidId = false;
             for (Object arg : args) {
                 if (arg instanceof Uri) {
-                    Uri uri = (Uri) arg;
-                    if (!"settings".equals(uri.getAuthority())) {
-                        return null;
+                    if ("settings".equals(((Uri) arg).getAuthority())) {
+                        isSettings = true;
                     }
                 }
                 if (arg instanceof String[]) {
                     for (String value : (String[]) arg) {
                         if ("android_id".equals(value)) {
-                            MatrixCursor cursor = new MatrixCursor(
-                                    new String[]{"_id", "name", "value"});
-                            cursor.addRow(new Object[]{0, "android_id", androidId});
-                            return cursor;
+                            wantsAndroidId = true;
                         }
                     }
                 }
+                if (arg instanceof Bundle) {
+                    String[] selectionArgs = ((Bundle) arg).getStringArray(
+                            "android:query-arg-sql-selection-args");
+                    if (selectionArgs != null) {
+                        for (String value : selectionArgs) {
+                            if ("android_id".equals(value)) {
+                                wantsAndroidId = true;
+                            }
+                        }
+                    }
+                }
+            }
+            if (isSettings && wantsAndroidId) {
+                MatrixCursor cursor = new MatrixCursor(
+                        new String[]{"_id", "name", "value"});
+                cursor.addRow(new Object[]{0, "android_id", androidId});
+                return cursor;
             }
         }
         return null;
