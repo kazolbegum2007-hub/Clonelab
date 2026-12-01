@@ -72,3 +72,10 @@ Xposed enable এখন গ্লোবাল (`BXposedManager.setXPEnable`) —
 বদলালে push-এ আর অন্য workflow ট্রিগার হতো না (GitHub-এর নিয়ম),
 তাই অটো-বিল্ড বন্ধ হয়ে যেত। সিক্রেটটা রেপোতে সেট করতেই হবে —
 `unzip.yml`-এ কমেন্টে সেটা লিখে দেওয়া হয়েছে।
+
+## ১১. System logcat — শুধু CloneLab-এর UID (Patch 3-এর সীমা)
+Diagnostics-এর System logcat শুধু CloneLab-এর নিজের UID-র লগ দেখায়।
+Android-এর নিয়মে কোনো সাধারণ অ্যাপ অন্য অ্যাপের logcat পড়তে পারে না
+(READ_LOGS সিস্টেম পারমিশন)। ক্লোন অ্যাপগুলো CloneLab-এরই UID-তে চলে
+বলে তাদের ক্র্যাশ আসে, কিন্তু হোস্টে ইনস্টল করা আসল অ্যাপের লগ আসে না।
+এটা Android-এর সীমা, কোডের বাগ না।

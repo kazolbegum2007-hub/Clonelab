@@ -14,7 +14,6 @@ import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
-import android.os.Environment;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
@@ -412,10 +411,20 @@ public class BlackBoxCore extends ClientConfiguration {
 
     private void startLogcat() {
         new Thread(() -> {
-            File file = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), getContext().getPackageName() + "_logcat.txt");
-            FileUtils.deleteDir(file);
-            ShellUtils.execCommand("logcat -c", false);
-            ShellUtils.execCommand("logcat -f " + file.getAbsolutePath(), false);
+            try {
+                // Write into the app's private files directory, not public
+                // Downloads: on Android 10+ scoped storage blocks direct
+                // writes to public Downloads, so the old file was never
+                // created on modern phones. Rotate (1 MB, 2 files) so the
+                // file cannot grow without bound. No "logcat -c": clearing
+                // the buffer would erase the crash lines this log exists
+                // to keep. Only this app's own UID is ever recorded.
+                File dir = new File(getContext().getFilesDir(), "diagnostics");
+                if (!dir.exists()) dir.mkdirs();
+                File file = new File(dir, "logcat.txt");
+                ShellUtils.execCommand("logcat -f " + file.getAbsolutePath() + " -r 1024 -n 2", false);
+            } catch (Exception ignored) {
+            }
         }).start();
     }
 

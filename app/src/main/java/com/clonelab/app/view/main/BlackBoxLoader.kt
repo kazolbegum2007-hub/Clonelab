@@ -76,6 +76,11 @@ class BlackBoxLoader {
                     TAG,
                     "beforeCreateApplication: pkg $packageName, processName $processName,userID:${BActivityThread.getUserId()}"
                 )
+                // Logged before the clone's Application is even created: if
+                // this line appears but no "initialized" line follows, the
+                // clone died during startup, and the System logcat view
+                // shows why.
+                AppLogger.info("VIRTUAL_APP_LIFECYCLE", "Virtual app process starting: package=$packageName, process=$processName, user=$userId")
             }
 
 

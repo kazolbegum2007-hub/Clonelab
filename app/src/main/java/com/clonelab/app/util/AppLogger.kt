@@ -50,7 +50,7 @@ object AppLogger {
     }
 
     // Avoid accidentally persisting common credentials/tokens in diagnostic messages.
-    private fun redact(value: String): String = value
+    internal fun redact(value: String): String = value
         .replace(Regex("(?i)(password|passwd|token|authorization|api[_-]?key)\\s*[:=]\\s*[^\\s,;]+"), "${'$'}1=[REDACTED]")
 
     fun read(context: Context): String {

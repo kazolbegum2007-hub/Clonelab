@@ -13,6 +13,64 @@
 4. নতুন APK বানিয়ে আগেরটা uninstall করে ইনস্টল করুন, তারপর নিচের
    টেস্টগুলো করুন।
 
+# Patch 3 — Diagnostics-এ আসল logcat (2026-12-01)
+
+## কেন এই প্যাচ
+Diagnostics আগে শুধু CloneLab-এর নিজের হাতে লেখা ঘটনা দেখাতো
+(INSTALL, LAUNCH, UNINSTALL ইত্যাদি — মোট ২৯টা জায়গা)। ক্লোন অ্যাপ
+মরতো অন্য প্রসেসে, তাই তার ক্র্যাশের কারণ ওখানে আসতো না। ইঞ্জিনের
+লগ যেতো Android-এর logcat-এ, আর `BlackBoxCore.startLogcat()` যে
+ফাইল লিখতো (`Downloads/com.clonelab.app_logcat.txt`) সেটা Android
+10+ scoped storage-এ আটকে তৈরি হতোই না — Diagnostics সেটা পড়তোও না।
+
+## কী বদলানো হয়েছে
+- `app/src/main/java/com/clonelab/app/util/LogcatReader.kt` (নতুন) —
+  `logcat -d -v threadtime` চালিয়ে এই অ্যাপের UID-র লগ পড়ে। Android
+  শুধু নিজের UID-র logcat পড়তে দেয়, আর ক্লোন অ্যাপগুলো CloneLab-এরই
+  UID-তে চলে — তাই তাদের `FATAL EXCEPTION`, "Process ... has died",
+  আর BlackBox/Pine-এর লাইনগুলো এখানে আসে। ফিল্টার করে রাখে
+  AndroidRuntime, BlackBox, CloneLabDiagnostics, FATAL, E/F লেভেলের
+  লাইন (সর্বোচ্চ ৫০০ লাইন, ২০০ KB); কিছু না মরলে শেষ ১৫০ লাইন
+  দেখায় যাতে স্ক্রিন খালি না থাকে। `logcat -c` কোথাও চালানো হয় না,
+  তাই প্রমাণ মুছে যায় না। টোকেন/পাসওয়ার্ড `AppLogger.redact()` দিয়ে
+  ঢাকা হয়। ১৫ সেকেন্ডে না শেষ হলে প্রসেস মেরে দেওয়া হয়।
+- `app/src/main/java/com/clonelab/app/view/setting/LogsActivity.kt` —
+  দুটো ভিউ: "App log" (আগের হাতে-লেখা লগ) আর "System logcat" (আসল
+  logcat)। Refresh বর্তমান ভিউটাই রিলোড করে, logcat ব্যাকগ্রাউন্ড
+  থ্রেডে পড়ে তাই UI আটকায় না। Export এখন দুটো অংশই এক .txt-এ লেখে।
+  Clear শুধু App log মোছ; System log-এ চাপলে বলে দেয় এটা ফোনের লগ
+  বাফার থেকে আসে, এখান থেকে মোছা যায় না।
+- `app/src/main/java/com/clonelab/app/util/AppLogger.kt` — `redact()`
+  এখন `internal`, যাতে LogcatReader একই ঢাকনা ব্যবহার করে।
+- `app/src/main/java/com/clonelab/app/view/main/BlackBoxLoader.kt` —
+  ক্লোন প্রসেস শুরুর আগেই AppLogger-এ "process starting" লাইন লেখে।
+  এই লাইন এসে "initialized" লাইন না এলে বুঝবেন ক্লোন স্টার্টআপেই
+  মরেছে, আর কারণ System logcat-এ দেখা যাবে।
+- `Bcore/src/main/java/top/niunaijun/blackbox/BlackBoxCore.java` —
+  `startLogcat()` এখন অ্যাপের প্রাইভেট `filesDir/diagnostics/logcat.txt`-এ
+  লেখে (Downloads নয়), ১ MB করে ২টা ফাইলে rotate করে, আর `logcat -c`
+  বাদ দেওয়া হয়েছে। অব্যবহৃত `Environment` ইমপোর্টও বাদ।
+- স্ট্রিং: `diagnostics_app_log`, `diagnostics_system_log`,
+  `diagnostics_system_log_loading`, `diagnostics_system_log_empty`,
+  `diagnostics_system_log_failed`, `diagnostics_system_log_readonly` —
+  ইংরেজি + চীনা (সরল ও ঐতিহ্যবাহী) দুটোতেই।
+
+## সীমা (সৎ কথা)
+System logcat শুধু CloneLab-এর UID-র লগ দেখায় — Android-এর নিয়মে
+অন্য অ্যাপের লগ কোনো অ্যাপ পড়তে পারে না। হোস্টে ইনস্টল করা আসল অ্যাপের
+ক্র্যাশ তাই এখানে আসবে না, শুধু ক্লোনেরটাই আসবে। এটা NOT_DONE.md-তেও
+লেখা আছে।
+
+## Patch 3 টেস্ট করার তালিকা (ফোনে)
+1. Settings > Diagnostic Logs খুলুন — "App log" আগের মতো দেখায় কিনা।
+2. "System logcat" চাপুন — লোডিংয়ের পর CloneLab-এর লগ লাইন আসে কিনা।
+3. একটা ক্লোন অ্যাপ খুলুন (যেটা চলে), তারপর System logcat Refresh করুন —
+   ওই অ্যাপের নাম / `VIRTUAL_APP_LIFECYCLE` লাইন আসে কিনা।
+4. একটা না-খোলা অ্যাপ খুলে অটো ব্যাক হলে সঙ্গে সঙ্গে System logcat
+   Refresh করুন — `FATAL EXCEPTION` আর কারণের লাইন আসে কিনা, আর
+   App log-এ "process starting" লাইন এসে "initialized" লাইন আসেনি কিনা।
+5. Export .txt চাপুন — ফাইলে App log আর System logcat দুটো অংশই আছে কিনা।
+
 # Patch 2 — ডেমো/টেস্ট সরিয়ে বাস্তব কাজ (2026-12-01)
 
 ## ১. VirtualProfile — টেস্ট টোকেন বাদ, profileId এখন ব্যাকআপের পরিচয়

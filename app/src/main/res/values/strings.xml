@@ -96,6 +96,12 @@
     <string name="virtual_profile_title">Virtual profile · User %1$d</string>
     <string name="virtual_profile_message">Profile ID: %1$s\nRemark: %2$s\n\nThis ID ties saved app-data backups to this virtual user. It does not change the phone's IMEI, serial number, or biometric hardware identity.</string>
     <string name="add_xposed_module">Add Xposed module</string>
+    <string name="diagnostics_app_log">App log</string>
+    <string name="diagnostics_system_log">System logcat</string>
+    <string name="diagnostics_system_log_loading">Loading system log…</string>
+    <string name="diagnostics_system_log_empty">No system log lines for CloneLab yet. Open a cloned app first, then tap Refresh.</string>
+    <string name="diagnostics_system_log_failed">Could not read system log: %1$s</string>
+    <string name="diagnostics_system_log_readonly">System log comes from the phone's log buffer and cannot be cleared here.</string>
     <string name="fake_global_location">Set global location</string>
     <string name="fake_global_hint">Pick a location on the map. Every cloned app in this user will then use that one global location.</string>
     <string name="fake_global_applied">Global location applied to all apps in this user</string>
