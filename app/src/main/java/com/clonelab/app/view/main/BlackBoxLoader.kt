@@ -172,6 +172,16 @@ class BlackBoxLoader {
             settings.wifiSsid?.let { ssid ->
                 VirtualUserSettings.setSsid(ssid)
             } ?: VirtualUserSettings.setSsid(null)
+            // Patch 22: operator-name override (null = the name for
+            // the selected country from the operator table) and the
+            // Wi-Fi scan networks override. A blank scan list means
+            // "derive the country-coded per-user defaults", so the
+            // parsed list is pushed as-is — empty included.
+            settings.operatorName?.let { name ->
+                VirtualUserSettings.setOperatorName(name)
+            } ?: VirtualUserSettings.setOperatorName(null)
+            VirtualUserSettings.setScanSsids(
+                VirtualProfileStore.parseScanSsids(settings.scanSsids))
             settings.widevineId?.let { id ->
                 VirtualUserSettings.setWidevineId(id)
             } ?: VirtualUserSettings.setWidevineId(null)

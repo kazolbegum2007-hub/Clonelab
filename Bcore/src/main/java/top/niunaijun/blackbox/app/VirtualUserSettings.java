@@ -1,5 +1,7 @@
 package top.niunaijun.blackbox.app;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 
 import top.niunaijun.blackbox.BlackBoxCore;
@@ -45,6 +47,8 @@ public class VirtualUserSettings {
     private static volatile String sWidevineId;
     private static volatile String sDeviceName;
     private static volatile String sLocalIp;
+    private static volatile String sOperatorName;
+    private static volatile List<String> sScanSsids;
     private static volatile Integer sScreenWidth;
     private static volatile Integer sScreenHeight;
     private static volatile Integer sScreenDensityDpi;
@@ -582,6 +586,8 @@ public class VirtualUserSettings {
         sWidevineId = null;
         sDeviceName = null;
         sLocalIp = null;
+        sOperatorName = null;
+        sScanSsids = null;
         sScreenWidth = null;
         sScreenHeight = null;
         sScreenDensityDpi = null;
@@ -591,17 +597,16 @@ public class VirtualUserSettings {
 
     /**
      * The operator code (MCC+MNC, e.g. "47001") a clone reports.
-     * NEVER null when a profile exists: null ONLY when hasProfile()
-     * is false (meaning: no profile — the caller passes through to
-     * the real operator); "" when a profile exists but no country or
-     * IMSI can derive an operator (looks like no SIM); otherwise the
-     * derived code — profile country in the MCC table → MCC + "01",
-     * profile country OUTSIDE the table → generic fake "00101"
-     * (S2-D-06), no country but a custom IMSI → its first 5 digits.
-     * Callers must follow the rule: null → invoke/pass through the
-     * real method; "" → return ""; code → return the code. The real
-     * code leaks the country (470 = Bangladesh) and the carrier, so
-     * a clone with a profile must never report it.
+     * NEVER null: with a profile, "" when no country or IMSI can
+     * derive an operator (looks like no SIM); otherwise the derived
+     * code — profile country in the MCC table → MCC + "01", profile
+     * country OUTSIDE the table → generic fake "00101" (S2-D-06), no
+     * country but a custom IMSI → its first 5 digits. Patch 22: with
+     * NO profile, the code derives from the per-user IMSI (MCC 001
+     * + per-user digits) instead of passing through to the real
+     * operator — two users without a profile still get different
+     * codes, and the real carrier never leaks. Callers must follow
+     * the rule: "" → return ""; code → return the code.
      */
     public static String effectiveOperatorCode() {
         return effectiveOperatorCode(sCountryCode, sImsi, sHasProfile);
@@ -613,7 +618,16 @@ public class VirtualUserSettings {
 
     public static String effectiveOperatorCode(String countryCode, String imsi, boolean hasProfile) {
         if (!hasProfile) {
-            return null;
+            // Patch 22: no profile — never the real operator. Derive
+            // from the per-user IMSI (MCC 001 + per-user digits), so
+            // two users without a profile still get different codes.
+            // effectiveImsi() is always 15 digits; "00101" below is
+            // unreachable defensive fallback, never a live value.
+            String derived = effectiveImsi();
+            if (derived != null && derived.length() >= 5) {
+                return derived.substring(0, 5);
+            }
+            return "00101";
         }
         if (countryCode != null && !countryCode.isEmpty()) {
             String mcc = mccForCountry(countryCode.toUpperCase(Locale.US));
@@ -630,10 +644,10 @@ public class VirtualUserSettings {
 
     /**
      * The SIM/network country ISO a clone reports, lower-cased.
-     * Same null/empty rule as the operator code: null ONLY when no
-     * profile exists (caller passes through to the real value); ""
-     * when a profile exists but no country is set; otherwise the
-     * profile country.
+     * NEVER null (Patch 22): "" when no profile exists (no country
+     * to report — the real country never passes through) or when a
+     * profile exists but no country is set; otherwise the profile
+     * country.
      */
     public static String effectiveCountryIso() {
         return effectiveCountryIso(sCountryCode, sHasProfile);
@@ -641,7 +655,7 @@ public class VirtualUserSettings {
 
     public static String effectiveCountryIso(String countryCode, boolean hasProfile) {
         if (!hasProfile) {
-            return null;
+            return "";
         }
         if (countryCode != null && !countryCode.isEmpty()) {
             return countryCode.toLowerCase(Locale.US);
@@ -711,6 +725,364 @@ public class VirtualUserSettings {
         }
         String derived = effectiveImsi(userId, null, countryCode);
         return "89" + derived.substring(0, 15) + "01";
+    }
+
+    // ------------------------------------------------------------------
+    // Patch 22: fill the telephony / SIM / operator-name empties.
+    //
+    // Country rule: every filled value is the SELECTED country's
+    // value — operator numeric + alpha name, phone format, IMSI MCC,
+    // SIM serial derivation — using the same country tables as the
+    // profile screen (UserProfileActivity.countryDefaults) and the
+    // existing effectiveOperatorCode / mccForCountry mechanisms. No
+    // shared/generic placeholder is ever returned as an identifier.
+    // Per-user distinctness: every derived value below is keyed on
+    // userId (+ host package) via Md5Utils, so two users with the
+    // SAME country still get different IMSI / phone / serial / MAC /
+    // SSID values, and two users with DIFFERENT countries get
+    // different country values. With no country at all there is no
+    // country value to report: operatorAlphaName() is "" and the
+    // phone fallback is a plain 10-digit number — never a real value,
+    // never one constant shared by all users (the digits still vary
+    // per user). The no-profile path is the same: derived values
+    // apply, never the phone's real values.
+    // ------------------------------------------------------------------
+
+    /**
+     * Stored operator-name override, set from the profile screen.
+     * operatorAlphaName() returns it when non-empty, else the table
+     * value for the profile country.
+     */
+    public static void setOperatorName(String name) {
+        sOperatorName = name;
+    }
+
+    public static String getOperatorName() {
+        return sOperatorName;
+    }
+
+    /**
+     * The carrier display name a clone reports for the profile
+     * country (e.g. "SoftBank" for JP, "Telekom" for DE). "" when
+     * no country is set or the country has no table entry — never a
+     * generic placeholder, never the real carrier.
+     *
+     * Consistency with the numeric code: effectiveOperatorCode()
+     * returns MCC + "01" for every country, so where the carrier
+     * below actually holds MNC 01 the name and the code name the
+     * same carrier (BD, PK, DE, FR, ES, IT, SE, NO, DK, RU, UA, TR,
+     * SA, EG, AU, ID, TH, VN, CN). Where MNC 01 belongs to another
+     * carrier — or its holder is uncertain — the name below is the
+     * country's best-known largest carrier instead, and the numeric
+     * code (MCC 01) and the name disagree by one MNC digit; see the
+     * per-country notes. The profile screen's country table cannot
+     * express a per-country MNC, so this mismatch is inherent to
+     * the existing MCC + "01" mechanism, not something this patch
+     * can fix without changing the numeric code other hooks and
+     * Diagnostics already share.
+     */
+    public static String operatorAlphaName() {
+        if (sOperatorName != null && !sOperatorName.isEmpty()) {
+            return sOperatorName;
+        }
+        return operatorAlphaName(sCountryCode);
+    }
+
+    public static String operatorAlphaName(String countryCode) {
+        if (countryCode == null || countryCode.isEmpty()) {
+            return "";
+        }
+        switch (countryCode.toUpperCase(Locale.US)) {
+            case "BD": return "Grameenphone"; // 47001, largest carrier.
+            case "IN": return "Vodafone Idea"; // 40401; Jio is largest, MNC differs.
+            case "PK": return "Jazz"; // 41001, largest carrier.
+            case "FI": return "Elisa"; // MNC 01 holder uncertain; Elisa is a largest carrier.
+            case "GB": return "EE"; // Largest carrier; real EE MNC is 30, not 01.
+            case "US": return "T-Mobile"; // Largest carrier; real T-Mobile MNC is 260, not 01.
+            case "DE": return "Telekom"; // 26201, largest carrier.
+            case "FR": return "Orange"; // 20801, largest carrier.
+            case "ES": return "Movistar"; // 21401, largest carrier.
+            case "IT": return "TIM"; // 22201, largest carrier.
+            case "NL": return "KPN"; // MNC 01 holder uncertain; KPN is the largest carrier.
+            case "SE": return "Telia"; // 24001, largest carrier.
+            case "NO": return "Telenor"; // 24201, largest carrier.
+            case "DK": return "TDC"; // 23801, largest carrier (TDC/YouSee).
+            case "RU": return "MTS"; // 25001, largest carrier.
+            case "UA": return "Vodafone Ukraine"; // 25501, largest carrier (ex-MTS).
+            case "TR": return "Turkcell"; // 28601, largest carrier.
+            case "SA": return "STC"; // 42001, largest carrier.
+            case "AE": return "Etisalat"; // MNC 01 holder uncertain; Etisalat is the largest carrier.
+            case "EG": return "Orange"; // 60201, largest carrier.
+            case "NG": return "MTN"; // MNC 01 holder uncertain; MTN is the largest carrier.
+            case "BR": return "Vivo"; // MNC 01 holder uncertain; Vivo is the largest carrier.
+            case "MX": return "Telcel"; // MNC 01 holder uncertain; Telcel is the largest carrier.
+            case "CA": return "Rogers"; // MNC 01 holder uncertain; Rogers is a largest carrier.
+            case "AU": return "Telstra"; // 50501, largest carrier.
+            case "JP": return "SoftBank"; // Largest carrier; real SoftBank MNC is 20, not 01.
+            case "KR": return "SK Telecom"; // MNC 01 holder uncertain; SK Telecom is the largest carrier.
+            case "CN": return "China Unicom"; // 46001, the MNC 01 holder; China Mobile is largest.
+            case "ID": return "Indosat"; // 51001, largest carrier.
+            case "MY": return "Maxis"; // MNC 01 holder uncertain; Maxis is the largest carrier.
+            case "TH": return "AIS"; // 52001, largest carrier.
+            case "VN": return "MobiFone"; // 45201, largest carrier.
+            case "PH": return "Globe"; // MNC 01 holder uncertain; Globe is the largest carrier.
+            default: return "";
+        }
+    }
+
+    /** The fake subscription id a clone reports: one fake SIM, id 1. */
+    public static int fakeSubscriptionId() {
+        return 1;
+    }
+
+    /** The fake SIM slot index a clone reports: slot 0. */
+    public static int fakeSlotIndex() {
+        return 0;
+    }
+
+    /** The fake phone id a clone reports: phone 0. */
+    public static int fakePhoneId() {
+        return 0;
+    }
+
+    /** The fake SIM state a clone reports: TelephonyManager.SIM_STATE_READY (5). */
+    public static int fakeSimState() {
+        return 5;
+    }
+
+    /** The fake carrier name a clone reports: the profile carrier name. */
+    public static String fakeCarrierName() {
+        return operatorAlphaName();
+    }
+
+    /**
+     * The line-1 (own) number a clone reports: the profile number
+     * when set, otherwise a stable per-user number derived from the
+     * profile country — dial code + subscriber digits + first-digit
+     * range exactly as the profile screen generates them
+     * (UserProfileActivity.generatePhoneNumber / countryDefaults),
+     * with the digits drawn from MD5("line1:" + userId + ":" +
+     * hostPkg) instead of a random generator, so the number is
+     * stable per user, different for every user in the same country,
+     * and in the right national format for the country. No country
+     * means a plain 10-digit number (first digit 1-9), mirroring
+     * the profile screen's no-country fallback. Never the real
+     * number, never null. No Luhn check applies to a phone number.
+     */
+    public static String effectiveLine1Number() {
+        if (sPhoneNumber != null && !sPhoneNumber.isEmpty()) {
+            return sPhoneNumber;
+        }
+        return derivedLine1Number(sUserId, sCountryCode);
+    }
+
+    private static String derivedLine1Number(int userId, String countryCode) {
+        String dial = null;
+        int digits = 10;
+        int firstMin = 1;
+        int firstMax = 9;
+        if (countryCode != null && !countryCode.isEmpty()) {
+            switch (countryCode.toUpperCase(Locale.US)) {
+                case "BD": dial = "880"; digits = 10; firstMin = 1; firstMax = 1; break;
+                case "IN": dial = "91"; digits = 10; firstMin = 6; firstMax = 9; break;
+                case "PK": dial = "92"; digits = 10; firstMin = 3; firstMax = 3; break;
+                case "FI": dial = "358"; digits = 9; firstMin = 4; firstMax = 5; break;
+                case "GB": dial = "44"; digits = 10; firstMin = 7; firstMax = 7; break;
+                case "US": dial = "1"; digits = 10; firstMin = 2; firstMax = 9; break;
+                case "DE": dial = "49"; digits = 10; firstMin = 1; firstMax = 1; break;
+                case "FR": dial = "33"; digits = 9; firstMin = 6; firstMax = 7; break;
+                case "ES": dial = "34"; digits = 9; firstMin = 6; firstMax = 6; break;
+                case "IT": dial = "39"; digits = 10; firstMin = 3; firstMax = 3; break;
+                case "NL": dial = "31"; digits = 9; firstMin = 6; firstMax = 6; break;
+                case "SE": dial = "46"; digits = 9; firstMin = 7; firstMax = 7; break;
+                case "NO": dial = "47"; digits = 8; firstMin = 9; firstMax = 9; break;
+                case "DK": dial = "45"; digits = 8; firstMin = 2; firstMax = 9; break;
+                case "RU": dial = "7"; digits = 10; firstMin = 9; firstMax = 9; break;
+                case "UA": dial = "380"; digits = 9; firstMin = 6; firstMax = 6; break;
+                case "TR": dial = "90"; digits = 10; firstMin = 5; firstMax = 5; break;
+                case "SA": dial = "966"; digits = 9; firstMin = 5; firstMax = 5; break;
+                case "AE": dial = "971"; digits = 9; firstMin = 5; firstMax = 5; break;
+                case "EG": dial = "20"; digits = 10; firstMin = 1; firstMax = 1; break;
+                case "NG": dial = "234"; digits = 10; firstMin = 8; firstMax = 8; break;
+                case "BR": dial = "55"; digits = 11; firstMin = 9; firstMax = 9; break;
+                case "MX": dial = "52"; digits = 11; firstMin = 1; firstMax = 1; break;
+                case "CA": dial = "1"; digits = 10; firstMin = 2; firstMax = 9; break;
+                case "AU": dial = "61"; digits = 9; firstMin = 4; firstMax = 4; break;
+                case "JP": dial = "81"; digits = 10; firstMin = 8; firstMax = 9; break;
+                case "KR": dial = "82"; digits = 10; firstMin = 1; firstMax = 1; break;
+                case "CN": dial = "86"; digits = 11; firstMin = 1; firstMax = 1; break;
+                case "ID": dial = "62"; digits = 10; firstMin = 8; firstMax = 8; break;
+                case "MY": dial = "60"; digits = 9; firstMin = 1; firstMax = 1; break;
+                case "TH": dial = "66"; digits = 9; firstMin = 8; firstMax = 8; break;
+                case "VN": dial = "84"; digits = 9; firstMin = 9; firstMax = 9; break;
+                case "PH": dial = "63"; digits = 10; firstMin = 9; firstMax = 9; break;
+                default: dial = null; break;
+            }
+        }
+        String seedDigits = md5Digits("line1:" + userId + ":"
+                + BlackBoxCore.getHostPkg(), digits);
+        if (seedDigits == null) {
+            StringBuilder fallback = new StringBuilder(digits);
+            fallback.append('1');
+            for (int i = 1; i < digits; i++) {
+                fallback.append('0');
+            }
+            seedDigits = fallback.toString();
+        }
+        int firstDigit = firstMin
+                + ((seedDigits.charAt(0) - '0') % (firstMax - firstMin + 1));
+        StringBuilder sb = new StringBuilder();
+        if (dial != null) {
+            sb.append('+').append(dial);
+        }
+        sb.append((char) ('0' + firstDigit));
+        for (int i = 1; i < digits; i++) {
+            sb.append(seedDigits.charAt(i));
+        }
+        return sb.toString();
+    }
+
+    /**
+     * Stored scan-SSID override, set from the profile screen. The
+     * first entry, when present, becomes the first fake scan SSID.
+     */
+    public static void setScanSsids(List<String> ssids) {
+        sScanSsids = ssids == null ? null : new ArrayList<>(ssids);
+    }
+
+    public static List<String> getScanSsids() {
+        return sScanSsids == null ? null : new ArrayList<>(sScanSsids);
+    }
+
+    /**
+     * Three fake nearby Wi-Fi SSIDs. The first is the stored scan
+     * override's first entry when present, else the profile SSID
+     * when set, else a derived "<CC>-Home-<4hex>". The other two
+     * are always derived "<CC>-Cafe-<4hex>" and "<CC>-Guest-<4hex>".
+     * The country code is the profile country (upper-cased), or
+     * "XX" when no country is set — so the pattern is visibly
+     * country-derived — and the 4 hex chars come from
+     * MD5("scan-ssid:" + userId + ":" + index + ":" + hostPkg), so
+     * two users in the same country still get different SSIDs.
+     * Never a bare generic constant shared by all users, never a
+     * real nearby network.
+     */
+    public static List<String> fakeScanSsids() {
+        String cc = sCountryCode != null && !sCountryCode.isEmpty()
+                ? sCountryCode.toUpperCase(Locale.US) : "XX";
+        List<String> out = new ArrayList<>(3);
+        String first = null;
+        if (sScanSsids != null && !sScanSsids.isEmpty()
+                && sScanSsids.get(0) != null && !sScanSsids.get(0).isEmpty()) {
+            first = sScanSsids.get(0);
+        } else if (sSsid != null && !sSsid.isEmpty()) {
+            first = sSsid;
+        } else {
+            first = cc + "-Home-" + scanHex(0);
+        }
+        out.add(first);
+        out.add(cc + "-Cafe-" + scanHex(1));
+        out.add(cc + "-Guest-" + scanHex(2));
+        return out;
+    }
+
+    private static String scanHex(int index) {
+        String md5 = Md5Utils.md5("scan-ssid:" + sUserId + ":" + index + ":"
+                + BlackBoxCore.getHostPkg());
+        if (md5 == null || md5.length() < 4) {
+            return "0000";
+        }
+        return md5.substring(0, 4).toUpperCase(Locale.US);
+    }
+
+    /** First 6 bytes of MD5(seed), first byte forced locally-administered unicast. */
+    private static byte[] derivedMacBytesForSeed(String seed) {
+        byte[] bytes = new byte[6];
+        String md5 = Md5Utils.md5(seed);
+        if (md5 != null && md5.length() >= 12) {
+            byte[] raw = hexToBytes(md5.substring(0, 12));
+            System.arraycopy(raw, 0, bytes, 0, 6);
+        }
+        bytes[0] = (byte) ((bytes[0] & 0xFE) | 0x02);
+        return bytes;
+    }
+
+    /**
+     * The fake BSSID for one fake scan result: a locally-administered
+     * unicast MAC derived deterministically from userId + index
+     * (seed "scan-bssid:"), so it is stable per user, different for
+     * every user and every index, and never the Wi-Fi MAC (a
+     * different seed; equality is checked and the last byte flipped
+     * if it ever collides). Never a real router's BSSID.
+     */
+    public static String fakeScanBssid(int index) {
+        byte[] bytes = derivedMacBytesForSeed("scan-bssid:" + sUserId + ":"
+                + index + ":" + BlackBoxCore.getHostPkg());
+        String mac = macBytesToString(bytes);
+        if (mac.equalsIgnoreCase(effectiveMacAddress())) {
+            bytes[5] = (byte) (bytes[5] ^ 0x01);
+            mac = macBytesToString(bytes);
+        }
+        return mac;
+    }
+
+    /**
+     * The fake bonded Bluetooth device address: a locally-administered
+     * unicast MAC derived deterministically from the userId (seed
+     * "bonded-bt:"), stable per user and different for every user.
+     * It is never the Wi-Fi MAC and never any fake scan BSSID (the
+     * last byte is bumped until it differs from all of them).
+     * Never a real device's address.
+     */
+    public static String fakeBondedBtAddress() {
+        byte[] bytes = derivedMacBytesForSeed("bonded-bt:" + sUserId + ":"
+                + BlackBoxCore.getHostPkg());
+        for (int guard = 0; guard < 8; guard++) {
+            String mac = macBytesToString(bytes);
+            boolean clash = mac.equalsIgnoreCase(effectiveMacAddress());
+            if (!clash) {
+                for (int i = 0; i < 3 && !clash; i++) {
+                    clash = mac.equalsIgnoreCase(fakeScanBssid(i));
+                }
+            }
+            if (!clash) {
+                return mac;
+            }
+            bytes[5] = (byte) (bytes[5] + 1);
+        }
+        return macBytesToString(bytes);
+    }
+
+    /**
+     * The fake bonded Bluetooth device name: the profile device
+     * name + " Headset" when one is set and it is not the neutral
+     * "Android", else "Wireless Headphones".
+     */
+    public static String fakeBondedBtName() {
+        if (sDeviceName != null && !sDeviceName.isEmpty()
+                && !"Android".equals(sDeviceName)) {
+            return sDeviceName + " Headset";
+        }
+        return "Wireless Headphones";
+    }
+
+    /**
+     * The fake saved-network SSID: the profile SSID when set, else
+     * the first fake scan SSID. Never the real saved network.
+     */
+    public static String fakeSavedSsid() {
+        if (sSsid != null && !sSsid.isEmpty()) {
+            return sSsid;
+        }
+        try {
+            List<String> ssids = fakeScanSsids();
+            if (ssids != null && !ssids.isEmpty()) {
+                return ssids.get(0);
+            }
+        } catch (Throwable ignored) {
+            // Fall through to "" below (no saved network).
+        }
+        return "";
     }
 
     public static boolean isWidevineHex(String value) {

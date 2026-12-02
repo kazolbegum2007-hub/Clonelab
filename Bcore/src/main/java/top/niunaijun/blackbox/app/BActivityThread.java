@@ -753,12 +753,14 @@ public class BActivityThread extends IBActivityThread.Stub {
      * so the operator hooks in ITelephonyManagerProxy never fire
      * (Audit 7 S2-D-03). Hook SystemProperties.get() itself (both
      * overloads) and answer the six operator keys from the profile.
-     * Operator rule (S1-D1): with no profile, every key passes through
-     * to the real value. With a profile, a key NEVER passes through —
-     * numeric keys get the effective operator code (or "" when none
-     * derives), alpha keys get "", and iso-country keys get the profile
-     * country lower-cased (or "" when none is set). Every other key
-     * passes through untouched. Fully guarded: SystemProperties.get()
+     * Operator rule (Patch 22): a key NEVER passes through to the
+     * real value — with a profile, numeric keys get the effective
+     * operator code (or "" when none derives), alpha keys get the
+     * profile carrier name (or "" when none derives), and
+     * iso-country keys get the profile country lower-cased (or ""
+     * when none is set); with NO profile, the numeric key gets the
+     * per-user derived code and alpha / iso-country keys get "".
+     * Every other key passes through untouched. Fully guarded: SystemProperties.get()
      * is called constantly, so any failure here must never break a
      * system-property read — but with a profile it answers "" for a
      * matching key rather than handing back the real value. If
@@ -794,15 +796,14 @@ public class BActivityThread extends IBActivityThread.Stub {
                         // Non-operator keys: no recording (hot path).
                     } catch (Throwable e) {
                         // Hot path — never break a system-property read.
-                        // But when a profile exists, never hand back the
-                        // real operator/country either: answer "" for a
-                        // matching key instead.
+                        // But never hand back the real operator/country
+                        // either (Patch 22: also with no profile):
+                        // answer "" for a matching key instead.
                         try {
                             Object[] args = callFrame.args;
                             if (args != null && args.length > 0
                                     && args[0] instanceof String
-                                    && isOperatorPropertyKey((String) args[0])
-                                    && VirtualUserSettings.hasProfile()) {
+                                    && isOperatorPropertyKey((String) args[0])) {
                                 callFrame.setResult("");
                             }
                         } catch (Throwable ignored) {
@@ -847,11 +848,13 @@ public class BActivityThread extends IBActivityThread.Stub {
      * first: SystemProperties.get() is called often, and only
      * these six keys are ever faked.
      *
-     * Operator rule (S1-D1): with no profile, every key passes
-     * through to the real value. With a profile, a key NEVER passes
-     * through — numeric keys get the effective operator code (or ""
-     * when none derives), alpha keys get "", and iso-country keys
-     * get the profile country lower-cased (or "" when none is set).
+     * Operator rule (Patch 22): a key NEVER passes through to the
+     * real value — numeric keys get the effective operator code
+     * (per-user derived when no profile exists), alpha keys get the
+     * profile carrier name (or "" when none derives), and
+     * iso-country keys get the profile country lower-cased (or ""
+     * when none is set). Non-operator keys still return null here
+     * (the caller passes those through untouched).
      */
     private static String fakeOperatorProperty(String key) {
         boolean numeric = "gsm.operator.numeric".equals(key)
@@ -863,11 +866,14 @@ public class BActivityThread extends IBActivityThread.Stub {
         if (!numeric && !alpha && !country) {
             return null;
         }
-        if (!VirtualUserSettings.hasProfile()) {
-            return null;
-        }
+        // Patch 22: no early return for "no profile" — the numeric
+        // key derives per-user from the IMSI and alpha / country keys
+        // answer "" instead of the real carrier / country.
         if (alpha) {
-            return "";
+            // Patch 22: the carrier name for the selected country;
+            // "" as before when no country / no name derives.
+            String name = VirtualUserSettings.operatorAlphaName();
+            return name == null ? "" : name;
         }
         String countryCode = VirtualUserSettings.getCountryCode();
         if (country) {

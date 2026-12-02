@@ -2,12 +2,16 @@ package top.niunaijun.blackbox.fake.service;
 
 import android.content.Context;
 import android.net.DhcpInfo;
+import android.net.wifi.ScanResult;
+import android.net.wifi.WifiConfiguration;
 import android.net.wifi.WifiInfo;
+import android.os.SystemClock;
 import android.util.Log;
 
 import java.lang.reflect.Method;
 import java.net.InetAddress;
 import java.util.ArrayList;
+import java.util.List;
 
 import black.android.net.wifi.BRIWifiManagerStub;
 import black.android.net.wifi.BRWifiInfo;
@@ -144,9 +148,91 @@ public class IWifiManagerProxy extends BinderInvocationStub {
     }
 
     /**
-     * Saved Wi-Fi networks (Patch 17): the clone has no saved
-     * networks, so the phone's real home SSIDs never leak. An empty
-     * list is a normal answer (a fresh device), so apps handle it.
+     * Fake nearby Wi-Fi scan results (Patch 22): per-user SSIDs/BSSIDs
+     * from VirtualUserSettings, so the clone sees networks instead of
+     * the identical-empty fingerprint — and the real routers'
+     * BSSIDs/SSIDs never leak. ScanResult is public API (public
+     * no-arg constructor, public SSID/BSSID/capabilities/level/
+     * frequency/timestamp fields). Any failure falls back to the old
+     * empty slice, never to the real scan results.
+     */
+    private static Object buildFakeScanResults() {
+        try {
+            List<String> ssids = VirtualUserSettings.fakeScanSsids();
+            if (ssids == null || ssids.isEmpty()) {
+                return ParceledListSliceCompat.create(new ArrayList<>());
+            }
+            int[] levels = new int[]{-50, -62, -71};
+            int[] frequencies = new int[]{2412, 2437, 2462};
+            long timestamp = SystemClock.elapsedRealtimeNanos();
+            List<ScanResult> results = new ArrayList<>();
+            int count = Math.min(ssids.size(), 3);
+            for (int i = 0; i < count; i++) {
+                String ssid = ssids.get(i);
+                if (ssid == null || ssid.isEmpty()) {
+                    continue;
+                }
+                ScanResult result = new ScanResult();
+                result.SSID = ssid;
+                result.BSSID = VirtualUserSettings.fakeScanBssid(i);
+                result.capabilities = "[WPA2-PSK-CCMP][ESS]";
+                result.level = levels[i];
+                result.frequency = frequencies[i];
+                result.timestamp = timestamp;
+                results.add(result);
+            }
+            return ParceledListSliceCompat.create(results);
+        } catch (Throwable t) {
+            Log.w(TAG, "Failed to build fake scan results; returning empty slice", t);
+            try {
+                return ParceledListSliceCompat.create(new ArrayList<>());
+            } catch (Throwable t2) {
+                // ParceledListSliceCompat itself failed; there is no
+                // safe slice to return, so let the caller see null
+                // rather than the real scan results.
+                Log.w(TAG, "Failed to build even the empty scan slice", t2);
+                return null;
+            }
+        }
+    }
+
+    /**
+     * Fake saved network (Patch 22): one WifiConfiguration for the
+     * profile SSID, so the clone has a saved network instead of the
+     * identical-empty fingerprint. WifiConfiguration's public
+     * constructor and SSID/BSSID/status fields are public API; no
+     * hidden member (e.g. mIpConfiguration) is touched. SSIDs are
+     * stored quoted. Any failure falls back to the old empty slice.
+     */
+    private static Object buildFakeSavedNetwork() {
+        try {
+            String ssid = VirtualUserSettings.fakeSavedSsid();
+            if (ssid == null || ssid.isEmpty()) {
+                return ParceledListSliceCompat.create(new ArrayList<>());
+            }
+            WifiConfiguration config = new WifiConfiguration();
+            config.SSID = "\"" + ssid + "\"";
+            config.BSSID = VirtualUserSettings.fakeScanBssid(0);
+            config.status = WifiConfiguration.Status.ENABLED;
+            List<WifiConfiguration> list = new ArrayList<>();
+            list.add(config);
+            return ParceledListSliceCompat.create(list);
+        } catch (Throwable t) {
+            Log.w(TAG, "Failed to build fake saved network; returning empty slice", t);
+            try {
+                return ParceledListSliceCompat.create(new ArrayList<>());
+            } catch (Throwable t2) {
+                Log.w(TAG, "Failed to build even the empty saved-network slice", t2);
+                return null;
+            }
+        }
+    }
+
+    /**
+     * Saved Wi-Fi networks (Patch 22): one fake saved network for
+     * the profile SSID (see buildFakeSavedNetwork), so the phone's
+     * real home SSIDs never leak and the clone does not report the
+     * identical-empty fingerprint.
      * getPrivilegedConfiguredNetworks is the system-only variant; a
      * name that does not exist on this version simply never matches.
      */
@@ -159,7 +245,7 @@ public class IWifiManagerProxy extends BinderInvocationStub {
             // caller throw ClassCastException. (Patch 21 hotfix: the
             // slice is built through ParceledListSliceCompat — the
             // class itself is hidden from the SDK 28 stubs.)
-            return ParceledListSliceCompat.create(new ArrayList<>());
+            return buildFakeSavedNetwork();
         }
     }
 
@@ -169,21 +255,18 @@ public class IWifiManagerProxy extends BinderInvocationStub {
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             // Patch 19 (S3-D1): same ParceledListSlice fix as above
             // (Patch 21 hotfix: built through ParceledListSliceCompat).
-            return ParceledListSliceCompat.create(new ArrayList<>());
+            return buildFakeSavedNetwork();
         }
     }
 
     /**
-     * Nearby Wi-Fi scan results (Patch 19, S3-D2): moved here from
-     * IWifiScannerProxy, where the hooks were dead — there is no
-     * getScanResults on IWifiScanner (the repo's own AIDL lists only
-     * getMessenger/getAvailableChannels), and that proxy's getWho()
-     * built an IWifiManager proxy for the scanner binder. The real
-     * route is WifiManager.getScanResults() ->
+     * Nearby Wi-Fi scan results (Patch 22): 2-3 fake results built
+     * from the per-user SSIDs/BSSIDs (see buildFakeScanResults), so
+     * the clone sees networks instead of the identical-empty
+     * fingerprint. The real route is WifiManager.getScanResults() ->
      * IWifiManager.getScanResults(), whose declared return type is
-     * ParceledListSlice, so an empty slice is returned, not a bare
-     * list. The clone sees no networks around it, so the real
-     * routers' BSSIDs/SSIDs never leak.
+     * ParceledListSlice. The clone sees no real networks around it,
+     * so the real routers' BSSIDs/SSIDs never leak.
      */
     @ProxyMethod("getScanResults")
     public static class GetScanResults extends MethodHook {
@@ -191,7 +274,7 @@ public class IWifiManagerProxy extends BinderInvocationStub {
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             // (Patch 21 hotfix: built through ParceledListSliceCompat —
             // the class is hidden from the SDK 28 stubs.)
-            return ParceledListSliceCompat.create(new ArrayList<>());
+            return buildFakeScanResults();
         }
     }
 

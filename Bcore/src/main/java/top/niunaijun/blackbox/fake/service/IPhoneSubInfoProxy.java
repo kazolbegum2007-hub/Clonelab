@@ -102,16 +102,21 @@ public class IPhoneSubInfoProxy extends ClassInvocationStub {
 
     /**
      * The phone number this clone reports: the virtual user's number
-     * from its profile when one is set, otherwise no number — never
-     * the real number. Same rule as the ITelephonyManagerProxy
+     * from its profile when one is set, otherwise the per-user
+     * derived number for the profile country — never the real
+     * number. Same rule as the ITelephonyManagerProxy
      * getLine1NumberForDisplay hook.
      */
     private static String phoneNumber() {
-        String number = VirtualUserSettings.getPhoneNumber();
-        if (number != null && !number.isEmpty()) {
-            return number;
+        try {
+            return VirtualUserSettings.effectiveLine1Number();
+        } catch (Throwable ignored) {
+            String number = VirtualUserSettings.getPhoneNumber();
+            if (number != null && !number.isEmpty()) {
+                return number;
+            }
+            return null;
         }
-        return null;
     }
 
 
@@ -119,7 +124,9 @@ public class IPhoneSubInfoProxy extends ClassInvocationStub {
     public static class getLine1NumberForSubscriber extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            return null;
+            // Patch 22: the profile / derived line-1 number, like
+            // getMsisdnForSubscriber below — never the real number.
+            return phoneNumber();
         }
     }
 

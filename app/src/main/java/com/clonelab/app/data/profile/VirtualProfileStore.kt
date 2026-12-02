@@ -52,7 +52,13 @@ object VirtualProfileStore {
         val screenWidth: Int?,
         val screenHeight: Int?,
         val screenDensityDpi: Int?,
-        val configured: Boolean
+        val configured: Boolean,
+        // Patch 22: operator name override (null = the name for the
+        // selected country from the operator table) and the Wi-Fi
+        // scan networks override as one comma-separated string
+        // (null/blank = country-coded per-user defaults are derived).
+        val operatorName: String? = null,
+        val scanSsids: String? = null
     )
 
     /** Read-only: never creates a profile and never writes. Safe to call
@@ -93,8 +99,27 @@ object VirtualProfileStore {
             screenDensityDpi = prefs.getInt("${key}_screen_dpi", -1).takeIf { it > 0 },
             proxyHost = prefs.getString("${key}_proxy_host", null)?.takeIf { it.isNotBlank() },
             proxyPort = prefs.getInt("${key}_proxy_port", -1).takeIf { it in 1..65535 },
-            configured = prefs.getBoolean("${key}_configured", false)
+            configured = prefs.getBoolean("${key}_configured", false),
+            operatorName = prefs.getString("${key}_operator_name", null)?.takeIf { it.isNotBlank() },
+            scanSsids = prefs.getString("${key}_scan_ssids", null)?.takeIf { it.isNotBlank() }
         )
+    }
+
+    /**
+     * Parses a comma-separated scan-networks field into the SSID list
+     * the engine takes: split on commas, trim each entry, drop
+     * empties and duplicates (keeping first-seen order). A null or
+     * blank value parses to an empty list, which means "derive the
+     * country-coded per-user defaults" — never an empty scan.
+     */
+    fun parseScanSsids(raw: String?): List<String> {
+        if (raw.isNullOrBlank()) return emptyList()
+        val seen = LinkedHashSet<String>()
+        for (part in raw.split(",")) {
+            val ssid = part.trim()
+            if (ssid.isNotEmpty()) seen.add(ssid)
+        }
+        return seen.toList()
     }
 
     @Synchronized
@@ -142,6 +167,10 @@ object VirtualProfileStore {
         else edit.putString("${key}_device_name", settings.deviceName)
         if (settings.localIp.isNullOrBlank()) edit.remove("${key}_local_ip")
         else edit.putString("${key}_local_ip", settings.localIp)
+        if (settings.operatorName.isNullOrBlank()) edit.remove("${key}_operator_name")
+        else edit.putString("${key}_operator_name", settings.operatorName)
+        if (settings.scanSsids.isNullOrBlank()) edit.remove("${key}_scan_ssids")
+        else edit.putString("${key}_scan_ssids", settings.scanSsids)
         if (settings.screenWidth == null || settings.screenHeight == null || settings.screenDensityDpi == null) {
             edit.remove("${key}_screen_w").remove("${key}_screen_h").remove("${key}_screen_dpi")
         } else {

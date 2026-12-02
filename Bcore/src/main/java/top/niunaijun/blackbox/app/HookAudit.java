@@ -136,10 +136,10 @@ public class HookAudit {
         add("getDefaultSmsSubIdAsUser");
         add("getDefaultVoiceSubIdAsUser");
 
-        // Wi-Fi — IWifiManagerProxy. getDhcpInfo has no hook (Audit 7: MISSING,
-        // real local IP / gateway / DNS leak) but is watched so the dispatcher
-        // records it the moment a hook is added; getSingleScanResults is the
-        // dead wifiscanner scan hook — same treatment.
+        // Wi-Fi — IWifiManagerProxy. getDhcpInfo gained a hook in
+        // Patch 21 (profile local IP / gateway / DNS, no longer the
+        // real local IP); getSingleScanResults is the dead wifiscanner
+        // scan hook — watched so a future hook is covered.
         add("getConnectionInfo");
         add("getConfiguredNetworks");
         add("getPrivilegedConfiguredNetworks");
@@ -281,6 +281,17 @@ public class HookAudit {
                     && result instanceof Number
                     && ((Number) result).intValue() == 1) {
                 return "FAKE";
+            }
+            // 5c. "SIM ready" is the fake answer for the SIM-state
+            // query once the Patch 22 fake SIM exists
+            // (TelephonyManager.SIM_STATE_READY == 5): a matched hook
+            // returning 5 means the fake SIM reported READY, so it is
+            // the profile fake, not a leak. (1 == ABSENT stays FAKE
+            // per 5b above.)
+            if ("getSimStateForSubscriber".equals(method)
+                    && result instanceof Number
+                    && ((Number) result).intValue() == 5) {
+                return "PROFILE";
             }
             // 6. Matches the expected profile fake for this method.
             if (matchesProfile(method, result)) {
@@ -461,10 +472,122 @@ public class HookAudit {
                 String expected = VirtualUserSettings.effectiveDeviceName(VirtualUserSettings.getDeviceName());
                 return expected != null && expected.equals(s);
             }
+            // Patch 22 — DhcpInfo: its toString carries the dotted IP,
+            // gateway and DNS, so match the profile local IP inside it
+            // (mirror the getConnectionInfo case above). The gateway /
+            // DNS are the profile IP with its last octet replaced by 1,
+            // so the profile IP itself is what proves the fake.
+            if ("getDhcpInfo".equals(method)) {
+                String ip = VirtualUserSettings.effectiveLocalIp(VirtualUserSettings.getLocalIp());
+                return ip != null && !ip.isEmpty() && s.contains(ip);
+            }
+            // Patch 22 — subscriptions: a list or a single
+            // SubscriptionInfo. Compare content, never instanceof
+            // alone: a hook-failure fallback to the real service
+            // returns the real ICCID / operator, which must still
+            // read REAL. The ICCID check is the reliable one (every
+            // SubscriptionInfo carries it); the operator code is a
+            // second check for lists whose toString prints it whole.
+            if ("getActiveSubscriptionInfoList".equals(method)
+                    || "getAllSubInfoList".equals(method)
+                    || "getAccessibleSubscriptionInfoList".equals(method)
+                    || "getAvailableSubscriptionInfoList".equals(method)
+                    || "getActiveSubscriptionInfo".equals(method)
+                    || "getActiveSubscriptionInfoForSimSlotIndex".equals(method)
+                    || "getActiveSubscriptionInfoForIccId".equals(method)) {
+                String content = resultContentString(result);
+                String simSerial = VirtualUserSettings.effectiveSimSerial();
+                if (simSerial != null && !simSerial.isEmpty() && content.contains(simSerial)) {
+                    return true;
+                }
+                String op = VirtualUserSettings.effectiveOperatorCode();
+                return op != null && !op.isEmpty() && content.contains(op);
+            }
+            // Patch 22 — Wi-Fi scan / saved networks: the result is a
+            // list (or ParceledListSlice) of ScanResult /
+            // WifiConfiguration, whose toString carries SSIDs and
+            // BSSIDs. Match any fake scan SSID, any fake scan BSSID,
+            // or the fake saved SSID. BSSID/MAC comparison is
+            // case-insensitive (ScanResult prints upper-case BSSIDs,
+            // the fakes are lower-case); SSIDs stay case-sensitive.
+            if ("getScanResults".equals(method)
+                    || "getConfiguredNetworks".equals(method)
+                    || "getPrivilegedConfiguredNetworks".equals(method)) {
+                String content = resultContentString(result);
+                if (content.isEmpty()) {
+                    return false;
+                }
+                String saved = VirtualUserSettings.fakeSavedSsid();
+                if (saved != null && !saved.isEmpty() && content.contains(saved)) {
+                    return true;
+                }
+                java.util.List<String> scanSsids = VirtualUserSettings.fakeScanSsids();
+                if (scanSsids != null) {
+                    for (String ssid : scanSsids) {
+                        if (ssid != null && !ssid.isEmpty() && content.contains(ssid)) {
+                            return true;
+                        }
+                    }
+                }
+                for (int i = 0; i < 3; i++) {
+                    String bssid = VirtualUserSettings.fakeScanBssid(i);
+                    if (bssid != null && !bssid.isEmpty()
+                            && containsIgnoreCase(content, bssid)) {
+                        return true;
+                    }
+                }
+                return false;
+            }
+            // Patch 22 — bonded Bluetooth devices: the set's toString
+            // carries the device addresses. Match the fake bonded
+            // address (case-insensitive, as above).
+            if ("getBondedDevices".equals(method)) {
+                String content = resultContentString(result);
+                String addr = VirtualUserSettings.fakeBondedBtAddress();
+                return addr != null && !addr.isEmpty()
+                        && containsIgnoreCase(content, addr);
+            }
+            // Patch 22 — operator name: the alpha name for the profile
+            // country (or the stored override). An empty expected name
+            // never matches — an empty result was already FAKE at
+            // step 5, so reaching here with "" would be a real empty.
+            if ("getSimOperatorName".equals(method)
+                    || "getNetworkOperatorName".equals(method)) {
+                String expected = VirtualUserSettings.operatorAlphaName();
+                return expected != null && !expected.isEmpty() && expected.equals(s);
+            }
             return false;
         } catch (Throwable ignored) {
             return false;
         }
+    }
+
+    /**
+     * The result as a content string for list-shaped results: a
+     * ParceledListSlice prints as an opaque object reference, so
+     * unwrap it to its list first — the list's toString carries the
+     * elements (SubscriptionInfo / ScanResult / WifiConfiguration),
+     * which is what the Patch 22 cases compare against. Any other
+     * result stringifies as usual.
+     */
+    private static String resultContentString(Object result) {
+        try {
+            if (ParceledListSliceCompat.isParceledListSlice(result)) {
+                java.util.List<?> list = BRParceledListSlice.get(result).getList();
+                return list == null ? "" : String.valueOf(list);
+            }
+        } catch (Throwable ignored) {
+            // Fall through to the plain string form.
+        }
+        String s = safeString(result);
+        return s == null ? "" : s;
+    }
+
+    private static boolean containsIgnoreCase(String haystack, String needle) {
+        if (haystack == null || needle == null) {
+            return false;
+        }
+        return haystack.toLowerCase(Locale.US).contains(needle.toLowerCase(Locale.US));
     }
 
     private static boolean equalsAny(String value, String... candidates) {

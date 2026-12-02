@@ -4,7 +4,13 @@ import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import android.text.InputFilter
+import android.text.InputType
+import android.view.ViewGroup
 import android.widget.ArrayAdapter
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.TextView
 import androidx.activity.result.contract.ActivityResultContracts
 import top.niunaijun.blackbox.entity.location.BLocation
 import com.clonelab.app.R
@@ -36,15 +42,25 @@ import java.util.TimeZone
  * (AppsRepository) and, when it changes, re-applied to apps still on
  * the old default (FakeLocationRepository).
  * Picking a country fills the country-specific fields for it
- * (language, timezone, phone number, IMSI, default location) and
- * generates any identity field still empty — Android ID, MAC,
- * IMEI, MEID, Widevine ID, device name, screen, local IP and
- * Wi-Fi name. A field that already has a value is never
- * overwritten by a country pick, whether it was typed by hand or
- * filled by an earlier pick: clear it first to have it filled
+ * (language, timezone, phone number, IMSI, operator name, default
+ * location) and generates any identity field still empty — Android ID,
+ * MAC, IMEI, MEID, Widevine ID, device name, screen, local IP, Wi-Fi
+ * name and the Wi-Fi scan networks. A field that already has a value
+ * is never overwritten by a country pick, whether it was typed by hand
+ * or filled by an earlier pick: clear it first to have it filled
  * again. Every field stays editable afterwards. The device model
  * is deliberately NOT here — per-clone model is not supported
  * (see NOT_DONE.md).
+ *
+ * Patch 22: the operator name, the Wi-Fi scan networks and a
+ * read-only fake-SIM summary are added programmatically (the profile
+ * layout has no views for them yet — see addPatch22ProfileFields):
+ * the operator name is editable with a Generate button that takes the
+ * name for the selected country from the operator table, the scan
+ * networks are a comma-separated editable list (empty means the
+ * country-coded per-user defaults are derived), and the fake-SIM
+ * summary shows what clones report — subscription id 1, SIM READY,
+ * ICCID, number and operator for the current field values.
  */
 class UserProfileActivity : LoadingActivity() {
 
@@ -52,6 +68,12 @@ class UserProfileActivity : LoadingActivity() {
 
     private var pendingLatitude: Double? = null
     private var pendingLongitude: Double? = null
+
+    // Patch 22 fields, built programmatically in
+    // addPatch22ProfileFields (no layout views exist for them yet).
+    private lateinit var operatorNameEdit: EditText
+    private lateinit var scanSsidsEdit: EditText
+    private lateinit var fakeSimText: TextView
 
     // Guards the country auto-fill: the spinner fires once when the
     // screen loads, and re-picking the same country must not refill.
@@ -218,6 +240,10 @@ class UserProfileActivity : LoadingActivity() {
         setupSpinner(viewBinding.timezoneSpinner, timezoneOptions.map { it.second })
         setupSpinner(viewBinding.countrySpinner, countryOptions.map { it.second })
         setupSpinner(viewBinding.screenSpinner, screenOptions.map { it.second })
+        // Patch 22 fields (operator name, fake-SIM summary, scan
+        // networks) — built here so they exist before any field is
+        // populated or any country pick can fill them.
+        addPatch22ProfileFields()
 
         val settings = VirtualProfileStore.getSettings(this, currentUserID())
         viewBinding.languageSpinner.setSelection(indexOf(languageOptions, settings.languageTag))
@@ -269,6 +295,7 @@ class UserProfileActivity : LoadingActivity() {
         viewBinding.imsiEdit.setText(settings.imsi ?: "")
         viewBinding.generateImsiButton.setOnClickListener {
             viewBinding.imsiEdit.setText(generateImsi())
+            updateFakeSimText()
         }
         viewBinding.widevineIdEdit.setText(settings.widevineId ?: "")
         viewBinding.generateWidevineIdButton.setOnClickListener {
@@ -277,6 +304,7 @@ class UserProfileActivity : LoadingActivity() {
         viewBinding.phoneNumberEdit.setText(settings.phoneNumber ?: "")
         viewBinding.generatePhoneButton.setOnClickListener {
             viewBinding.phoneNumberEdit.setText(generatePhoneNumber())
+            updateFakeSimText()
         }
         viewBinding.deviceNameEdit.setText(settings.deviceName ?: "")
         viewBinding.generateDeviceNameButton.setOnClickListener {
@@ -295,6 +323,14 @@ class UserProfileActivity : LoadingActivity() {
         viewBinding.generateSsidButton.setOnClickListener {
             viewBinding.wifiSsidEdit.setText(generateSsid())
         }
+        // Patch 22: stored operator-name override and scan networks.
+        // An empty operator name means "the name for the selected
+        // country"; empty scan networks mean "country-coded per-user
+        // defaults are derived" — both are filled by a country pick
+        // only while still empty (see fillEmptyIdentityFields).
+        operatorNameEdit.setText(settings.operatorName ?: "")
+        scanSsidsEdit.setText(settings.scanSsids ?: "")
+        updateFakeSimText()
 
         viewBinding.chooseLocationButton.setOnClickListener { openMapPicker() }
         viewBinding.clearLocationButton.setOnClickListener {
@@ -325,6 +361,9 @@ class UserProfileActivity : LoadingActivity() {
             viewBinding.screenSpinner.setSelection(0)
             viewBinding.localIpEdit.setText("")
             viewBinding.wifiSsidEdit.setText("")
+            operatorNameEdit.setText("")
+            scanSsidsEdit.setText("")
+            updateFakeSimText()
         }
     }
 
@@ -446,7 +485,13 @@ class UserProfileActivity : LoadingActivity() {
      * already filled — so it is safe to run on a same-country
      * re-pick as well as on a real country change. The proxy has
      * no generated value: it needs a server of the user's own, so
-     * it is left alone (empty means no proxy).
+     * it is left alone (empty means no proxy). Patch 22: the
+     * operator name comes from the selected country's operator
+     * table (never a generic placeholder — a country the table does
+     * not know leaves the field empty), and the Wi-Fi scan networks
+     * are generated country-coded (e.g. JP-HomeWiFi-1234); leaving
+     * the scan field empty instead means the per-user derived
+     * defaults are used at runtime.
      */
     private fun fillEmptyIdentityFields() {
         if (viewBinding.androidIdEdit.text.isNullOrBlank()) viewBinding.androidIdEdit.setText(generateAndroidId())
@@ -457,10 +502,16 @@ class UserProfileActivity : LoadingActivity() {
         if (viewBinding.deviceNameEdit.text.isNullOrBlank()) viewBinding.deviceNameEdit.setText(generateDeviceName())
         if (viewBinding.localIpEdit.text.isNullOrBlank()) viewBinding.localIpEdit.setText(generateLocalIp())
         if (viewBinding.wifiSsidEdit.text.isNullOrBlank()) viewBinding.wifiSsidEdit.setText(generateSsid())
+        if (operatorNameEdit.text.isNullOrBlank()) {
+            val name = generateOperatorName()
+            if (name.isNotEmpty()) operatorNameEdit.setText(name)
+        }
+        if (scanSsidsEdit.text.isNullOrBlank()) scanSsidsEdit.setText(generateScanSsids())
         if (viewBinding.screenSpinner.selectedItemPosition == 0) {
             val preset = generateScreen()
             viewBinding.screenSpinner.setSelection(screenOptions.indexOfFirst { it.first == preset })
         }
+        updateFakeSimText()
     }
 
     /** A random private address in the 192.168.x.x home range. */
@@ -535,6 +586,156 @@ class UserProfileActivity : LoadingActivity() {
         val names = listOf("HomeWiFi", "MyWiFi", "HomeNetwork", "WiFi", "MyNetwork")
         val random = java.security.SecureRandom()
         return names[random.nextInt(names.size)] + "-" + (1000 + random.nextInt(9000))
+    }
+
+    /**
+     * The operator name for a country, from the operator table in
+     * VirtualUserSettings. "" when the table has no name for the
+     * country (or no country is selected) — the caller must leave
+     * the field empty then, never write a generic placeholder: the
+     * country rule says every filled value is that country's value.
+     */
+    private fun generateOperatorName(countryCode: String? = selectedCountry()): String {
+        if (countryCode == null) return ""
+        return VirtualUserSettings.operatorAlphaName(countryCode)
+    }
+
+    /**
+     * Three country-coded Wi-Fi scan networks for a country pick:
+     * "<CC>-<name>-<1000-9999>", so two users never share one and
+     * the export shows the country at a glance. No country means
+     * the plain "WiFi-" prefix. This is the auto-fill value written
+     * into the scan field; leaving the field empty instead means
+     * the per-user derived defaults are used at runtime.
+     */
+    private fun generateScanSsids(countryCode: String? = selectedCountry()): String {
+        val prefix = if (countryCode.isNullOrEmpty()) "WiFi" else countryCode
+        val names = listOf("HomeWiFi", "MyWiFi", "HomeNetwork")
+        val random = java.security.SecureRandom()
+        return names.joinToString(", ") { name ->
+            prefix + "-" + name + "-" + (1000 + random.nextInt(9000))
+        }
+    }
+
+    /**
+     * The read-only fake-SIM summary: what clones report for the
+     * values currently on this screen — subscription id 1, SIM
+     * READY (state 5), the ICCID derived from the IMSI field, the
+     * phone number, the operator (name + numeric code) and the
+     * country. The ICCID/operator are computed with the same
+     * VirtualUserSettings rules the engine hooks use; the number
+     * and operator name come straight from the fields, so the
+     * summary follows an edit as soon as a Generate button or a
+     * country pick refreshes it.
+     */
+    private fun updateFakeSimText() {
+        if (!::fakeSimText.isInitialized || !::operatorNameEdit.isInitialized) return
+        val country = selectedCountry()
+        val imsi = viewBinding.imsiEdit.text.toString().trim().ifEmpty { null }
+        val serial = VirtualUserSettings.effectiveSimSerial(currentUserID(), imsi, country)
+        val number = viewBinding.phoneNumberEdit.text.toString().trim().ifEmpty { null } ?: "(none)"
+        val operatorCode = VirtualUserSettings.effectiveOperatorCode(country, imsi, true)
+        val operatorName = operatorNameEdit.text.toString().trim().ifEmpty { null }
+            ?: (if (country != null) VirtualUserSettings.operatorAlphaName(country) else "")
+        val operator = when {
+            operatorCode.isNullOrEmpty() && operatorName.isNullOrEmpty() -> "(none — no SIM)"
+            operatorCode.isNullOrEmpty() -> operatorName
+            operatorName.isNullOrEmpty() -> operatorCode
+            else -> "$operatorName ($operatorCode)"
+        }
+        fakeSimText.text = "Subscription id 1 · SIM READY (state 5)\n" +
+            "ICCID: " + serial + "\n" +
+            "Number: " + number + "\n" +
+            "Operator: " + operator + "\n" +
+            "Country: " + (country ?: "(none)")
+    }
+
+    /**
+     * Patch 22 profile fields, built in code because the profile
+     * layout has no views for them yet (activity_user_profile.xml
+     * is outside this slice): an editable Operator name with a
+     * Generate button, a read-only fake-SIM summary, and an
+     * editable Wi-Fi scan networks field. The sections are inserted
+     * into the form's LinearLayout just before the Save/Skip row,
+     * in the same style as the XML sections (16sp label, 14sp
+     * hint, EditText + Generate button row). Labels are literal
+     * strings here until the layout/strings move lands — the
+     * Generate button reuses R.string.user_profile_generate.
+     * Nothing here is saved on its own: the values are read by
+     * saveAndFinish like every other field.
+     */
+    private fun addPatch22ProfileFields() {
+        val container = profileFormContainer() ?: return
+        val saveRow = viewBinding.saveButton.parent as? ViewGroup ?: return
+        var insertAt = container.indexOfChild(saveRow).takeIf { it >= 0 } ?: container.childCount
+
+        container.addView(sectionLabel("Operator name"), insertAt++)
+        container.addView(sectionHint("The operator name clones report (for example SoftBank). Empty means the name for the selected country."), insertAt++)
+        val operatorRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        operatorNameEdit = EditText(this).apply {
+            layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+            hint = "e.g. SoftBank"
+            inputType = InputType.TYPE_CLASS_TEXT
+            filters = arrayOf(InputFilter.LengthFilter(32))
+        }
+        val operatorGenerateButton = android.widget.Button(this).apply {
+            layoutParams = LinearLayout.LayoutParams(-2, -2).apply {
+                marginStart = dp(8)
+            }
+            text = getString(R.string.user_profile_generate)
+            setOnClickListener {
+                val name = generateOperatorName()
+                if (name.isNotEmpty()) operatorNameEdit.setText(name)
+                updateFakeSimText()
+            }
+        }
+        operatorRow.addView(operatorNameEdit)
+        operatorRow.addView(operatorGenerateButton)
+        container.addView(operatorRow.apply {
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) }
+        }, insertAt++)
+
+        container.addView(sectionLabel("Fake SIM (what clones report)"), insertAt++)
+        fakeSimText = TextView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) }
+            textSize = 14f
+        }
+        container.addView(fakeSimText, insertAt++)
+
+        container.addView(sectionLabel("Wi-Fi scan networks"), insertAt++)
+        container.addView(sectionHint("Comma-separated network names clones report as nearby Wi-Fi. Empty means country-coded networks are made up for this user."), insertAt++)
+        scanSsidsEdit = EditText(this).apply {
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) }
+            hint = "e.g. JP-HomeWiFi-1234, JP-MyWiFi-5678"
+            inputType = InputType.TYPE_CLASS_TEXT
+        }
+        container.addView(scanSsidsEdit, insertAt++)
+    }
+
+    /** The form's vertical LinearLayout: root ConstraintLayout -> ScrollView -> LinearLayout. */
+    private fun profileFormContainer(): ViewGroup? {
+        val root = viewBinding.root
+        for (i in 0 until root.childCount) {
+            val child = root.getChildAt(i)
+            if (child is android.widget.ScrollView && child.childCount > 0) {
+                return child.getChildAt(0) as? ViewGroup
+            }
+        }
+        return null
+    }
+
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density + 0.5f).toInt()
+
+    private fun sectionLabel(text: String): TextView = TextView(this).apply {
+        layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(16) }
+        textSize = 16f
+        setText(text)
+    }
+
+    private fun sectionHint(text: String): TextView = TextView(this).apply {
+        layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) }
+        textSize = 14f
+        setText(text)
     }
 
     /** A random screen preset (never System default). */
@@ -652,6 +853,16 @@ class UserProfileActivity : LoadingActivity() {
             toast(R.string.user_profile_invalid_device_name)
             return
         }
+        val operatorName = operatorNameEdit.text.toString().trim()
+        if (operatorName.length > 32) {
+            toast("Operator name must be 32 characters or fewer.")
+            return
+        }
+        val scanSsidList = VirtualProfileStore.parseScanSsids(scanSsidsEdit.text.toString())
+        if (scanSsidList.any { it.length > 32 }) {
+            toast("Each scan network name must be 32 characters or fewer.")
+            return
+        }
         val localIp = viewBinding.localIpEdit.text.toString().trim()
         if (localIp.isNotEmpty() && !VirtualUserSettings.isValidLocalIp(localIp)) {
             toast(R.string.user_profile_invalid_local_ip)
@@ -695,7 +906,9 @@ class UserProfileActivity : LoadingActivity() {
             screenWidth = screen?.first,
             screenHeight = screen?.second,
             screenDensityDpi = screen?.third,
-            configured = true
+            configured = true,
+            operatorName = operatorName.ifEmpty { null },
+            scanSsids = if (scanSsidList.isEmpty()) null else scanSsidList.joinToString(", ")
         )
         // The old default location, so apps still on it can be moved to
         // the new one below. Read before saving, when it is still old.

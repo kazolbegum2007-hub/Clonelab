@@ -72,6 +72,39 @@ System logcat শুধু CloneLab-এর UID-র লগ দেখায় —
 আসবে না; তবে এর পরের ধাপে আরও এরর আসতে পারে, কারণ এখানেই
 বিল্ড থেমে গিয়েছিল।
 
+## Patch 22 — খালি মানগুলো দেশ অনুযায়ী ভরে দেওয়া (2026-12-02)
+
+## কেন
+Diagnostics #11/#12 (iQOO, Android 16) আর #13 (vivo, Android 15) প্রমাণ করেছে হুকগুলো কাজ করে — Hook audit-এ 0 REAL লিক, সব PROFILE/FAKE। কিন্তু কয়েকটা জিনিস এখনো খালি আসতো: SIM/সাবস্ক্রিপশন (-1), Wi-Fi স্ক্যান (খালি), সেভ করা নেটওয়ার্ক (খালি), Bluetooth bonded ডিভাইস (খালি), অপারেটরের নাম ("")। আর খালি মানগুলোও নিজেই একটা পরিচয় — প্রতিটা ক্লোনে একইরকম খালি বলে সার্ভারের চোখে সব ক্লোন একই "ডিভাইস" (SIM নেই, স্ক্যান নেই, Bluetooth নেই)। Meto Quick Start-এ "the device info is not reported" লিখে তারপর আগের অ্যাকাউন্ট ফিরিয়ে দেয় — ডিভাইস তথ্য না পেয়েও অ্যাকাউন্ট মেলায়। এই প্যাচে খালি জায়গাগুলো দেশ অনুযায়ী ভুয়া মানে ভরে দেওয়া হয়েছে, যাতে ক্লোন একটা আসল, আলাদা ডিভাইসের মতো দেখায়। সব মান দেশ থেকে আসে (প্রোফাইলের দেশ সিলেক্ট করলেই), একই দেশের দুই ইউজারেও আলাদা হয় (userId দিয়ে derived), আর Diagnostics-এ সব দেখা যায়।
+
+## কী বদলানো হয়েছে
+- **ভুয়া SIM (ISubProxy)** — ক্লোনের এখন একটা SIM আছে: subscription id 1, slot 0, SIM READY (state 5), ডিফল্ট সাবস্ক্রিপশন -1-এর বদলে 1, `getActiveSubscriptionInfoList` / `getAvailableSubscriptionInfoList`-এ একটা `SubscriptionInfo` (প্রোফাইলের ICCID, ফোন নম্বর, অপারেটর কোড+নাম, দেশ)। `SubscriptionInfo`-র কোনো public constructor SDK 28-এ নেই, তাই শুধু reflection দিয়ে বানানো হয় (12-arg, তারপর 13-arg, তারপর 18-arg — তিনটেই না মিললে আগের খালি আচরণে ফিরে যায়, ক্র্যাশ নয়, আসল মান নয়)।
+- **অপারেটরের নাম** — ৩৩টা দেশের টেবিল (`VirtualUserSettings.operatorAlphaName()`): JP SoftBank, DE Telekom, US T-Mobile, GB EE, ES Movistar, TH AIS ইত্যাদি। `getSimOperatorName` / `getNetworkOperatorName` আর `gsm.operator.alpha` / `gsm.sim.operator.alpha` এখন এই নাম দেয় (আগে "" আসতো)।
+- **ফোন নম্বর** — `effectiveLine1Number()`: প্রোফাইলের নম্বর থাকলে সেটা, না থাকলে দেশের ডায়াল কোড + userId দিয়ে derived নম্বর (৩৩টা দেশের ফরম্যাট প্রোফাইল স্ক্রিনের টেবিলের সাথে মিলিয়ে যাচাই করা)।
+- **Wi-Fi স্ক্যান + সেভ করা নেটওয়ার্ক (IWifiManagerProxy)** — `getScanResults`-এ এখন ৩টা ভুয়া নেটওয়ার্ক (প্রোফাইলের SSID প্রথমে, বাকি দুটো দেশ-কোড দিয়ে derived, যেমন `JP-Home-XXXX`; BSSID প্রতি ইউজারে আলাদা), `getConfiguredNetworks` / `getPrivilegedConfiguredNetworks`-এ একটা ভুয়া সেভ করা নেটওয়ার্ক (প্রোফাইলের SSID)।
+- **Bluetooth bonded ডিভাইস (IBluetoothProxy + IBluetoothManagerProxy)** — `getBondedDevices`-এ এখন একটা ভুয়া ডিভাইস (প্রোফাইলের ডিভাইস নাম + derived MAC)। `getRemoteDevice` public API দিয়ে বানানো হয়, না পারলে hidden constructor reflection, তারপরও না পারলে আগের খালি আচরণ।
+- **No-profile পথ বন্ধ (অ্যাসেম্বলি ফিক্স)** — প্রোফাইল না থাকলেও এখন আসল অপারেটর/দেশ আর যায় না: numeric কোড per-user IMSI থেকে derived (001 + per-user digits), নাম "" , দেশ ""। আগে এই পথে আসল মান pass-through হতো (Patch 21-এর ডিজাইন) — Patch 22-এ সেটা বদলে গেছে।
+- **Hook audit classifier (HookAudit)** — ভরা মানগুলো PROFILE দেখায়, REAL নয়: subscription লিস্ট/একক (ICCID/অপারেটর কোড দিয়ে মেলানো), স্ক্যান/সেভ করা নেটওয়ার্ক (SSID/BSSID দিয়ে), bonded ডিভাইস (MAC দিয়ে), অপারেটরের নাম, SIM state 5 → PROFILE। সাথে pending hotfix 2: `getDhcpInfo`-র case যোগ করা হয়েছে (প্রোফাইলের IP দিয়ে মেলানো) — আগের ভুল REAL লেবেল আর আসবে না। পুরনো "getDhcpInfo-র হুক নেই" কমেন্টও ঠিক করা হয়েছে।
+- **Diagnostics Identity (LogsActivity)** — এখন দেখায়: Fake SIM (READY, id 1, ICCID, নম্বর, অপারেটর নাম+কোড, দেশ), Wi-Fi স্ক্যান লিস্ট (SSID + BSSID, দেশসহ), সেভ করা নেটওয়ার্ক, bonded Bluetooth ডিভাইস (নাম+MAC, দেশসহ), অপারেটর নাম+কোড একসাথে। ফোন নম্বরের লাইনেও এখন derived নম্বর দেখায়।
+- **প্রোফাইল UI (UserProfileActivity + VirtualProfileStore + BlackBoxLoader)** — অপারেটরের নাম এডিট করা যায় (Generate বাটনে দেশ থেকে ভরে), Wi-Fi স্ক্যান নেটওয়ার্ক এডিট করা যায় (কমা দিয়ে আলাদা SSID), fake-SIM-এর বিবরণ read-only দেখায়। দেশ সিলেক্ট + Generate সব ফিল্ড ভরে, হাতে বসানো মান কখনো overwrite করে না (আগের নিয়ম)।
+
+## সীমা (সৎ কথা)
+- **কম্পাইল হয়নি এখানে** — GitHub Actions-ই কম্পাইল চেক; ফোনেও টেস্ট হয়নি।
+- **বিজ্ঞাপন ID (GAID) ভরা যায় না** — GMS-এর দরজা বন্ধই আছে। ফোনের Settings → Google → Ads → Reset advertising ID দিয়ে বদলানো যায় (ব্যবহারকারী এভাবেই বদলান)।
+- **অপারেটরের নাম বনাম কোড, ১৪টা দেশে মেলে না** — numeric কোড সব দেশে MCC+"01", কিন্তু নাম সবচেয়ে বড় ক্যারিয়ারের (যেমন JP-তে SoftBank নাম, কোড 44001; US-তে T-Mobile নাম, কোড 31001)। ১৯টা দেশে দুটো একই ক্যারিয়ারকে বোঝায়, ১৪টায় নয়। ঠিক করতে দেশ-অনুযায়ী MNC টেবিল লাগবে, যা শেয়ার করা numeric কোড বদলে দিত — এই প্যাচে করা হয়নি (NOT_DONE.md দেখুন)।
+- **`GetConnectionInfo`-র SSID এখনো "BlackBox_Wifi"** — প্রোফাইলে SSID না থাকলে। স্ক্যান SSID এখন derived, কিন্তু connection-info SSID-টা আগের মতোই।
+- **SubscriptionInfo reflection** — 12/13/18-arg তিনটে চেষ্টা করা হয়; সব ফেল করলে SIM হুকগুলো চুপচাপ আগের খালি আচরণে ফিরে যায় (Diagnostics-এ তখন FAKE দেখাবে, ক্র্যাশ হবে না)।
+- **প্রোফাইল UI-র নতুন অংশগুলো programmatic** — layout XML / strings.xml ছোঁয়া হয়নি, তাই লেবেলগুলো Kotlin-এ লেখা স্ট্রিং। কাজ করে, তবে পরে XML-এ নেওয়া উচিত।
+- **এই প্যাচ প্রমাণ করে না Meto-র অ্যাকাউন্ট লিংকই খালি মান ছিল** — শেয়ারড স্টোরেজের টোকেন / IP এখনো সন্দেহভাজন। ইনস্টলের পর ফোনে টেস্ট করে দেখতে হবে (নিচে)।
+
+## Patch 22 টেস্ট করার তালিকা (ফোনে)
+1. GitHub Actions-এ বিল্ড সবুজ হয় কিনা দেখুন (Bcore + app দুটোই)।
+2. নতুন APK ইনস্টল করে একটা নতুন ইউজারে JP প্রোফাইল বানান — Diagnostics Identity-তে দেখুন: Fake SIM READY, ICCID/নম্বর/SoftBank (44001) আছে কিনা; Wi-Fi স্ক্যানে `JP-Home-XXXX` ধরনের ৩টা SSID; bonded Bluetooth-এ একটা ডিভাইস।
+3. একই দেশে (JP) আরেক ইউজার বানান — Android ID, IMSI, ফোন নম্বর, SSID, BSSID আলাদা কিনা দেখুন।
+4. প্রোফাইল ছাড়া ইউজারে Meto চালান — Hook audit-এ operator/numeric derived (001xx) দেখায় কিনা, আসল অপারেটর যায় কিনা।
+5. Meto-তে Hook audit ট্যাব খুলে দেখুন — ভরা মানগুলো PROFILE লেখা কিনা (REAL নয়); `getDhcpInfo` আর REAL লেখা কিনা (লেখা উচিত নয়)।
+6. Meto Quick Start দিন — নতুন অ্যাকাউন্ট আসে নাকি আগেরটা। নতুন এলে খালি-মানই লিংক ছিল; আগেরটা এলে শেয়ারড স্টোরেজ/IP টেস্ট (ফাইল ম্যানেজারে Meto-র পড়ে থাকা ফাইল খোঁজা) করুন।
+
 ## Patch 21 হটফিক্স — বিল্ড ফেলের ফিক্স (2026-12-02)
 
 ## কেন

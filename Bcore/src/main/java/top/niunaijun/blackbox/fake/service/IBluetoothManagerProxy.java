@@ -1,11 +1,14 @@
 package top.niunaijun.blackbox.fake.service;
 
+import android.bluetooth.BluetoothAdapter;
+import android.bluetooth.BluetoothDevice;
 import android.os.IBinder;
 
 import java.lang.reflect.Array;
+import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
-import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 
@@ -17,11 +20,11 @@ import top.niunaijun.blackbox.fake.hook.ProxyMethod;
 import top.niunaijun.blackbox.utils.Slog;
 
 /**
- * Bluetooth (Patch 17): the "bluetooth_manager" service. The clone
- * reports no bonded devices, the standard "unavailable" address and
+ * Bluetooth (Patch 17, Patch 22): the "bluetooth_manager" service. The clone
+ * reports one fake bonded device (Patch 22, per-user derived MAC,
+ * mirroring IBluetoothProxy), the standard "unavailable" address and
  * the profile device name, so the phone's real paired devices (the
- * user's own headphones, car, watch) never leak. Empty is a normal
- * answer (no devices paired), so apps handle it.
+ * user's own headphones, car, watch) never leak.
  *
  * The Stub is reached by plain reflection: there is no Bluetooth
  * AIDL mirror in android-mirror, so no BR accessor exists for it.
@@ -65,24 +68,104 @@ public class IBluetoothManagerProxy extends BinderInvocationStub {
     }
 
     /**
-     * No bonded devices. The AIDL return type differs by Android
+     * One fake bonded device (Patch 22): the per-user derived
+     * Bluetooth MAC from VirtualUserSettings (derived from userId,
+     * distinct from the Wi-Fi MAC — never one shared constant, never
+     * the real bonded set), mirroring IBluetoothProxy so both
+     * services agree. The AIDL return type differs by Android
      * version (an array on some, a List or Set on others), so the
-     * empty value is built from the method's own return type —
+     * container is built from the method's own return type —
      * returning the wrong container type would crash the caller.
+     * Any failure falls back to the old empty container, never to
+     * the real bonded set.
      */
     @ProxyMethod("getBondedDevices")
     public static class GetBondedDevices extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            BluetoothDevice device = createFakeBondedDevice();
+            if (device == null) {
+                return emptyContainer(method.getReturnType());
+            }
             Class<?> returnType = method.getReturnType();
+            if (returnType.isArray()) {
+                Object array = Array.newInstance(returnType.getComponentType(), 1);
+                Array.set(array, 0, device);
+                return array;
+            }
+            if (Set.class.isAssignableFrom(returnType)) {
+                Set<BluetoothDevice> set = new HashSet<>();
+                set.add(device);
+                return set;
+            }
+            if (List.class.isAssignableFrom(returnType)) {
+                List<BluetoothDevice> list = new ArrayList<>();
+                list.add(device);
+                return list;
+            }
+            return null;
+        }
+
+        private static Object emptyContainer(Class<?> returnType) {
+            if (returnType == null) {
+                return null;
+            }
             if (returnType.isArray()) {
                 return Array.newInstance(returnType.getComponentType(), 0);
             }
             if (Set.class.isAssignableFrom(returnType)) {
-                return Collections.emptySet();
+                return new HashSet<>();
             }
             if (List.class.isAssignableFrom(returnType)) {
                 return new ArrayList<>();
+            }
+            return null;
+        }
+
+        /**
+         * Fallback chain for the fake device object:
+         * 1. BluetoothAdapter.getDefaultAdapter().getRemoteDevice()
+         *    — public API, only constructs the object, no radio use.
+         * 2. Reflection on the hidden BluetoothDevice(String)
+         *    constructor.
+         * 3. null — the caller returns the old empty container.
+         * Never crashes, never returns a real device.
+         */
+        private static BluetoothDevice createFakeBondedDevice() {
+            String address = null;
+            try {
+                address = VirtualUserSettings.fakeBondedBtAddress();
+            } catch (Throwable t) {
+                Slog.w(TAG, "fakeBondedBtAddress() failed; no fake bonded device", t);
+                return null;
+            }
+            if (address == null || address.isEmpty()) {
+                Slog.w(TAG, "fakeBondedBtAddress() returned empty; no fake bonded device");
+                return null;
+            }
+            try {
+                BluetoothAdapter adapter = BluetoothAdapter.getDefaultAdapter();
+                if (adapter != null) {
+                    BluetoothDevice device = adapter.getRemoteDevice(address);
+                    if (device != null) {
+                        return device;
+                    }
+                }
+                Slog.w(TAG, "BluetoothAdapter unavailable or getRemoteDevice returned null; trying reflection fallback");
+            } catch (Throwable t) {
+                Slog.w(TAG, "getRemoteDevice failed for fake bonded device; trying reflection fallback", t);
+            }
+            try {
+                Class<?> clazz = Class.forName("android.bluetooth.BluetoothDevice");
+                Constructor<?> ctor = clazz.getDeclaredConstructor(String.class);
+                ctor.setAccessible(true);
+                Object device = ctor.newInstance(address);
+                if (device instanceof BluetoothDevice) {
+                    return (BluetoothDevice) device;
+                }
+                Slog.w(TAG, "BluetoothDevice(String) reflection returned an unexpected type; no fake bonded device");
+            } catch (Throwable t) {
+                Slog.w(TAG, "BluetoothDevice(String) reflection fallback failed; returning empty bonded set", t);
             }
             return null;
         }

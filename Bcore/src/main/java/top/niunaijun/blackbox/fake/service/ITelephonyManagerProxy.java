@@ -272,13 +272,18 @@ public class ITelephonyManagerProxy extends BinderInvocationStub {
     public static class getLine1NumberForDisplay extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            // Per-user phone number from the profile when set, otherwise
-            // no number (never the real number).
-            String number = VirtualUserSettings.getPhoneNumber();
-            if (number != null && !number.isEmpty()) {
-                return number;
+            // Patch 22: the profile number when set, otherwise the
+            // per-user derived number for the profile country (never
+            // the real number, never null any more).
+            try {
+                return VirtualUserSettings.effectiveLine1Number();
+            } catch (Throwable t) {
+                String number = VirtualUserSettings.getPhoneNumber();
+                if (number != null && !number.isEmpty()) {
+                    return number;
+                }
+                return null;
             }
-            return null;
         }
     }
 
@@ -421,14 +426,17 @@ public class ITelephonyManagerProxy extends BinderInvocationStub {
     public static class GetSimOperatorName extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            // The system knows no name for a faked operator code;
-            // "" is what the platform returns for an unknown operator.
-            // Only when there is no profile at all does the real name
-            // pass through (operatorCode() == null).
+            // Patch 22: the profile carrier name for the selected
+            // country ("" when no country / no name derives).
+            // operatorCode() never returns null since the Patch 22
+            // assembly change (no-profile derives from the IMSI),
+            // so the null check below is dead defensive code — the
+            // real name never passes through.
             if (operatorCode() == null) {
                 return method.invoke(who, args);
             }
-            return "";
+            String name = VirtualUserSettings.operatorAlphaName();
+            return name == null ? "" : name;
         }
     }
 
@@ -436,10 +444,12 @@ public class ITelephonyManagerProxy extends BinderInvocationStub {
     public static class GetNetworkOperatorName extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            // Patch 22: same rule as getSimOperatorName above.
             if (operatorCode() == null) {
                 return method.invoke(who, args);
             }
-            return "";
+            String name = VirtualUserSettings.operatorAlphaName();
+            return name == null ? "" : name;
         }
     }
 

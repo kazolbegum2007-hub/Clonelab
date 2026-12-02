@@ -191,14 +191,34 @@ class LogsActivity : AppCompatActivity() {
         } catch (e: Throwable) {
             emptyList()
         }.takeIf { it.isNotEmpty() } ?: listOf(0)
+        // Patch 22: the new fakes (scan SSIDs, saved SSID, bonded BT,
+        // operator name, fake-SIM number) are holder-based in
+        // VirtualUserSettings, so seed the holder from each user's
+        // stored settings before reading them — exactly what
+        // BlackBoxLoader does per clone process. The host holder is
+        // diagnostics-only (clones run in their own processes), it is
+        // cleared again after the loop, and the whole loop is
+        // synchronized so a background export cannot interleave with
+        // a UI refresh and mix two users' values.
+        synchronized(VirtualUserSettings::class.java) {
         for (userId in userIds) {
             val s = VirtualProfileStore.getSettings(this, userId)
+            VirtualUserSettings.setCurrentUserId(userId)
+            VirtualUserSettings.setHasProfile(s.configured)
+            VirtualUserSettings.setCountryCode(s.countryCode)
+            VirtualUserSettings.setImsi(s.imsi)
+            VirtualUserSettings.setPhoneNumber(s.phoneNumber)
+            VirtualUserSettings.setSsid(s.wifiSsid)
+            VirtualUserSettings.setLocalIp(s.localIp)
+            VirtualUserSettings.setMacAddress(s.wifiMac)
+            VirtualUserSettings.setOperatorName(s.operatorName)
+            VirtualUserSettings.setScanSsids(VirtualProfileStore.parseScanSsids(s.scanSsids))
             out.append("--- User ").append(userId)
             if (!s.configured) out.append(" (profile not set up yet)")
             out.append(" ---\n")
             out.append("Language: ").append(s.languageTag ?: "system default").append("\n")
             out.append("Timezone: ").append(s.timezoneId ?: "system default").append("\n")
-            out.append("Country: ").append(s.countryCode ?: if (s.configured) "(none — clones report no country)" else "system default (no profile — real country)").append("\n")
+            out.append("Country: ").append(s.countryCode ?: if (s.configured) "(none — clones report no country)" else "system default (no profile — clones report no country)").append("\n")
             out.append("Android ID: ").append(VirtualUserSettings.effectiveAndroidId(userId, s.androidId))
             out.append(if (s.androidId != null) " (from profile)" else " (auto per-user)").append("\n")
             out.append("Wi-Fi MAC: ").append(VirtualUserSettings.effectiveMacAddress(userId, s.wifiMac))
@@ -209,14 +229,27 @@ class LogsActivity : AppCompatActivity() {
             out.append(if (s.meid != null) " (from profile)" else " (auto per-user)").append("\n")
             out.append("IMSI: ").append(VirtualUserSettings.effectiveImsi(userId, s.imsi, s.countryCode))
             out.append(if (s.imsi != null) " (from profile)" else " (auto per-user, valid Luhn)").append("\n")
-            out.append("Phone number: ").append(s.phoneNumber ?: "(none)").append("\n")
+            // Patch 22: the number the line-1 hooks report — the
+            // profile number when set, else the per-user derived
+            // fallback (never "(none)" while the hooks return one).
+            val phoneNumber = VirtualUserSettings.effectiveLine1Number()
+            out.append("Phone number: ").append(if (phoneNumber.isNullOrEmpty()) "(none)" else phoneNumber)
+                .append(if (s.phoneNumber != null) " (from profile)" else " (auto per-user)").append("\n")
             out.append("Wi-Fi SSID: ").append(s.wifiSsid ?: "BlackBox_Wifi").append("\n")
             val operator = VirtualUserSettings.effectiveOperatorCode(s.countryCode, s.imsi, s.configured)
-            out.append("Operator (MCC+MNC): ").append(when (operator) {
+            // Operator name: the stored override when set, else the
+            // name for the selected country from the operator table.
+            val operatorName = s.operatorName
+                ?: if (s.countryCode != null) VirtualUserSettings.operatorAlphaName(s.countryCode) else ""
+            // One display for the operator, used by the operator line
+            // and the fake-SIM line so they can never disagree.
+            val operatorDisplay = when (operator) {
                 null -> "REAL operator (no profile)"
-                "" -> "(none — no SIM)"
-                else -> operator
-            }).append("\n")
+                "" -> if (operatorName.isNullOrEmpty()) "(none — no SIM)" else "$operatorName (no numeric code)"
+                else -> if (operatorName.isNullOrEmpty()) operator else "$operatorName ($operator)"
+            }
+            out.append("Operator (MCC+MNC): ").append(operatorDisplay)
+                .append(", country: ").append(s.countryCode ?: "(none)").append("\n")
             out.append("SIM serial: ").append(VirtualUserSettings.effectiveSimSerial(userId, s.imsi, s.countryCode)).append("\n")
             out.append("Widevine device ID: ").append(VirtualUserSettings.effectiveWidevineHex(userId, s.widevineId))
             out.append(if (s.widevineId != null) " (from profile)" else " (auto per-user, never the real one)").append("\n")
@@ -227,10 +260,50 @@ class LogsActivity : AppCompatActivity() {
                 "system default (real screen)"
             }
             out.append("Screen: ").append(screen).append("\n")
-            out.append("Wi-Fi scan results: (none — empty)\n")
-            out.append("Saved Wi-Fi networks: (none — empty)\n")
-            out.append("Subscriptions: (none)\n")
-            out.append("Bluetooth bonded devices: (none)\n")
+            // Patch 22: the empties are filled now — the fake SIM, the
+            // country-coded scan list, the saved network and the bonded
+            // Bluetooth device are per-user derived values (never the
+            // real ones, never one shared constant), from the profile
+            // when set and derived per user otherwise. Each line shows
+            // its country so the export alone proves per-country
+            // correctness. Values come from the holder seeded above,
+            // so this is what the hooks report for this user.
+            val scanSsids = VirtualUserSettings.fakeScanSsids()
+            val scanList = if (scanSsids == null || scanSsids.isEmpty()) {
+                "(none)"
+            } else {
+                scanSsids.mapIndexed { index, ssid ->
+                    ssid + " (" + (VirtualUserSettings.fakeScanBssid(index) ?: "?") + ")"
+                }.joinToString(", ")
+            }
+            out.append("Wi-Fi scan results: ").append(scanList)
+                .append(", country: ").append(s.countryCode ?: "(none)")
+                .append(if (s.scanSsids != null) " (from profile)" else " (auto per-user)").append("\n")
+            val savedSsid = VirtualUserSettings.fakeSavedSsid()
+            out.append("Saved Wi-Fi networks: ")
+                .append(if (savedSsid.isNullOrEmpty()) "(none — empty)" else savedSsid)
+                .append(if (s.wifiSsid != null) " (from profile)" else " (auto per-user)").append("\n")
+            val simNumber = VirtualUserSettings.effectiveLine1Number()
+            out.append("Fake SIM: READY (state 5), subscription id 1, ICCID ")
+                .append(VirtualUserSettings.effectiveSimSerial(userId, s.imsi, s.countryCode))
+                .append(", number ").append(if (simNumber.isNullOrEmpty()) "(none)" else simNumber)
+                .append(", operator ").append(operatorDisplay)
+                .append(", country: ").append(s.countryCode ?: "(none)")
+                .append(if (s.configured) "" else " (auto per-user, no profile)").append("\n")
+            val btName = VirtualUserSettings.fakeBondedBtName()
+            val btAddress = VirtualUserSettings.fakeBondedBtAddress()
+            out.append("Bluetooth bonded devices: ")
+                .append(if (btName.isNullOrEmpty() && btAddress.isNullOrEmpty()) {
+                    "(none)"
+                } else {
+                    (if (btName.isNullOrEmpty()) "(unnamed device)" else btName) +
+                        " (" + (if (btAddress.isNullOrEmpty()) "no address" else btAddress) + ")"
+                })
+                .append(", country: ").append(s.countryCode ?: "(none)")
+                .append(" (auto per-user)").append("\n")
+            // Patch 22: the adapter address the getAddress hook
+            // returns is the Android placeholder, NOT the bonded
+            // device's address shown on the line above.
             out.append("Bluetooth address: 02:00:00:00:00:00\n")
             out.append("Local IP: ").append(VirtualUserSettings.effectiveLocalIp(userId, s.localIp))
             out.append(if (s.localIp != null) " (from profile)" else " (auto per-user)").append("\n")
@@ -244,6 +317,11 @@ class LogsActivity : AppCompatActivity() {
             }
             out.append("Default location: ").append(location).append("\n")
             out.append("Fake location: turns ON for this user's apps when a default location is saved (pattern OWN_MODE)\n\n")
+        }
+        // Leave the host holder clean: it is diagnostics-only, and a
+        // later reader must not mistake the last user's values for
+        // the host's own.
+        VirtualUserSettings.clear()
         }
         return out.toString()
     }
