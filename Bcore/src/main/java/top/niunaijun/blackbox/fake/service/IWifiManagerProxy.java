@@ -73,16 +73,18 @@ public class IWifiManagerProxy extends BinderInvocationStub {
             }
             BRWifiInfo.get(wifiInfo)._set_mWifiSsid(BRWifiSsid.get().createFromAsciiEncoded(ssid));
             // The local IP is not faked by the reflection mirror, so
-            // set the field directly. A fixed private address
-            // (VirtualUserSettings.DEFAULT_FAKE_IP): it is shared by
-            // millions of networks, and never the phone's real local
-            // IP. Best effort — if the field moves on some Android
-            // version, the MAC/SSID above still hold and the real IP
-            // simply stays. Note: apps that use the local IP for
-            // real LAN discovery (casting, local play) will see this
-            // address instead of the real one.
+            // set the field directly. The per-user IP from the profile
+            // when set (a random private address), otherwise the fixed
+            // private default (VirtualUserSettings.DEFAULT_FAKE_IP):
+            // it is shared by millions of networks, and never the
+            // phone's real local IP. Best effort — if the field moves
+            // on some Android version, the MAC/SSID above still hold
+            // and the real IP simply stays. Note: apps that use the
+            // local IP for real LAN discovery (casting, local play)
+            // will see this address instead of the real one.
             try {
-                String[] parts = VirtualUserSettings.DEFAULT_FAKE_IP.split("\\.");
+                String[] parts = VirtualUserSettings
+                        .effectiveLocalIp(VirtualUserSettings.getLocalIp()).split("\\.");
                 byte[] addr = new byte[4];
                 for (int i = 0; i < 4; i++) {
                     addr[i] = (byte) Integer.parseInt(parts[i]);

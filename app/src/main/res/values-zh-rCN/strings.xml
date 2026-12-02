@@ -95,7 +95,7 @@
     <string name="user_profile_language">语言</string>
     <string name="user_profile_timezone">时区</string>
     <string name="user_profile_country">国家</string>
-    <string name="user_profile_country_hint">选择国家后，会按该国自动填写语言、时区、电话号码、IMSI 和默认位置（首都），设备名称和屏幕若为空也会自动生成，仍可逐项修改。</string>
+    <string name="user_profile_country_hint">选择国家后，会按该国自动填写语言、时区、电话号码、IMSI 和默认位置（首都），设备名称、屏幕和本地 IP 若为空也会自动生成，仍可逐项修改。</string>
     <string name="user_profile_country_filled">已按 %1$s 填好——保存前仍可修改任何一项。</string>
     <string name="user_profile_location">默认位置</string>
     <string name="user_profile_system_default">系统默认</string>
@@ -143,6 +143,10 @@
     <string name="user_profile_invalid_device_name">设备名称不得超过 32 个字符。</string>
     <string name="user_profile_screen">屏幕尺寸</string>
     <string name="user_profile_screen_hint">分身报告的分辨率和密度。系统默认表示使用手机的真实屏幕。伪造的尺寸可能让应用布局略有不同——如果应用界面异常，请改回系统默认。</string>
+    <string name="user_profile_local_ip">本地 IP</string>
+    <string name="user_profile_local_ip_hint">分身在 WifiInfo 中报告的私有 IP。留空则使用伪造的 192.168.1.100。点击生成会随机产生一个 192.168.x.x——私有地址为数百万个网络共用，没有国家归属。</string>
+    <string name="user_profile_local_ip_hint_short">例如 192.168.1.100</string>
+    <string name="user_profile_invalid_local_ip">本地 IP 必须是私有地址，如 192.168.1.100（192.168.x.x、10.x.x.x 或 172.16-31.x.x）。</string>
     <string name="user_profile_phone_number">电话号码</string>
     <string name="user_profile_phone_number_hint">会显示给询问电话号码的应用。留空则表示没有号码。</string>
     <string name="user_profile_phone_number_hint_short">例如 +8801712345678</string>

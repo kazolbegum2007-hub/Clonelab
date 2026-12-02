@@ -171,6 +171,9 @@ class BlackBoxLoader {
             settings.deviceName?.let { name ->
                 VirtualUserSettings.setDeviceName(name)
             } ?: VirtualUserSettings.setDeviceName(null)
+            settings.localIp?.let { ip ->
+                VirtualUserSettings.setLocalIp(ip)
+            } ?: VirtualUserSettings.setLocalIp(null)
             VirtualUserSettings.setScreenWidth(settings.screenWidth)
             VirtualUserSettings.setScreenHeight(settings.screenHeight)
             VirtualUserSettings.setScreenDensityDpi(settings.screenDensityDpi)

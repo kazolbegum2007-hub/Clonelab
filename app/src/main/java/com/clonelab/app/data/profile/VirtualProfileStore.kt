@@ -48,6 +48,7 @@ object VirtualProfileStore {
         val wifiSsid: String?,
         val widevineId: String?,
         val deviceName: String?,
+        val localIp: String?,
         val screenWidth: Int?,
         val screenHeight: Int?,
         val screenDensityDpi: Int?,
@@ -76,6 +77,7 @@ object VirtualProfileStore {
             wifiSsid = prefs.getString("${key}_wifi_ssid", null)?.takeIf { it.isNotBlank() },
             widevineId = prefs.getString("${key}_widevine_id", null)?.takeIf { it.isNotBlank() },
             deviceName = prefs.getString("${key}_device_name", null)?.takeIf { it.isNotBlank() },
+            localIp = prefs.getString("${key}_local_ip", null)?.takeIf { it.isNotBlank() },
             screenWidth = prefs.getInt("${key}_screen_w", -1).takeIf { it > 0 },
             screenHeight = prefs.getInt("${key}_screen_h", -1).takeIf { it > 0 },
             screenDensityDpi = prefs.getInt("${key}_screen_dpi", -1).takeIf { it > 0 },
@@ -125,6 +127,8 @@ object VirtualProfileStore {
         else edit.putString("${key}_widevine_id", settings.widevineId)
         if (settings.deviceName.isNullOrBlank()) edit.remove("${key}_device_name")
         else edit.putString("${key}_device_name", settings.deviceName)
+        if (settings.localIp.isNullOrBlank()) edit.remove("${key}_local_ip")
+        else edit.putString("${key}_local_ip", settings.localIp)
         if (settings.screenWidth == null || settings.screenHeight == null || settings.screenDensityDpi == null) {
             edit.remove("${key}_screen_w").remove("${key}_screen_h").remove("${key}_screen_dpi")
         } else {

@@ -34,6 +34,7 @@ public class VirtualUserSettings {
     private static volatile String sSsid;
     private static volatile String sWidevineId;
     private static volatile String sDeviceName;
+    private static volatile String sLocalIp;
     private static volatile Integer sScreenWidth;
     private static volatile Integer sScreenHeight;
     private static volatile Integer sScreenDensityDpi;
@@ -160,6 +161,14 @@ public class VirtualUserSettings {
         return sDeviceName;
     }
 
+    public static void setLocalIp(String localIp) {
+        sLocalIp = localIp;
+    }
+
+    public static String getLocalIp() {
+        return sLocalIp;
+    }
+
     /**
      * The device name a clone reports (Settings.Global.DEVICE_NAME
      * and the Bluetooth name). A value set in the profile wins; empty
@@ -174,11 +183,66 @@ public class VirtualUserSettings {
     }
 
     /**
-     * The fixed private IP a clone reports in WifiInfo. A private
-     * address is shared by millions of networks, so one fixed value
-     * is fine; it is never the phone's real local IP.
+     * The fixed private IP a clone reports in WifiInfo when the
+     * profile has no local IP set. A private address is shared by
+     * millions of networks, so one fixed value is a fine default;
+     * it is never the phone's real local IP.
      */
     public static final String DEFAULT_FAKE_IP = "192.168.1.100";
+
+    /**
+     * True when the value is a private IPv4 address (10.x.x.x,
+     * 172.16.x.x–172.31.x.x or 192.168.x.x). The profile screen
+     * and the hooks share this check, so a saved value is always
+     * one the hook will actually use.
+     */
+    public static boolean isValidLocalIp(String ip) {
+        if (ip == null) {
+            return false;
+        }
+        String[] parts = ip.split("\\.");
+        if (parts.length != 4) {
+            return false;
+        }
+        int[] octets = new int[4];
+        try {
+            for (int i = 0; i < 4; i++) {
+                if (parts[i].isEmpty() || parts[i].length() > 3) {
+                    return false;
+                }
+                octets[i] = Integer.parseInt(parts[i]);
+                if (octets[i] < 0 || octets[i] > 255) {
+                    return false;
+                }
+            }
+        } catch (NumberFormatException ignored) {
+            return false;
+        }
+        if (octets[0] == 10) {
+            return true;
+        }
+        if (octets[0] == 172 && octets[1] >= 16 && octets[1] <= 31) {
+            return true;
+        }
+        if (octets[0] == 192 && octets[1] == 168) {
+            return true;
+        }
+        return false;
+    }
+
+    /**
+     * The local IP a clone reports: the profile value when set and
+     * a valid private address, otherwise the fixed fake default.
+     * A private address has no country of its own, so the profile
+     * value is a random 192.168.x.x — it only has to differ from
+     * the phone's real local IP, which it always does.
+     */
+    public static String effectiveLocalIp(String localIp) {
+        if (isValidLocalIp(localIp)) {
+            return localIp;
+        }
+        return DEFAULT_FAKE_IP;
+    }
 
     /**
      * The screen a clone reports (null = the phone's real screen).
@@ -222,6 +286,7 @@ public class VirtualUserSettings {
         sSsid = null;
         sWidevineId = null;
         sDeviceName = null;
+        sLocalIp = null;
         sScreenWidth = null;
         sScreenHeight = null;
         sScreenDensityDpi = null;

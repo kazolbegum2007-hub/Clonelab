@@ -180,7 +180,8 @@ class LogsActivity : AppCompatActivity() {
             out.append("Subscriptions: (none)\n")
             out.append("Bluetooth bonded devices: (none)\n")
             out.append("Bluetooth address: 02:00:00:00:00:00\n")
-            out.append("Local IP: ").append(VirtualUserSettings.DEFAULT_FAKE_IP).append(" (fake)\n")
+            out.append("Local IP: ").append(VirtualUserSettings.effectiveLocalIp(s.localIp))
+            out.append(if (s.localIp != null) " (from profile)" else " (fake default)").append("\n")
             out.append("/sys wlan MAC: ").append(s.wifiMac ?: "ac:62:5a:82:65:c4 (built-in fake, not set)").append("\n")
             val proxy = if (s.proxyHost != null) "${s.proxyHost}:${s.proxyPort ?: 8080}" else "(none)"
             out.append("Proxy: ").append(proxy).append("\n")

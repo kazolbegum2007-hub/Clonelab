@@ -21,15 +21,16 @@ import java.util.TimeZone
 /**
  * Per-virtual-user profile: language, timezone, country, a default fake
  * location, a custom Android ID, a custom Wi-Fi MAC, an optional
- * HTTP(S) proxy, a custom IMEI / MEID / IMSI, a phone number and a
- * Wi-Fi network name. Nothing here is fixed: every field can be set,
- * changed or cleared from this screen, and an empty field means "use
- * the default" (the phone's own value, or the built-in fake value).
+ * HTTP(S) proxy, a custom IMEI / MEID / IMSI, a phone number, a
+ * Wi-Fi network name, a device name, a screen size and a local IP.
+ * Nothing here is fixed: every field can be set, changed or cleared
+ * from this screen, and an empty field means "use the default" (the
+ * phone's own value, or the built-in fake value).
  *
  * One profile per user: every app cloned into this user gets the same
  * profile, and editing the profile changes it for all of them.
  * Language/timezone/country/Android ID/MAC/proxy/IMEI/MEID/IMSI/phone
- * number/SSID are applied when the clone's process starts
+ * number/SSID/local IP are applied when the clone's process starts
  * (BlackBoxLoader), so a running clone picks them up the next time it
  * starts; the default location is applied at install time
  * (AppsRepository) and, when it changes, re-applied to apps still on
@@ -37,9 +38,10 @@ import java.util.TimeZone
  * Picking a country fills the country-specific fields for it
  * (language, timezone, phone number, IMSI, default location) and
  * generates any identity field still empty; every field stays
- * editable afterwards.
- * The device model is deliberately NOT here — per-clone model is not
- * supported (see NOT_DONE.md).
+ * editable afterwards. Picking the same country again only fills
+ * the fields still empty — it never regenerates the phone number
+ * or IMSI. The device model is deliberately NOT here — per-clone
+ * model is not supported (see NOT_DONE.md).
  */
 class UserProfileActivity : LoadingActivity() {
 
@@ -223,7 +225,16 @@ class UserProfileActivity : LoadingActivity() {
             override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: android.view.View?, position: Int, id: Long) {
                 if (!countrySpinnerReady) return
                 val code = countryOptions[position].first ?: return
-                if (code == lastAppliedCountry) return
+                if (code == lastAppliedCountry) {
+                    // Same country again: the country fields are
+                    // already right, but fill anything still empty
+                    // (local IP, screen, device name, ...) without
+                    // regenerating the phone number or IMSI.
+                    fillEmptyIdentityFields()
+                    val label = countryOptions.firstOrNull { it.first == code }?.second ?: code
+                    toast(getString(R.string.user_profile_country_filled, label))
+                    return
+                }
                 lastAppliedCountry = code
                 applyCountryDefaults(code)
             }
@@ -273,6 +284,10 @@ class UserProfileActivity : LoadingActivity() {
             val preset = generateScreen()
             viewBinding.screenSpinner.setSelection(screenOptions.indexOfFirst { it.first == preset })
         }
+        viewBinding.localIpEdit.setText(settings.localIp ?: "")
+        viewBinding.generateLocalIpButton.setOnClickListener {
+            viewBinding.localIpEdit.setText(generateLocalIp())
+        }
         viewBinding.wifiSsidEdit.setText(settings.wifiSsid ?: "")
 
         viewBinding.chooseLocationButton.setOnClickListener { openMapPicker() }
@@ -302,6 +317,7 @@ class UserProfileActivity : LoadingActivity() {
             viewBinding.phoneNumberEdit.setText("")
             viewBinding.deviceNameEdit.setText("")
             viewBinding.screenSpinner.setSelection(0)
+            viewBinding.localIpEdit.setText("")
             viewBinding.wifiSsidEdit.setText("")
         }
     }
@@ -378,12 +394,14 @@ class UserProfileActivity : LoadingActivity() {
      * one: language, timezone, phone number, IMSI and the default
      * location (the capital's coordinates) follow the country, and
      * any identity field still empty gets a generated value — that
-     * includes the device name and the screen (a random preset when
-     * it is still on System default). Fields already filled stay
+     * includes the device name, the screen (a random preset when it
+     * is still on System default) and the local IP (a random private
+     * address; a private address has no country of its own, so it is
+     * not derived from the country). Fields already filled stay
      * editable — change anything before saving, including picking
      * another point on the map. Only runs when the country actually
-     * changes, never on screen load and never for the same country
-     * twice.
+     * changes, never on screen load; picking the same country again
+     * only fills the fields still empty (see the spinner listener).
      */
     private fun applyCountryDefaults(countryCode: String) {
         val defaults = countryDefaults[countryCode] ?: return
@@ -394,18 +412,36 @@ class UserProfileActivity : LoadingActivity() {
         pendingLatitude = defaults.latitude
         pendingLongitude = defaults.longitude
         updateLocationText()
+        fillEmptyIdentityFields()
+        val label = countryOptions.firstOrNull { it.first == countryCode }?.second ?: countryCode
+        toast(getString(R.string.user_profile_country_filled, label))
+    }
+
+    /**
+     * Generates a value for every identity field that is still
+     * empty, and picks a random screen preset when the screen is
+     * still on System default. Never touches a field the user
+     * already filled — so it is safe to run on a same-country
+     * re-pick as well as on a real country change.
+     */
+    private fun fillEmptyIdentityFields() {
         if (viewBinding.androidIdEdit.text.isNullOrBlank()) viewBinding.androidIdEdit.setText(generateAndroidId())
         if (viewBinding.wifiMacEdit.text.isNullOrBlank()) viewBinding.wifiMacEdit.setText(generateMac())
         if (viewBinding.imeiEdit.text.isNullOrBlank()) viewBinding.imeiEdit.setText(generateImei())
         if (viewBinding.meidEdit.text.isNullOrBlank()) viewBinding.meidEdit.setText(generateMeid())
         if (viewBinding.widevineIdEdit.text.isNullOrBlank()) viewBinding.widevineIdEdit.setText(generateWidevineId())
         if (viewBinding.deviceNameEdit.text.isNullOrBlank()) viewBinding.deviceNameEdit.setText(generateDeviceName())
+        if (viewBinding.localIpEdit.text.isNullOrBlank()) viewBinding.localIpEdit.setText(generateLocalIp())
         if (viewBinding.screenSpinner.selectedItemPosition == 0) {
             val preset = generateScreen()
             viewBinding.screenSpinner.setSelection(screenOptions.indexOfFirst { it.first == preset })
         }
-        val label = countryOptions.firstOrNull { it.first == countryCode }?.second ?: countryCode
-        toast(getString(R.string.user_profile_country_filled, label))
+    }
+
+    /** A random private address in the 192.168.x.x home range. */
+    private fun generateLocalIp(): String {
+        val random = java.security.SecureRandom()
+        return "192.168." + random.nextInt(256) + "." + (2 + random.nextInt(253))
     }
 
     /** A phone number for the selected country: dial code + a plausible mobile number. No country means a plain 10-digit number. */
@@ -558,6 +594,11 @@ class UserProfileActivity : LoadingActivity() {
             toast(R.string.user_profile_invalid_device_name)
             return
         }
+        val localIp = viewBinding.localIpEdit.text.toString().trim()
+        if (localIp.isNotEmpty() && !VirtualUserSettings.isValidLocalIp(localIp)) {
+            toast(R.string.user_profile_invalid_local_ip)
+            return
+        }
         val screen = selectedScreen()
         val proxyHost = viewBinding.proxyHostEdit.text.toString().trim()
         val proxyPortText = viewBinding.proxyPortEdit.text.toString().trim()
@@ -588,6 +629,7 @@ class UserProfileActivity : LoadingActivity() {
             wifiSsid = wifiSsid.ifEmpty { null },
             widevineId = widevineId.ifEmpty { null },
             deviceName = deviceName.ifEmpty { null },
+            localIp = localIp.ifEmpty { null },
             screenWidth = screen?.first,
             screenHeight = screen?.second,
             screenDensityDpi = screen?.third,
