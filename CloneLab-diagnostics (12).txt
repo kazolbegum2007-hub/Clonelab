@@ -1,0 +1,814 @@
+=== CLONELAB IDENTITY — what clones see ===
+Values the hooks report for each virtual user, computed with the same rules the engine uses.
+Device model (real, NOT faked): I2302 / iQOO
+Also NOT faked: public IP, camera/mic/sensors, native model/CPU reads (model-level only — every phone of this model reports the same).
+
+--- User 0 (profile not set up yet) ---
+Language: system default
+Timezone: system default
+Country: system default (no profile — real country)
+Android ID: 689c6f9a819e22a2 (auto per-user)
+Wi-Fi MAC: 3a:1b:b2:5b:4f:26 (auto per-user)
+IMEI: 553440262473878 (auto per-user, valid Luhn)
+MEID: 3ce01f27006158 (auto per-user)
+IMSI: 001715102823806 (auto per-user, valid Luhn)
+Phone number: (none)
+Wi-Fi SSID: BlackBox_Wifi
+Operator (MCC+MNC): REAL operator (no profile)
+SIM serial: 8900171510282380601
+Widevine device ID: c57348c1622fc1058e2351c9cae410fc (auto per-user, never the real one)
+Device name: Android
+Screen: system default (real screen)
+Wi-Fi scan results: (none — empty)
+Saved Wi-Fi networks: (none — empty)
+Subscriptions: (none)
+Bluetooth bonded devices: (none)
+Bluetooth address: 02:00:00:00:00:00
+Local IP: 192.168.173.241 (auto per-user)
+/sys wlan MAC: 3a:1b:b2:5b:4f:26
+Proxy: (none)
+Default location: (not set)
+Fake location: turns ON for this user's apps when a default location is saved (pattern OWN_MODE)
+
+--- User 1 (profile not set up yet) ---
+Language: system default
+Timezone: system default
+Country: system default (no profile — real country)
+Android ID: 1c7427a969b3066f (auto per-user)
+Wi-Fi MAC: 02:cc:39:7d:a7:60 (auto per-user)
+IMEI: 598105255499415 (auto per-user, valid Luhn)
+MEID: 7fc6d0a9853879 (auto per-user)
+IMSI: 001384611122133 (auto per-user, valid Luhn)
+Phone number: (none)
+Wi-Fi SSID: BlackBox_Wifi
+Operator (MCC+MNC): REAL operator (no profile)
+SIM serial: 8900138461112213301
+Widevine device ID: ea9ab4aaa808dec3e0bbf05b52933fbd (auto per-user, never the real one)
+Device name: Android
+Screen: system default (real screen)
+Wi-Fi scan results: (none — empty)
+Saved Wi-Fi networks: (none — empty)
+Subscriptions: (none)
+Bluetooth bonded devices: (none)
+Bluetooth address: 02:00:00:00:00:00
+Local IP: 192.168.182.75 (auto per-user)
+/sys wlan MAC: 02:cc:39:7d:a7:60
+Proxy: (none)
+Default location: (not set)
+Fake location: turns ON for this user's apps when a default location is saved (pattern OWN_MODE)
+
+--- User 2 (profile not set up yet) ---
+Language: system default
+Timezone: system default
+Country: system default (no profile — real country)
+Android ID: daab593860cc0b7c (auto per-user)
+Wi-Fi MAC: e6:5d:80:29:83:a7 (auto per-user)
+IMEI: 602574815247750 (auto per-user, valid Luhn)
+MEID: 828fc72abb2262 (auto per-user)
+IMSI: 001964149379857 (auto per-user, valid Luhn)
+Phone number: (none)
+Wi-Fi SSID: BlackBox_Wifi
+Operator (MCC+MNC): REAL operator (no profile)
+SIM serial: 8900196414937985701
+Widevine device ID: 525263cf9869b5ed4bdddd42c20c13a4 (auto per-user, never the real one)
+Device name: Android
+Screen: system default (real screen)
+Wi-Fi scan results: (none — empty)
+Saved Wi-Fi networks: (none — empty)
+Subscriptions: (none)
+Bluetooth bonded devices: (none)
+Bluetooth address: 02:00:00:00:00:00
+Local IP: 192.168.0.113 (auto per-user)
+/sys wlan MAC: e6:5d:80:29:83:a7
+Proxy: (none)
+Default location: (not set)
+Fake location: turns ON for this user's apps when a default location is saved (pattern OWN_MODE)
+
+--- User 3 ---
+Language: en
+Timezone: Asia/Tokyo
+Country: JP
+Android ID: 40f5a68410429211 (from profile)
+Wi-Fi MAC: 32:e9:11:d6:ae:d5 (from profile)
+IMEI: 376637850886941 (from profile)
+MEID: 2e629aa82a3e14 (from profile)
+IMSI: 440012956342829 (from profile)
+Phone number: +818668533004
+Wi-Fi SSID: MyNetwork-8462
+Operator (MCC+MNC): 44001
+SIM serial: 8944001295634282901
+Widevine device ID: 0a1e9ead597b645eb2ff528df121885a (from profile)
+Device name: Mobile
+Screen: 720 x 1600 @ 320 dpi
+Wi-Fi scan results: (none — empty)
+Saved Wi-Fi networks: (none — empty)
+Subscriptions: (none)
+Bluetooth bonded devices: (none)
+Bluetooth address: 02:00:00:00:00:00
+Local IP: 192.168.128.217 (from profile)
+/sys wlan MAC: 32:e9:11:d6:ae:d5
+Proxy: (none)
+Default location: 35.6762, 139.6503
+Fake location: turns ON for this user's apps when a default location is saved (pattern OWN_MODE)
+
+
+=== HOOK AUDIT ===
+App requests and results — newest first. Each line shows what a cloned app asked for and what it got.
+
+00:11:13 | user=3 | pkg=com.metokj.meto | api=ITelephonyManagerProxy.getNetworkCountryIsoForPhone | source=PROFILE | value=jp
+00:11:13 | user=3 | pkg=com.metokj.meto | api=ISubProxy.getSlotIndex | source=FAKE | value=-1
+00:11:13 | user=3 | pkg=com.metokj.meto | api=ILocationManagerProxy.getLastLocation | source=PROFILE | value=Location[gps *** hAcc=40.0 et=0 vel=0.0 bear=0.0
+00:11:13 | user=3 | pkg=com.metokj.meto | api=IWifiManagerProxy.getDhcpInfo | source=REAL | value=ipaddr 192.168.128.217 gateway 192.168.128.1 net
+00:11:10 | user=3 | pkg=com.metokj.meto | api=NetworkInterface.getInetAddresses(wlan0) | source=PROFILE | value=192.168.128.217
+00:11:10 | user=3 | pkg=com.metokj.meto | api=SystemProperties.get(gsm.*) | source=PROFILE | value=44001
+00:11:10 | user=3 | pkg=com.metokj.meto | api=ISubProxy.getPhoneId | source=FAKE | value=-1
+00:11:10 | user=3 | pkg=com.metokj.meto | api=ISubProxy.getActiveDataSubscriptionId | source=FAKE | value=-1
+00:11:10 | user=3 | pkg=com.metokj.meto | api=ISubProxy.getDefaultSubIdAsUser | source=FAKE | value=-1
+00:11:10 | user=3 | pkg=com.metokj.meto | api=ISubProxy.getDefaultVoiceSubIdAsUser | source=FAKE | value=-1
+00:11:10 | user=3 | pkg=com.metokj.meto | api=ISubProxy.getDefaultSmsSubIdAsUser | source=FAKE | value=-1
+00:11:10 | user=3 | pkg=com.metokj.meto | api=ISubProxy.getDefaultDataSubId | source=FAKE | value=-1
+00:11:09 | user=3 | pkg=com.metokj.meto | api=Settings.Secure.android_id | source=PROFILE | value=40f5a68410429211
+22:09:33 | user=2 | pkg=com.metokj.meto | api=ITelephonyManagerProxy.getNetworkCountryIsoForPhone | source=PROFILE | value=th
+22:09:33 | user=2 | pkg=com.metokj.meto | api=ISubProxy.getSlotIndex | source=FAKE | value=-1
+22:09:33 | user=2 | pkg=com.metokj.meto | api=ILocationManagerProxy.getLastLocation | source=PROFILE | value=Location[gps *** hAcc=40.0 et=0 vel=0.0 bear=0.0
+22:09:33 | user=2 | pkg=com.metokj.meto | api=IWifiManagerProxy.getDhcpInfo | source=REAL | value=ipaddr 192.168.104.46 gateway 192.168.104.1 netm
+22:09:30 | user=2 | pkg=com.metokj.meto | api=NetworkInterface.getInetAddresses(wlan0) | source=PROFILE | value=192.168.104.46
+22:09:30 | user=2 | pkg=com.metokj.meto | api=ISubProxy.getDefaultSubIdAsUser | source=FAKE | value=-1
+22:09:30 | user=2 | pkg=com.metokj.meto | api=ISubProxy.getDefaultVoiceSubIdAsUser | source=FAKE | value=-1
+22:09:30 | user=2 | pkg=com.metokj.meto | api=ISubProxy.getDefaultSmsSubIdAsUser | source=FAKE | value=-1
+22:09:30 | user=2 | pkg=com.metokj.meto | api=ISubProxy.getDefaultDataSubId | source=FAKE | value=-1
+22:09:30 | user=2 | pkg=com.metokj.meto | api=SystemProperties.get(gsm.*) | source=PROFILE | value=52001
+22:09:30 | user=2 | pkg=com.metokj.meto | api=ISubProxy.getPhoneId | source=FAKE | value=-1
+22:09:30 | user=2 | pkg=com.metokj.meto | api=ISubProxy.getActiveDataSubscriptionId | source=FAKE | value=-1
+22:09:29 | user=2 | pkg=com.metokj.meto | api=Settings.Secure.android_id | source=PROFILE | value=98ea1d1f768785fc
+16:08:38 | user=1 | pkg=com.metokj.meto | api=ILocationManagerProxy.getLastLocation | source=PROFILE | value=Location[gps *** hAcc=40.0 et=0 vel=0.0 bear=0.0
+16:08:35 | user=1 | pkg=com.metokj.meto | api=ITelephonyManagerProxy.getNetworkCountryIsoForPhone | source=PROFILE | value=es
+16:08:35 | user=1 | pkg=com.metokj.meto | api=ISubProxy.getSlotIndex | source=FAKE | value=-1
+16:08:35 | user=1 | pkg=com.metokj.meto | api=IWifiManagerProxy.getDhcpInfo | source=REAL | value=ipaddr 192.168.197.184 gateway 192.168.197.1 net
+16:08:18 | user=1 | pkg=com.metokj.meto | api=NetworkInterface.getInetAddresses(wlan0) | source=PROFILE | value=192.168.197.184
+16:08:14 | user=1 | pkg=com.metokj.meto | api=ISubProxy.getDefaultSubIdAsUser | source=FAKE | value=-1
+16:08:14 | user=1 | pkg=com.metokj.meto | api=ISubProxy.getDefaultVoiceSubIdAsUser | source=FAKE | value=-1
+16:08:14 | user=1 | pkg=com.metokj.meto | api=ISubProxy.getDefaultSmsSubIdAsUser | source=FAKE | value=-1
+16:08:14 | user=1 | pkg=com.metokj.meto | api=ISubProxy.getDefaultDataSubId | source=FAKE | value=-1
+16:08:14 | user=1 | pkg=com.metokj.meto | api=SystemProperties.get(gsm.*) | source=PROFILE | value=21401
+16:08:14 | user=1 | pkg=com.metokj.meto | api=ISubProxy.getPhoneId | source=FAKE | value=-1
+16:08:14 | user=1 | pkg=com.metokj.meto | api=ISubProxy.getActiveDataSubscriptionId | source=FAKE | value=-1
+16:08:14 | user=1 | pkg=com.metokj.meto | api=Settings.Secure.android_id | source=PROFILE | value=92fefee5d21f97a1
+06:59:38 | user=0 | pkg=com.metokj.meto | api=ILocationManagerProxy.getLastLocation | source=PROFILE | value=Location[gps *** hAcc=40.0 et=0 vel=0.0 bear=0.0
+06:59:36 | user=0 | pkg=com.metokj.meto | api=IWifiManagerProxy.getDhcpInfo | source=REAL | value=ipaddr 192.168.142.206 gateway 192.168.142.1 net
+06:59:36 | user=0 | pkg=com.metokj.meto | api=ITelephonyManagerProxy.getNetworkCountryIsoForPhone | source=PROFILE | value=us
+06:59:36 | user=0 | pkg=com.metokj.meto | api=ISubProxy.getSlotIndex | source=FAKE | value=-1
+06:59:32 | user=0 | pkg=com.metokj.meto | api=NetworkInterface.getInetAddresses(wlan0) | source=PROFILE | value=192.168.142.206
+06:59:31 | user=0 | pkg=com.metokj.meto | api=ISubProxy.getDefaultSubIdAsUser | source=FAKE | value=-1
+06:59:31 | user=0 | pkg=com.metokj.meto | api=ISubProxy.getDefaultVoiceSubIdAsUser | source=FAKE | value=-1
+06:59:31 | user=0 | pkg=com.metokj.meto | api=ISubProxy.getDefaultSmsSubIdAsUser | source=FAKE | value=-1
+06:59:31 | user=0 | pkg=com.metokj.meto | api=ISubProxy.getDefaultDataSubId | source=FAKE | value=-1
+06:59:31 | user=0 | pkg=com.metokj.meto | api=SystemProperties.get(gsm.*) | source=PROFILE | value=31001
+06:59:31 | user=0 | pkg=com.metokj.meto | api=ISubProxy.getPhoneId | source=FAKE | value=-1
+06:59:31 | user=0 | pkg=com.metokj.meto | api=ISubProxy.getActiveDataSubscriptionId | source=FAKE | value=-1
+06:59:30 | user=0 | pkg=com.metokj.meto | api=Settings.Secure.android_id | source=PROFILE | value=b552c33ebbfa6154
+#          EMPTY = null result, BY_DESIGN = passes through by design, ERROR = hook threw.
+# Sources: PROFILE = matches the profile fake, FAKE = fixed/empty fake, REAL = real phone value leaked,
+# Columns: HH:MM:SS | user=<id> | pkg=<package> | api=<proxy>.<method> | source=<SOURCE> | value=<preview>
+# HookAudit — one line per first-seen / source-changed identity-API call.
+
+=== CLONELAB APP LOG ===
+[2026-12-02 13:58:50.890] [INFO] [APP] Application process started
+
+[2026-12-02 13:58:50.903] [INFO] [LIFECYCLE] attachBaseContext completed
+
+[2026-12-02 13:58:51.653] [INFO] [APP] Application process started
+
+[2026-12-02 13:58:51.663] [INFO] [LIFECYCLE] attachBaseContext completed
+
+[2026-12-02 13:58:52.167] [SUCCESS] [STARTUP] AppManager initialization completed
+
+[2026-12-02 13:58:52.178] [SUCCESS] [STARTUP] AppManager initialization completed
+
+[2026-12-02 13:59:12.636] [SUCCESS] [INSTALL] Package install succeeded for com.metokj.meto (virtual user 0)
+
+[2026-12-02 13:59:12.655] [SUCCESS] [FAKE_LOCATION] Applied user 0 default location to com.metokj.meto
+
+[2026-12-02 13:59:27.171] [SUCCESS] [LAUNCH] Launch succeeded for com.metokj.meto (virtual user 0)
+
+[2026-12-02 13:59:27.575] [INFO] [APP] Application process started
+
+[2026-12-02 13:59:27.580] [INFO] [LIFECYCLE] attachBaseContext completed
+
+[2026-12-02 13:59:27.919] [SUCCESS] [STARTUP] AppManager initialization completed
+
+[2026-12-02 13:59:28.297] [INFO] [VIRTUAL_APP_LIFECYCLE] Virtual app process starting: package=com.metokj.meto, process=com.metokj.meto, user=0
+
+[2026-12-02 06:59:28.581] [INFO] [VIRTUAL_APP_LIFECYCLE] Virtual app create started: package=com.metokj.meto, process=com.metokj.meto, user=0
+
+[2026-12-02 06:59:30.953] [SUCCESS] [VIRTUAL_APP_LIFECYCLE] Virtual app initialized: package=com.metokj.meto, process=com.metokj.meto, user=0
+
+[2026-12-02 17:07:47.510] [INFO] [APP] Application process started
+
+[2026-12-02 17:07:47.519] [INFO] [LIFECYCLE] attachBaseContext completed
+
+[2026-12-02 17:07:47.848] [INFO] [APP] Application process started
+
+[2026-12-02 17:07:47.864] [INFO] [LIFECYCLE] attachBaseContext completed
+
+[2026-12-02 17:07:48.231] [SUCCESS] [STARTUP] AppManager initialization completed
+
+[2026-12-02 17:07:48.229] [SUCCESS] [STARTUP] AppManager initialization completed
+
+[2026-12-02 17:08:09.515] [SUCCESS] [INSTALL] Package install succeeded for com.metokj.meto (virtual user 1)
+
+[2026-12-02 17:08:09.536] [SUCCESS] [FAKE_LOCATION] Applied user 1 default location to com.metokj.meto
+
+[2026-12-02 17:08:10.811] [SUCCESS] [LAUNCH] Launch succeeded for com.metokj.meto (virtual user 1)
+
+[2026-12-02 17:08:11.115] [INFO] [APP] Application process started
+
+[2026-12-02 17:08:11.119] [INFO] [LIFECYCLE] attachBaseContext completed
+
+[2026-12-02 17:08:11.368] [SUCCESS] [STARTUP] AppManager initialization completed
+
+[2026-12-02 17:08:11.671] [INFO] [VIRTUAL_APP_LIFECYCLE] Virtual app process starting: package=com.metokj.meto, process=com.metokj.meto, user=1
+
+[2026-12-02 16:08:11.905] [INFO] [VIRTUAL_APP_LIFECYCLE] Virtual app create started: package=com.metokj.meto, process=com.metokj.meto, user=1
+
+[2026-12-02 16:08:14.276] [SUCCESS] [VIRTUAL_APP_LIFECYCLE] Virtual app initialized: package=com.metokj.meto, process=com.metokj.meto, user=1
+
+[2026-12-02 17:09:27.764] [SUCCESS] [INSTALL] Package install succeeded for com.metokj.meto (virtual user 2)
+
+[2026-12-02 17:09:27.772] [SUCCESS] [FAKE_LOCATION] Applied user 2 default location to com.metokj.meto
+
+[2026-12-02 17:09:28.794] [SUCCESS] [LAUNCH] Launch succeeded for com.metokj.meto (virtual user 2)
+
+[2026-12-02 17:09:29.101] [INFO] [APP] Application process started
+
+[2026-12-02 17:09:29.105] [INFO] [LIFECYCLE] attachBaseContext completed
+
+[2026-12-02 17:09:29.325] [SUCCESS] [STARTUP] AppManager initialization completed
+
+[2026-12-02 17:09:29.559] [INFO] [VIRTUAL_APP_LIFECYCLE] Virtual app process starting: package=com.metokj.meto, process=com.metokj.meto, user=2
+
+[2026-12-02 22:09:29.749] [INFO] [VIRTUAL_APP_LIFECYCLE] Virtual app create started: package=com.metokj.meto, process=com.metokj.meto, user=2
+
+[2026-12-02 22:09:29.999] [SUCCESS] [VIRTUAL_APP_LIFECYCLE] Virtual app initialized: package=com.metokj.meto, process=com.metokj.meto, user=2
+
+[2026-12-02 17:10:01.146] [INFO] [APP] Application process started
+
+[2026-12-02 17:10:01.150] [INFO] [LIFECYCLE] attachBaseContext completed
+
+[2026-12-02 17:10:01.424] [INFO] [APP] Application process started
+
+[2026-12-02 17:10:01.427] [INFO] [LIFECYCLE] attachBaseContext completed
+
+[2026-12-02 17:10:01.815] [SUCCESS] [STARTUP] AppManager initialization completed
+
+[2026-12-02 17:10:01.820] [SUCCESS] [STARTUP] AppManager initialization completed
+
+[2026-12-02 17:10:15.427] [INFO] [APP] Application process started
+
+[2026-12-02 17:10:15.432] [INFO] [LIFECYCLE] attachBaseContext completed
+
+[2026-12-02 17:10:15.610] [SUCCESS] [STARTUP] AppManager initialization completed
+
+[2026-12-02 17:10:17.527] [INFO] [APP] Application process started
+
+[2026-12-02 17:10:17.531] [INFO] [LIFECYCLE] attachBaseContext completed
+
+[2026-12-02 17:10:17.703] [SUCCESS] [STARTUP] AppManager initialization completed
+
+[2026-12-02 17:10:19.437] [SUCCESS] [UNINSTALL] Uninstall succeeded for com.metokj.meto (virtual user 2; keepData=false)
+
+[2026-12-02 17:10:24.642] [SUCCESS] [UNINSTALL] Uninstall succeeded for com.metokj.meto (virtual user 1; keepData=false)
+
+[2026-12-02 17:10:30.604] [SUCCESS] [UNINSTALL] Uninstall succeeded for com.metokj.meto (virtual user 0; keepData=false)
+
+[2026-12-02 17:10:56.065] [INFO] [APP] Application process started
+
+[2026-12-02 17:10:56.078] [INFO] [LIFECYCLE] attachBaseContext completed
+
+[2026-12-02 17:10:56.304] [SUCCESS] [STARTUP] AppManager initialization completed
+
+[2026-12-02 17:11:06.866] [SUCCESS] [INSTALL] Package install succeeded for com.metokj.meto (virtual user 3)
+
+[2026-12-02 17:11:06.888] [SUCCESS] [FAKE_LOCATION] Applied user 3 default location to com.metokj.meto
+
+[2026-12-02 17:11:08.626] [SUCCESS] [LAUNCH] Launch succeeded for com.metokj.meto (virtual user 3)
+
+[2026-12-02 17:11:08.913] [INFO] [APP] Application process started
+
+[2026-12-02 17:11:08.917] [INFO] [LIFECYCLE] attachBaseContext completed
+
+[2026-12-02 17:11:09.118] [SUCCESS] [STARTUP] AppManager initialization completed
+
+[2026-12-02 17:11:09.382] [INFO] [VIRTUAL_APP_LIFECYCLE] Virtual app process starting: package=com.metokj.meto, process=com.metokj.meto, user=3
+
+[2026-12-03 00:11:09.540] [INFO] [VIRTUAL_APP_LIFECYCLE] Virtual app create started: package=com.metokj.meto, process=com.metokj.meto, user=3
+
+[2026-12-03 00:11:09.771] [SUCCESS] [VIRTUAL_APP_LIFECYCLE] Virtual app initialized: package=com.metokj.meto, process=com.metokj.meto, user=3
+
+
+
+=== SYSTEM LOGCAT (this app's UID only) ===
+System log — this app's UID only. Android does not let an app read other apps' logs.
+Cloned apps run under CloneLab's UID, so their crashes appear here.
+Lines kept: 500 (oldest lines dropped)
+
+12-02 17:11:16.204 11552 12436 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String,java.lang.String)
+12-02 17:11:16.204 11552 12436 I Pine    : handleBridge: artMethod=0x709a7228 originExtras=0xb4000073c137b230 extras=0xb4000073c1392ca0 sp=0x7064f02630
+12-02 17:11:16.205 11552 12436 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String,java.lang.String)
+12-02 17:11:16.219 11552 11598 I Pine    : handleBridge: artMethod=0x709a7208 originExtras=0xb4000073c137b1c0 extras=0xb4000073c13a75a0 sp=0x72df9bf290
+12-02 17:11:16.220 11552 11598 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String)
+12-02 17:11:16.566 11552 11598 I Pine    : handleBridge: artMethod=0x709a7208 originExtras=0xb4000073c137b1c0 extras=0xb4000073c13a75a0 sp=0x72df9bf290
+12-02 17:11:16.567 11552 11598 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String)
+12-02 17:11:16.792 11552 11598 I Pine    : handleBridge: artMethod=0x709a7208 originExtras=0xb4000073c137b1c0 extras=0xb4000073c13a75a0 sp=0x72df9bf290
+12-02 17:11:16.793 11552 11598 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String)
+12-02 17:11:17.280 11552 11664 I Pine    : handleBridge: artMethod=0x709a7228 originExtras=0xb4000073c137b230 extras=0xb4000073c13aa240 sp=0x7291eae5e0
+12-02 17:11:17.280 11552 11664 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String,java.lang.String)
+12-02 17:11:17.281 11552 11664 I Pine    : handleBridge: artMethod=0x709a7228 originExtras=0xb4000073c137b230 extras=0xb4000073c13aa240 sp=0x7291eae5e0
+12-02 17:11:17.281 11552 11664 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String,java.lang.String)
+12-02 17:11:17.282 11552 11664 I Pine    : handleBridge: artMethod=0x709a7228 originExtras=0xb4000073c137b230 extras=0xb4000073c13aa240 sp=0x7291eae5e0
+12-02 17:11:17.282 11552 11664 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String,java.lang.String)
+12-02 17:11:17.283 11552 11664 I Pine    : handleBridge: artMethod=0x709a7228 originExtras=0xb4000073c137b230 extras=0xb4000073c13aa240 sp=0x7291eae5e0
+12-02 17:11:17.283 11552 11664 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String,java.lang.String)
+12-02 17:11:17.284 11552 11664 I Pine    : handleBridge: artMethod=0x709a7228 originExtras=0xb4000073c137b230 extras=0xb4000073c13aa240 sp=0x7291eae270
+12-02 17:11:17.284 11552 11664 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String,java.lang.String)
+12-02 17:11:17.285 11552 11664 I Pine    : handleBridge: artMethod=0x709a7228 originExtras=0xb4000073c137b230 extras=0xb4000073c13aa240 sp=0x7291eae260
+12-02 17:11:17.285 11552 11664 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String,java.lang.String)
+12-02 17:11:17.285 11552 11664 I Pine    : handleBridge: artMethod=0x709a7228 originExtras=0xb4000073c137b230 extras=0xb4000073c13aa240 sp=0x7291eae5e0
+12-02 17:11:17.286 11552 11664 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String,java.lang.String)
+12-02 17:11:17.353 11552 11552 I Pine    : handleBridge: artMethod=0x709a7228 originExtras=0xb4000073c137b230 extras=0xb4000073c13a0f40 sp=0x7fcf03f100
+12-02 17:11:17.354 11552 11552 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String,java.lang.String)
+12-02 17:11:17.361 11552 11585 I Pine    : handleBridge: artMethod=0x709a7208 originExtras=0xb4000073c137b1c0 extras=0xb4000073c13a5c40 sp=0x72e3b45770
+12-02 17:11:17.361 11552 11585 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String)
+12-02 17:11:17.362 11552 11585 I Pine    : handleBridge: artMethod=0x709a7208 originExtras=0xb4000073c137b1c0 extras=0xb4000073c13a5c40 sp=0x72e3b45790
+12-02 17:11:17.362 11552 11585 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String)
+12-02 17:11:17.362 11552 11585 I Pine    : handleBridge: artMethod=0x709a7208 originExtras=0xb4000073c137b1c0 extras=0xb4000073c13a5c40 sp=0x72e3b45770
+12-02 17:11:17.363 11552 11585 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String)
+12-02 17:11:17.364 11552 11585 I Pine    : handleBridge: artMethod=0x709a7208 originExtras=0xb4000073c137b1c0 extras=0xb4000073c13a5c40 sp=0x72e3b456a0
+12-02 17:11:17.364 11552 11585 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String)
+12-02 17:11:17.372 11552 11552 I Pine    : handleBridge: artMethod=0x709a7208 originExtras=0xb4000073c137b1c0 extras=0xb4000073c13a0f40 sp=0x7fcf040af0
+12-02 17:11:17.372 11552 11552 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String)
+12-02 17:11:17.372 11552 11552 I Pine    : handleBridge: artMethod=0x709a7208 originExtras=0xb4000073c137b1c0 extras=0xb4000073c13a0f40 sp=0x7fcf040a40
+12-02 17:11:17.372 11552 11552 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String)
+12-02 17:11:17.373 11552 11552 I Pine    : handleBridge: artMethod=0x709a7208 originExtras=0xb4000073c137b1c0 extras=0xb4000073c13a0f40 sp=0x7fcf040a60
+12-02 17:11:17.373 11552 11552 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String)
+12-02 17:11:17.373 11552 11552 I Pine    : handleBridge: artMethod=0x709a7228 originExtras=0xb4000073c137b230 extras=0xb4000073c13a0f40 sp=0x7fcf040ab0
+12-02 17:11:17.373 11552 11552 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String,java.lang.String)
+12-02 17:11:17.373 11552 11552 I Pine    : handleBridge: artMethod=0x709a7228 originExtras=0xb4000073c137b230 extras=0xb4000073c13a0f40 sp=0x7fcf040ab0
+12-02 17:11:17.373 11552 11552 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String,java.lang.String)
+12-02 17:11:17.373 11552 11552 I Pine    : handleBridge: artMethod=0x709a7228 originExtras=0xb4000073c137b230 extras=0xb4000073c13a0f40 sp=0x7fcf040ab0
+12-02 17:11:17.373 11552 11552 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String,java.lang.String)
+12-02 17:11:17.406 11552 12436 I Pine    : handleBridge: artMethod=0x709a7228 originExtras=0xb4000073c137b230 extras=0xb4000073c13a3240 sp=0x7064f02630
+12-02 17:11:17.406 11552 12436 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String,java.lang.String)
+12-02 17:11:17.406 11552 12436 I Pine    : handleBridge: artMethod=0x709a7228 originExtras=0xb4000073c137b230 extras=0xb4000073c13a3240 sp=0x7064f02630
+12-02 17:11:17.407 11552 12436 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String,java.lang.String)
+12-02 17:11:17.412 11552 11647 I Pine    : handleBridge: artMethod=0x709a7208 originExtras=0xb4000073c137b1c0 extras=0xb4000073c13aa390 sp=0x72a4debf10
+12-02 17:11:17.412 11552 11647 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String)
+12-02 17:11:17.414 11552 11647 I Pine    : handleBridge: artMethod=0x709a7208 originExtras=0xb4000073c137b1c0 extras=0xb4000073c13aab70 sp=0x72a4debf30
+12-02 17:11:17.414 11552 11647 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String)
+12-02 17:11:17.415 11552 11647 I Pine    : handleBridge: artMethod=0x709a7208 originExtras=0xb4000073c137b1c0 extras=0xb4000073c13aab70 sp=0x72a4debf10
+12-02 17:11:17.415 11552 11647 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String)
+12-02 17:11:17.417 11552 11647 I Pine    : handleBridge: artMethod=0x709a7208 originExtras=0xb4000073c137b1c0 extras=0xb4000073c13aab70 sp=0x72a4debe40
+12-02 17:11:17.417 11552 11647 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String)
+12-02 17:11:17.422 11552 11552 I Pine    : handleBridge: artMethod=0x709a7228 originExtras=0xb4000073c137b230 extras=0xb4000073c13a6ce0 sp=0x7fcf041d30
+12-02 17:11:17.422 11552 11552 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String,java.lang.String)
+12-02 17:11:17.423 11552 11552 I Pine    : handleBridge: artMethod=0x709a7228 originExtras=0xb4000073c137b230 extras=0xb4000073c13a6ce0 sp=0x7fcf0419d0
+12-02 17:11:17.423 11552 11552 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String,java.lang.String)
+12-02 17:11:17.423 11552 11552 I Pine    : handleBridge: artMethod=0x709a7228 originExtras=0xb4000073c137b230 extras=0xb4000073c13a6ce0 sp=0x7fcf0419d0
+12-02 17:11:17.423 11552 11552 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String,java.lang.String)
+12-02 17:11:17.434 11552 11552 I Pine    : handleBridge: artMethod=0x709a7228 originExtras=0xb4000073c137b230 extras=0xb4000073c13a83a0 sp=0x7fcf0428c0
+12-02 17:11:17.434 11552 11552 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String,java.lang.String)
+12-02 17:11:17.434 11552 11552 I Pine    : handleBridge: artMethod=0x709a7228 originExtras=0xb4000073c137b230 extras=0xb4000073c13a83a0 sp=0x7fcf0428c0
+12-02 17:11:17.434 11552 11552 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String,java.lang.String)
+12-02 17:11:17.448 11552 11552 I Pine    : handleBridge: artMethod=0x709a7208 originExtras=0xb4000073c137b1c0 extras=0xb4000073c13a0990 sp=0x7fcf043020
+12-02 17:11:17.448 11552 11552 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String)
+12-02 17:11:17.494 11552 11811 I Pine    : handleBridge: artMethod=0x709a7228 originExtras=0xb4000073c137b230 extras=0xb4000073c1391030 sp=0x704bd8c630
+12-02 17:11:17.495 11552 11811 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String,java.lang.String)
+12-02 17:11:17.495 11552 11811 I Pine    : handleBridge: artMethod=0x709a7228 originExtras=0xb4000073c137b230 extras=0xb4000073c1391030 sp=0x704bd8c630
+12-02 17:11:17.495 11552 11811 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String,java.lang.String)
+12-02 17:11:18.046 11552 11598 I Pine    : handleBridge: artMethod=0x709a7208 originExtras=0xb4000073c137b1c0 extras=0xb4000073c13a1100 sp=0x72df9bf290
+12-02 17:11:18.047 11552 11598 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String)
+12-02 17:11:18.054 11552 11654 I Pine    : handleBridge: artMethod=0x702e3e70 originExtras=0xb4000073c137c0a0 extras=0xb4000073c13a6570 sp=0x729683e910
+12-02 17:11:18.054 11552 11654 D Pine    : handleCall for method public java.util.Enumeration java.net.NetworkInterface.getInetAddresses()
+12-02 17:11:18.054 11552 11654 I Pine    : handleBridge: artMethod=0x702e3e70 originExtras=0xb4000073c137c0a0 extras=0xb4000073c13a6570 sp=0x729683e910
+12-02 17:11:18.054 11552 11654 D Pine    : handleCall for method public java.util.Enumeration java.net.NetworkInterface.getInetAddresses()
+12-02 17:11:18.072 11552 11597 I Pine    : handleBridge: artMethod=0x709a7228 originExtras=0xb4000073c137b230 extras=0xb4000073c13aada0 sp=0x72dface1e0
+12-02 17:11:18.072 11552 11597 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String,java.lang.String)
+12-02 17:11:18.072 11552 11597 I Pine    : handleBridge: artMethod=0x709a7228 originExtras=0xb4000073c137b230 extras=0xb4000073c1392a70 sp=0x72dface050
+12-02 17:11:18.073 11552 11597 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String,java.lang.String)
+12-02 17:11:18.073 11552 11597 I Pine    : handleBridge: artMethod=0x709a7228 originExtras=0xb4000073c137b230 extras=0xb4000073c13aa940 sp=0x72dface050
+12-02 17:11:18.073 11552 11597 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String,java.lang.String)
+12-02 17:11:18.142 11552 11552 I Pine    : handleBridge: artMethod=0x709a7228 originExtras=0xb4000073c137b230 extras=0xb4000073c139d660 sp=0x7fcf041f50
+12-02 17:11:18.142 11552 11552 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String,java.lang.String)
+12-02 17:11:18.187 11552 11597 I Pine    : handleBridge: artMethod=0x709a7228 originExtras=0xb4000073c137b230 extras=0xb4000073c13a6260 sp=0x72dfacd2f0
+12-02 17:11:18.187 11552 11597 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String,java.lang.String)
+12-02 17:11:18.188 11552 11597 I Pine    : handleBridge: artMethod=0x709a7228 originExtras=0xb4000073c137b230 extras=0xb4000073c1391ff0 sp=0x72dfacd160
+12-02 17:11:18.188 11552 11597 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String,java.lang.String)
+12-02 17:11:18.188 11552 11597 I Pine    : handleBridge: artMethod=0x709a7228 originExtras=0xb4000073c137b230 extras=0xb4000073c13a89c0 sp=0x72dfacd160
+12-02 17:11:18.188 11552 11597 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String,java.lang.String)
+12-02 17:11:18.210 11552 11811 I Pine    : handleBridge: artMethod=0x709a7228 originExtras=0xb4000073c137b230 extras=0xb4000073c139bbb0 sp=0x704bd8c630
+12-02 17:11:18.210 11552 11811 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String,java.lang.String)
+12-02 17:11:18.210 11552 11811 I Pine    : handleBridge: artMethod=0x709a7228 originExtras=0xb4000073c137b230 extras=0xb4000073c139bbb0 sp=0x704bd8c630
+12-02 17:11:18.210 11552 11811 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String,java.lang.String)
+12-02 17:11:18.218 11552 11552 I Pine    : handleBridge: artMethod=0x709a7208 originExtras=0xb4000073c137b1c0 extras=0xb4000073c1373dd0 sp=0x7fcf042b10
+12-02 17:11:18.218 11552 11552 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String)
+12-02 17:11:18.221 11552 11552 I Pine    : handleBridge: artMethod=0x709a7208 originExtras=0xb4000073c137b1c0 extras=0xb4000073c13947c0 sp=0x7fcf041cb0
+12-02 17:11:18.221 11552 11552 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String)
+12-02 17:11:18.234 11552 11552 I Pine    : handleBridge: artMethod=0x709a7228 originExtras=0xb4000073c137b230 extras=0xb4000073c13aa710 sp=0x7fcf041e50
+12-02 17:11:18.234 11552 11552 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String,java.lang.String)
+12-02 17:11:18.244 11552 11552 I Pine    : handleBridge: artMethod=0x709a7228 originExtras=0xb4000073c137b230 extras=0xb4000073c13aa710 sp=0x7fcf040e30
+12-02 17:11:18.244 11552 11552 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String,java.lang.String)
+12-02 17:11:18.255 11552 11552 I Pine    : handleBridge: artMethod=0x709a7228 originExtras=0xb4000073c137b230 extras=0xb4000073c13a6570 sp=0x7fcf041820
+12-02 17:11:18.255 11552 11552 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String,java.lang.String)
+12-02 17:11:18.341 11552 11811 E LoadedApk: performReceive() called targeting raw IIntentReceiver for Intent { act=android.net.conn.CONNECTIVITY_CHANGE flg=0x4200010 xflg=0x4 (has extras) }
+12-02 17:11:18.345 11552 11598 I Pine    : handleBridge: artMethod=0x709a7208 originExtras=0xb4000073c137b1c0 extras=0xb4000073c13a6a40 sp=0x72df9bf290
+12-02 17:11:18.345 11552 11598 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String)
+12-02 17:11:18.352 11552 11649 I Pine    : handleBridge: artMethod=0x709a7208 originExtras=0xb4000073c137b1c0 extras=0xb4000073c139e310 sp=0x7298a5cac0
+12-02 17:11:18.352 11552 11649 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String)
+12-02 17:11:18.352 11552 11649 I Pine    : handleBridge: artMethod=0x709a7208 originExtras=0xb4000073c137b1c0 extras=0xb4000073c139e310 sp=0x7298a5c770
+12-02 17:11:18.352 11552 11649 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String)
+12-02 17:11:18.352 11552 11597 I Pine    : handleBridge: artMethod=0x709a7228 originExtras=0xb4000073c137b230 extras=0xb4000073c137ec60 sp=0x72dface180
+12-02 17:11:18.352 11552 11597 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String,java.lang.String)
+12-02 17:11:18.354 11552 11597 I Pine    : handleBridge: artMethod=0x709a7228 originExtras=0xb4000073c137b230 extras=0xb4000073c1392ca0 sp=0x72dfacdff0
+12-02 17:11:18.354 11552 11597 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String,java.lang.String)
+12-02 17:11:18.366 11552 11649 I Pine    : handleBridge: artMethod=0x709a7208 originExtras=0xb4000073c137b1c0 extras=0xb4000073c1378440 sp=0x7298a5cac0
+12-02 17:11:18.366 11552 11649 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String)
+12-02 17:11:18.366 11552 11597 I Pine    : handleBridge: artMethod=0x709a7228 originExtras=0xb4000073c137b230 extras=0xb4000073c13a0df0 sp=0x72dfacdff0
+12-02 17:11:18.366 11552 11597 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String,java.lang.String)
+12-02 17:11:18.367 11552 11649 I Pine    : handleBridge: artMethod=0x709a7208 originExtras=0xb4000073c137b1c0 extras=0xb4000073c1378440 sp=0x7298a5c770
+12-02 17:11:18.367 11552 11649 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String)
+12-02 17:11:18.394 11552 11598 I Pine    : handleBridge: artMethod=0x709a7208 originExtras=0xb4000073c137b1c0 extras=0xb4000073c13a8790 sp=0x72df9bf290
+12-02 17:11:18.394 11552 11598 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String)
+12-02 17:11:18.496 11552 11552 E BufferQueueProducer: [5ecfc89 SurfaceView[com.metokj.meto/com.oversea.smooth.activity.LoginActivity]#3(BLAST Consumer)3](id:2d2000000003,api:0,p:-1,c:11552) disconnect: not connected (req=2)
+12-02 17:11:18.506 11552 11597 I Pine    : handleBridge: artMethod=0x709a7228 originExtras=0xb4000073c137b230 extras=0xb4000073c1392ca0 sp=0x72dfacd920
+12-02 17:11:18.506 11552 11597 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String,java.lang.String)
+12-02 17:11:18.507 11552 11598 I Pine    : handleBridge: artMethod=0x709a7208 originExtras=0xb4000073c137b1c0 extras=0xb4000073c137bd20 sp=0x72df9bf290
+12-02 17:11:18.507 11552 11598 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String)
+12-02 17:11:18.507 11552 11597 I Pine    : handleBridge: artMethod=0x709a7228 originExtras=0xb4000073c137b230 extras=0xb4000073c13ad960 sp=0x72dfacd790
+12-02 17:11:18.507 11552 11597 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String,java.lang.String)
+12-02 17:11:18.509 11552 11597 I Pine    : handleBridge: artMethod=0x709a7228 originExtras=0xb4000073c137b230 extras=0xb4000073c13905b0 sp=0x72dfacd790
+12-02 17:11:18.509 11552 11597 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String,java.lang.String)
+12-02 17:11:18.513 11552 11552 I Pine    : handleBridge: artMethod=0x709a7208 originExtras=0xb4000073c137b1c0 extras=0xb4000073c13ac150 sp=0x7fcf042a30
+12-02 17:11:18.513 11552 11552 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String)
+12-02 17:11:18.513 11552 11552 I Pine    : handleBridge: artMethod=0x709a7208 originExtras=0xb4000073c137b1c0 extras=0xb4000073c13ac150 sp=0x7fcf042980
+12-02 17:11:18.513 11552 11552 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String)
+12-02 17:11:18.514 11552 11552 I Pine    : handleBridge: artMethod=0x709a7208 originExtras=0xb4000073c137b1c0 extras=0xb4000073c13ac150 sp=0x7fcf0429a0
+12-02 17:11:18.514 11552 11552 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String)
+12-02 17:11:18.515 11552 11552 I Pine    : handleBridge: artMethod=0x709a7228 originExtras=0xb4000073c137b230 extras=0xb4000073c13ac150 sp=0x7fcf0429f0
+12-02 17:11:18.515 11552 11552 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String,java.lang.String)
+12-02 17:11:18.515 11552 11552 I Pine    : handleBridge: artMethod=0x709a7228 originExtras=0xb4000073c137b230 extras=0xb4000073c13ac150 sp=0x7fcf0429f0
+12-02 17:11:18.515 11552 11552 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String,java.lang.String)
+12-02 17:11:18.516 11552 11552 I Pine    : handleBridge: artMethod=0x709a7228 originExtras=0xb4000073c137b230 extras=0xb4000073c13ac150 sp=0x7fcf0429f0
+12-02 17:11:18.516 11552 11552 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String,java.lang.String)
+12-02 17:11:18.547 11552 12787 I Pine    : handleBridge: artMethod=0x709a7228 originExtras=0xb4000073c137b230 extras=0xb4000073c13905b0 sp=0x72956720a0
+12-02 17:11:18.547 11552 12787 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String,java.lang.String)
+12-02 17:11:18.580 11552 11598 I Pine    : handleBridge: artMethod=0x709a7208 originExtras=0xb4000073c137b1c0 extras=0xb4000073c13ab820 sp=0x72df9bf290
+12-02 17:11:18.580 11552 11598 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String)
+12-02 17:11:18.582 11552 12787 I Pine    : handleBridge: artMethod=0x709a7228 originExtras=0xb4000073c137b230 extras=0xb4000073c13abc10 sp=0x7295671e90
+12-02 17:11:18.582 11552 12787 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String,java.lang.String)
+12-02 17:11:18.584 11552 12787 I Pine    : handleBridge: artMethod=0x709a7228 originExtras=0xb4000073c137b230 extras=0xb4000073c13abc10 sp=0x72956721e0
+12-02 17:11:18.584 11552 12787 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String,java.lang.String)
+12-02 17:11:18.584 11552 12787 I Pine    : handleBridge: artMethod=0x709a7228 originExtras=0xb4000073c137b230 extras=0xb4000073c13abc10 sp=0x72956721e0
+12-02 17:11:18.584 11552 12787 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String,java.lang.String)
+12-02 17:11:18.584 11552 12787 I Pine    : handleBridge: artMethod=0x709a7228 originExtras=0xb4000073c137b230 extras=0xb4000073c13abc10 sp=0x72956721e0
+12-02 17:11:18.584 11552 12787 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String,java.lang.String)
+12-02 17:11:18.584 11552 12787 I Pine    : handleBridge: artMethod=0x709a7228 originExtras=0xb4000073c137b230 extras=0xb4000073c13abc10 sp=0x72956721e0
+12-02 17:11:18.584 11552 12787 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String,java.lang.String)
+12-02 17:11:18.710 11552 12436 I Pine    : handleBridge: artMethod=0x709a7228 originExtras=0xb4000073c137b230 extras=0xb4000073c13a9c20 sp=0x7064f02630
+12-02 17:11:18.710 11552 12436 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String,java.lang.String)
+12-02 17:11:18.712 11552 12436 I Pine    : handleBridge: artMethod=0x709a7228 originExtras=0xb4000073c137b230 extras=0xb4000073c13a9c20 sp=0x7064f02630
+12-02 17:11:18.712 11552 11597 I Pine    : handleBridge: artMethod=0x709a7228 originExtras=0xb4000073c137b230 extras=0xb4000073c13a1100 sp=0x72dfacd8d0
+12-02 17:11:18.712 11552 11597 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String,java.lang.String)
+12-02 17:11:18.712 11552 12436 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String,java.lang.String)
+12-02 17:11:18.712 11552 11598 I Pine    : handleBridge: artMethod=0x709a7208 originExtras=0xb4000073c137b1c0 extras=0xb4000073c1373dd0 sp=0x72df9bf290
+12-02 17:11:18.712 11552 11598 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String)
+12-02 17:11:18.714 11552 11597 I Pine    : handleBridge: artMethod=0x709a7228 originExtras=0xb4000073c137b230 extras=0xb4000073c13b3620 sp=0x72dfacd740
+12-02 17:11:18.714 11552 11597 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String,java.lang.String)
+12-02 17:11:18.715 11552 11597 I Pine    : handleBridge: artMethod=0x709a7228 originExtras=0xb4000073c137b230 extras=0xb4000073c13b2eb0 sp=0x72dfacd740
+12-02 17:11:18.715 11552 11597 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String,java.lang.String)
+12-02 17:11:18.733 11552 11552 I Pine    : handleBridge: artMethod=0x709a7228 originExtras=0xb4000073c137b230 extras=0xb4000073c13b3070 sp=0x7fcf041d30
+12-02 17:11:18.734 11552 11552 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String,java.lang.String)
+12-02 17:11:18.750 11552 11552 I Pine    : handleBridge: artMethod=0x709a7228 originExtras=0xb4000073c137b230 extras=0xb4000073c13b2e40 sp=0x7fcf0428c0
+12-02 17:11:18.750 11552 11552 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String,java.lang.String)
+12-02 17:11:18.750 11552 11552 I Pine    : handleBridge: artMethod=0x709a7228 originExtras=0xb4000073c137b230 extras=0xb4000073c13b2e40 sp=0x7fcf0428c0
+12-02 17:11:18.750 11552 11552 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String,java.lang.String)
+12-02 17:11:18.752 11552 11552 I Pine    : handleBridge: artMethod=0x709a7228 originExtras=0xb4000073c137b230 extras=0xb4000073c13b2e40 sp=0x7fcf0423e0
+12-02 17:11:18.752 11552 11552 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String,java.lang.String)
+12-02 17:11:18.753 11552 11552 I Pine    : handleBridge: artMethod=0x709a7228 originExtras=0xb4000073c137b230 extras=0xb4000073c13b2e40 sp=0x7fcf042440
+12-02 17:11:18.753 11552 11552 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String,java.lang.String)
+12-02 17:11:18.754 11552 11552 I Pine    : handleBridge: artMethod=0x709a7228 originExtras=0xb4000073c137b230 extras=0xb4000073c13b2e40 sp=0x7fcf042440
+12-02 17:11:18.754 11552 11552 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String,java.lang.String)
+12-02 17:11:18.755 11552 11552 I Pine    : handleBridge: artMethod=0x709a7228 originExtras=0xb4000073c137b230 extras=0xb4000073c13b2e40 sp=0x7fcf042440
+12-02 17:11:18.755 11552 11552 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String,java.lang.String)
+12-02 17:11:18.760 11552 11565 I Pine    : handleBridge: artMethod=0x709a7228 originExtras=0xb4000073c137b230 extras=0xb4000073c13a9c20 sp=0x7355c12630
+12-02 17:11:18.761 11552 11565 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String,java.lang.String)
+12-02 17:11:18.761 11552 11565 I Pine    : handleBridge: artMethod=0x709a7228 originExtras=0xb4000073c137b230 extras=0xb4000073c13a9c20 sp=0x7355c12630
+12-02 17:11:18.761 11552 11565 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String,java.lang.String)
+12-02 17:11:18.818 11552 11552 I Pine    : handleBridge: artMethod=0x709a7208 originExtras=0xb4000073c137b1c0 extras=0xb4000073c13b5df0 sp=0x7fcf043020
+12-02 17:11:18.819 11552 11552 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String)
+12-02 17:11:18.853 11552 11598 I Pine    : handleBridge: artMethod=0x709a7208 originExtras=0xb4000073c137b1c0 extras=0xb4000073c1390700 sp=0x72df9bf290
+12-02 17:11:18.853 11552 11598 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String)
+12-02 17:11:18.956 11552 11598 I Pine    : handleBridge: artMethod=0x709a7208 originExtras=0xb4000073c137b1c0 extras=0xb4000073c139ce80 sp=0x72df9bf290
+12-02 17:11:18.957 11552 11598 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String)
+12-02 17:11:18.962 11552 11598 I Pine    : handleBridge: artMethod=0x709a7208 originExtras=0xb4000073c137b1c0 extras=0xb4000073c139ce80 sp=0x72df9bf290
+12-02 17:11:18.962 11552 11598 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String)
+12-02 17:11:19.050 11552 11773 I Pine    : handleBridge: artMethod=0x709a7228 originExtras=0xb4000073c137b230 extras=0xb4000073c13a42e0 sp=0x7068677630
+12-02 17:11:19.050 11552 11773 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String,java.lang.String)
+12-02 17:11:19.051 11552 11773 I Pine    : handleBridge: artMethod=0x709a7228 originExtras=0xb4000073c137b230 extras=0xb4000073c13a42e0 sp=0x7068677630
+12-02 17:11:19.051 11552 11773 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String,java.lang.String)
+12-02 17:11:19.054 11552 11598 I Pine    : handleBridge: artMethod=0x709a7208 originExtras=0xb4000073c137b1c0 extras=0xb4000073c13a42e0 sp=0x72df9bf290
+12-02 17:11:19.054 11552 11598 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String)
+12-02 17:11:19.218 11552 11597 I Pine    : handleBridge: artMethod=0x709a7228 originExtras=0xb4000073c137b230 extras=0xb4000073c13a4b30 sp=0x72dface1e0
+12-02 17:11:19.218 11552 11597 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String,java.lang.String)
+12-02 17:11:19.218 11552 11597 I Pine    : handleBridge: artMethod=0x709a7228 originExtras=0xb4000073c137b230 extras=0xb4000073c13b5d10 sp=0x72dface050
+12-02 17:11:19.218 11552 11597 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String,java.lang.String)
+12-02 17:11:19.219 11552 11597 I Pine    : handleBridge: artMethod=0x709a7228 originExtras=0xb4000073c137b230 extras=0xb4000073c13b49d0 sp=0x72dface050
+12-02 17:11:19.219 11552 11597 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String,java.lang.String)
+12-02 17:11:19.219 11552 11656 E dz9     : Setting email failure: this is not a valid email address
+12-02 17:11:19.391 11552 11598 I Pine    : handleBridge: artMethod=0x709a7208 originExtras=0xb4000073c137b1c0 extras=0xb4000073c1391650 sp=0x72df9bf290
+12-02 17:11:19.391 11552 11598 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String)
+12-02 17:11:19.399 11552 11598 I Pine    : handleBridge: artMethod=0x709a7208 originExtras=0xb4000073c137b1c0 extras=0xb4000073c1391650 sp=0x72df9bf290
+12-02 17:11:19.399 11552 11598 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String)
+12-02 17:11:19.544 11552 11598 I Pine    : handleBridge: artMethod=0x709a7208 originExtras=0xb4000073c137b1c0 extras=0xb4000073c13aaef0 sp=0x72df9bf290
+12-02 17:11:19.545 11552 11598 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String)
+12-02 17:11:19.632 11552 11598 I Pine    : handleBridge: artMethod=0x709a7208 originExtras=0xb4000073c137b1c0 extras=0xb4000073c13aaef0 sp=0x72df9bf290
+12-02 17:11:19.633 11552 11598 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String)
+12-02 17:11:19.755 11552 11598 I Pine    : handleBridge: artMethod=0x709a7208 originExtras=0xb4000073c137b1c0 extras=0xb4000073c139f3b0 sp=0x72df9bf290
+12-02 17:11:19.755 11552 11598 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String)
+12-02 17:11:19.980 11552 11598 I Pine    : handleBridge: artMethod=0x709a7208 originExtras=0xb4000073c137b1c0 extras=0xb4000073c13b41f0 sp=0x72df9bf290
+12-02 17:11:19.981 11552 11598 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String)
+12-02 17:11:19.991 11552 11598 I Pine    : handleBridge: artMethod=0x709a7208 originExtras=0xb4000073c137b1c0 extras=0xb4000073c13b41f0 sp=0x72df9bf290
+12-02 17:11:19.991 11552 11598 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String)
+12-02 17:11:20.043 11552 11598 I Pine    : handleBridge: artMethod=0x709a7208 originExtras=0xb4000073c137b1c0 extras=0xb4000073c13a54d0 sp=0x72df9bf290
+12-02 17:11:20.043 11552 11598 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String)
+12-02 17:11:20.051 11552 11598 I Pine    : handleBridge: artMethod=0x709a7208 originExtras=0xb4000073c137b1c0 extras=0xb4000073c13a54d0 sp=0x72df9bf290
+12-02 17:11:20.052 11552 11598 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String)
+12-02 17:11:20.064 11552 11598 I Pine    : handleBridge: artMethod=0x709a7208 originExtras=0xb4000073c137b1c0 extras=0xb4000073c13a54d0 sp=0x72df9bf290
+12-02 17:11:20.064 11552 11598 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String)
+12-02 17:11:20.343 11552 11598 I Pine    : handleBridge: artMethod=0x709a7208 originExtras=0xb4000073c137b1c0 extras=0xb4000073c13b6560 sp=0x72df9bf290
+12-02 17:11:20.343 11552 11598 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String)
+12-02 17:11:20.397 11552 11552 I Pine    : handleBridge: artMethod=0x709a7228 originExtras=0xb4000073c137b230 extras=0xb4000073c13b7600 sp=0x7fcf02f8b0
+12-02 17:11:20.398 11552 11552 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String,java.lang.String)
+12-02 17:11:20.501 12858 12858 E cmd     : BBinder_init Processname  cmd  
+12-02 17:11:20.502 12858 12858 E cmd     : BBinder_init hasGetProcessName  cmd
+12-02 17:11:20.638 11552 11598 I Pine    : handleBridge: artMethod=0x709a7208 originExtras=0xb4000073c137b1c0 extras=0xb4000073c13a7990 sp=0x72df9bf290
+12-02 17:11:20.638 11552 11598 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String)
+12-02 17:11:20.661 11552 11598 I Pine    : handleBridge: artMethod=0x709a7208 originExtras=0xb4000073c137b1c0 extras=0xb4000073c13a7990 sp=0x72df9bf290
+12-02 17:11:20.661 11552 11598 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String)
+12-02 17:11:20.956 11552 11598 I Pine    : handleBridge: artMethod=0x709a7208 originExtras=0xb4000073c137b1c0 extras=0xb4000073c13ac770 sp=0x72df9bf290
+12-02 17:11:20.956 11552 11598 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String)
+12-02 17:11:20.966 11552 11598 I Pine    : handleBridge: artMethod=0x709a7208 originExtras=0xb4000073c137b1c0 extras=0xb4000073c13a8330 sp=0x72df9bf290
+12-02 17:11:20.966 11552 11598 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String)
+12-02 17:11:20.976 11552 11598 I Pine    : handleBridge: artMethod=0x709a7208 originExtras=0xb4000073c137b1c0 extras=0xb4000073c13a8330 sp=0x72df9bf290
+12-02 17:11:20.977 11552 11598 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String)
+12-02 17:11:21.283 11552 11598 I Pine    : handleBridge: artMethod=0x709a7208 originExtras=0xb4000073c137b1c0 extras=0xb4000073c139e9a0 sp=0x72df9bf290
+12-02 17:11:21.283 11552 11598 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String)
+12-02 17:11:21.555 11552 11598 I Pine    : handleBridge: artMethod=0x709a7208 originExtras=0xb4000073c137b1c0 extras=0xb4000073c13b2510 sp=0x72df9bf290
+12-02 17:11:21.556 11552 11598 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String)
+12-02 17:11:21.564 11552 11598 I Pine    : handleBridge: artMethod=0x709a7208 originExtras=0xb4000073c137b1c0 extras=0xb4000073c13b2510 sp=0x72df9bf290
+12-02 17:11:21.565 11552 11598 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String)
+12-02 17:11:21.687 11552 11598 I Pine    : handleBridge: artMethod=0x709a7208 originExtras=0xb4000073c137b1c0 extras=0xb4000073c13b2510 sp=0x72df9bf290
+12-02 17:11:21.688 11552 11598 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String)
+12-02 17:11:21.767 11552 11598 I Pine    : handleBridge: artMethod=0x709a7208 originExtras=0xb4000073c137b1c0 extras=0xb4000073c139c780 sp=0x72df9bf290
+12-02 17:11:21.767 11552 11598 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String)
+12-02 17:11:21.774 11552 11598 I Pine    : handleBridge: artMethod=0x709a7208 originExtras=0xb4000073c137b1c0 extras=0xb4000073c139c780 sp=0x72df9bf290
+12-02 17:11:21.774 11552 11598 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String)
+12-02 17:11:21.781 11552 11598 I Pine    : handleBridge: artMethod=0x709a7208 originExtras=0xb4000073c137b1c0 extras=0xb4000073c139c780 sp=0x72df9bf290
+12-02 17:11:21.781 11552 11598 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String)
+12-02 17:11:21.836 11552 11598 I Pine    : handleBridge: artMethod=0x709a7208 originExtras=0xb4000073c137b1c0 extras=0xb4000073c139e850 sp=0x72df9bf290
+12-02 17:11:21.837 11552 11598 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String)
+12-02 17:11:21.990 11552 11598 I Pine    : handleBridge: artMethod=0x709a7208 originExtras=0xb4000073c137b1c0 extras=0xb4000073c13a7fb0 sp=0x72df9bf290
+12-02 17:11:21.991 11552 11598 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String)
+12-02 17:11:22.000 11552 11598 I Pine    : handleBridge: artMethod=0x709a7208 originExtras=0xb4000073c137b1c0 extras=0xb4000073c13a7fb0 sp=0x72df9bf290
+12-02 17:11:22.001 11552 11598 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String)
+12-02 17:11:22.021 11552 11598 I Pine    : handleBridge: artMethod=0x709a7208 originExtras=0xb4000073c137b1c0 extras=0xb4000073c13a7840 sp=0x72df9bf290
+12-02 17:11:22.021 11552 11598 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String)
+12-02 17:11:22.336 11552 11598 I Pine    : handleBridge: artMethod=0x709a7208 originExtras=0xb4000073c137b1c0 extras=0xb4000073c13b55a0 sp=0x72df9bf290
+12-02 17:11:22.336 11552 11598 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String)
+12-02 17:11:22.425 11552 11598 I Pine    : handleBridge: artMethod=0x709a7208 originExtras=0xb4000073c137b1c0 extras=0xb4000073c13b7600 sp=0x72df9bf290
+12-02 17:11:22.426 11552 11598 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String)
+12-02 17:11:22.436 11552 11598 I Pine    : handleBridge: artMethod=0x709a7208 originExtras=0xb4000073c137b1c0 extras=0xb4000073c13b7600 sp=0x72df9bf290
+12-02 17:11:22.436 11552 11598 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String)
+12-02 17:11:22.443 11552 11598 I Pine    : handleBridge: artMethod=0x709a7208 originExtras=0xb4000073c137b1c0 extras=0xb4000073c13a0a00 sp=0x72df9bf290
+12-02 17:11:22.443 11552 11598 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String)
+12-02 17:11:22.447 11552 11598 I Pine    : handleBridge: artMethod=0x709a7208 originExtras=0xb4000073c137b1c0 extras=0xb4000073c13a0a00 sp=0x72df9bf290
+12-02 17:11:22.447 11552 11598 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String)
+12-02 17:11:22.451 11552 11598 I Pine    : handleBridge: artMethod=0x709a7208 originExtras=0xb4000073c137b1c0 extras=0xb4000073c13a0a00 sp=0x72df9bf290
+12-02 17:11:22.451 11552 11598 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String)
+12-02 17:11:23.522 11552 11664 I Pine    : handleBridge: artMethod=0x709a7228 originExtras=0xb4000073c137b230 extras=0xb4000073c13b5fb0 sp=0x7291eae5e0
+12-02 17:11:23.522 11552 11664 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String,java.lang.String)
+12-02 17:11:23.522 11552 11664 I Pine    : handleBridge: artMethod=0x709a7228 originExtras=0xb4000073c137b230 extras=0xb4000073c13b5fb0 sp=0x7291eae5e0
+12-02 17:11:23.522 11552 11664 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String,java.lang.String)
+12-02 17:11:23.523 11552 11664 I Pine    : handleBridge: artMethod=0x709a7228 originExtras=0xb4000073c137b230 extras=0xb4000073c13b5fb0 sp=0x7291eae5e0
+12-02 17:11:23.523 11552 11664 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String,java.lang.String)
+12-02 17:11:23.523 11552 11664 I Pine    : handleBridge: artMethod=0x709a7228 originExtras=0xb4000073c137b230 extras=0xb4000073c13b5fb0 sp=0x7291eae5e0
+12-02 17:11:23.523 11552 11664 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String,java.lang.String)
+12-02 17:11:23.523 11552 11664 I Pine    : handleBridge: artMethod=0x709a7228 originExtras=0xb4000073c137b230 extras=0xb4000073c13b5fb0 sp=0x7291eae270
+12-02 17:11:23.523 11552 11664 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String,java.lang.String)
+12-02 17:11:23.523 11552 11664 I Pine    : handleBridge: artMethod=0x709a7228 originExtras=0xb4000073c137b230 extras=0xb4000073c13b5fb0 sp=0x7291eae260
+12-02 17:11:23.523 11552 11664 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String,java.lang.String)
+12-02 17:11:23.523 11552 11664 I Pine    : handleBridge: artMethod=0x709a7228 originExtras=0xb4000073c137b230 extras=0xb4000073c13b5fb0 sp=0x7291eae5e0
+12-02 17:11:23.523 11552 11664 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String,java.lang.String)
+12-02 17:11:23.654 11552 11597 I Pine    : handleBridge: artMethod=0x709a7228 originExtras=0xb4000073c137b230 extras=0xb4000073c13a5700 sp=0x72dfacd8d0
+12-02 17:11:23.654 11552 11597 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String,java.lang.String)
+12-02 17:11:23.655 11552 11597 I Pine    : handleBridge: artMethod=0x709a7228 originExtras=0xb4000073c137b230 extras=0xb4000073c13a7a00 sp=0x72dfacd740
+12-02 17:11:23.656 11552 11597 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String,java.lang.String)
+12-02 17:11:23.657 11552 11597 I Pine    : handleBridge: artMethod=0x709a7228 originExtras=0xb4000073c137b230 extras=0xb4000073c13aedf0 sp=0x72dfacd740
+12-02 17:11:23.658 11552 11597 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String,java.lang.String)
+12-02 17:11:23.734 11552 11598 I Pine    : handleBridge: artMethod=0x709a7208 originExtras=0xb4000073c137b1c0 extras=0xb4000073c13b5fb0 sp=0x72df9bf290
+12-02 17:11:23.735 11552 11598 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String)
+12-02 17:11:24.527 11552 11598 I Pine    : handleBridge: artMethod=0x709a7208 originExtras=0xb4000073c137b1c0 extras=0xb4000073c13a13a0 sp=0x72df9bf290
+12-02 17:11:24.527 11552 11598 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String)
+12-02 17:11:25.117 11552 11598 I Pine    : handleBridge: artMethod=0x709a7208 originExtras=0xb4000073c137b1c0 extras=0xb4000073c13b5fb0 sp=0x72df9bf290
+12-02 17:11:25.117 11552 11598 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String)
+12-02 17:11:25.456 11552 11598 I Pine    : handleBridge: artMethod=0x709a7208 originExtras=0xb4000073c137b1c0 extras=0xb4000073c13a1790 sp=0x72df9bf290
+12-02 17:11:25.456 11552 11598 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String)
+12-02 17:11:25.464 11552 11598 I Pine    : handleBridge: artMethod=0x709a7208 originExtras=0xb4000073c137b1c0 extras=0xb4000073c13b46c0 sp=0x72df9bf290
+12-02 17:11:25.465 11552 11598 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String)
+12-02 17:11:25.475 11552 11598 I Pine    : handleBridge: artMethod=0x709a7208 originExtras=0xb4000073c137b1c0 extras=0xb4000073c13b46c0 sp=0x72df9bf290
+12-02 17:11:25.475 11552 11598 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String)
+12-02 17:11:25.485 11552 11598 I Pine    : handleBridge: artMethod=0x709a7208 originExtras=0xb4000073c137b1c0 extras=0xb4000073c13b46c0 sp=0x72df9bf290
+12-02 17:11:25.485 11552 11598 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String)
+12-02 17:11:25.660 11552 11598 I Pine    : handleBridge: artMethod=0x709a7208 originExtras=0xb4000073c137b1c0 extras=0xb4000073c13a49e0 sp=0x72df9bf290
+12-02 17:11:25.660 11552 11598 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String)
+12-02 17:11:25.696 11552 11598 I Pine    : handleBridge: artMethod=0x709a7208 originExtras=0xb4000073c137b1c0 extras=0xb4000073c13a49e0 sp=0x72df9bf290
+12-02 17:11:25.696 11552 11598 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String)
+12-02 17:11:25.834 11552 11598 I Pine    : handleBridge: artMethod=0x709a7208 originExtras=0xb4000073c137b1c0 extras=0xb4000073c13a49e0 sp=0x72df9bf290
+12-02 17:11:25.834 11552 11598 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String)
+12-02 17:11:26.195 11552 11598 I Pine    : handleBridge: artMethod=0x709a7208 originExtras=0xb4000073c137b1c0 extras=0xb4000073c13ae530 sp=0x72df9bf290
+12-02 17:11:26.195 11552 11598 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String)
+12-02 17:11:26.205 11552 11598 I Pine    : handleBridge: artMethod=0x709a7208 originExtras=0xb4000073c137b1c0 extras=0xb4000073c13ae530 sp=0x72df9bf290
+12-02 17:11:26.205 11552 11598 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String)
+12-02 17:11:26.215 11552 11598 I Pine    : handleBridge: artMethod=0x709a7208 originExtras=0xb4000073c137b1c0 extras=0xb4000073c139ce10 sp=0x72df9bf290
+12-02 17:11:26.215 11552 11598 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String)
+12-02 17:11:26.223 11552 11598 I Pine    : handleBridge: artMethod=0x709a7208 originExtras=0xb4000073c137b1c0 extras=0xb4000073c139ce10 sp=0x72df9bf290
+12-02 17:11:26.223 11552 11598 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String)
+12-02 17:11:26.233 11552 11598 I Pine    : handleBridge: artMethod=0x709a7208 originExtras=0xb4000073c137b1c0 extras=0xb4000073c139ce10 sp=0x72df9bf290
+12-02 17:11:26.233 11552 11598 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String)
+12-02 17:11:26.491 11552 11598 I Pine    : handleBridge: artMethod=0x709a7208 originExtras=0xb4000073c137b1c0 extras=0xb4000073c13aaa90 sp=0x72df9bf290
+12-02 17:11:26.491 11552 11598 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String)
+12-02 17:11:26.504 11552 11598 I Pine    : handleBridge: artMethod=0x709a7208 originExtras=0xb4000073c137b1c0 extras=0xb4000073c13aaa90 sp=0x72df9bf290
+12-02 17:11:26.504 11552 11598 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String)
+12-02 17:11:26.675 11552 11598 I Pine    : handleBridge: artMethod=0x709a7208 originExtras=0xb4000073c137b1c0 extras=0xb4000073c13aaa90 sp=0x72df9bf290
+12-02 17:11:26.676 11552 11598 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String)
+12-02 17:11:26.727 11552 11598 I Pine    : handleBridge: artMethod=0x709a7208 originExtras=0xb4000073c137b1c0 extras=0xb4000073c13aaa90 sp=0x72df9bf290
+12-02 17:11:26.727 11552 11598 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String)
+12-02 17:11:26.856 11552 11598 I Pine    : handleBridge: artMethod=0x709a7208 originExtras=0xb4000073c137b1c0 extras=0xb4000073c139c400 sp=0x72df9bf290
+12-02 17:11:26.856 11552 11598 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String)
+12-02 17:11:27.119 11552 11598 I Pine    : handleBridge: artMethod=0x709a7208 originExtras=0xb4000073c137b1c0 extras=0xb4000073c13b2740 sp=0x72df9bf290
+12-02 17:11:27.120 11552 11598 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String)
+12-02 17:11:27.301 11552 11598 I Pine    : handleBridge: artMethod=0x709a7208 originExtras=0xb4000073c137b1c0 extras=0xb4000073c139a4f0 sp=0x72df9bf290
+12-02 17:11:27.302 11552 11598 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String)
+12-02 17:11:27.938 11552 11597 I Pine    : handleBridge: artMethod=0x709a7228 originExtras=0xb4000073c137b230 extras=0xb4000073c13b7440 sp=0x72dfacd2f0
+12-02 17:11:27.938 11552 11597 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String,java.lang.String)
+12-02 17:11:27.940 11552 11597 I Pine    : handleBridge: artMethod=0x709a7228 originExtras=0xb4000073c137b230 extras=0xb4000073c1390540 sp=0x72dfacd160
+12-02 17:11:27.940 11552 11597 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String,java.lang.String)
+12-02 17:11:27.945 11552 11597 I Pine    : handleBridge: artMethod=0x709a7228 originExtras=0xb4000073c137b230 extras=0xb4000073c13a38d0 sp=0x72dfacd160
+12-02 17:11:27.946 11552 11597 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String,java.lang.String)
+12-02 17:11:28.050 11552 11552 E BufferQueueProducer: [5ecfc89 SurfaceView[com.metokj.meto/com.oversea.smooth.activity.HomeActivity]#9(BLAST Consumer)9](id:2d200000000a,api:0,p:-1,c:11552) disconnect: not connected (req=2)
+12-02 17:11:28.074 11552 11552 I Pine    : handleBridge: artMethod=0x709a7228 originExtras=0xb4000073c137b230 extras=0xb4000073c13af2c0 sp=0x7fcf041d30
+12-02 17:11:28.074 11552 11552 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String,java.lang.String)
+12-02 17:11:28.079 11552 11598 I Pine    : handleBridge: artMethod=0x709a7208 originExtras=0xb4000073c137b1c0 extras=0xb4000073c13b2350 sp=0x72df9bf290
+12-02 17:11:28.079 11552 11598 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String)
+12-02 17:11:28.134 11552 11598 I Pine    : handleBridge: artMethod=0x709a7208 originExtras=0xb4000073c137b1c0 extras=0xb4000073c139c0f0 sp=0x72df9bf290
+12-02 17:11:28.134 11552 11598 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String)
+12-02 17:11:28.176 11552 11598 I Pine    : handleBridge: artMethod=0x709a7208 originExtras=0xb4000073c137b1c0 extras=0xb4000073c139c0f0 sp=0x72df9bf290
+12-02 17:11:28.177 11552 11598 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String)
+12-02 17:11:28.203 11552 11552 I Pine    : handleBridge: artMethod=0x709a7228 originExtras=0xb4000073c137b230 extras=0xb4000073c13b23c0 sp=0x7fcf041d30
+12-02 17:11:28.204 11552 11552 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String,java.lang.String)
+12-02 17:11:28.206 11552 11552 I Pine    : handleBridge: artMethod=0x709a7228 originExtras=0xb4000073c137b230 extras=0xb4000073c13b23c0 sp=0x7fcf0428c0
+12-02 17:11:28.206 11552 11552 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String,java.lang.String)
+12-02 17:11:28.207 11552 11552 I Pine    : handleBridge: artMethod=0x709a7228 originExtras=0xb4000073c137b230 extras=0xb4000073c13b23c0 sp=0x7fcf0428c0
+12-02 17:11:28.207 11552 11552 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String,java.lang.String)
+12-02 17:11:28.647 11552 11654 I Pine    : handleBridge: artMethod=0x702e3e70 originExtras=0xb4000073c137c0a0 extras=0xb4000073c1392ae0 sp=0x729683e910
+12-02 17:11:28.647 11552 11654 D Pine    : handleCall for method public java.util.Enumeration java.net.NetworkInterface.getInetAddresses()
+12-02 17:11:28.648 11552 11654 I Pine    : handleBridge: artMethod=0x702e3e70 originExtras=0xb4000073c137c0a0 extras=0xb4000073c1392ae0 sp=0x729683e910
+12-02 17:11:28.648 11552 11654 D Pine    : handleCall for method public java.util.Enumeration java.net.NetworkInterface.getInetAddresses()
+12-02 17:11:28.658 11552 11598 I Pine    : handleBridge: artMethod=0x709a7208 originExtras=0xb4000073c137b1c0 extras=0xb4000073c13aba50 sp=0x72df9bf290
+12-02 17:11:28.659 11552 11598 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String)
+12-02 17:11:28.687 11552 11598 I Pine    : handleBridge: artMethod=0x709a7208 originExtras=0xb4000073c137b1c0 extras=0xb4000073c13aba50 sp=0x72df9bf290
+12-02 17:11:28.687 11552 11598 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String)
+12-02 17:11:28.701 11552 11598 I Pine    : handleBridge: artMethod=0x709a7208 originExtras=0xb4000073c137b1c0 extras=0xb4000073c13aba50 sp=0x72df9bf290
+12-02 17:11:28.702 11552 11598 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String)
+12-02 17:11:28.712 11552 11654 I Pine    : handleBridge: artMethod=0x702e3e70 originExtras=0xb4000073c137c0a0 extras=0xb4000073c1392ae0 sp=0x729683e910
+12-02 17:11:28.712 11552 11654 D Pine    : handleCall for method public java.util.Enumeration java.net.NetworkInterface.getInetAddresses()
+12-02 17:11:28.713 11552 11654 I Pine    : handleBridge: artMethod=0x702e3e70 originExtras=0xb4000073c137c0a0 extras=0xb4000073c1392ae0 sp=0x729683e910
+12-02 17:11:28.713 11552 11654 D Pine    : handleCall for method public java.util.Enumeration java.net.NetworkInterface.getInetAddresses()
+12-02 17:11:28.784 11552 11598 I Pine    : handleBridge: artMethod=0x709a7208 originExtras=0xb4000073c137b1c0 extras=0xb4000073c13aba50 sp=0x72df9bf290
+12-02 17:11:28.784 11552 11598 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String)
+12-02 17:11:29.304 11552 11598 I Pine    : handleBridge: artMethod=0x709a7208 originExtras=0xb4000073c137b1c0 extras=0xb4000073c13aba50 sp=0x72df9bf290
+12-02 17:11:29.304 11552 11598 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String)
+12-02 17:11:29.741 11552 11598 I Pine    : handleBridge: artMethod=0x709a7208 originExtras=0xb4000073c137b1c0 extras=0xb4000073c13aba50 sp=0x72df9bf290
+12-02 17:11:29.741 11552 11598 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String)
+12-02 17:11:30.080 11552 11598 I Pine    : handleBridge: artMethod=0x709a7208 originExtras=0xb4000073c137b1c0 extras=0xb4000073c13aba50 sp=0x72df9bf290
+12-02 17:11:30.080 11552 11598 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String)
+12-02 17:11:30.632 11552 11598 I Pine    : handleBridge: artMethod=0x709a7208 originExtras=0xb4000073c137b1c0 extras=0xb4000073c13a9bb0 sp=0x72df9bf290
+12-02 17:11:30.632 11552 11598 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String)
+12-02 17:11:31.150 11552 11598 I Pine    : handleBridge: artMethod=0x709a7208 originExtras=0xb4000073c137b1c0 extras=0xb4000073c13a1bf0 sp=0x72df9bf290
+12-02 17:11:31.150 11552 11598 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String)
+12-02 17:11:31.719 11552 11598 I Pine    : handleBridge: artMethod=0x709a7208 originExtras=0xb4000073c137b1c0 extras=0xb4000073c13a1bf0 sp=0x72df9bf290
+12-02 17:11:31.720 11552 11598 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String)
+12-02 17:11:32.214 11552 11598 I Pine    : handleBridge: artMethod=0x709a7208 originExtras=0xb4000073c137b1c0 extras=0xb4000073c13a1bf0 sp=0x72df9bf290
+12-02 17:11:32.215 11552 11598 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String)
+12-02 17:11:32.604  9381  9458 E BLASTBufferQueue: [VRI[LogsActivity,type=1]#30](f:1,a:7) acquireNextBufferLocked: Can't acquire next buffer. Already acquired max frames 7 max:5 + 2
+12-02 17:11:32.606  9381  9458 E BLASTBufferQueue: [VRI[LogsActivity,type=1]#30](f:2,a:7) acquireNextBufferLocked: Can't acquire next buffer. Already acquired max frames 7 max:5 + 2
+12-02 17:11:32.614  9381  9458 E BLASTBufferQueue: [VRI[LogsActivity,type=1]#30](f:2,a:7) acquireNextBufferLocked: Can't acquire next buffer. Already acquired max frames 7 max:5 + 2
+12-02 17:11:32.630  9381  9458 E BLASTBufferQueue: [VRI[LogsActivity,type=1]#30](f:2,a:7) acquireNextBufferLocked: Can't acquire next buffer. Already acquired max frames 7 max:5 + 2
+12-02 17:11:32.647  9381  9458 E BLASTBufferQueue: [VRI[LogsActivity,type=1]#30](f:2,a:7) acquireNextBufferLocked: Can't acquire next buffer. Already acquired max frames 7 max:5 + 2
+12-02 17:11:32.664  9381  9458 E BLASTBufferQueue: [VRI[LogsActivity,type=1]#30](f:2,a:7) acquireNextBufferLocked: Can't acquire next buffer. Already acquired max frames 7 max:5 + 2
+12-02 17:11:32.681  9381  9458 E BLASTBufferQueue: [VRI[LogsActivity,type=1]#30](f:2,a:7) acquireNextBufferLocked: Can't acquire next buffer. Already acquired max frames 7 max:5 + 2
+12-02 17:11:32.698  9381  9458 E BLASTBufferQueue: [VRI[LogsActivity,type=1]#30](f:2,a:7) acquireNextBufferLocked: Can't acquire next buffer. Already acquired max frames 7 max:5 + 2
+12-02 17:11:32.715  9381  9458 E BLASTBufferQueue: [VRI[LogsActivity,type=1]#30](f:2,a:7) acquireNextBufferLocked: Can't acquire next buffer. Already acquired max frames 7 max:5 + 2
+12-02 17:11:32.731  9381  9458 E BLASTBufferQueue: [VRI[LogsActivity,type=1]#30](f:2,a:7) acquireNextBufferLocked: Can't acquire next buffer. Already acquired max frames 7 max:5 + 2
+12-02 17:11:32.743 11552 11598 I Pine    : handleBridge: artMethod=0x709a7208 originExtras=0xb4000073c137b1c0 extras=0xb4000073c13a9f30 sp=0x72df9bf290
+12-02 17:11:32.744 11552 11598 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String)
+12-02 17:11:32.748  9381  9458 E BLASTBufferQueue: [VRI[LogsActivity,type=1]#30](f:2,a:7) acquireNextBufferLocked: Can't acquire next buffer. Already acquired max frames 7 max:5 + 2
+12-02 17:11:32.764  9381  9458 E BLASTBufferQueue: [VRI[LogsActivity,type=1]#30](f:2,a:7) acquireNextBufferLocked: Can't acquire next buffer. Already acquired max frames 7 max:5 + 2
+12-02 17:11:32.781  9381  9458 E BLASTBufferQueue: [VRI[LogsActivity,type=1]#30](f:2,a:7) acquireNextBufferLocked: Can't acquire next buffer. Already acquired max frames 7 max:5 + 2
+12-02 17:11:32.798  9381  9458 E BLASTBufferQueue: [VRI[LogsActivity,type=1]#30](f:2,a:7) acquireNextBufferLocked: Can't acquire next buffer. Already acquired max frames 7 max:5 + 2
+12-02 17:11:32.815  9381  9458 E BLASTBufferQueue: [VRI[LogsActivity,type=1]#30](f:2,a:7) acquireNextBufferLocked: Can't acquire next buffer. Already acquired max frames 7 max:5 + 2
+12-02 17:11:32.830  9381  9458 E BLASTBufferQueue: [VRI[LogsActivity,type=1]#30](f:2,a:7) acquireNextBufferLocked: Can't acquire next buffer. Already acquired max frames 7 max:5 + 2
+12-02 17:11:32.846  9381  9458 E BLASTBufferQueue: [VRI[LogsActivity,type=1]#30](f:2,a:7) acquireNextBufferLocked: Can't acquire next buffer. Already acquired max frames 7 max:5 + 2
+12-02 17:11:32.863  9381  9458 E BLASTBufferQueue: [VRI[LogsActivity,type=1]#30](f:2,a:7) acquireNextBufferLocked: Can't acquire next buffer. Already acquired max frames 7 max:5 + 2
+12-02 17:11:32.876  9381  9381 E Surface : IGraphicBufferProducer::setFlingType setMaxDequeuedBufferCount(2) returned Invalid argument
+12-02 17:11:32.989  9381  9458 E BLASTBufferQueue: [VRI[LogsActivity,type=1]#30](f:1,a:7) acquireNextBufferLocked: Can't acquire next buffer. Already acquired max frames 7 max:5 + 2
+12-02 17:11:32.991  9381  9458 E BLASTBufferQueue: [VRI[LogsActivity,type=1]#30](f:2,a:7) acquireNextBufferLocked: Can't acquire next buffer. Already acquired max frames 7 max:5 + 2
+12-02 17:11:32.997  9381  9458 E BLASTBufferQueue: [VRI[LogsActivity,type=1]#30](f:2,a:7) acquireNextBufferLocked: Can't acquire next buffer. Already acquired max frames 7 max:5 + 2
+12-02 17:11:33.013  9381  9458 E BLASTBufferQueue: [VRI[LogsActivity,type=1]#30](f:2,a:7) acquireNextBufferLocked: Can't acquire next buffer. Already acquired max frames 7 max:5 + 2
+12-02 17:11:33.029  9381  9458 E BLASTBufferQueue: [VRI[LogsActivity,type=1]#30](f:2,a:7) acquireNextBufferLocked: Can't acquire next buffer. Already acquired max frames 7 max:5 + 2
+12-02 17:11:33.047  9381  9458 E BLASTBufferQueue: [VRI[LogsActivity,type=1]#30](f:2,a:7) acquireNextBufferLocked: Can't acquire next buffer. Already acquired max frames 7 max:5 + 2
+12-02 17:11:33.064  9381  9458 E BLASTBufferQueue: [VRI[LogsActivity,type=1]#30](f:2,a:7) acquireNextBufferLocked: Can't acquire next buffer. Already acquired max frames 7 max:5 + 2
+12-02 17:11:33.081  9381  9458 E BLASTBufferQueue: [VRI[LogsActivity,type=1]#30](f:2,a:7) acquireNextBufferLocked: Can't acquire next buffer. Already acquired max frames 7 max:5 + 2
+12-02 17:11:33.097  9381  9458 E BLASTBufferQueue: [VRI[LogsActivity,type=1]#30](f:2,a:7) acquireNextBufferLocked: Can't acquire next buffer. Already acquired max frames 7 max:5 + 2
+12-02 17:11:33.114  9381  9458 E BLASTBufferQueue: [VRI[LogsActivity,type=1]#30](f:2,a:7) acquireNextBufferLocked: Can't acquire next buffer. Already acquired max frames 7 max:5 + 2
+12-02 17:11:33.130  9381  9458 E BLASTBufferQueue: [VRI[LogsActivity,type=1]#30](f:2,a:7) acquireNextBufferLocked: Can't acquire next buffer. Already acquired max frames 7 max:5 + 2
+12-02 17:11:33.146  9381  9458 E BLASTBufferQueue: [VRI[LogsActivity,type=1]#30](f:2,a:7) acquireNextBufferLocked: Can't acquire next buffer. Already acquired max frames 7 max:5 + 2
+12-02 17:11:33.161  9381  9381 E Surface : IGraphicBufferProducer::setFlingType setMaxDequeuedBufferCount(2) returned Invalid argument
+12-02 17:11:33.265 11552 11598 I Pine    : handleBridge: artMethod=0x709a7208 originExtras=0xb4000073c137b1c0 extras=0xb4000073c13a9f30 sp=0x72df9bf290
+12-02 17:11:33.265 11552 11598 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String)
+12-02 17:11:33.271  9381  9458 E BLASTBufferQueue: [VRI[LogsActivity,type=1]#30](f:1,a:7) acquireNextBufferLocked: Can't acquire next buffer. Already acquired max frames 7 max:5 + 2
+12-02 17:11:33.273  9381  9458 E BLASTBufferQueue: [VRI[LogsActivity,type=1]#30](f:2,a:7) acquireNextBufferLocked: Can't acquire next buffer. Already acquired max frames 7 max:5 + 2
+12-02 17:11:33.280  9381  9458 E BLASTBufferQueue: [VRI[LogsActivity,type=1]#30](f:2,a:7) acquireNextBufferLocked: Can't acquire next buffer. Already acquired max frames 7 max:5 + 2
+12-02 17:11:33.297  9381  9458 E BLASTBufferQueue: [VRI[LogsActivity,type=1]#30](f:2,a:7) acquireNextBufferLocked: Can't acquire next buffer. Already acquired max frames 7 max:5 + 2
+12-02 17:11:33.313  9381  9458 E BLASTBufferQueue: [VRI[LogsActivity,type=1]#30](f:2,a:7) acquireNextBufferLocked: Can't acquire next buffer. Already acquired max frames 7 max:5 + 2
+12-02 17:11:33.330  9381  9458 E BLASTBufferQueue: [VRI[LogsActivity,type=1]#30](f:2,a:7) acquireNextBufferLocked: Can't acquire next buffer. Already acquired max frames 7 max:5 + 2
+12-02 17:11:33.347  9381  9458 E BLASTBufferQueue: [VRI[LogsActivity,type=1]#30](f:2,a:7) acquireNextBufferLocked: Can't acquire next buffer. Already acquired max frames 7 max:5 + 2
+12-02 17:11:33.364  9381  9458 E BLASTBufferQueue: [VRI[LogsActivity,type=1]#30](f:2,a:7) acquireNextBufferLocked: Can't acquire next buffer. Already acquired max frames 7 max:5 + 2
+12-02 17:11:33.380  9381  9458 E BLASTBufferQueue: [VRI[LogsActivity,type=1]#30](f:2,a:7) acquireNextBufferLocked: Can't acquire next buffer. Already acquired max frames 7 max:5 + 2
+12-02 17:11:33.397  9381  9458 E BLASTBufferQueue: [VRI[LogsActivity,type=1]#30](f:2,a:7) acquireNextBufferLocked: Can't acquire next buffer. Already acquired max frames 7 max:5 + 2
+12-02 17:11:33.413  9381  9458 E BLASTBufferQueue: [VRI[LogsActivity,type=1]#30](f:2,a:7) acquireNextBufferLocked: Can't acquire next buffer. Already acquired max frames 7 max:5 + 2
+12-02 17:11:33.429  9381  9381 E Surface : IGraphicBufferProducer::setFlingType setMaxDequeuedBufferCount(2) returned Invalid argument
+12-02 17:11:33.430  9381  9458 E BLASTBufferQueue: [VRI[LogsActivity,type=1]#30](f:2,a:7) acquireNextBufferLocked: Can't acquire next buffer. Already acquired max frames 7 max:5 + 2
+12-02 17:11:33.951 11552 11598 I Pine    : handleBridge: artMethod=0x709a7208 originExtras=0xb4000073c137b1c0 extras=0xb4000073c13a9f30 sp=0x72df9bf290
+12-02 17:11:33.952 11552 11598 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String)
+12-02 17:11:34.457 11552 11598 I Pine    : handleBridge: artMethod=0x709a7208 originExtras=0xb4000073c137b1c0 extras=0xb4000073c13a9f30 sp=0x72df9bf290
+12-02 17:11:34.457 11552 11598 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String)
+12-02 17:11:34.977 11552 11598 I Pine    : handleBridge: artMethod=0x709a7208 originExtras=0xb4000073c137b1c0 extras=0xb4000073c13b5bc0 sp=0x72df9bf290
+12-02 17:11:34.978 11552 11598 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String)
+12-02 17:11:35.001  9381  9458 E BLASTBufferQueue: [VRI[LogsActivity,type=1]#30](f:1,a:7) acquireNextBufferLocked: Can't acquire next buffer. Already acquired max frames 7 max:5 + 2
+12-02 17:11:35.004  9381  9458 E BLASTBufferQueue: [VRI[LogsActivity,type=1]#30](f:2,a:7) acquireNextBufferLocked: Can't acquire next buffer. Already acquired max frames 7 max:5 + 2
+12-02 17:11:35.010  9381  9458 E BLASTBufferQueue: [VRI[LogsActivity,type=1]#30](f:2,a:7) acquireNextBufferLocked: Can't acquire next buffer. Already acquired max frames 7 max:5 + 2
+12-02 17:11:35.028  9381  9458 E BLASTBufferQueue: [VRI[LogsActivity,type=1]#30](f:2,a:7) acquireNextBufferLocked: Can't acquire next buffer. Already acquired max frames 7 max:5 + 2
+12-02 17:11:35.044  9381  9458 E BLASTBufferQueue: [VRI[LogsActivity,type=1]#30](f:2,a:7) acquireNextBufferLocked: Can't acquire next buffer. Already acquired max frames 7 max:5 + 2
+12-02 17:11:35.061  9381  9458 E BLASTBufferQueue: [VRI[LogsActivity,type=1]#30](f:2,a:7) acquireNextBufferLocked: Can't acquire next buffer. Already acquired max frames 7 max:5 + 2
+12-02 17:11:35.078  9381  9458 E BLASTBufferQueue: [VRI[LogsActivity,type=1]#30](f:2,a:7) acquireNextBufferLocked: Can't acquire next buffer. Already acquired max frames 7 max:5 + 2
+12-02 17:11:35.094  9381  9458 E BLASTBufferQueue: [VRI[LogsActivity,type=1]#30](f:2,a:7) acquireNextBufferLocked: Can't acquire next buffer. Already acquired max frames 7 max:5 + 2
+12-02 17:11:35.109  9381  9458 E BLASTBufferQueue: [VRI[LogsActivity,type=1]#30](f:2,a:7) acquireNextBufferLocked: Can't acquire next buffer. Already acquired max frames 7 max:5 + 2
+12-02 17:11:35.126  9381  9458 E BLASTBufferQueue: [VRI[LogsActivity,type=1]#30](f:2,a:7) acquireNextBufferLocked: Can't acquire next buffer. Already acquired max frames 7 max:5 + 2
+12-02 17:11:35.144  9381  9458 E BLASTBufferQueue: [VRI[LogsActivity,type=1]#30](f:2,a:7) acquireNextBufferLocked: Can't acquire next buffer. Already acquired max frames 7 max:5 + 2
+12-02 17:11:35.160  9381  9458 E BLASTBufferQueue: [VRI[LogsActivity,type=1]#30](f:2,a:7) acquireNextBufferLocked: Can't acquire next buffer. Already acquired max frames 7 max:5 + 2
+12-02 17:11:35.178  9381  9458 E BLASTBufferQueue: [VRI[LogsActivity,type=1]#30](f:2,a:7) acquireNextBufferLocked: Can't acquire next buffer. Already acquired max frames 7 max:5 + 2
+12-02 17:11:35.195  9381  9458 E BLASTBufferQueue: [VRI[LogsActivity,type=1]#30](f:2,a:7) acquireNextBufferLocked: Can't acquire next buffer. Already acquired max frames 7 max:5 + 2
+12-02 17:11:35.211  9381  9458 E BLASTBufferQueue: [VRI[LogsActivity,type=1]#30](f:2,a:7) acquireNextBufferLocked: Can't acquire next buffer. Already acquired max frames 7 max:5 + 2
+12-02 17:11:35.228  9381  9458 E BLASTBufferQueue: [VRI[LogsActivity,type=1]#30](f:2,a:7) acquireNextBufferLocked: Can't acquire next buffer. Already acquired max frames 7 max:5 + 2
+12-02 17:11:35.245  9381  9458 E BLASTBufferQueue: [VRI[LogsActivity,type=1]#30](f:2,a:7) acquireNextBufferLocked: Can't acquire next buffer. Already acquired max frames 7 max:5 + 2
+12-02 17:11:35.261  9381  9458 E BLASTBufferQueue: [VRI[LogsActivity,type=1]#30](f:2,a:7) acquireNextBufferLocked: Can't acquire next buffer. Already acquired max frames 7 max:5 + 2
+12-02 17:11:35.278  9381  9458 E BLASTBufferQueue: [VRI[LogsActivity,type=1]#30](f:2,a:7) acquireNextBufferLocked: Can't acquire next buffer. Already acquired max frames 7 max:5 + 2
+12-02 17:11:35.295  9381  9458 E BLASTBufferQueue: [VRI[LogsActivity,type=1]#30](f:2,a:7) acquireNextBufferLocked: Can't acquire next buffer. Already acquired max frames 7 max:5 + 2
+12-02 17:11:35.311  9381  9458 E BLASTBufferQueue: [VRI[LogsActivity,type=1]#30](f:2,a:7) acquireNextBufferLocked: Can't acquire next buffer. Already acquired max frames 7 max:5 + 2
+12-02 17:11:35.327  9381  9458 E BLASTBufferQueue: [VRI[LogsActivity,type=1]#30](f:2,a:7) acquireNextBufferLocked: Can't acquire next buffer. Already acquired max frames 7 max:5 + 2
+12-02 17:11:35.344  9381  9458 E BLASTBufferQueue: [VRI[LogsActivity,type=1]#30](f:2,a:7) acquireNextBufferLocked: Can't acquire next buffer. Already acquired max frames 7 max:5 + 2
+12-02 17:11:35.361  9381  9458 E BLASTBufferQueue: [VRI[LogsActivity,type=1]#30](f:2,a:7) acquireNextBufferLocked: Can't acquire next buffer. Already acquired max frames 7 max:5 + 2
+12-02 17:11:35.377  9381  9458 E BLASTBufferQueue: [VRI[LogsActivity,type=1]#30](f:2,a:7) acquireNextBufferLocked: Can't acquire next buffer. Already acquired max frames 7 max:5 + 2
+12-02 17:11:35.394  9381  9458 E BLASTBufferQueue: [VRI[LogsActivity,type=1]#30](f:2,a:7) acquireNextBufferLocked: Can't acquire next buffer. Already acquired max frames 7 max:5 + 2
+12-02 17:11:35.410  9381  9458 E BLASTBufferQueue: [VRI[LogsActivity,type=1]#30](f:2,a:7) acquireNextBufferLocked: Can't acquire next buffer. Already acquired max frames 7 max:5 + 2
+12-02 17:11:35.427  9381  9458 E BLASTBufferQueue: [VRI[LogsActivity,type=1]#30](f:2,a:7) acquireNextBufferLocked: Can't acquire next buffer. Already acquired max frames 7 max:5 + 2
+12-02 17:11:35.444  9381  9458 E BLASTBufferQueue: [VRI[LogsActivity,type=1]#30](f:2,a:7) acquireNextBufferLocked: Can't acquire next buffer. Already acquired max frames 7 max:5 + 2
+12-02 17:11:35.460  9381  9458 E BLASTBufferQueue: [VRI[LogsActivity,type=1]#30](f:2,a:7) acquireNextBufferLocked: Can't acquire next buffer. Already acquired max frames 7 max:5 + 2
+12-02 17:11:35.477  9381  9458 E BLASTBufferQueue: [VRI[LogsActivity,type=1]#30](f:2,a:7) acquireNextBufferLocked: Can't acquire next buffer. Already acquired max frames 7 max:5 + 2
+12-02 17:11:35.493  9381  9458 E BLASTBufferQueue: [VRI[LogsActivity,type=1]#30](f:2,a:7) acquireNextBufferLocked: Can't acquire next buffer. Already acquired max frames 7 max:5 + 2
+12-02 17:11:35.510  9381  9458 E BLASTBufferQueue: [VRI[LogsActivity,type=1]#30](f:2,a:7) acquireNextBufferLocked: Can't acquire next buffer. Already acquired max frames 7 max:5 + 2
+12-02 17:11:35.528  9381  9458 E BLASTBufferQueue: [VRI[LogsActivity,type=1]#30](f:2,a:7) acquireNextBufferLocked: Can't acquire next buffer. Already acquired max frames 7 max:5 + 2
+12-02 17:11:35.543  9381  9458 E BLASTBufferQueue: [VRI[LogsActivity,type=1]#30](f:2,a:7) acquireNextBufferLocked: Can't acquire next buffer. Already acquired max frames 7 max:5 + 2
+12-02 17:11:35.561  9381  9458 E BLASTBufferQueue: [VRI[LogsActivity,type=1]#30](f:2,a:7) acquireNextBufferLocked: Can't acquire next buffer. Already acquired max frames 7 max:5 + 2
+12-02 17:11:35.578  9381  9458 E BLASTBufferQueue: [VRI[LogsActivity,type=1]#30](f:2,a:7) acquireNextBufferLocked: Can't acquire next buffer. Already acquired max frames 7 max:5 + 2
+12-02 17:11:35.592 11552 11598 I Pine    : handleBridge: artMethod=0x709a7208 originExtras=0xb4000073c137b1c0 extras=0xb4000073c13b5bc0 sp=0x72df9bf560
+12-02 17:11:35.592 11552 11598 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String)
+12-02 17:11:35.594  9381  9458 E BLASTBufferQueue: [VRI[LogsActivity,type=1]#30](f:2,a:7) acquireNextBufferLocked: Can't acquire next buffer. Already acquired max frames 7 max:5 + 2
+12-02 17:11:35.610  9381  9458 E BLASTBufferQueue: [VRI[LogsActivity,type=1]#30](f:2,a:7) acquireNextBufferLocked: Can't acquire next buffer. Already acquired max frames 7 max:5 + 2
+12-02 17:11:35.627  9381  9458 E BLASTBufferQueue: [VRI[LogsActivity,type=1]#30](f:2,a:7) acquireNextBufferLocked: Can't acquire next buffer. Already acquired max frames 7 max:5 + 2
+12-02 17:11:35.642  9381  9458 E BLASTBufferQueue: [VRI[LogsActivity,type=1]#30](f:2,a:7) acquireNextBufferLocked: Can't acquire next buffer. Already acquired max frames 7 max:5 + 2
+12-02 17:11:35.659  9381  9458 E BLASTBufferQueue: [VRI[LogsActivity,type=1]#30](f:2,a:7) acquireNextBufferLocked: Can't acquire next buffer. Already acquired max frames 7 max:5 + 2
+12-02 17:11:35.673  9381  9381 E Surface : IGraphicBufferProducer::setFlingType setMaxDequeuedBufferCount(2) returned Invalid argument
+12-02 17:11:35.677  9381  9458 E BLASTBufferQueue: [VRI[LogsActivity,type=1]#30](f:2,a:7) acquireNextBufferLocked: Can't acquire next buffer. Already acquired max frames 7 max:5 + 2
+12-02 17:11:36.109 11552 11598 I Pine    : handleBridge: artMethod=0x709a7208 originExtras=0xb4000073c137b1c0 extras=0xb4000073c13b5bc0 sp=0x72df9bf560
+12-02 17:11:36.109 11552 11598 D Pine    : handleCall for method public static java.lang.String android.os.SystemProperties.get(java.lang.String)
