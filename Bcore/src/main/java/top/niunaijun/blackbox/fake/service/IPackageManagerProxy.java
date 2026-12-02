@@ -81,6 +81,23 @@ public class IPackageManagerProxy extends BinderInvocationStub {
         addMethodHook(new PkgMethodProxy("shouldShowRequestPermissionRationale"));
     }
 
+    /**
+     * Patch 21 (Audit 7 S5-D5): the package an intent names, if it names
+     * one — an explicit component first, else setPackage(). Null for a
+     * fully implicit intent, whose target cannot be checked against the
+     * isHostPackage allow-list.
+     */
+    private static String getTargetPackage(Intent intent) {
+        if (intent == null) {
+            return null;
+        }
+        ComponentName componentName = intent.getComponent();
+        if (componentName != null) {
+            return componentName.getPackageName();
+        }
+        return intent.getPackage();
+    }
+
     @ProxyMethod("resolveIntent")
     public static class ResolveIntent extends MethodHook {
         @Override
@@ -92,6 +109,31 @@ public class IPackageManagerProxy extends BinderInvocationStub {
             if (resolveInfo != null) {
                 return resolveInfo;
             }
+            // Patch 21 (Audit 7 S5-D5): fail closed. An unresolved intent
+            // used to fall through to the real host PackageManager, which
+            // disclosed host-installed apps (host GMS, the Advertising ID
+            // service, Install Referrer) and let the clone reach them.
+            // The host is now only consulted when the intent names a
+            // package on the explicit isHostPackage allow-list (or a
+            // system package — see below); anything else answers null,
+            // the same as "no app can handle this".
+            String targetPkg = getTargetPackage(intent);
+            if (targetPkg != null && AppSystemEnv.isHostPackage(targetPkg)) {
+                return method.invoke(who, args);
+            }
+            if (targetPkg != null && AppSystemEnv.isOpenPackage(targetPkg)) {
+                // System package ("android", a WebView provider...): a
+                // system component the clone may legitimately need.
+                // Ambiguous case — left passing through (see report).
+                return method.invoke(who, args);
+            }
+            if (targetPkg != null) {
+                Slog.d(TAG, "S5-D5 deny resolveIntent (unresolved, not host): " + intent);
+                return null;
+            }
+            // Fully implicit intent: no component and no setPackage(), so
+            // no target package exists to check against the allow-list.
+            // Ambiguous case — left passing through (see report).
             return method.invoke(who, args);
         }
     }
@@ -107,6 +149,26 @@ public class IPackageManagerProxy extends BinderInvocationStub {
             if (resolveInfo != null) {
                 return resolveInfo;
             }
+            // Patch 21 (Audit 7 S5-D5): fail closed, same rule as
+            // resolveIntent above. This closes the resolveService door to
+            // host GMS / Advertising ID / Install Referrer, which are
+            // normally reached with an explicit setPackage() — so their
+            // target package is known and the denial fires.
+            String targetPkg = getTargetPackage(intent);
+            if (targetPkg != null && AppSystemEnv.isHostPackage(targetPkg)) {
+                return method.invoke(who, args);
+            }
+            if (targetPkg != null && AppSystemEnv.isOpenPackage(targetPkg)) {
+                // System package: ambiguous case — left passing through
+                // (see report).
+                return method.invoke(who, args);
+            }
+            if (targetPkg != null) {
+                Slog.d(TAG, "S5-D5 deny resolveService (unresolved, not host): " + intent);
+                return null;
+            }
+            // Fully implicit intent: no target package to check.
+            // Ambiguous case — left passing through (see report).
             return method.invoke(who, args);
         }
     }

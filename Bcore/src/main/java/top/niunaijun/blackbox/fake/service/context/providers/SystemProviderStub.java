@@ -115,11 +115,11 @@ public class SystemProviderStub extends ClassInvocationStub implements BContentP
         if (!wantsAndroidId) {
             return null;
         }
-        String androidId = VirtualUserSettings.getAndroidId();
-        if (androidId == null || androidId.isEmpty()) {
-            HookAudit.recordPine("Settings.Secure.android_id", "PASSTHROUGH", "-");
-            return null;
-        }
+        // Patch 21 (S1-D1): always answer from the holder — the
+        // stored value when set, otherwise the per-user derived
+        // Android ID. A read with no stored value used to pass
+        // through to the real Android ID; that leak is closed.
+        String androidId = VirtualUserSettings.effectiveAndroidId();
         HookAudit.recordPine("Settings.Secure.android_id", "PROFILE", preview(androidId));
         if ("call".equals(method.getName())) {
             // SettingsProvider.call answers GET_* with a Bundle whose

@@ -72,9 +72,13 @@ public class IOCore {
         if (path.contains("/blackbox/")) {
             return path;
         }
-        String search = sBlackTree.search(path);
-        if (!TextUtils.isEmpty(search))
-            return search;
+        // Blacklisted paths (Pictures) fall through to the normal
+        // redirect rules below instead of passing through: the
+        // native layer has no black rule and redirects Pictures
+        // per-user via the /sdcard rule, so Java must do the same.
+        // Passing through would let Java readers in a clone see
+        // the host's real Pictures while native readers see
+        // per-user Pictures. (Patch 21, S5-D4.)
 
         //Search the key from TrieTree
         String key = mTrieTree.search(path);

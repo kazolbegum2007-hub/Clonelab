@@ -14,6 +14,7 @@ import top.niunaijun.blackbox.app.VirtualUserSettings;
 import top.niunaijun.blackbox.fake.hook.BinderInvocationStub;
 import top.niunaijun.blackbox.fake.hook.MethodHook;
 import top.niunaijun.blackbox.fake.hook.ProxyMethod;
+import top.niunaijun.blackbox.utils.Slog;
 
 /**
  * Bluetooth (Patch 17): the "bluetooth_manager" service. The clone
@@ -28,6 +29,7 @@ import top.niunaijun.blackbox.fake.hook.ProxyMethod;
  * is stable across Android versions.
  */
 public class IBluetoothManagerProxy extends BinderInvocationStub {
+    public static final String TAG = "IBluetoothManagerProxy";
 
     public IBluetoothManagerProxy() {
         super(BRServiceManager.get().getService("bluetooth_manager"));
@@ -39,8 +41,15 @@ public class IBluetoothManagerProxy extends BinderInvocationStub {
             IBinder binder = BRServiceManager.get().getService("bluetooth_manager");
             Class<?> stub = Class.forName("android.bluetooth.IBluetoothManager$Stub");
             Method asInterface = stub.getMethod("asInterface", IBinder.class);
-            return asInterface.invoke(null, binder);
+            Object who = asInterface.invoke(null, binder);
+            if (who == null) {
+                // Patch 21 (Audit 7 S4-D6/S3-D16): log only — a null
+                // getWho() silently disables the whole proxy.
+                Slog.e(TAG, "getWho() returned null, IBluetoothManagerProxy disabled");
+            }
+            return who;
         } catch (Throwable e) {
+            Slog.e(TAG, "getWho() failed, IBluetoothManagerProxy disabled", e);
             return null;
         }
     }

@@ -108,7 +108,11 @@ public class ArrayUtils {
 			int N = -1;
 			for (Object one : array) {
 				N++;
-				if (one != null && one.getClass() == type) {
+				// Patch 21 (Audit 7 S4-D12): isInstance, like
+				// indexOfFirst — exact-class match never matches a
+				// superclass or interface, so searching for
+				// Number.class or an interface always returned -1.
+				if (one != null && type.isInstance(one)) {
 					if (--sequence <= 0) {
 						return N;
 					}
@@ -122,7 +126,7 @@ public class ArrayUtils {
 		if (!isEmpty(array)) {
 			for (int N = array.length; N > 0; N--) {
 				Object one = array[N - 1];
-				if (one != null && one.getClass() == type) {
+				if (one != null && type.isInstance(one)) {
 					return N - 1;
 				}
 			}

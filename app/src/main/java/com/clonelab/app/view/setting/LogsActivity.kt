@@ -17,7 +17,6 @@ import com.clonelab.app.util.LogcatReader
 import java.io.File
 import top.niunaijun.blackbox.BlackBoxCore
 import top.niunaijun.blackbox.app.VirtualUserSettings
-import top.niunaijun.blackbox.utils.Md5Utils
 
 class LogsActivity : AppCompatActivity() {
     private lateinit var logText: TextView
@@ -187,7 +186,6 @@ class LogsActivity : AppCompatActivity() {
         out.append("Device model (real, NOT faked): ")
             .append(android.os.Build.MODEL).append(" / ").append(android.os.Build.BRAND).append("\n")
         out.append("Also NOT faked: public IP, camera/mic/sensors, native model/CPU reads (model-level only — every phone of this model reports the same).\n\n")
-        val fakeId = Md5Utils.md5(BlackBoxCore.getHostPkg()) ?: "(unknown)"
         val userIds = try {
             BlackBoxCore.get().getUsers().map { it.id }.sorted()
         } catch (e: Throwable) {
@@ -200,17 +198,26 @@ class LogsActivity : AppCompatActivity() {
             out.append(" ---\n")
             out.append("Language: ").append(s.languageTag ?: "system default").append("\n")
             out.append("Timezone: ").append(s.timezoneId ?: "system default").append("\n")
-            out.append("Country: ").append(s.countryCode ?: "system default").append("\n")
-            out.append("Android ID: ").append(s.androidId ?: "REAL Android ID (not set in profile)").append("\n")
-            out.append("Wi-Fi MAC: ").append(s.wifiMac ?: "ac:62:5a:82:65:c4 (built-in fake, not set)").append("\n")
-            out.append("IMEI: ").append(s.imei ?: "$fakeId (built-in fake, not set)").append("\n")
-            out.append("MEID: ").append(s.meid ?: "$fakeId (built-in fake, not set)").append("\n")
-            out.append("IMSI: ").append(s.imsi ?: "$fakeId (built-in fake, not set)").append("\n")
+            out.append("Country: ").append(s.countryCode ?: if (s.configured) "(none — clones report no country)" else "system default (no profile — real country)").append("\n")
+            out.append("Android ID: ").append(VirtualUserSettings.effectiveAndroidId(userId, s.androidId))
+            out.append(if (s.androidId != null) " (from profile)" else " (auto per-user)").append("\n")
+            out.append("Wi-Fi MAC: ").append(VirtualUserSettings.effectiveMacAddress(userId, s.wifiMac))
+            out.append(if (s.wifiMac != null) " (from profile)" else " (auto per-user)").append("\n")
+            out.append("IMEI: ").append(VirtualUserSettings.effectiveImei(userId, s.imei))
+            out.append(if (s.imei != null) " (from profile)" else " (auto per-user, valid Luhn)").append("\n")
+            out.append("MEID: ").append(VirtualUserSettings.effectiveMeid(userId, s.meid))
+            out.append(if (s.meid != null) " (from profile)" else " (auto per-user)").append("\n")
+            out.append("IMSI: ").append(VirtualUserSettings.effectiveImsi(userId, s.imsi, s.countryCode))
+            out.append(if (s.imsi != null) " (from profile)" else " (auto per-user, valid Luhn)").append("\n")
             out.append("Phone number: ").append(s.phoneNumber ?: "(none)").append("\n")
             out.append("Wi-Fi SSID: ").append(s.wifiSsid ?: "BlackBox_Wifi").append("\n")
-            val operator = VirtualUserSettings.effectiveOperatorCode(s.countryCode, s.imsi)
-            out.append("Operator (MCC+MNC): ").append(operator ?: "REAL operator (no country/IMSI set)").append("\n")
-            out.append("SIM serial: ").append(VirtualUserSettings.effectiveSimSerial(s.imsi)).append("\n")
+            val operator = VirtualUserSettings.effectiveOperatorCode(s.countryCode, s.imsi, s.configured)
+            out.append("Operator (MCC+MNC): ").append(when (operator) {
+                null -> "REAL operator (no profile)"
+                "" -> "(none — no SIM)"
+                else -> operator
+            }).append("\n")
+            out.append("SIM serial: ").append(VirtualUserSettings.effectiveSimSerial(userId, s.imsi, s.countryCode)).append("\n")
             out.append("Widevine device ID: ").append(VirtualUserSettings.effectiveWidevineHex(userId, s.widevineId))
             out.append(if (s.widevineId != null) " (from profile)" else " (auto per-user, never the real one)").append("\n")
             out.append("Device name: ").append(VirtualUserSettings.effectiveDeviceName(s.deviceName)).append("\n")
@@ -225,9 +232,9 @@ class LogsActivity : AppCompatActivity() {
             out.append("Subscriptions: (none)\n")
             out.append("Bluetooth bonded devices: (none)\n")
             out.append("Bluetooth address: 02:00:00:00:00:00\n")
-            out.append("Local IP: ").append(VirtualUserSettings.effectiveLocalIp(s.localIp))
-            out.append(if (s.localIp != null) " (from profile)" else " (fake default)").append("\n")
-            out.append("/sys wlan MAC: ").append(s.wifiMac ?: "ac:62:5a:82:65:c4 (built-in fake, not set)").append("\n")
+            out.append("Local IP: ").append(VirtualUserSettings.effectiveLocalIp(userId, s.localIp))
+            out.append(if (s.localIp != null) " (from profile)" else " (auto per-user)").append("\n")
+            out.append("/sys wlan MAC: ").append(VirtualUserSettings.effectiveMacAddress(userId, s.wifiMac)).append("\n")
             val proxy = if (s.proxyHost != null) "${s.proxyHost}:${s.proxyPort ?: 8080}" else "(none)"
             out.append("Proxy: ").append(proxy).append("\n")
             val location = if (s.locationLatitude != null && s.locationLongitude != null) {

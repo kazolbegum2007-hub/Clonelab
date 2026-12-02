@@ -483,6 +483,7 @@ public class BActivityThread extends IBActivityThread.Stub {
             });
         } catch (Throwable e) {
             Slog.e(TAG, "fake isExternalStorageManager failed", e);
+            HookAudit.recordPine("Pine.Environment.isExternalStorageManager", "ERROR", "install failed: " + e);
         }
     }
 
@@ -506,9 +507,9 @@ public class BActivityThread extends IBActivityThread.Stub {
      */
     private void fakeWidevineDeviceId() {
         try {
-            Method method = android.media.MediaDrm.class.getMethod(
+            Method byteArrayMethod = android.media.MediaDrm.class.getMethod(
                     "getPropertyByteArray", String.class);
-            Pine.hook(method, new MethodHook() {
+            Pine.hook(byteArrayMethod, new MethodHook() {
                 @Override
                 public void beforeCall(Pine.CallFrame callFrame) {
                     try {
@@ -520,12 +521,75 @@ public class BActivityThread extends IBActivityThread.Stub {
                             HookAudit.recordPine("MediaDrm.getPropertyByteArray(PROPERTY_DEVICE_UNIQUE_ID)",
                                     "PROFILE", "bytes(" + (fakeId == null ? 0 : fakeId.length) + ")");
                         }
-                    } catch (Throwable ignored) {
+                    } catch (Throwable e) {
+                        // S4-D5: never fall through to the real hardware
+                        // ID — log, and return the derived fake bytes
+                        // (16 zero bytes if even that fails).
+                        Slog.e(TAG, "fakeWidevineDeviceId failed", e);
+                        try {
+                            Object[] args = callFrame.args;
+                            if (args != null && args.length > 0
+                                    && android.media.MediaDrm.PROPERTY_DEVICE_UNIQUE_ID.equals(args[0])) {
+                                try {
+                                    callFrame.setResult(fakeWidevineId());
+                                } catch (Throwable ignored) {
+                                    callFrame.setResult(new byte[16]);
+                                }
+                            }
+                        } catch (Throwable ignored) {
+                        }
                     }
                 }
             });
         } catch (Throwable e) {
             Slog.e(TAG, "fake Widevine device ID failed", e);
+            HookAudit.recordPine("Pine.MediaDrm.getPropertyByteArray", "ERROR", "install failed: " + e);
+        }
+        try {
+            Method stringMethod = android.media.MediaDrm.class.getMethod(
+                    "getPropertyString", String.class);
+            Pine.hook(stringMethod, new MethodHook() {
+                @Override
+                public void beforeCall(Pine.CallFrame callFrame) {
+                    try {
+                        Object[] args = callFrame.args;
+                        if (args != null && args.length > 0
+                                && android.media.MediaDrm.PROPERTY_SYSTEM_ID.equals(args[0])) {
+                            // S6-G-10: systemId is the device provisioning
+                            // ID — fake it with the same 32-hex derivation
+                            // the byte-array hook uses, rendered as hex.
+                            // vendor / securityLevel are not identifiers
+                            // and pass through unchanged.
+                            String fakeId = VirtualUserSettings.effectiveWidevineHex(
+                                    getUserId(), VirtualUserSettings.getWidevineId());
+                            callFrame.setResult(fakeId);
+                            HookAudit.recordPine("MediaDrm.getPropertyString(systemId)",
+                                    "PROFILE", fakeId);
+                        }
+                    } catch (Throwable e) {
+                        // S4-D5: same rule as the byte-array hook — log,
+                        // and return the derived fake hex, never the real
+                        // provisioning ID.
+                        Slog.e(TAG, "fakeWidevineDeviceId(getPropertyString) failed", e);
+                        try {
+                            Object[] args = callFrame.args;
+                            if (args != null && args.length > 0
+                                    && android.media.MediaDrm.PROPERTY_SYSTEM_ID.equals(args[0])) {
+                                try {
+                                    callFrame.setResult(VirtualUserSettings.effectiveWidevineHex(
+                                            getUserId(), VirtualUserSettings.getWidevineId()));
+                                } catch (Throwable ignored) {
+                                    callFrame.setResult("00000000000000000000000000000000");
+                                }
+                            }
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                }
+            });
+        } catch (Throwable e) {
+            Slog.e(TAG, "fake Widevine systemId failed", e);
+            HookAudit.recordPine("Pine.MediaDrm.getPropertyString", "ERROR", "install failed: " + e);
         }
     }
 
@@ -536,13 +600,18 @@ public class BActivityThread extends IBActivityThread.Stub {
 
     /**
      * Fake the Wi-Fi MAC the way an app reads it from the network
-     * stack: NetworkInterface.getHardwareAddress() on wlan0 now
-     * returns the profile MAC (the same value WifiInfo reports, so
-     * the two never disagree), or the built-in fake when the profile
-     * has none. Other interfaces pass through untouched, and the
-     * real IP addresses are never changed — faking them would break
-     * networking. If an app misbehaves after this, this hook is the
-     * first suspect.
+     * stack: NetworkInterface.getHardwareAddress() now returns the
+     * per-interface fake for wlan0, wlan1, p2p0 and eth0 (S4-D14) —
+     * the wlan family gets the profile MAC, the others a
+     * deterministic per-interface fake from the same shared
+     * derivation, so two interfaces never report the same value and
+     * no interface ever reports a real MAC. An interface the helper
+     * returns null for (no hardware address, or an unknown name)
+     * passes through unchanged. getInetAddresses() for a faked
+     * interface answers with only the profile local IP (S6-G-3),
+     * so it agrees with WifiInfo / DhcpInfo / LinkProperties;
+     * other interfaces pass through. If an app misbehaves after
+     * this, this hook is the first suspect.
      */
     private void fakeWlanMac() {
         try {
@@ -551,26 +620,111 @@ public class BActivityThread extends IBActivityThread.Stub {
             Pine.hook(method, new MethodHook() {
                 @Override
                 public void beforeCall(Pine.CallFrame callFrame) {
+                    String name = null;
+                    boolean decidedFake = false;
                     try {
                         Object target = callFrame.thisObject;
                         if (target instanceof java.net.NetworkInterface) {
-                            String name = ((java.net.NetworkInterface) target).getName();
-                            if ("wlan0".equals(name)) {
-                                byte[] macBytes = VirtualUserSettings
-                                        .effectiveMacAddressBytes(
-                                                VirtualUserSettings.getMacAddress());
+                            name = ((java.net.NetworkInterface) target).getName();
+                            byte[] macBytes = VirtualUserSettings
+                                    .effectiveMacAddressBytesForInterface(name);
+                            if (macBytes != null) {
+                                decidedFake = true;
                                 callFrame.setResult(macBytes);
-                                HookAudit.recordPine("NetworkInterface.getHardwareAddress(wlan0)",
+                                HookAudit.recordPine("NetworkInterface.getHardwareAddress(" + name + ")",
                                         "PROFILE", macPreview(macBytes));
                             }
+                            // Helper returned null: pass through unchanged.
                         }
-                    } catch (Throwable ignored) {
+                    } catch (Throwable e) {
+                        // S4-D5: log the swallowed exception and, for an
+                        // interface this hook fakes, return the profile
+                        // MAC bytes instead of falling through to the
+                        // real MAC.
+                        Slog.e(TAG, "fakeWlanMac failed for " + name, e);
+                        if (name != null && (decidedFake || isMacFakedInterface(name))) {
+                            try {
+                                callFrame.setResult(VirtualUserSettings.effectiveMacAddressBytes(
+                                        VirtualUserSettings.getMacAddress()));
+                            } catch (Throwable ignored) {
+                            }
+                        }
                     }
                 }
             });
         } catch (Throwable e) {
             Slog.e(TAG, "fake wlan MAC failed", e);
+            HookAudit.recordPine("Pine.NetworkInterface.getHardwareAddress", "ERROR", "install failed: " + e);
         }
+        // S6-G-3 (Patch 21): NetworkInterface.getInetAddresses()
+        // would otherwise hand out the phone's real local IP even
+        // though WifiInfo / DhcpInfo / LinkProperties all report
+        // the profile IP. For an interface this hook fakes, answer
+        // with an enumeration holding only the profile local IP;
+        // every other interface passes through unchanged.
+        try {
+            Method inetMethod = java.net.NetworkInterface.class.getMethod(
+                    "getInetAddresses");
+            Pine.hook(inetMethod, new MethodHook() {
+                @Override
+                public void beforeCall(Pine.CallFrame callFrame) {
+                    String name = null;
+                    try {
+                        Object target = callFrame.thisObject;
+                        if (target instanceof java.net.NetworkInterface) {
+                            name = ((java.net.NetworkInterface) target).getName();
+                            if (VirtualUserSettings.effectiveMacAddressBytesForInterface(name) != null) {
+                                callFrame.setResult(fakeInetAddresses());
+                                HookAudit.recordPine("NetworkInterface.getInetAddresses(" + name + ")",
+                                        "PROFILE", VirtualUserSettings.effectiveLocalIp(
+                                                VirtualUserSettings.getLocalIp()));
+                            }
+                        }
+                    } catch (Throwable e) {
+                        // S4-D5: log, and for a faked interface return
+                        // the safe constant instead of the real IP.
+                        Slog.e(TAG, "fakeWlanInetAddresses failed for " + name, e);
+                        if (name != null && isMacFakedInterface(name)) {
+                            try {
+                                callFrame.setResult(fakeInetAddresses());
+                            } catch (Throwable ignored) {
+                            }
+                        }
+                    }
+                }
+            });
+        } catch (Throwable e) {
+            Slog.e(TAG, "fake wlan inet addresses failed", e);
+            HookAudit.recordPine("Pine.NetworkInterface.getInetAddresses", "ERROR", "install failed: " + e);
+        }
+    }
+
+    /**
+     * An enumeration holding only the profile local IP, for a faked
+     * interface's getInetAddresses(). The address bytes are parsed
+     * from the effective profile IP (a validated private IPv4).
+     */
+    private static java.util.Enumeration<java.net.InetAddress> fakeInetAddresses() throws Throwable {
+        String ip = VirtualUserSettings.effectiveLocalIp(VirtualUserSettings.getLocalIp());
+        String[] parts = ip.split("\\.");
+        byte[] addr = new byte[4];
+        for (int i = 0; i < 4; i++) {
+            addr[i] = (byte) Integer.parseInt(parts[i]);
+        }
+        return java.util.Collections.enumeration(
+                java.util.Collections.singletonList(
+                        java.net.InetAddress.getByAddress(addr)));
+    }
+
+    /**
+     * Interfaces fakeWlanMac fakes (S4-D14). Used only on the
+     * failure path, to decide whether a safe constant may be
+     * returned at all — the live mapping lives in
+     * VirtualUserSettings.effectiveMacAddressBytesForInterface.
+     */
+    private static boolean isMacFakedInterface(String name) {
+        return "wlan0".equals(name) || "wlan1".equals(name)
+                || "p2p0".equals(name) || "eth0".equals(name);
     }
 
     // Preview of the MAC bytes actually returned (profile MAC, or the
@@ -595,17 +749,18 @@ public class BActivityThread extends IBActivityThread.Stub {
      * android.os.SystemProperties, not through the telephony binder —
      * so the operator hooks in ITelephonyManagerProxy never fire
      * (Audit 7 S2-D-03). Hook SystemProperties.get() itself (both
-     * overloads) and answer the six operator keys from the profile:
-     * operator code = MCC+MNC for the profile country (or the first
-     * 5 IMSI digits when no country is set), operator name = "" as
-     * the dead hooks intended, country = the profile country
-     * lower-cased. Every other key passes through untouched, and a
-     * key is only faked when the profile provides a value for it —
-     * otherwise the real value is returned, as before. Fully
-     * guarded: SystemProperties.get() is called constantly, so any
-     * failure here falls through to the real value and can never
-     * break a system-property read. If operator/country ever look
-     * wrong in a clone, this hook is the first suspect.
+     * overloads) and answer the six operator keys from the profile.
+     * Operator rule (S1-D1): with no profile, every key passes through
+     * to the real value. With a profile, a key NEVER passes through —
+     * numeric keys get the effective operator code (or "" when none
+     * derives), alpha keys get "", and iso-country keys get the profile
+     * country lower-cased (or "" when none is set). Every other key
+     * passes through untouched. Fully guarded: SystemProperties.get()
+     * is called constantly, so any failure here must never break a
+     * system-property read — but with a profile it answers "" for a
+     * matching key rather than handing back the real value. If
+     * operator/country ever look wrong in a clone, this hook is the
+     * first suspect.
      */
     private void fakeOperatorProperties() {
         try {
@@ -628,20 +783,45 @@ public class BActivityThread extends IBActivityThread.Stub {
                             HookAudit.recordPine("SystemProperties.get(gsm.*)", "PROFILE",
                                     fake.length() > 48 ? fake.substring(0, 48) : fake);
                         } else if (isOperatorPropertyKey((String) args[0])) {
-                            // Matching gsm.* key, but the profile gives no
-                            // value for it: the real value is returned.
+                            // Matching gsm.* key, but there is no profile:
+                            // the real value is returned.
                             HookAudit.recordPine("SystemProperties.get(gsm.*)",
                                     "PASSTHROUGH", "-");
                         }
                         // Non-operator keys: no recording (hot path).
-                    } catch (Throwable ignored) {
+                    } catch (Throwable e) {
+                        // Hot path — never break a system-property read.
+                        // But when a profile exists, never hand back the
+                        // real operator/country either: answer "" for a
+                        // matching key instead.
+                        try {
+                            Object[] args = callFrame.args;
+                            if (args != null && args.length > 0
+                                    && args[0] instanceof String
+                                    && isOperatorPropertyKey((String) args[0])
+                                    && VirtualUserSettings.hasProfile()) {
+                                callFrame.setResult("");
+                            }
+                        } catch (Throwable ignored) {
+                        }
                     }
                 }
             };
-            Pine.hook(get, hook);
-            Pine.hook(getWithDefault, hook);
+            try {
+                Pine.hook(get, hook);
+            } catch (Throwable e) {
+                Slog.e(TAG, "fake operator properties failed (get)", e);
+                HookAudit.recordPine("Pine.SystemProperties.get", "ERROR", "install failed: " + e);
+            }
+            try {
+                Pine.hook(getWithDefault, hook);
+            } catch (Throwable e) {
+                Slog.e(TAG, "fake operator properties failed (get with default)", e);
+                HookAudit.recordPine("Pine.SystemProperties.get-with-default", "ERROR", "install failed: " + e);
+            }
         } catch (Throwable e) {
             Slog.e(TAG, "fake operator properties failed", e);
+            HookAudit.recordPine("Pine.SystemProperties", "ERROR", "install failed: " + e);
         }
     }
 
@@ -663,6 +843,12 @@ public class BActivityThread extends IBActivityThread.Stub {
      * through to the real value. Cheap string-equals on the key
      * first: SystemProperties.get() is called often, and only
      * these six keys are ever faked.
+     *
+     * Operator rule (S1-D1): with no profile, every key passes
+     * through to the real value. With a profile, a key NEVER passes
+     * through — numeric keys get the effective operator code (or ""
+     * when none derives), alpha keys get "", and iso-country keys
+     * get the profile country lower-cased (or "" when none is set).
      */
     private static String fakeOperatorProperty(String key) {
         boolean numeric = "gsm.operator.numeric".equals(key)
@@ -674,25 +860,25 @@ public class BActivityThread extends IBActivityThread.Stub {
         if (!numeric && !alpha && !country) {
             return null;
         }
+        if (!VirtualUserSettings.hasProfile()) {
+            return null;
+        }
+        if (alpha) {
+            return "";
+        }
         String countryCode = VirtualUserSettings.getCountryCode();
         if (country) {
             if (countryCode == null || countryCode.isEmpty()) {
-                return null;
+                return "";
             }
             return countryCode.toLowerCase(Locale.US);
         }
-        // numeric / alpha are faked together, only when the profile
-        // gives an operator code (country MCC + "01", or the first
-        // 5 IMSI digits); otherwise the real values stay, as before.
+        // numeric: the effective operator code — never null with a
+        // profile per the shared contract, but "" (never the real
+        // operator) if the helper ever returns null.
         String operatorCode = VirtualUserSettings.effectiveOperatorCode(
                 countryCode, VirtualUserSettings.getImsi());
-        if (operatorCode == null) {
-            return null;
-        }
-        if (numeric) {
-            return operatorCode;
-        }
-        return "";
+        return operatorCode == null ? "" : operatorCode;
     }
 
     public void loadXposed(Context context) {

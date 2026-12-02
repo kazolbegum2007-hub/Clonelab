@@ -10,6 +10,7 @@ import java.util.Map;
 
 import top.niunaijun.blackbox.app.HookAudit;
 import top.niunaijun.blackbox.utils.MethodParameterUtils;
+import top.niunaijun.blackbox.utils.Slog;
 
 /**
  * Created by Milk on 3/30/21.
@@ -50,6 +51,15 @@ public abstract class ClassInvocationStub implements InvocationHandler, IInjectH
     @Override
     public void injectHook() {
         mBase = getWho();
+        if (mBase == null) {
+            // Patch 21 (Audit 7 S4-D6): a null getWho() used to kill
+            // the whole proxy silently (NPE on the next line, with
+            // nothing in the log). Log loudly; behaviour is unchanged
+            // (the NPE still follows) — this line only makes the
+            // failure visible in Diagnostics.
+            Slog.e(TAG, "getWho() returned null for " + getClass().getSimpleName()
+                    + ", proxy will fail to inject");
+        }
         mProxyInvocation = Proxy.newProxyInstance(mBase.getClass().getClassLoader(), MethodParameterUtils.getAllInterface(mBase.getClass()), this);
         if (!onlyProxy) {
             inject(mBase, mProxyInvocation);
@@ -115,17 +125,37 @@ public abstract class ClassInvocationStub implements InvocationHandler, IInjectH
                     result = method.invoke(mBase, args);
                     return result;
                 } catch (Throwable e) {
-                    throw e.getCause();
+                    // Patch 21 (Audit 7 S4-D9): e.getCause() can be
+                    // null, and throwing it then NPEs, masking the
+                    // real error. Throw the original exception when
+                    // there is no cause.
+                    throw (e.getCause() != null ? e.getCause() : e);
                 }
             }
 
-            result = methodHook.beforeHook(mBase, method, args);
-            if (result != null) {
+            try {
+                result = methodHook.beforeHook(mBase, method, args);
+                if (result != null) {
+                    return result;
+                }
+                result = methodHook.hook(mBase, method, args);
+                result = methodHook.afterHook(result);
                 return result;
+            } catch (Throwable hookError) {
+                // Patch 21 (Audit 7 S4-D9): a failing hook used to
+                // escape to the app uncaught and crash it. Log loudly
+                // and fall back to the real call instead, so the app
+                // keeps running (with the real value, which the hook
+                // audit below will classify as a REAL return).
+                Slog.e(TAG, "Hook failed for " + method.getName()
+                        + ", falling back to real call", hookError);
+                try {
+                    result = method.invoke(mBase, args);
+                    return result;
+                } catch (Throwable e) {
+                    throw (e.getCause() != null ? e.getCause() : e);
+                }
             }
-            result = methodHook.hook(mBase, method, args);
-            result = methodHook.afterHook(result);
-            return result;
         } catch (Throwable t) {
             error = t;
             throw t;

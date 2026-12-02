@@ -37,11 +37,14 @@ import java.util.TimeZone
  * the old default (FakeLocationRepository).
  * Picking a country fills the country-specific fields for it
  * (language, timezone, phone number, IMSI, default location) and
- * generates any identity field still empty; every field stays
- * editable afterwards. Picking the same country again only fills
- * the fields still empty — it never regenerates the phone number
- * or IMSI. The device model is deliberately NOT here — per-clone
- * model is not supported (see NOT_DONE.md).
+ * generates any identity field still empty — Android ID, MAC,
+ * IMEI, MEID, Widevine ID, device name, screen, local IP and
+ * Wi-Fi name. A field that already has a value is never
+ * overwritten by a country pick, whether it was typed by hand or
+ * filled by an earlier pick: clear it first to have it filled
+ * again. Every field stays editable afterwards. The device model
+ * is deliberately NOT here — per-clone model is not supported
+ * (see NOT_DONE.md).
  */
 class UserProfileActivity : LoadingActivity() {
 
@@ -289,6 +292,9 @@ class UserProfileActivity : LoadingActivity() {
             viewBinding.localIpEdit.setText(generateLocalIp())
         }
         viewBinding.wifiSsidEdit.setText(settings.wifiSsid ?: "")
+        viewBinding.generateSsidButton.setOnClickListener {
+            viewBinding.wifiSsidEdit.setText(generateSsid())
+        }
 
         viewBinding.chooseLocationButton.setOnClickListener { openMapPicker() }
         viewBinding.clearLocationButton.setOnClickListener {
@@ -391,27 +397,43 @@ class UserProfileActivity : LoadingActivity() {
 
     /**
      * Fills everything that belongs to a country when the user picks
-     * one: language, timezone, phone number, IMSI and the default
-     * location (the capital's coordinates) follow the country, and
-     * any identity field still empty gets a generated value — that
+     * one — but only where nothing is set yet. Language and timezone
+     * follow the country when they are still on System default, the
+     * phone number and IMSI are generated when still empty, and the
+     * default location (the capital's coordinates) is set when none
+     * is chosen yet; any other identity field still empty gets a
+     * generated value through fillEmptyIdentityFields — that
      * includes the device name, the screen (a random preset when it
-     * is still on System default) and the local IP (a random private
+     * is still on System default), the local IP (a random private
      * address; a private address has no country of its own, so it is
-     * not derived from the country). Fields already filled stay
-     * editable — change anything before saving, including picking
-     * another point on the map. Only runs when the country actually
-     * changes, never on screen load; picking the same country again
-     * only fills the fields still empty (see the spinner listener).
+     * not derived from the country) and the Wi-Fi name. A field that
+     * already has a value is never overwritten, so picking a
+     * different country keeps a phone number, IMSI, language,
+     * timezone or location set by hand (or by an earlier pick) —
+     * clear the field first to have it filled for the new country.
+     * Fields already filled stay editable — change anything before
+     * saving, including picking another point on the map. Never
+     * runs on screen load (see the spinner listener).
      */
     private fun applyCountryDefaults(countryCode: String) {
         val defaults = countryDefaults[countryCode] ?: return
-        viewBinding.languageSpinner.setSelection(indexOf(languageOptions, defaults.languageTag))
-        viewBinding.timezoneSpinner.setSelection(indexOf(timezoneOptions, defaults.timezoneId))
-        viewBinding.phoneNumberEdit.setText(generatePhoneNumber(countryCode))
-        viewBinding.imsiEdit.setText(generateImsi(countryCode))
-        pendingLatitude = defaults.latitude
-        pendingLongitude = defaults.longitude
-        updateLocationText()
+        if (viewBinding.languageSpinner.selectedItemPosition == 0) {
+            viewBinding.languageSpinner.setSelection(indexOf(languageOptions, defaults.languageTag))
+        }
+        if (viewBinding.timezoneSpinner.selectedItemPosition == 0) {
+            viewBinding.timezoneSpinner.setSelection(indexOf(timezoneOptions, defaults.timezoneId))
+        }
+        if (viewBinding.phoneNumberEdit.text.isNullOrBlank()) {
+            viewBinding.phoneNumberEdit.setText(generatePhoneNumber(countryCode))
+        }
+        if (viewBinding.imsiEdit.text.isNullOrBlank()) {
+            viewBinding.imsiEdit.setText(generateImsi(countryCode))
+        }
+        if (pendingLatitude == null || pendingLongitude == null) {
+            pendingLatitude = defaults.latitude
+            pendingLongitude = defaults.longitude
+            updateLocationText()
+        }
         fillEmptyIdentityFields()
         val label = countryOptions.firstOrNull { it.first == countryCode }?.second ?: countryCode
         toast(getString(R.string.user_profile_country_filled, label))
@@ -422,7 +444,9 @@ class UserProfileActivity : LoadingActivity() {
      * empty, and picks a random screen preset when the screen is
      * still on System default. Never touches a field the user
      * already filled — so it is safe to run on a same-country
-     * re-pick as well as on a real country change.
+     * re-pick as well as on a real country change. The proxy has
+     * no generated value: it needs a server of the user's own, so
+     * it is left alone (empty means no proxy).
      */
     private fun fillEmptyIdentityFields() {
         if (viewBinding.androidIdEdit.text.isNullOrBlank()) viewBinding.androidIdEdit.setText(generateAndroidId())
@@ -432,6 +456,7 @@ class UserProfileActivity : LoadingActivity() {
         if (viewBinding.widevineIdEdit.text.isNullOrBlank()) viewBinding.widevineIdEdit.setText(generateWidevineId())
         if (viewBinding.deviceNameEdit.text.isNullOrBlank()) viewBinding.deviceNameEdit.setText(generateDeviceName())
         if (viewBinding.localIpEdit.text.isNullOrBlank()) viewBinding.localIpEdit.setText(generateLocalIp())
+        if (viewBinding.wifiSsidEdit.text.isNullOrBlank()) viewBinding.wifiSsidEdit.setText(generateSsid())
         if (viewBinding.screenSpinner.selectedItemPosition == 0) {
             val preset = generateScreen()
             viewBinding.screenSpinner.setSelection(screenOptions.indexOfFirst { it.first == preset })
@@ -505,6 +530,13 @@ class UserProfileActivity : LoadingActivity() {
         return names[java.security.SecureRandom().nextInt(names.size)]
     }
 
+    /** A neutral Wi-Fi name with a random suffix, so two users do not share one. */
+    private fun generateSsid(): String {
+        val names = listOf("HomeWiFi", "MyWiFi", "HomeNetwork", "WiFi", "MyNetwork")
+        val random = java.security.SecureRandom()
+        return names[random.nextInt(names.size)] + "-" + (1000 + random.nextInt(9000))
+    }
+
     /** A random screen preset (never System default). */
     private fun generateScreen(): Triple<Int, Int, Int> {
         val presets = screenOptions.mapNotNull { it.first }
@@ -545,6 +577,32 @@ class UserProfileActivity : LoadingActivity() {
             sum += d
         }
         return sum % 10 == 0
+    }
+
+    /** A hostname (letters, digits, hyphens and dots) or an IPv4 address. */
+    private fun isValidProxyHost(host: String): Boolean {
+        if (host.isEmpty() || host.length > 253) return false
+        if (host.contains(":") || host.contains(" ") || host.contains("_")) return false
+        if (host.startsWith(".") || host.endsWith(".") || host.contains("..")) return false
+        // An all-digits-and-dots value must be a real IPv4 address,
+        // so 999.999.999.999 is rejected instead of passing as a
+        // hostname; anything with a letter goes through the hostname
+        // check below. An IPv6 literal is not accepted here — the
+        // engine expects a plain hostname or IPv4 address.
+        if (host.all { it.isDigit() || it == '.' }) return isValidIpv4(host)
+        return host.matches(Regex("[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*"))
+    }
+
+    private fun isValidIpv4(host: String): Boolean {
+        val parts = host.split(".")
+        if (parts.size != 4) return false
+        for (part in parts) {
+            if (part.isEmpty() || part.length > 3) return false
+            if (part.length > 1 && part.startsWith("0")) return false
+            val value = part.toIntOrNull() ?: return false
+            if (value !in 0..255) return false
+        }
+        return true
     }
 
     private fun saveAndFinish() {
@@ -603,6 +661,10 @@ class UserProfileActivity : LoadingActivity() {
         val proxyHost = viewBinding.proxyHostEdit.text.toString().trim()
         val proxyPortText = viewBinding.proxyPortEdit.text.toString().trim()
         val proxyPort = proxyPortText.toIntOrNull()
+        if (proxyHost.isNotEmpty() && !isValidProxyHost(proxyHost)) {
+            toast(R.string.user_profile_invalid_proxy_host)
+            return
+        }
         if (proxyHost.isEmpty() && proxyPortText.isNotEmpty()) {
             toast(R.string.user_profile_invalid_proxy)
             return

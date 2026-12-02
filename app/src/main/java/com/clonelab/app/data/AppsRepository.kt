@@ -244,12 +244,51 @@ class AppsRepository {
             } else {
                 deleteRecursively(backupDir)
                 VirtualProfileStore.createFresh(App.getContext(), userID)
+                clearProfileSettings(userID)
             }
             AppLogger.success("UNINSTALL", "Uninstall succeeded for $packageName (virtual user $userID; keepData=$keepData)")
             resultLiveData.postValue(getString(R.string.uninstall_success))
         } catch (e: Exception) {
             AppLogger.failure("UNINSTALL", "Uninstall failed for $packageName (virtual user $userID; keepData=$keepData)", e)
             resultLiveData.postValue(getString(R.string.uninstall_fail) + ": " + (e.message ?: e.javaClass.simpleName))
+        }
+    }
+
+    /**
+     * A "fresh profile" must also drop every identity Setting the user
+     * chose for this virtual user (language, country, location, Android
+     * ID, phone, IMSI, ...). Regenerating only profile_id/created_at left
+     * the old identity in place, so the next install still presented it.
+     * Saving blank Settings removes all of the user's Settings keys;
+     * configured=false means the profile screen is offered again.
+     */
+    private fun clearProfileSettings(userId: Int) {
+        val blank = VirtualProfileStore.Settings(
+            userId = userId,
+            languageTag = null,
+            timezoneId = null,
+            countryCode = null,
+            locationLatitude = null,
+            locationLongitude = null,
+            androidId = null,
+            wifiMac = null,
+            proxyHost = null,
+            proxyPort = null,
+            imei = null,
+            meid = null,
+            imsi = null,
+            phoneNumber = null,
+            wifiSsid = null,
+            widevineId = null,
+            deviceName = null,
+            localIp = null,
+            screenWidth = null,
+            screenHeight = null,
+            screenDensityDpi = null,
+            configured = false
+        )
+        if (!VirtualProfileStore.saveSettings(App.getContext(), blank)) {
+            AppLogger.failure("UNINSTALL", "Could not clear profile settings for virtual user $userId")
         }
     }
 
@@ -267,7 +306,16 @@ class AppsRepository {
         val internal = BEnvironment.getDataDir(packageName, userId)
         val deviceEncrypted = BEnvironment.getDeDataDir(packageName, userId)
         val external = BEnvironment.getExternalDataDir(packageName, userId)
-        if (!internal.exists() && !deviceEncrypted.exists() && !external.exists()) {
+        // The app's own folders on shared storage (Patch 17): Android/media,
+        // Android/obb and /sdcard/<pkg>. Without them, uninstall-with-keep-data
+        // + reinstall silently drops e.g. a token file in /sdcard/<pkg>.
+        val externalRoot = BEnvironment.getExternalUserDir(userId)
+        val sharedMedia = File(externalRoot, "Android/media/$packageName")
+        val sharedObb = File(externalRoot, "Android/obb/$packageName")
+        val sharedRoot = File(externalRoot, packageName)
+        if (!internal.exists() && !deviceEncrypted.exists() && !external.exists() &&
+            !sharedMedia.exists() && !sharedObb.exists() && !sharedRoot.exists()
+        ) {
             throw IOException("No app data found to preserve")
         }
 
@@ -278,6 +326,9 @@ class AppsRepository {
             if (internal.exists()) copyRecursively(internal, File(pending, "internal"))
             if (deviceEncrypted.exists()) copyRecursively(deviceEncrypted, File(pending, "device_encrypted"))
             if (external.exists()) copyRecursively(external, File(pending, "external"))
+            if (sharedMedia.exists()) copyRecursively(sharedMedia, File(pending, "shared_media"))
+            if (sharedObb.exists()) copyRecursively(sharedObb, File(pending, "shared_obb"))
+            if (sharedRoot.exists()) copyRecursively(sharedRoot, File(pending, "shared_root"))
             // Keep the per-app hot-fix patch too: uninstalling removes it from the virtual environment.
             val hotfixPatch = BEnvironment.getHotfixPatchFile(userId, packageName)
             if (hotfixPatch.isFile) copyRecursively(hotfixPatch, File(pending, "hotfix.dex"))
@@ -309,11 +360,15 @@ class AppsRepository {
         if (!marker.isFile) return
         val fields = marker.readLines()
         val profileId = VirtualProfileStore.getOrCreate(App.getContext(), userId).profileId
-        val isV2 = fields.size >= 3 && fields[0] == "CloneLab backup v2" &&
-            fields[1] == userId.toString() && fields[2] == packageName
         val isV3 = fields.size >= 4 && fields[0] == "CloneLab backup v3" &&
             fields[1] == userId.toString() && fields[2] == packageName && fields[3] == profileId
-        if (!isV2 && !isV3) {
+        // Only v3 markers are valid: a v2 backup has no profileId stamp, so
+        // restoring it would put a pre-upgrade backup's data into the
+        // current profile, defeating the v3 "fresh profile" protection.
+        if (!isV3) {
+            if (fields.isNotEmpty() && fields[0] == "CloneLab backup v2") {
+                throw IOException("Backup was made by an older CloneLab version and cannot be restored")
+            }
             throw IOException("Backup does not match this clone profile")
         }
 
@@ -322,6 +377,13 @@ class AppsRepository {
         restoreBackupSection(File(backupDir, "internal"), BEnvironment.getDataDir(packageName, userId))
         restoreBackupSection(File(backupDir, "device_encrypted"), BEnvironment.getDeDataDir(packageName, userId))
         restoreBackupSection(File(backupDir, "external"), BEnvironment.getExternalDataDir(packageName, userId))
+        // Shared-storage sections (absent from backups made before this
+        // fix; restoreBackupSection skips a missing section, so older v3
+        // backups still restore fine).
+        val externalRoot = BEnvironment.getExternalUserDir(userId)
+        restoreBackupSection(File(backupDir, "shared_media"), File(externalRoot, "Android/media/$packageName"))
+        restoreBackupSection(File(backupDir, "shared_obb"), File(externalRoot, "Android/obb/$packageName"))
+        restoreBackupSection(File(backupDir, "shared_root"), File(externalRoot, packageName))
         restoreHotfixPatch(File(backupDir, "hotfix.dex"), packageName, userId)
         deleteRecursively(backupDir)
     }
@@ -409,6 +471,10 @@ class AppsRepository {
 
     fun clearApkData(packageName: String, userID: Int, resultLiveData: MutableLiveData<String>) {
         try {
+            // The engine reports a failed delete by throwing: the AIDL
+            // clearPackage is void, so BPackageManagerService throws on a
+            // non-zero installer result. A throw here must therefore be
+            // reported as a failure, never as "Data cleared".
             BlackBoxCore.get().clearPackage(packageName, userID)
             deleteSharedAppFolders(packageName, userID)
             AppLogger.success("CLEAR_DATA", "Data cleared for $packageName (virtual user $userID)")

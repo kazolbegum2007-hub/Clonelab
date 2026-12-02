@@ -61,17 +61,23 @@ public class IDisplayManagerProxy extends ClassInvocationStub {
 
     /**
      * Screen size and density (Patch 17): when the profile sets a
-     * screen, the main display (id 0) reports those values instead
-     * of the phone's real resolution and DPI. Only the logical and
-     * physical size/density are changed; the real window frame
-     * (appWidth/appHeight) is left alone, so the app still fills
-     * the real screen. No screen set in the profile means the real
-     * values, as before. Note: the resolution is model-level (every
-     * phone of this model reports the same), so this only matters
-     * for a fuzzy fingerprint — and a faked size can make an app
-     * lay out slightly differently (smaller/larger text and icons).
-     * If an app's UI looks wrong, set the screen back to System
-     * default in the profile.
+     * screen value, the main display (id 0) reports that value
+     * instead of the phone's real resolution and DPI. Only the
+     * logical and physical size/density are changed; the real window
+     * frame (appWidth/appHeight) is left alone, so the app still
+     * fills the real screen. No screen set in the profile means the
+     * real values, as before. Note: the resolution is model-level
+     * (every phone of this model reports the same), so this only
+     * matters for a fuzzy fingerprint — and a faked size can make
+     * an app lay out slightly differently (smaller/larger text and
+     * icons). If an app's UI looks wrong, set the screen back to
+     * System default in the profile.
+     *
+     * Patch 21 (Audit 7 S4-D7): each field is faked independently
+     * when its own profile value is set — a profile that sets only
+     * the DPI no longer needs a width/height too (and vice versa).
+     * The dead physicalDensityDpi write is deleted: that is
+     * (almost certainly) not a real DisplayInfo field.
      *
      * android.view.DisplayInfo is a hidden API: it is not in the
      * public SDK stubs, so it cannot be imported or named in code
@@ -89,19 +95,25 @@ public class IDisplayManagerProxy extends ClassInvocationStub {
             Integer width = VirtualUserSettings.getScreenWidth();
             Integer height = VirtualUserSettings.getScreenHeight();
             Integer dpi = VirtualUserSettings.getScreenDensityDpi();
-            if (info != null && width != null && height != null && dpi != null
+            if (info != null
                     && "android.view.DisplayInfo".equals(info.getClass().getName())) {
                 if (args != null && args.length > 0 && args[0] instanceof Integer
                         && ((Integer) args[0]) == 0) {
-                    setIntField(info, "logicalWidth", width);
-                    setIntField(info, "logicalHeight", height);
-                    setIntField(info, "logicalDensityDpi", dpi);
-                    setIntField(info, "physicalWidth", width);
-                    setIntField(info, "physicalHeight", height);
-                    // May not exist on every Android version; skipped then.
-                    setIntField(info, "physicalDensityDpi", dpi);
-                    setFloatField(info, "physicalXDpi", dpi);
-                    setFloatField(info, "physicalYDpi", dpi);
+                    // Patch 21 (Audit 7 S4-D7): fake each field
+                    // independently when its own profile value is set.
+                    if (width != null) {
+                        setIntField(info, "logicalWidth", width);
+                        setIntField(info, "physicalWidth", width);
+                    }
+                    if (height != null) {
+                        setIntField(info, "logicalHeight", height);
+                        setIntField(info, "physicalHeight", height);
+                    }
+                    if (dpi != null) {
+                        setIntField(info, "logicalDensityDpi", dpi);
+                        setFloatField(info, "physicalXDpi", dpi);
+                        setFloatField(info, "physicalYDpi", dpi);
+                    }
                 }
             }
             return info;

@@ -98,7 +98,7 @@
     <string name="user_profile_language">语言</string>
     <string name="user_profile_timezone">时区</string>
     <string name="user_profile_country">国家</string>
-    <string name="user_profile_country_hint">选择国家后，会按该国自动填写语言、时区、电话号码、IMSI 和默认位置（首都），设备名称、屏幕和本地 IP 若为空也会自动生成，仍可逐项修改。</string>
+    <string name="user_profile_country_hint">选择国家后，会按该国自动填写语言、时区、电话号码、IMSI 和默认位置（首都），设备名称、屏幕、本地 IP 和 Wi-Fi 名称若为空也会自动生成；已填写的字段不会被改动，仍可逐项修改。</string>
     <string name="user_profile_country_filled">已按 %1$s 填好——保存前仍可修改任何一项。</string>
     <string name="user_profile_location">默认位置</string>
     <string name="user_profile_system_default">系统默认</string>
@@ -121,10 +121,11 @@
     <string name="user_profile_proxy">代理（可选）</string>
     <string name="user_profile_proxy_hint">仅 HTTP(S) 流量使用代理。WebView 与直接连接不受影响。需要你自己的代理服务器。</string>
     <string name="user_profile_proxy_host_hint">代理主机，例如 192.168.1.10</string>
-    <string name="user_profile_proxy_port_hint">端口，例如 8080</string>
+    <string name="user_profile_proxy_port_hint">端口，留空则使用默认值 8080</string>
     <string name="user_profile_invalid_android_id">Android ID 必须是 16 位十六进制字符（0-9，a-f）。</string>
     <string name="user_profile_invalid_mac">MAC 格式应为 aa:bb:cc:dd:ee:ff。</string>
     <string name="user_profile_invalid_proxy">代理端口须为 1-65535，且填写端口时须填写主机。</string>
+    <string name="user_profile_invalid_proxy_host">代理主机必须是主机名或 IP 地址。</string>
     <string name="user_profile_imei">IMEI</string>
     <string name="user_profile_imei_hint">15 位数字（含有效校验位）。留空则使用内置的虚拟 IMEI。</string>
     <string name="user_profile_imei_hint_short">例如 490154203237518</string>

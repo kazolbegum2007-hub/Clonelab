@@ -75,4 +75,40 @@ public class ILocaleManagerProxy extends BinderInvocationStub {
             return new LocaleList(Locale.forLanguageTag(tag));
         }
     }
+
+    // Patch 21 (Audit 7 S4-D8): getSystemLocales used to pass through
+    // to the real service, returning the host's real system locales.
+    // Answer with the profile locale list instead — or an empty list
+    // (system default) when the profile sets no locale.
+    @ProxyMethod("getSystemLocales")
+    public static class GetSystemLocales extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            String tag = VirtualUserSettings.getLocaleTag();
+            if (tag == null || tag.isEmpty()) {
+                return new LocaleList();
+            }
+            return new LocaleList(Locale.forLanguageTag(tag));
+        }
+    }
+
+    @ProxyMethod("setSystemLocales")
+    public static class SetSystemLocales extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            // Swallowed by design (same as setApplicationLocales): a
+            // clone must not change the host's system locales, and
+            // forwarding would throw SecurityException.
+            return null;
+        }
+    }
+
+    @ProxyMethod("setOverrideLocaleConfig")
+    public static class SetOverrideLocaleConfig extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            // Swallowed by design, same reason as setSystemLocales.
+            return null;
+        }
+    }
 }

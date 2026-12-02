@@ -10,6 +10,7 @@ import black.android.os.BRServiceManager;
 import top.niunaijun.blackbox.fake.hook.BinderInvocationStub;
 import top.niunaijun.blackbox.fake.hook.MethodHook;
 import top.niunaijun.blackbox.fake.hook.ProxyMethod;
+import top.niunaijun.blackbox.utils.Slog;
 
 /**
  * SubscriptionManager (Patch 17): the "isub" service. The clone
@@ -25,6 +26,7 @@ import top.niunaijun.blackbox.fake.hook.ProxyMethod;
  * is stable across Android versions.
  */
 public class ISubProxy extends BinderInvocationStub {
+    public static final String TAG = "ISubProxy";
 
     public ISubProxy() {
         super(BRServiceManager.get().getService("isub"));
@@ -36,8 +38,15 @@ public class ISubProxy extends BinderInvocationStub {
             IBinder binder = BRServiceManager.get().getService("isub");
             Class<?> stub = Class.forName("com.android.internal.telephony.ISub$Stub");
             Method asInterface = stub.getMethod("asInterface", IBinder.class);
-            return asInterface.invoke(null, binder);
+            Object who = asInterface.invoke(null, binder);
+            if (who == null) {
+                // Patch 21 (Audit 7 S4-D6/S2-D-09): log only — a null
+                // getWho() silently disables the whole proxy.
+                Slog.e(TAG, "getWho() returned null, ISubProxy disabled");
+            }
+            return who;
         } catch (Throwable e) {
+            Slog.e(TAG, "getWho() failed, ISubProxy disabled", e);
             return null;
         }
     }
@@ -112,7 +121,24 @@ public class ISubProxy extends BinderInvocationStub {
     public static class GetActiveSubInfoCountMax extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            return 0;
+            // S2-D-08: a real device reports its SIM capacity (1–2)
+            // even with no SIM, so 0 would itself be a giveaway.
+            // 1 is a hardware capacity, not an identifier.
+            return 1;
+        }
+    }
+
+    // Patch 21: SubscriptionManager.getSubscriptionId(int slotIndex)
+    // (public API since API 34, replacing deprecated
+    // getSubscriptionIds) routes here. A clone has no subscription,
+    // so -1 (INVALID_SUBSCRIPTION_ID). Name verified against the
+    // Android API reference / AOSP ISub; a wrong name simply never
+    // matches and cannot crash, same caveat as Patch 19.
+    @ProxyMethod("getSubscriptionId")
+    public static class GetSubscriptionId extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            return -1;
         }
     }
 

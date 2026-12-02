@@ -117,7 +117,7 @@
     <string name="user_profile_language">Language</string>
     <string name="user_profile_timezone">Timezone</string>
     <string name="user_profile_country">Country</string>
-    <string name="user_profile_country_hint">Picking a country fills language, timezone, phone number, IMSI and the default location (the capital) for that country, and generates a device name, a screen and a local IP if they are still empty. You can still change any of them.</string>
+    <string name="user_profile_country_hint">Picking a country fills language, timezone, phone number, IMSI and the default location (the capital) for that country, and generates a device name, a screen, a local IP and a Wi-Fi name if they are still empty. Fields you already filled are never changed. You can still change any of them.</string>
     <string name="user_profile_country_filled">Filled in for %1$s — you can still change any field before saving.</string>
     <string name="user_profile_location">Default location</string>
     <string name="user_profile_system_default">System default</string>
@@ -140,10 +140,11 @@
     <string name="user_profile_proxy">Proxy (optional)</string>
     <string name="user_profile_proxy_hint">Only HTTP(S) traffic uses it. WebView and direct connections ignore it. Needs a proxy server of your own.</string>
     <string name="user_profile_proxy_host_hint">Proxy host, e.g. 192.168.1.10</string>
-    <string name="user_profile_proxy_port_hint">Port, e.g. 8080</string>
+    <string name="user_profile_proxy_port_hint">Port — leave empty for the default 8080</string>
     <string name="user_profile_invalid_android_id">Android ID must be 16 hex characters (0-9, a-f).</string>
     <string name="user_profile_invalid_mac">MAC must look like aa:bb:cc:dd:ee:ff.</string>
     <string name="user_profile_invalid_proxy">Proxy port must be 1-65535, and a port needs a host.</string>
+    <string name="user_profile_invalid_proxy_host">Proxy host must be a hostname or an IP address.</string>
     <string name="user_profile_imei">IMEI</string>
     <string name="user_profile_imei_hint">15 digits with a valid check digit. Empty means the built-in fake IMEI.</string>
     <string name="user_profile_imei_hint_short">e.g. 490154203237518</string>

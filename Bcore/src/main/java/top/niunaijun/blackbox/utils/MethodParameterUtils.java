@@ -177,9 +177,11 @@ public class MethodParameterUtils {
     public static int getIndex(Object[] args, Class<?> type, int start) {
         for (int i = start; i < args.length; i++) {
             Object obj = args[i];
-            if (obj != null && obj.getClass() == type) {
-                return i;
-            }
+            // Patch 21 (Audit 7 S4-D12): the old exact-class branch
+            // (obj.getClass() == type) was dead — anything it matched
+            // is also matched by isInstance in the same iteration —
+            // so only the isInstance check remains. isInstance(null)
+            // is false, so no null check is needed here.
             if (type.isInstance(obj)) {
                 return i;
             }

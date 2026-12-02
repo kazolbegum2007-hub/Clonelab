@@ -61,13 +61,23 @@ object VirtualProfileStore {
     fun getSettings(context: Context, userId: Int): Settings {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val key = "user_$userId"
+        // The two coordinates are returned only together, and only
+        // when both parse to finite numbers: a stored NaN, Infinity
+        // or one-sided value means "no location", never a half or
+        // unusable coordinate (toDoubleOrNull accepts "NaN" and
+        // "Infinity", so the finite check is load-bearing here).
+        val latitude = prefs.getString("${key}_loc_lat", null)?.toDoubleOrNull()
+        val longitude = prefs.getString("${key}_loc_lng", null)?.toDoubleOrNull()
+        val hasLocation = latitude != null && longitude != null &&
+            !latitude.isNaN() && !latitude.isInfinite() &&
+            !longitude.isNaN() && !longitude.isInfinite()
         return Settings(
             userId = userId,
             languageTag = prefs.getString("${key}_language", null)?.takeIf { it.isNotBlank() },
             timezoneId = prefs.getString("${key}_timezone", null)?.takeIf { it.isNotBlank() },
             countryCode = prefs.getString("${key}_country", null)?.takeIf { it.isNotBlank() },
-            locationLatitude = prefs.getString("${key}_loc_lat", null)?.toDoubleOrNull(),
-            locationLongitude = prefs.getString("${key}_loc_lng", null)?.toDoubleOrNull(),
+            locationLatitude = if (hasLocation) latitude else null,
+            locationLongitude = if (hasLocation) longitude else null,
             androidId = prefs.getString("${key}_android_id", null)?.takeIf { it.isNotBlank() },
             wifiMac = prefs.getString("${key}_wifi_mac", null)?.takeIf { it.isNotBlank() },
             imei = prefs.getString("${key}_imei", null)?.takeIf { it.isNotBlank() },
@@ -111,7 +121,10 @@ object VirtualProfileStore {
         else edit.putString("${key}_wifi_mac", settings.wifiMac)
         if (settings.proxyHost.isNullOrBlank()) edit.remove("${key}_proxy_host")
         else edit.putString("${key}_proxy_host", settings.proxyHost)
-        if (settings.proxyPort == null) edit.remove("${key}_proxy_port")
+        // An out-of-range port is dropped, not stored: getSettings
+        // would silently drop it on read, so storing it would only
+        // pretend a proxy port was saved.
+        if (settings.proxyPort == null || settings.proxyPort !in 1..65535) edit.remove("${key}_proxy_port")
         else edit.putInt("${key}_proxy_port", settings.proxyPort)
         if (settings.imei.isNullOrBlank()) edit.remove("${key}_imei")
         else edit.putString("${key}_imei", settings.imei)

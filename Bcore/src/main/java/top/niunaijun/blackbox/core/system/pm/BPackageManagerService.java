@@ -401,12 +401,15 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
             ArrayList<PackageInfo> list;
             list = new ArrayList<>(mPackages.size());
             for (BPackageSettings ps : mPackages.values()) {
-//                if (filterSharedLibPackageLPr(ps, callingUid, userId, flags)) {
-//                    continue;
-//                }
-//                if (filterAppAccessLPr(ps, callingUid, userId)) {
-//                    continue;
-//                }
+                // Per-user filter: the commented-out AOSP helpers
+                // filterSharedLibPackageLPr/filterAppAccessLPr were never
+                // ported to this codebase, so they cannot be called here.
+                // Skip packages not installed for this user instead of
+                // relying only on getPackageInfo() returning null for them;
+                // same check getInstalledPackagesAsUser() already uses.
+                if (!ps.getInstalled(userId)) {
+                    continue;
+                }
                 PackageInfo pi = getPackageInfo(ps.pkg.packageName, flags, userId);
                 if (pi != null) {
                     list.add(pi);
@@ -426,12 +429,11 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
             list = new ArrayList<>(mPackages.size());
             Collection<BPackageSettings> packageSettings = mPackages.values();
             for (BPackageSettings ps : packageSettings) {
-//                if (filterSharedLibPackageLPr(ps, Binder.getCallingUid(), userId, flags)) {
-//                    continue;
-//                }
-//                if (filterAppAccessLPr(ps, callingUid, userId)) {
-//                    continue;
-//                }
+                // Per-user filter (see getInstalledPackages above: the
+                // commented-out AOSP helpers were never ported here).
+                if (!ps.getInstalled(userId)) {
+                    continue;
+                }
                 if (GmsCore.isGoogleAppOrService(ps.pkg.packageName))
                     continue;
                 ApplicationInfo ai = PackageManagerCompat.generateApplicationInfo(ps.pkg, flags,
@@ -630,6 +632,15 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
         if (ps == null)
             return;
         int i = BPackageInstallerService.get().clearPackage(ps, userId);
+        if (i != 0) {
+            // The AIDL method is void, so the executor result can only reach
+            // the caller as an exception: a failed delete must not be
+            // reported as "Data cleared" (see AppsRepository.clearApkData).
+            Slog.e(TAG, "clearPackage failed for " + packageName + " (user " + userId
+                    + "): installer result " + i);
+            throw new IllegalStateException("clearPackage failed for " + packageName
+                    + ": installer result " + i);
+        }
     }
 
     @Override

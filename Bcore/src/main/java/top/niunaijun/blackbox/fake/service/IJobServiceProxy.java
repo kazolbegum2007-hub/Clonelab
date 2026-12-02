@@ -11,6 +11,7 @@ import black.android.app.job.BRIJobSchedulerStub;
 import black.android.os.BRServiceManager;
 import top.niunaijun.blackbox.BlackBoxCore;
 import top.niunaijun.blackbox.app.BActivityThread;
+import top.niunaijun.blackbox.entity.AppConfig;
 import top.niunaijun.blackbox.fake.hook.BinderInvocationStub;
 import top.niunaijun.blackbox.fake.hook.MethodHook;
 import top.niunaijun.blackbox.fake.hook.ProxyMethod;
@@ -55,6 +56,17 @@ public class IJobServiceProxy extends BinderInvocationStub {
         return BuildCompat.isUpsideDownCake() ? 1 : 0;
     }
 
+    // Patch 21 (Audit 7 S4-D2): getAppConfig() can be null (e.g. a
+    // job call before the app config is bound), and dereferencing
+    // .processName on it NPEs. The black job service tolerates a
+    // null process name (cancel returns the job id, cancelAll
+    // no-ops on an empty name), so pass null through instead of
+    // crashing the calling app.
+    private static String getProcessName() {
+        AppConfig appConfig = BActivityThread.getAppConfig();
+        return appConfig != null ? appConfig.processName : null;
+    }
+
     @ProxyMethod("schedule")
     public static class Schedule extends MethodHook {
         @Override
@@ -95,7 +107,7 @@ public class IJobServiceProxy extends BinderInvocationStub {
                 return null;
             }
             args[index] = BlackBoxCore.getBJobManager()
-                    .cancel(BActivityThread.getAppConfig().processName, (Integer) args[index]);
+                    .cancel(getProcessName(), (Integer) args[index]);
             return method.invoke(who, args);
         }
     }
@@ -104,7 +116,7 @@ public class IJobServiceProxy extends BinderInvocationStub {
     public static class CancelAll extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            BlackBoxCore.getBJobManager().cancelAll(BActivityThread.getAppConfig().processName);
+            BlackBoxCore.getBJobManager().cancelAll(getProcessName());
             return method.invoke(who, args);
         }
     }
@@ -118,7 +130,7 @@ public class IJobServiceProxy extends BinderInvocationStub {
             // namespace in args[0] is passed through untouched; the
             // cancelAll hook above only fires on API <= 33, this one
             // only on API >= 34.
-            BlackBoxCore.getBJobManager().cancelAll(BActivityThread.getAppConfig().processName);
+            BlackBoxCore.getBJobManager().cancelAll(getProcessName());
             method.invoke(who, args);
             return null;
         }

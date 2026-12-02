@@ -132,8 +132,15 @@ class BlackBoxLoader {
      */
     private fun applyUserProfile(userId: Int) {
         try {
+            // S1-D8: start from a clean holder — a recycled process
+            // must never carry the previous user's settings — then
+            // record which user this process is, and whether that
+            // user has a profile at all, before loading any value.
+            VirtualUserSettings.clear()
+            VirtualUserSettings.setCurrentUserId(userId)
             val hostContext = BlackBoxCore.getContext() ?: return
             val settings = VirtualProfileStore.getSettings(hostContext, userId)
+            VirtualUserSettings.setHasProfile(settings.configured)
             settings.languageTag?.let { tag ->
                 Locale.setDefault(Locale.forLanguageTag(tag))
                 VirtualUserSettings.setLocaleTag(tag)
@@ -177,10 +184,13 @@ class BlackBoxLoader {
             VirtualUserSettings.setScreenWidth(settings.screenWidth)
             VirtualUserSettings.setScreenHeight(settings.screenHeight)
             VirtualUserSettings.setScreenDensityDpi(settings.screenDensityDpi)
-            // /sys MAC (Patch 17): point the sysfs file at a fake one
-            // holding this user's MAC, so a direct file read gets the
-            // profile MAC, not the phone's real wlan0 address.
-            redirectSysWlanMac(userId, settings)
+            // /sys MAC (Patch 17/21) + /proc/net tables (Patch 21):
+            // point the sysfs address files and the ARP/route tables
+            // at fake files holding this user's values, so a direct
+            // file read agrees with the Java APIs instead of showing
+            // the phone's real addresses.
+            redirectSysNetMacs(userId)
+            redirectProcNetTables(userId, settings)
             // Optional HTTP(S) proxy for this user. Only stacks that
             // honour the JVM proxy properties use it (HttpURLConnection,
             // OkHttp); WebView and raw sockets ignore it, and it needs a
@@ -199,30 +209,108 @@ class BlackBoxLoader {
     }
 
     /**
-     * Redirects /sys/class/net/wlan0/address at a fake file holding
-     * this user's MAC (Patch 17). Pine Java hooks cannot intercept a
-     * file read, but BlackBox's IO redirect can: the rule maps the
-     * sysfs path to the fake file, and both the native open() hook
-     * and the Java libcore hook consult the same rule list.
-     * The fake file lives under the virtual root (…/blackbox/…),
-     * which IOCore never redirects (any path containing "/blackbox/"
-     * passes through unchanged), so the read reaches the fake file
-     * instead of being redirected again. Best effort: if anything
-     * here fails, the Pine NetworkInterface hook still fakes the MAC
-     * for Java callers, and only a direct sysfs read would see the
-     * real one.
+     * Redirects /sys/class/net/<iface>/address for wlan0, wlan1,
+     * p2p0 and eth0 at fake files holding the SAME per-interface MAC
+     * the Pine NetworkInterface hook returns for that interface
+     * (S1-D10). One shared derivation — VirtualUserSettings
+     * .effectiveMacAddressBytesForInterface — is called here and in
+     * the hook, so the file and the API can never disagree. An
+     * interface the helper returns null for is left alone (it has
+     * no hardware address to fake). The fake files live under the
+     * virtual root (…/blackbox/…), which IOCore never redirects (any
+     * path containing "/blackbox/" passes through unchanged), so the
+     * read reaches the fake file instead of being redirected again.
+     * Best effort: if anything here fails, the Pine hook still fakes
+     * the MAC for Java callers, and only a direct sysfs read would
+     * see the real one.
      */
-    private fun redirectSysWlanMac(userId: Int, settings: VirtualProfileStore.Settings) {
-        try {
-            val mac = settings.wifiMac?.takeIf { it.isNotBlank() }
-                ?: VirtualUserSettings.DEFAULT_FAKE_MAC
-            val fakeFile = File(BEnvironment.getUserDir(userId), "fake_sys_wlan0_address")
-            fakeFile.parentFile?.mkdirs()
-            fakeFile.writeText(mac.toLowerCase(Locale.US) + "\n")
-            IOCore.get().addRedirect("/sys/class/net/wlan0/address", fakeFile.absolutePath)
-        } catch (e: Throwable) {
-            Log.w(TAG, "Failed to redirect /sys wlan MAC for user $userId", e)
+    private fun redirectSysNetMacs(userId: Int) {
+        for (iface in arrayOf("wlan0", "wlan1", "p2p0", "eth0")) {
+            try {
+                val macBytes = VirtualUserSettings.effectiveMacAddressBytesForInterface(iface)
+                    ?: continue
+                val fakeFile = File(BEnvironment.getUserDir(userId), "fake_sys_${iface}_address")
+                fakeFile.parentFile?.mkdirs()
+                fakeFile.writeText(macBytesToString(macBytes) + "\n")
+                IOCore.get().addRedirect("/sys/class/net/$iface/address", fakeFile.absolutePath)
+            } catch (e: Throwable) {
+                Log.w(TAG, "Failed to redirect /sys $iface MAC for user $userId", e)
+            }
         }
+    }
+
+    /** "aa:bb:cc:dd:ee:ff" for 6 MAC bytes (lower-case, like sysfs). */
+    private fun macBytesToString(bytes: ByteArray): String {
+        val sb = StringBuilder()
+        for (i in bytes.indices) {
+            if (i > 0) sb.append(':')
+            sb.append(String.format(Locale.US, "%02x", bytes[i].toInt() and 0xff))
+        }
+        return sb.toString()
+    }
+
+    /**
+     * Redirects /proc/net/arp and /proc/net/route at fake files
+     * (S1-D10), so a direct read agrees with the faked WifiInfo:
+     * the gateway is the profile local IP with its last octet
+     * replaced by 1, and the gateway MAC is the profile/derived
+     * wlan MAC — the same values the Pine hook and the /sys redirect
+     * report. Minimal plausible content: the ARP table lists the
+     * gateway on wlan0; the route table has the default route via
+     * the gateway plus the local-subnet route.
+     */
+    private fun redirectProcNetTables(userId: Int, settings: VirtualProfileStore.Settings) {
+        try {
+            val localIp = VirtualUserSettings.effectiveLocalIp(settings.localIp)
+            val gatewayIp = gatewayIpFor(localIp)
+            val gatewayMac = macBytesToString(
+                VirtualUserSettings.effectiveMacAddressBytesForInterface("wlan0")
+                    ?: VirtualUserSettings.effectiveMacAddressBytes(VirtualUserSettings.getMacAddress()))
+            val arpFile = File(BEnvironment.getUserDir(userId), "fake_proc_net_arp")
+            arpFile.parentFile?.mkdirs()
+            arpFile.writeText(
+                "IP address       HW type     Flags       HW address            Mask     Device\n" +
+                gatewayIp + "      0x1         0x2         " + gatewayMac + "     *        wlan0\n")
+            IOCore.get().addRedirect("/proc/net/arp", arpFile.absolutePath)
+            val routeFile = File(BEnvironment.getUserDir(userId), "fake_proc_net_route")
+            routeFile.parentFile?.mkdirs()
+            routeFile.writeText(
+                "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT\n" +
+                "wlan0\t00000000\t" + ipv4ToProcHex(gatewayIp) + "\t0003\t0\t0\t0\t00000000\t0\t0\t0\n" +
+                "wlan0\t" + ipv4ToProcHex(subnetFor(localIp)) + "\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0\n")
+            IOCore.get().addRedirect("/proc/net/route", routeFile.absolutePath)
+        } catch (e: Throwable) {
+            Log.w(TAG, "Failed to redirect /proc/net tables for user $userId", e)
+        }
+    }
+
+    /** Profile local IP with its last octet replaced by 1. */
+    private fun gatewayIpFor(localIp: String): String {
+        val parts = localIp.split(".")
+        if (parts.size != 4) return "192.168.1.1"
+        return parts[0] + "." + parts[1] + "." + parts[2] + ".1"
+    }
+
+    /** Profile local IP with its last octet replaced by 0 (the subnet). */
+    private fun subnetFor(localIp: String): String {
+        val parts = localIp.split(".")
+        if (parts.size != 4) return "192.168.1.0"
+        return parts[0] + "." + parts[1] + "." + parts[2] + ".0"
+    }
+
+    /**
+     * An IPv4 address as /proc/net/route stores it: little-endian
+     * hex, e.g. 192.168.1.1 -> "0101A8C0".
+     */
+    private fun ipv4ToProcHex(ip: String): String {
+        val parts = ip.split(".")
+        if (parts.size != 4) return "00000000"
+        val octets = IntArray(4)
+        for (i in 0..3) {
+            octets[i] = parts[i].toIntOrNull() ?: return "00000000"
+        }
+        return String.format(Locale.US, "%02X%02X%02X%02X",
+            octets[3], octets[2], octets[1], octets[0])
     }
 
     /**

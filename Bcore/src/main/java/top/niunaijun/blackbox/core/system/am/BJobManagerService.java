@@ -57,7 +57,13 @@ public class BJobManagerService extends IBJobManagerService.Stub implements ISys
         intent.setComponent(componentName);
         ResolveInfo resolveInfo = BPackageManagerService.get().resolveService(intent, PackageManager.GET_META_DATA, null, userId);
         if (resolveInfo == null) {
-            return info;
+            // Patch 21 (Audit 7 S4-D3): return null, matching the
+            // null/serviceless branch above. Returning the original
+            // JobInfo here handed an unresolvable job to the real
+            // scheduler (via IJobServiceProxy, which only answers
+            // RESULT_FAILURE for a null job) — breaking this method's
+            // own stated contract.
+            return null;
         }
         ServiceInfo serviceInfo = resolveInfo.serviceInfo;
         ProcessRecord processRecord = BProcessManagerService.get().findProcessRecord(serviceInfo.packageName, serviceInfo.processName, userId);

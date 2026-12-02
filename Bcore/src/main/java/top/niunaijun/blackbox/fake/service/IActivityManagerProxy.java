@@ -192,6 +192,23 @@ public class IActivityManagerProxy extends ClassInvocationStub {
         }
     }
 
+    /**
+     * Patch 21 (Audit 7 S5-D5): the package an intent names, if it names
+     * one — an explicit component first, else setPackage(). Null for a
+     * fully implicit intent, whose target cannot be checked against the
+     * isHostPackage allow-list.
+     */
+    private static String getTargetPackage(Intent intent) {
+        if (intent == null) {
+            return null;
+        }
+        ComponentName componentName = intent.getComponent();
+        if (componentName != null) {
+            return componentName.getPackageName();
+        }
+        return intent.getPackage();
+    }
+
     @ProxyMethod("startService")
     public static class StartService extends MethodHook {
         @Override
@@ -205,6 +222,36 @@ public class IActivityManagerProxy extends ClassInvocationStub {
                 return method.invoke(who, args);
             }
             if (resolveInfo == null) {
+                // Patch 21 (Audit 7 S5-D5): fail closed. An unresolved
+                // service used to fall through to the real host system,
+                // which let a clone start host services (host GMS, the
+                // Advertising ID service, Install Referrer) that no
+                // virtual user should reach. Now the host is only reached
+                // when the intent names a package on the explicit
+                // isHostPackage allow-list (or a system package — see
+                // below); anything else fails with null, the same answer
+                // the framework gives for a service that does not exist.
+                String targetPkg = getTargetPackage(intent);
+                if (targetPkg != null && AppSystemEnv.isHostPackage(targetPkg)) {
+                    Log.d(TAG, "HostPassThrough startService (unresolved): " + intent);
+                    return method.invoke(who, args);
+                }
+                if (targetPkg != null && AppSystemEnv.isOpenPackage(targetPkg)) {
+                    // System package ("android", a WebView provider...):
+                    // a system service the clone may legitimately need.
+                    // Ambiguous case — left passing through (see report).
+                    return method.invoke(who, args);
+                }
+                if (targetPkg != null) {
+                    Log.d(TAG, "S5-D5 deny startService (unresolved, not host): " + intent);
+                    return null;
+                }
+                // Fully implicit intent: no component and no setPackage(),
+                // so no target package exists to check against the
+                // allow-list. Ambiguous case — left passing through (see
+                // report). (The framework itself rejects implicit
+                // startService calls before they reach AMS, so this
+                // branch is near-unreachable in practice.)
                 return method.invoke(who, args);
             }
 
@@ -295,6 +342,12 @@ public class IActivityManagerProxy extends ClassInvocationStub {
                     return method.invoke(who, args);
                 }
             }
+            // Patch 21 (Audit 7 S5-D5): verified fail-closed, no change
+            // needed here. When virtual resolution returns null (and the
+            // target is neither a host package nor an open system
+            // package) this returns 0 ("bind failed") instead of invoking
+            // the real host AMS. The only method.invoke() above runs with
+            // the virtual proxy intent, never the original one.
             return 0;
         }
 

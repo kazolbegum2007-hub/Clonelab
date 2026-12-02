@@ -1,15 +1,18 @@
 package top.niunaijun.blackbox.fake.service;
 
 import android.accounts.Account;
+import android.accounts.AccountManager;
 import android.accounts.IAccountManagerResponse;
 import android.content.Context;
 import android.os.Bundle;
+import android.os.RemoteException;
 
 import java.lang.reflect.Method;
 import java.util.Map;
 
 import black.android.accounts.BRIAccountManagerStub;
 import black.android.os.BRServiceManager;
+import top.niunaijun.blackbox.app.BActivityThread;
 import top.niunaijun.blackbox.fake.frameworks.BAccountManager;
 import top.niunaijun.blackbox.fake.hook.BinderInvocationStub;
 import top.niunaijun.blackbox.fake.hook.MethodHook;
@@ -164,7 +167,33 @@ public class IAccountManagerProxy extends BinderInvocationStub {
 
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            BAccountManager.get().copyAccountToUser((IAccountManagerResponse) args[0], (Account) args[1], (int) args[2], (int) args[3]);
+            // Patch 21 (Audit 7 S5-D7): a clone may only copy an account
+            // into or out of its OWN virtual user. Without this check a
+            // clone in user A could copy user B's accounts into itself
+            // (userFrom=B, userTo=A — neither side is the caller, the
+            // copy still ran). Denied copies answer
+            // KEY_BOOLEAN_RESULT=false through the response, the same
+            // shape BAccountManagerService uses for a failed copy, and
+            // never reach the account service.
+            int userFrom = (int) args[2];
+            int userTo = (int) args[3];
+            int callingUser = BActivityThread.getUserId();
+            if (userFrom != callingUser && userTo != callingUser) {
+                Slog.w(TAG, "copyAccountToUser denied: caller user " + callingUser
+                        + " is neither userFrom " + userFrom + " nor userTo " + userTo);
+                IAccountManagerResponse response = (IAccountManagerResponse) args[0];
+                if (response != null) {
+                    Bundle result = new Bundle();
+                    result.putBoolean(AccountManager.KEY_BOOLEAN_RESULT, false);
+                    try {
+                        response.onResult(result);
+                    } catch (RemoteException e) {
+                        Slog.w(TAG, "Failed to report copy denial back to the client. " + e);
+                    }
+                }
+                return 0;
+            }
+            BAccountManager.get().copyAccountToUser((IAccountManagerResponse) args[0], (Account) args[1], userFrom, userTo);
             return 0;
         }
     }

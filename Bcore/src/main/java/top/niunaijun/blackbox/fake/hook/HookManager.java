@@ -37,6 +37,7 @@ import top.niunaijun.blackbox.fake.service.IPermissionManagerProxy;
 import top.niunaijun.blackbox.fake.service.IPersistentDataBlockServiceProxy;
 import top.niunaijun.blackbox.fake.service.IBluetoothManagerProxy;
 import top.niunaijun.blackbox.fake.service.IBluetoothProxy;
+import top.niunaijun.blackbox.fake.service.IClipboardProxy;
 import top.niunaijun.blackbox.fake.service.IPhoneSubInfoProxy;
 import top.niunaijun.blackbox.fake.service.IPowerManagerProxy;
 import top.niunaijun.blackbox.fake.service.IShortcutManagerProxy;
@@ -120,6 +121,8 @@ public class HookManager {
             addInjector(new ISubProxy());
             addInjector(new IBluetoothManagerProxy());
             addInjector(new IBluetoothProxy());
+            // Patch 21 (Audit 7 S5-D2): per-virtual-user in-memory clipboard.
+            addInjector(new IClipboardProxy());
             // 12.0
             if (BuildCompat.isS()) {
                 addInjector(new IActivityClientProxy(null));
@@ -159,10 +162,6 @@ public class HookManager {
             if (BuildCompat.isM()) {
                 addInjector(new IFingerprintManagerProxy());
                 addInjector(new IGraphicsStatsProxy());
-            }
-            // 5.0
-            if (BuildCompat.isL()) {
-                addInjector(new IJobServiceProxy());
             }
         }
         injectAll();

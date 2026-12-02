@@ -64,6 +64,16 @@ class FakeLocationRepository {
      * already have its own location — to keep one app on the real
      * location, set it to CLOSE in its own Fake Location menu
      * after saving the profile.
+     *
+     * Two re-save cases still apply even when the coordinates did
+     * not change, or when there was no previous default: a re-save
+     * with unchanged coordinates still flips any app that is still
+     * CLOSE (e.g. installed since the last save) to the default,
+     * and when there was no previous default, an OWN app holding no
+     * location at all — nothing user-chosen — is given the new
+     * default. An OWN app holding a location when there was no
+     * previous default must have been given it per-app by the user,
+     * so it is left alone.
      */
     fun applyDefaultLocationToUser(
         userId: Int,
@@ -73,10 +83,17 @@ class FakeLocationRepository {
         newLongitude: Double?
     ) {
         if (newLatitude == null || newLongitude == null) return
-        if (oldLatitude != null && oldLongitude != null
-            && oldLatitude == newLatitude && oldLongitude == newLongitude) return
+        val unchanged = oldLatitude != null && oldLongitude != null
+            && oldLatitude == newLatitude && oldLongitude == newLongitude
         try {
             val installed = BlackBoxCore.get().getInstalledApplications(0, userId)
+            // S3-D10: an unchanged re-save still has work to do when
+            // an app installed since the last save is still CLOSE —
+            // it reports real GPS until this flips it to the default.
+            // Skip the pass only when nothing is still CLOSE.
+            if (unchanged && installed.none { app ->
+                BLocationManager.get().getPattern(userId, app.packageName) == BLocationManager.CLOSE_MODE
+            }) return
             for (app in installed) {
                 val pkg = app.packageName
                 val pattern = BLocationManager.get().getPattern(userId, pkg)
@@ -86,8 +103,19 @@ class FakeLocationRepository {
                     continue
                 }
                 if (pattern != BLocationManager.OWN_MODE) continue
-                if (oldLatitude == null || oldLongitude == null) continue
-                val current = BLocationManager.get().getLocation(userId, pkg) ?: continue
+                val current = BLocationManager.get().getLocation(userId, pkg)
+                if (oldLatitude == null || oldLongitude == null) {
+                    // S3-D10: no previous default existed, so an OWN
+                    // app holding a location must have been given it
+                    // per-app by the user — leave it. An OWN app
+                    // holding no location at all has nothing
+                    // user-chosen; give it the new default.
+                    if (current == null) {
+                        BLocationManager.get().setLocation(userId, pkg, BLocation(newLatitude, newLongitude))
+                    }
+                    continue
+                }
+                if (current == null) continue
                 if (current.latitude == oldLatitude && current.longitude == oldLongitude) {
                     BLocationManager.get().setLocation(userId, pkg, BLocation(newLatitude, newLongitude))
                 }

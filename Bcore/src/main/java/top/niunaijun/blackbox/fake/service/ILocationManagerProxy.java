@@ -1,5 +1,6 @@
 package top.niunaijun.blackbox.fake.service;
 
+import android.app.PendingIntent;
 import android.content.Context;
 import android.location.LocationManager;
 import android.os.IBinder;
@@ -97,6 +98,24 @@ public class ILocationManagerProxy extends BinderInvocationStub {
         }
     }
 
+    /**
+     * The PendingIntent argument of a location call, found by type
+     * rather than by position — the argument list differs between
+     * releases and between overloads (API 34+ shifted indices), so
+     * no fixed index is safe.
+     */
+    private static PendingIntent findPendingIntent(Object[] args) {
+        if (args == null) {
+            return null;
+        }
+        for (Object arg : args) {
+            if (arg instanceof PendingIntent) {
+                return (PendingIntent) arg;
+            }
+        }
+        return null;
+    }
+
     @ProxyMethod("registerGnssStatusCallback")
     public static class RegisterGnssStatusCallback extends MethodHook {
 
@@ -172,11 +191,35 @@ public class ILocationManagerProxy extends BinderInvocationStub {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             if (BLocationManager.isFakeLocationEnable()) {
-                if (args[1] instanceof IInterface) {
-                    IInterface listener = (IInterface) args[1];
-                    BLocationManager.get().requestLocationUpdates(listener.asBinder());
+                // S3-D14: scan args by type instead of assuming the
+                // listener is args[1] — API 34+ overloads shifted the
+                // indices, so PendingIntent-only callers fell through
+                // to real GPS. Descriptor match first; any binder arg
+                // as fallback (the only IInterface in these overloads
+                // is the listener).
+                IBinder listener = findLocationListener(args);
+                if (listener == null && args != null) {
+                    for (Object arg : args) {
+                        if (arg instanceof IInterface) {
+                            listener = ((IInterface) arg).asBinder();
+                            break;
+                        }
+                    }
+                }
+                if (listener != null) {
+                    BLocationManager.get().requestLocationUpdates(listener);
                     return 0;
                 }
+                if (findPendingIntent(args) != null) {
+                    // PendingIntent-only while fake is on: swallow.
+                    // The fake service has no PendingIntent delivery
+                    // path, and delegating would hand the request to
+                    // real GPS.
+                    return 0;
+                }
+                // Unrecognised args while fake is on: never delegate
+                // to real GPS.
+                return 0;
             }
             return method.invoke(who, args);
         }
@@ -187,9 +230,24 @@ public class ILocationManagerProxy extends BinderInvocationStub {
 
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            if (args[0] instanceof IInterface) {
-                IInterface listener = (IInterface) args[0];
-                BLocationManager.get().removeUpdates(listener.asBinder());
+            if (BLocationManager.isFakeLocationEnable()) {
+                // S3-D9: the fake path only when fake is on — the
+                // listener lives in the fake service, so remove it
+                // there. With fake off the real service owns the
+                // registration; removing only from the fake service
+                // would leave real updates flowing.
+                if (args != null) {
+                    for (Object arg : args) {
+                        if (arg instanceof IInterface) {
+                            BLocationManager.get().removeUpdates(((IInterface) arg).asBinder());
+                            return 0;
+                        }
+                    }
+                }
+                // PendingIntent-based removal, or unrecognised args:
+                // nothing is registered in the fake service for it,
+                // and the real service never received the request
+                // while fake is on, so there is nothing to remove.
                 return 0;
             }
             return method.invoke(who, args);

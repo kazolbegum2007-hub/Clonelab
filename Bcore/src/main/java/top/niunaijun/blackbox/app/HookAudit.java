@@ -115,6 +115,7 @@ public class HookAudit {
         add("getActiveSubIdList");
         add("getActiveSubInfoCount");
         add("getActiveSubInfoCountMax");
+        add("getSubscriptionId");
         add("getDefaultSubId");
         add("getDefaultDataSubId");
         add("getDefaultSmsSubId");
@@ -386,7 +387,7 @@ public class HookAudit {
                 if (s.contains("BlackBox_Wifi")) {
                     return true;
                 }
-                String mac = VirtualUserSettings.getMacAddress();
+                String mac = VirtualUserSettings.effectiveMacAddress();
                 if (mac != null && !mac.isEmpty() && s.contains(mac)) {
                     return true;
                 }
@@ -401,23 +402,26 @@ public class HookAudit {
                 return false;
             }
 
-            // IMEI / device id.
+            // IMEI / device id — compare against the effective
+            // (profile or per-user derived) value, not the raw stored
+            // one: the derived IMEI would otherwise read REAL.
             if ("getDeviceId".equals(method)
                     || "getDeviceIdWithFeature".equals(method)
                     || "getImeiForSlot".equals(method)
                     || "getDeviceIdForSubscriber".equals(method)
                     || "getImeiForSubscriber".equals(method)) {
-                return equalsAny(s, VirtualUserSettings.getImei(), VirtualUserSettings.getMeid());
+                return equalsAny(s, VirtualUserSettings.effectiveImei(),
+                        VirtualUserSettings.effectiveMeid());
             }
             // MEID.
             if ("getMeidForSlot".equals(method)
                     || "getMeidForSubscriber".equals(method)) {
-                return equalsAny(s, VirtualUserSettings.getMeid());
+                return equalsAny(s, VirtualUserSettings.effectiveMeid());
             }
             // IMSI.
             if ("getSubscriberId".equals(method)
                     || "getSubscriberIdForSubscriber".equals(method)) {
-                return equalsAny(s, VirtualUserSettings.getImsi());
+                return equalsAny(s, VirtualUserSettings.effectiveImsi());
             }
             // Phone number / MSISDN.
             if ("getLine1NumberForDisplay".equals(method)

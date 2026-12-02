@@ -2,6 +2,7 @@ package top.niunaijun.blackbox.fake.service;
 
 import android.content.Context;
 import android.content.pm.ParceledListSlice;
+import android.net.DhcpInfo;
 import android.net.wifi.WifiInfo;
 import android.util.Log;
 
@@ -48,6 +49,21 @@ public class IWifiManagerProxy extends BinderInvocationStub {
         return false;
     }
 
+    /**
+     * The gateway of a profile IP: same subnet, last octet 1
+     * (e.g. 192.168.1.100 -&gt; 192.168.1.1). This is the one shared
+     * gateway derivation — the same scheme Group C's Pine hook and
+     * the /sys + /proc files use — computed from
+     * VirtualUserSettings.effectiveLocalIp, never a second scheme.
+     */
+    private static String gatewayOf(String ip) {
+        int lastDot = ip.lastIndexOf('.');
+        if (lastDot < 0) {
+            return ip;
+        }
+        return ip.substring(0, lastDot + 1) + "1";
+    }
+
     @ProxyMethod("getConnectionInfo")
     public static class GetConnectionInfo extends MethodHook {
         /*
@@ -58,12 +74,16 @@ public class IWifiManagerProxy extends BinderInvocationStub {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             WifiInfo wifiInfo = (WifiInfo) method.invoke(who, args);
-            // Per-user MAC from the profile when set, otherwise the
-            // long-standing built-in fake value (never the real MAC).
-            String mac = VirtualUserSettings.getMacAddress();
-            if (mac == null || mac.isEmpty()) {
-                mac = VirtualUserSettings.DEFAULT_FAKE_MAC;
+            // S3-D15: the real service may return null; every
+            // reflection line below would NPE on it.
+            if (wifiInfo == null) {
+                return null;
             }
+            // Per-user MAC (Patch 21): the profile value when set,
+            // otherwise the per-user derived MAC — never the fixed
+            // shared constant, and never the real MAC. This agrees
+            // with the Pine NetworkInterface hook and the /sys file.
+            String mac = VirtualUserSettings.effectiveMacAddress();
             BRWifiInfo.get(wifiInfo)._set_mBSSID(mac);
             BRWifiInfo.get(wifiInfo)._set_mMacAddress(mac);
             // Per-user network name from the profile when set, otherwise
@@ -167,6 +187,46 @@ public class IWifiManagerProxy extends BinderInvocationStub {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             return new ParceledListSlice<>(new ArrayList<>());
+        }
+    }
+
+    /**
+     * DHCP info (Patch 21, S3-D12): the real DHCP reply carries
+     * the real local IP, gateway and DNS servers. The fake reply
+     * is built from the profile IP, so it agrees with WifiInfo,
+     * NetworkInterface and ConnectivityManager on the same
+     * per-user address. Android stores these as little-endian
+     * ints, which is what the ip2Int helper below produces.
+     */
+    @ProxyMethod("getDhcpInfo")
+    public static class GetDhcpInfo extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            String ip = VirtualUserSettings.effectiveLocalIp(VirtualUserSettings.getLocalIp());
+            String gateway = gatewayOf(ip);
+            DhcpInfo dhcp = new DhcpInfo();
+            dhcp.ipAddress = GetConnectionInfo.ip2Int(ip);
+            dhcp.gateway = GetConnectionInfo.ip2Int(gateway);
+            dhcp.netmask = GetConnectionInfo.ip2Int("255.255.255.0");
+            dhcp.dns1 = GetConnectionInfo.ip2Int(gateway);
+            dhcp.dns2 = GetConnectionInfo.ip2Int(gateway);
+            dhcp.serverAddress = GetConnectionInfo.ip2Int(gateway);
+            dhcp.leaseDuration = 86400;
+            return dhcp;
+        }
+    }
+
+    /**
+     * Privileged connected network (Patch 21, S3-D12): the real
+     * WifiConfiguration would leak the real SSID/BSSID, so the
+     * clone reports no privileged network. Null is a normal
+     * answer (no connected network), so apps handle it.
+     */
+    @ProxyMethod("getPrivilegedConnectedNetwork")
+    public static class GetPrivilegedConnectedNetwork extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            return null;
         }
     }
 }

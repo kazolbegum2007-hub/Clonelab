@@ -377,6 +377,30 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
 
     @Override
     public void copyAccountToUser(IAccountManagerResponse response, Account account, int userFrom, int userTo) throws RemoteException {
+        // Patch 21 (Audit 7 S5-D7): defence in depth behind the
+        // IAccountManagerProxy check — a clone may only copy an account
+        // into or out of its OWN virtual user. The calling virtual user
+        // is resolved from the calling pid's ProcessRecord (all clones
+        // share the host uid, so the uid cannot tell them apart).
+        // Caveat: getUserIdByCallingPid() returns 0 when the calling pid
+        // has no ProcessRecord, so a call from an unregistered process
+        // involving user 0 passes this check — the proxy check in the
+        // calling clone process is the primary enforcement.
+        int callingUser = BProcessManagerService.get().getUserIdByCallingPid(Binder.getCallingPid());
+        if (userFrom != callingUser && userTo != callingUser) {
+            Slog.w(TAG, "copyAccountToUser denied: caller user " + callingUser
+                    + " is neither userFrom " + userFrom + " nor userTo " + userTo);
+            if (response != null) {
+                Bundle result = new Bundle();
+                result.putBoolean(AccountManager.KEY_BOOLEAN_RESULT, false);
+                try {
+                    response.onResult(result);
+                } catch (RemoteException e) {
+                    Slog.w(TAG, "Failed to report error back to the client." + e);
+                }
+            }
+            return;
+        }
         final BUserAccounts fromAccounts = getUserAccounts(userFrom);
         final BUserAccounts toAccounts = getUserAccounts(userTo);
         if (fromAccounts == null || toAccounts == null) {
