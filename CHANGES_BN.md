@@ -72,6 +72,21 @@ System logcat শুধু CloneLab-এর UID-র লগ দেখায় —
 আসবে না; তবে এর পরের ধাপে আরও এরর আসতে পারে, কারণ এখানেই
 বিল্ড থেমে গিয়েছিল।
 
+## Patch 21 হটফিক্স — বিল্ড ফেলের ফিক্স (2026-12-02)
+
+## কেন
+প্রথম Patch 21 বিল্ড GitHub Actions-এ `:Bcore:compileDebugJavaWithJavac`-এ ফেল করেছে — ১৮টা Java কম্পাইল এরর। কারণ একটাই: Bcore SDK 28-এর stub দিয়ে কম্পাইল হয়, আর Patch 19/20/21-এর কোডে ফ্রেমওয়ার্কের এমন API ব্যবহার করা হয়েছিল যা ওই stub-এ নেই (লুকানো / hidden API)। রানটাইমে (ফোনে) এগুলো আছে, কিন্তু কম্পাইলার সেগুলো দেখতে পায় না। আমার ভুল — AOSP সোর্স দেখে লেখা হয়েছিল, stub দেখে নয়।
+
+## কী বদলানো হয়েছে
+- **ParceledListSlice (৫টা এরর):** `new ParceledListSlice<>(...)` বাদ — ক্লাসটাই stub-এ নেই। খালি slice এখন `ParceledListSliceCompat.create(...)` দিয়ে বানানো হয় (এই কোডবেজে আগে থেকেই আছে — IPackageManagerProxy/INotificationManagerProxy একইভাবে ব্যবহার করে)। HookAudit-এর `instanceof` চেকও mirror দিয়ে (`ParceledListSliceCompat.isParceledListSlice` + `BRParceledListSlice.get(...).getList()`)।
+- **LinkProperties (৬টা এরর):** কপি কনস্ট্রাক্টর, `LinkAddress(InetAddress, int)`, `setLinkAddresses`/`setDnsServers`/`setRoutes`, `RouteInfo(IpPrefix, ...)` — সবই stub-এ লুকানো। এখন reflection দিয়ে ডাকা হয় (৬টা ছোট helper); কোনোটা ফেল করলে আগের মতোই null ফেরে — আসল IP কখনো যায় না।
+- **MediaDrm PROPERTY_SYSTEM_ID (২টা এরর):** কনস্ট্যান্টটা stub-এ লুকানো — `"systemId"` লিটারাল দিয়ে বদলানো হয়েছে (একই মান)।
+- **CellIdentityGsm (১টা এরর):** `BRCellIdentityGsm.get()._new()` mirror টাইপ ফেরায়, আসল `android.telephony.CellIdentityGsm`-এ বসে না। একই লুকানো no-arg কনস্ট্রাক্টর এখন সরাসরি reflection দিয়ে ডাকা হয় — আসল অবজেক্ট মেলে; ফিল্ড সেট করা আগের মতোই mirror দিয়ে।
+
+## সীমা (সৎ কথা)
+- এখানে কম্পাইল করা হয়নি — GitHub Actions বিল্ডই আসল পরীক্ষা। Bcore-এর ১৮টা এররই এই ফিক্সে ধরা হয়েছে, কিন্তু app মডিউল (Kotlin) এখনো কম্পাইল হয়নি — সেখানে ফেল করলে আবার লগ পাঠাবেন।
+- reflection দিয়ে ডাকা hidden মেম্বার কোনো রানটাইমে ব্লক হলে fail-safe আছে (LinkProperties null, CellIdentity fallback) — অ্যাপ ক্র্যাশ করবে না, তবে সেই ফেকটা কাজ করবে না।
+
 ## Patch 21 — Audit 7-এর বাকি ক্রিটিক্যাল ফাঁক বন্ধ + দেশ সিলেক্টে সব ফিল্ড অটো-ফিল (2026-12-02)
 
 ## কেন এই প্যাচ

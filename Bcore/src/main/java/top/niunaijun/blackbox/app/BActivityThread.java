@@ -553,8 +553,11 @@ public class BActivityThread extends IBActivityThread.Stub {
                 public void beforeCall(Pine.CallFrame callFrame) {
                     try {
                         Object[] args = callFrame.args;
+                        // PROPERTY_SYSTEM_ID is hidden from the SDK 28
+                        // stubs Bcore compiles against; its value is
+                        // the literal "systemId".
                         if (args != null && args.length > 0
-                                && android.media.MediaDrm.PROPERTY_SYSTEM_ID.equals(args[0])) {
+                                && "systemId".equals(args[0])) {
                             // S6-G-10: systemId is the device provisioning
                             // ID — fake it with the same 32-hex derivation
                             // the byte-array hook uses, rendered as hex.
@@ -574,7 +577,7 @@ public class BActivityThread extends IBActivityThread.Stub {
                         try {
                             Object[] args = callFrame.args;
                             if (args != null && args.length > 0
-                                    && android.media.MediaDrm.PROPERTY_SYSTEM_ID.equals(args[0])) {
+                                    && "systemId".equals(args[0])) {
                                 try {
                                     callFrame.setResult(VirtualUserSettings.effectiveWidevineHex(
                                             getUserId(), VirtualUserSettings.getWidevineId()));

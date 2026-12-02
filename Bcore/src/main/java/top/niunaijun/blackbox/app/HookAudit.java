@@ -1,7 +1,6 @@
 package top.niunaijun.blackbox.app;
 
 import android.content.Context;
-import android.content.pm.ParceledListSlice;
 
 import java.io.BufferedWriter;
 import java.io.File;
@@ -16,9 +15,12 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
+import black.android.content.pm.BRParceledListSlice;
+
 import top.niunaijun.blackbox.BlackBoxCore;
 import top.niunaijun.blackbox.fake.frameworks.BLocationManager;
 import top.niunaijun.blackbox.utils.Md5Utils;
+import top.niunaijun.blackbox.utils.compat.ParceledListSliceCompat;
 
 /**
  * Hook-audit recorder for CloneLab Patch 20 (Hook-audit Diagnostics).
@@ -305,8 +307,10 @@ public class HookAudit {
         }
         // ParceledListSlice is not a Collection — the empty-slice fakes
         // (getConfiguredNetworks, getScanResults) must still read FAKE.
-        if (result instanceof ParceledListSlice) {
-            java.util.List<?> list = ((ParceledListSlice<?>) result).getList();
+        // (Patch 21 hotfix: reached through the mirror — the class is
+        // hidden from the SDK 28 stubs.)
+        if (ParceledListSliceCompat.isParceledListSlice(result)) {
+            java.util.List<?> list = BRParceledListSlice.get(result).getList();
             return list == null || list.isEmpty();
         }
         if (result.getClass().isArray()) {
@@ -493,8 +497,8 @@ public class HookAudit {
                 int n = ((Map<?, ?>) result).size();
                 return n == 0 ? "empty map" : "map(" + n + ")";
             }
-            if (result instanceof ParceledListSlice) {
-                java.util.List<?> list = ((ParceledListSlice<?>) result).getList();
+            if (ParceledListSliceCompat.isParceledListSlice(result)) {
+                java.util.List<?> list = BRParceledListSlice.get(result).getList();
                 int n = list == null ? 0 : list.size();
                 return n == 0 ? "empty list" : "list(" + n + ")";
             }

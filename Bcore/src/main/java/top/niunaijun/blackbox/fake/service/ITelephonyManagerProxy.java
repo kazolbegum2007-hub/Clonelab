@@ -114,14 +114,23 @@ public class ITelephonyManagerProxy extends BinderInvocationStub {
             }
             return location;
         }
-        // API 29+: android.telephony.CellIdentityGsm, built through the
-        // mirror — black.android.telephony.CellIdentityGsm declares the
-        // hidden no-arg constructor, which AOSP still ships (with
-        // @UnsupportedAppUsage(maxTargetSdk = R), reachable at our
-        // targetSdk 30). A bare _new() is the empty identity.
+        // API 29+: android.telephony.CellIdentityGsm, built by plain
+        // reflection on the hidden no-arg constructor, which AOSP still
+        // ships (with @UnsupportedAppUsage(maxTargetSdk = R), reachable
+        // at our targetSdk 30). A bare construction is the empty
+        // identity. (Patch 21 hotfix: the mirror call
+        // BRCellIdentityGsm.get()._new() returns the MIRROR type
+        // black.android.telephony.CellIdentityGsm, which cannot be
+        // assigned to android.telephony.CellIdentityGsm — the same
+        // constructor is invoked here directly, yielding the real
+        // object. The mirror is still used below, only to set fields
+        // on that real object.)
         android.telephony.CellIdentityGsm identity;
         try {
-            identity = BRCellIdentityGsm.get()._new();
+            Constructor<android.telephony.CellIdentityGsm> ctor =
+                    android.telephony.CellIdentityGsm.class.getDeclaredConstructor();
+            ctor.setAccessible(true);
+            identity = ctor.newInstance();
         } catch (Throwable e) {
             identity = fakeCellIdentityLegacy(cell);
         }

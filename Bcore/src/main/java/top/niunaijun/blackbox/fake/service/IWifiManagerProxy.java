@@ -1,7 +1,6 @@
 package top.niunaijun.blackbox.fake.service;
 
 import android.content.Context;
-import android.content.pm.ParceledListSlice;
 import android.net.DhcpInfo;
 import android.net.wifi.WifiInfo;
 import android.util.Log;
@@ -18,6 +17,7 @@ import top.niunaijun.blackbox.app.VirtualUserSettings;
 import top.niunaijun.blackbox.fake.hook.BinderInvocationStub;
 import top.niunaijun.blackbox.fake.hook.MethodHook;
 import top.niunaijun.blackbox.fake.hook.ProxyMethod;
+import top.niunaijun.blackbox.utils.compat.ParceledListSliceCompat;
 
 /**
  * Created by Milk on 4/12/21.
@@ -156,8 +156,10 @@ public class IWifiManagerProxy extends BinderInvocationStub {
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             // Patch 19 (S3-D1): the declared return type is
             // ParceledListSlice, not List — a bare ArrayList made the
-            // caller throw ClassCastException.
-            return new ParceledListSlice<>(new ArrayList<>());
+            // caller throw ClassCastException. (Patch 21 hotfix: the
+            // slice is built through ParceledListSliceCompat — the
+            // class itself is hidden from the SDK 28 stubs.)
+            return ParceledListSliceCompat.create(new ArrayList<>());
         }
     }
 
@@ -165,8 +167,9 @@ public class IWifiManagerProxy extends BinderInvocationStub {
     public static class GetPrivilegedConfiguredNetworks extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            // Patch 19 (S3-D1): same ParceledListSlice fix as above.
-            return new ParceledListSlice<>(new ArrayList<>());
+            // Patch 19 (S3-D1): same ParceledListSlice fix as above
+            // (Patch 21 hotfix: built through ParceledListSliceCompat).
+            return ParceledListSliceCompat.create(new ArrayList<>());
         }
     }
 
@@ -186,7 +189,9 @@ public class IWifiManagerProxy extends BinderInvocationStub {
     public static class GetScanResults extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            return new ParceledListSlice<>(new ArrayList<>());
+            // (Patch 21 hotfix: built through ParceledListSliceCompat —
+            // the class is hidden from the SDK 28 stubs.)
+            return ParceledListSliceCompat.create(new ArrayList<>());
         }
     }
 

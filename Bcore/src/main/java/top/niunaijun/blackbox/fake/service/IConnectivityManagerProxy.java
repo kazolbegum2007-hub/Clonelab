@@ -1,11 +1,13 @@
 package top.niunaijun.blackbox.fake.service;
 
 import android.content.Context;
+import android.net.IpPrefix;
 import android.net.LinkAddress;
 import android.net.LinkProperties;
 import android.net.RouteInfo;
 import android.util.Log;
 
+import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
 import java.net.InetAddress;
 import java.net.UnknownHostException;
@@ -85,8 +87,8 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
      * profile IP (prefix length kept), DNS servers become the
      * profile gateway, and every route that has a gateway gets
      * the profile gateway (destination and interface kept).
-     * The real system object is copied first
-     * (new LinkProperties(real)) and never mutated, and the
+     * The real system object is copied first (by reflection — the copy
+     * constructor is hidden from the SDK 28 stubs) and never mutated, and the
      * interface name is left unchanged, so WifiInfo,
      * NetworkInterface and ConnectivityManager all report the
      * same per-user IP. On any failure null is returned — never
@@ -98,17 +100,24 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
             String gateway = gatewayOf(ip);
             InetAddress fakeAddr = parseIp(ip);
             InetAddress gatewayAddr = parseIp(gateway);
-            LinkProperties fake = new LinkProperties(real);
+            // Patch 21 hotfix: the copy constructor, the LinkAddress
+            // (InetAddress, int) constructor, setLinkAddresses /
+            // setDnsServers / setRoutes and the RouteInfo (IpPrefix,
+            // InetAddress, String) constructor are all hidden from the
+            // SDK 28 stubs Bcore compiles against, so they are reached
+            // by reflection below. The real object is copied first and
+            // never mutated.
+            LinkProperties fake = copyLinkProperties(real);
             List<LinkAddress> addresses = new ArrayList<>();
             for (LinkAddress linkAddress : real.getLinkAddresses()) {
-                addresses.add(new LinkAddress(fakeAddr, linkAddress.getPrefixLength()));
+                addresses.add(newLinkAddress(fakeAddr, linkAddress.getPrefixLength()));
             }
-            fake.setLinkAddresses(addresses);
-            fake.setDnsServers(Collections.singletonList(gatewayAddr));
+            setLinkAddresses(fake, addresses);
+            setDnsServers(fake, Collections.singletonList(gatewayAddr));
             List<RouteInfo> routes = new ArrayList<>();
             for (RouteInfo route : real.getRoutes()) {
                 if (route.getGateway() != null && route.getDestination() != null) {
-                    routes.add(new RouteInfo(route.getDestination(), gatewayAddr, route.getInterface()));
+                    routes.add(newRouteInfo(route.getDestination(), gatewayAddr, route.getInterface()));
                 } else {
                     // Directly-connected route (no gateway) or a
                     // route with no destination: it carries no real
@@ -116,12 +125,54 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
                     routes.add(route);
                 }
             }
-            fake.setRoutes(routes);
+            setRoutes(fake, routes);
             return fake;
         } catch (Throwable t) {
             Log.w(TAG, "Failed to fake LinkProperties; returning null so the real link addresses never leak", t);
             return null;
         }
+    }
+
+    // Hidden members of LinkProperties / LinkAddress / RouteInfo,
+    // reached by reflection (see fakeLinkProperties). Each throws on
+    // failure so the caller falls through to the null fail-safe.
+    private static LinkProperties copyLinkProperties(LinkProperties real) throws Throwable {
+        Constructor<LinkProperties> ctor =
+                LinkProperties.class.getDeclaredConstructor(LinkProperties.class);
+        ctor.setAccessible(true);
+        return ctor.newInstance(real);
+    }
+
+    private static LinkAddress newLinkAddress(InetAddress address, int prefixLength) throws Throwable {
+        Constructor<LinkAddress> ctor =
+                LinkAddress.class.getDeclaredConstructor(InetAddress.class, int.class);
+        ctor.setAccessible(true);
+        return ctor.newInstance(address, prefixLength);
+    }
+
+    private static void setLinkAddresses(LinkProperties fake, List<LinkAddress> addresses) throws Throwable {
+        Method m = LinkProperties.class.getDeclaredMethod("setLinkAddresses", List.class);
+        m.setAccessible(true);
+        m.invoke(fake, addresses);
+    }
+
+    private static void setDnsServers(LinkProperties fake, List<InetAddress> dns) throws Throwable {
+        Method m = LinkProperties.class.getDeclaredMethod("setDnsServers", List.class);
+        m.setAccessible(true);
+        m.invoke(fake, dns);
+    }
+
+    private static RouteInfo newRouteInfo(IpPrefix destination, InetAddress gateway, String iface) throws Throwable {
+        Constructor<RouteInfo> ctor =
+                RouteInfo.class.getDeclaredConstructor(IpPrefix.class, InetAddress.class, String.class);
+        ctor.setAccessible(true);
+        return ctor.newInstance(destination, gateway, iface);
+    }
+
+    private static void setRoutes(LinkProperties fake, List<RouteInfo> routes) throws Throwable {
+        Method m = LinkProperties.class.getDeclaredMethod("setRoutes", List.class);
+        m.setAccessible(true);
+        m.invoke(fake, routes);
     }
 
     /**
