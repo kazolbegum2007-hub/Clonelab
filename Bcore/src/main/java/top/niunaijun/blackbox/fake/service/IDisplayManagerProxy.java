@@ -1,7 +1,6 @@
 package top.niunaijun.blackbox.fake.service;
 
 import android.os.IInterface;
-import android.view.DisplayInfo;
 
 import java.lang.reflect.Method;
 
@@ -73,6 +72,13 @@ public class IDisplayManagerProxy extends ClassInvocationStub {
      * lay out slightly differently (smaller/larger text and icons).
      * If an app's UI looks wrong, set the screen back to System
      * default in the profile.
+     *
+     * android.view.DisplayInfo is a hidden API: it is not in the
+     * public SDK stubs, so it cannot be imported or named in code
+     * (that fails the build with "cannot find symbol"). The hook
+     * therefore checks the class by name and sets the fields by
+     * reflection, each field best-effort — a field missing on some
+     * Android version is skipped instead of breaking the call.
      */
     @ProxyMethod("getDisplayInfo")
     public static class GetDisplayInfo extends MethodHook {
@@ -83,19 +89,40 @@ public class IDisplayManagerProxy extends ClassInvocationStub {
             Integer width = VirtualUserSettings.getScreenWidth();
             Integer height = VirtualUserSettings.getScreenHeight();
             Integer dpi = VirtualUserSettings.getScreenDensityDpi();
-            if (info instanceof DisplayInfo && width != null && height != null && dpi != null) {
+            if (info != null && width != null && height != null && dpi != null
+                    && "android.view.DisplayInfo".equals(info.getClass().getName())) {
                 if (args != null && args.length > 0 && args[0] instanceof Integer
                         && ((Integer) args[0]) == 0) {
-                    DisplayInfo displayInfo = (DisplayInfo) info;
-                    displayInfo.logicalWidth = width;
-                    displayInfo.logicalHeight = height;
-                    displayInfo.logicalDensityDpi = dpi;
-                    displayInfo.physicalWidth = width;
-                    displayInfo.physicalHeight = height;
-                    displayInfo.physicalDensityDpi = dpi;
+                    setIntField(info, "logicalWidth", width);
+                    setIntField(info, "logicalHeight", height);
+                    setIntField(info, "logicalDensityDpi", dpi);
+                    setIntField(info, "physicalWidth", width);
+                    setIntField(info, "physicalHeight", height);
+                    // May not exist on every Android version; skipped then.
+                    setIntField(info, "physicalDensityDpi", dpi);
+                    setFloatField(info, "physicalXDpi", dpi);
+                    setFloatField(info, "physicalYDpi", dpi);
                 }
             }
             return info;
+        }
+
+        private static void setIntField(Object target, String name, int value) {
+            try {
+                java.lang.reflect.Field field = target.getClass().getDeclaredField(name);
+                field.setAccessible(true);
+                field.setInt(target, value);
+            } catch (Throwable ignored) {
+            }
+        }
+
+        private static void setFloatField(Object target, String name, float value) {
+            try {
+                java.lang.reflect.Field field = target.getClass().getDeclaredField(name);
+                field.setAccessible(true);
+                field.setFloat(target, value);
+            } catch (Throwable ignored) {
+            }
         }
     }
 }
