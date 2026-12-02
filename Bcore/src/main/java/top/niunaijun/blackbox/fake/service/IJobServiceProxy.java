@@ -14,6 +14,7 @@ import top.niunaijun.blackbox.app.BActivityThread;
 import top.niunaijun.blackbox.fake.hook.BinderInvocationStub;
 import top.niunaijun.blackbox.fake.hook.MethodHook;
 import top.niunaijun.blackbox.fake.hook.ProxyMethod;
+import top.niunaijun.blackbox.utils.compat.BuildCompat;
 
 /**
  * Created by Milk on 4/2/21.
@@ -41,11 +42,28 @@ public class IJobServiceProxy extends BinderInvocationStub {
         replaceSystemService(Context.JOB_SCHEDULER_SERVICE);
     }
 
+    // API 34 (Android 14) added a `namespace: String` first arg to
+    // schedule/enqueue/cancel on IJobScheduler, so the JobInfo / job id
+    // moved from args[0] to args[1]; cancelAll became
+    // cancelAllInNamespace. The repo's android-mirror IJobScheduler
+    // carries no method signatures (only Stub.asInterface), so the
+    // indices below follow the AOSP API 34 change and the pre-34 layout.
+    // BuildCompat.isUpsideDownCake() uses the literal 34 because this
+    // module compiles against SDK 28, where
+    // VERSION_CODES.UPSIDE_DOWN_CAKE does not exist.
+    private static int jobArgIndex() {
+        return BuildCompat.isUpsideDownCake() ? 1 : 0;
+    }
+
     @ProxyMethod("schedule")
     public static class Schedule extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            JobInfo jobInfo = (JobInfo) args[0];
+            int index = jobArgIndex();
+            if (args == null || args.length <= index || args[index] == null) {
+                return JobScheduler.RESULT_FAILURE;
+            }
+            JobInfo jobInfo = (JobInfo) args[index];
             JobInfo proxyJobInfo = BlackBoxCore.getBJobManager()
                     .schedule(jobInfo);
             if (proxyJobInfo == null) {
@@ -55,7 +73,7 @@ public class IJobServiceProxy extends BinderInvocationStub {
                 // app just sees "job not scheduled" and carries on.
                 return JobScheduler.RESULT_FAILURE;
             }
-            args[0] = proxyJobInfo;
+            args[index] = proxyJobInfo;
             return method.invoke(who, args);
         }
     }
@@ -69,12 +87,15 @@ public class IJobServiceProxy extends BinderInvocationStub {
             // Firebase worker-thread NPE at $Proxy95.cancel — caught by
             // the app, so non-fatal, but the same family as the Patch 10
             // query crash). A cancel that carries no job id cancels
-            // nothing.
-            if (args == null || args.length == 0 || args[0] == null) {
+            // nothing. On API >= 34 the job id is args[1] (args[0] is
+            // the namespace String), so casting args[0] would throw
+            // ClassCastException on every cancel on Android 14+.
+            int index = jobArgIndex();
+            if (args == null || args.length <= index || args[index] == null) {
                 return null;
             }
-            args[0] = BlackBoxCore.getBJobManager()
-                    .cancel(BActivityThread.getAppConfig().processName, (Integer) args[0]);
+            args[index] = BlackBoxCore.getBJobManager()
+                    .cancel(BActivityThread.getAppConfig().processName, (Integer) args[index]);
             return method.invoke(who, args);
         }
     }
@@ -88,12 +109,31 @@ public class IJobServiceProxy extends BinderInvocationStub {
         }
     }
 
+    @ProxyMethod("cancelAllInNamespace")
+    public static class CancelAllInNamespace extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            // API 34 renamed cancelAll to cancelAllInNamespace(namespace)
+            // and it returns void, so this hook returns null. The
+            // namespace in args[0] is passed through untouched; the
+            // cancelAll hook above only fires on API <= 33, this one
+            // only on API >= 34.
+            BlackBoxCore.getBJobManager().cancelAll(BActivityThread.getAppConfig().processName);
+            method.invoke(who, args);
+            return null;
+        }
+    }
+
 
     @ProxyMethod("enqueue")
     public static class Enqueue extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            JobInfo jobInfo = (JobInfo) args[0];
+            int index = jobArgIndex();
+            if (args == null || args.length <= index || args[index] == null) {
+                return JobScheduler.RESULT_FAILURE;
+            }
+            JobInfo jobInfo = (JobInfo) args[index];
             JobInfo proxyJobInfo = BlackBoxCore.getBJobManager()
                     .schedule(jobInfo);
             if (proxyJobInfo == null) {
@@ -102,7 +142,7 @@ public class IJobServiceProxy extends BinderInvocationStub {
                 // Business hit this during its startup init.
                 return JobScheduler.RESULT_FAILURE;
             }
-            args[0] = proxyJobInfo;
+            args[index] = proxyJobInfo;
             return method.invoke(who, args);
         }
     }

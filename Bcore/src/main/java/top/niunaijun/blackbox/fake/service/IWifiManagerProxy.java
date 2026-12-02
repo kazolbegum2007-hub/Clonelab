@@ -1,6 +1,7 @@
 package top.niunaijun.blackbox.fake.service;
 
 import android.content.Context;
+import android.content.pm.ParceledListSlice;
 import android.net.wifi.WifiInfo;
 import android.util.Log;
 
@@ -92,7 +93,11 @@ public class IWifiManagerProxy extends BinderInvocationStub {
                 java.lang.reflect.Field ipField = WifiInfo.class.getDeclaredField("mIpAddress");
                 ipField.setAccessible(true);
                 ipField.set(wifiInfo, InetAddress.getByAddress(addr));
-            } catch (Throwable ignored) {
+            } catch (Throwable t) {
+                // Patch 19 (S3-D8): never swallow this silently — if the
+                // reflection fails, the real local IP stays visible to
+                // the app, and that must show up in logcat/Diagnostics.
+                Log.w(TAG, "Failed to set fake local IP on WifiInfo; the real local IP remains visible to the app", t);
             }
             return wifiInfo;
         }
@@ -129,7 +134,10 @@ public class IWifiManagerProxy extends BinderInvocationStub {
     public static class GetConfiguredNetworks extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            return new ArrayList<>();
+            // Patch 19 (S3-D1): the declared return type is
+            // ParceledListSlice, not List — a bare ArrayList made the
+            // caller throw ClassCastException.
+            return new ParceledListSlice<>(new ArrayList<>());
         }
     }
 
@@ -137,7 +145,28 @@ public class IWifiManagerProxy extends BinderInvocationStub {
     public static class GetPrivilegedConfiguredNetworks extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            return new ArrayList<>();
+            // Patch 19 (S3-D1): same ParceledListSlice fix as above.
+            return new ParceledListSlice<>(new ArrayList<>());
+        }
+    }
+
+    /**
+     * Nearby Wi-Fi scan results (Patch 19, S3-D2): moved here from
+     * IWifiScannerProxy, where the hooks were dead — there is no
+     * getScanResults on IWifiScanner (the repo's own AIDL lists only
+     * getMessenger/getAvailableChannels), and that proxy's getWho()
+     * built an IWifiManager proxy for the scanner binder. The real
+     * route is WifiManager.getScanResults() ->
+     * IWifiManager.getScanResults(), whose declared return type is
+     * ParceledListSlice, so an empty slice is returned, not a bare
+     * list. The clone sees no networks around it, so the real
+     * routers' BSSIDs/SSIDs never leak.
+     */
+    @ProxyMethod("getScanResults")
+    public static class GetScanResults extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            return new ParceledListSlice<>(new ArrayList<>());
         }
     }
 }

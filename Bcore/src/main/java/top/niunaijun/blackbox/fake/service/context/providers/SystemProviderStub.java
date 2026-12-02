@@ -9,6 +9,7 @@ import java.lang.reflect.Method;
 
 import black.android.content.BRAttributionSource;
 import top.niunaijun.blackbox.BlackBoxCore;
+import top.niunaijun.blackbox.app.HookAudit;
 import top.niunaijun.blackbox.app.VirtualUserSettings;
 import top.niunaijun.blackbox.fake.hook.ClassInvocationStub;
 import top.niunaijun.blackbox.utils.compat.ContextCompat;
@@ -101,58 +102,36 @@ public class SystemProviderStub extends ClassInvocationStub implements BContentP
      * Bundle ("android:query-arg-sql-selection-args") from Android 11.
      */
     private Object interceptAndroidId(Method method, Object[] args) {
+        if (args == null) {
+            return null;
+        }
+        // First find out whether this call even asks for android_id;
+        // only then is a record written. (The old code returned
+        // early when no profile value was set, before looking at
+        // the call — so a genuine android_id read with no profile
+        // value would never have been recorded as PASSTHROUGH.)
+        boolean wantsAndroidId = wantsSetting(method, args,
+                "GET_secure", "android_id");
+        if (!wantsAndroidId) {
+            return null;
+        }
         String androidId = VirtualUserSettings.getAndroidId();
-        if (androidId == null || androidId.isEmpty() || args == null) {
+        if (androidId == null || androidId.isEmpty()) {
+            HookAudit.recordPine("Settings.Secure.android_id", "PASSTHROUGH", "-");
             return null;
         }
+        HookAudit.recordPine("Settings.Secure.android_id", "PROFILE", preview(androidId));
         if ("call".equals(method.getName())) {
-            for (int i = 0; i + 1 < args.length; i++) {
-                if ("GET_secure".equals(args[i]) && "android_id".equals(args[i + 1])) {
-                    // SettingsProvider.call answers GET_* with a Bundle whose
-                    // "value" entry holds the setting.
-                    Bundle result = new Bundle();
-                    result.putString("value", androidId);
-                    return result;
-                }
-            }
-            return null;
+            // SettingsProvider.call answers GET_* with a Bundle whose
+            // "value" entry holds the setting.
+            Bundle result = new Bundle();
+            result.putString("value", androidId);
+            return result;
         }
-        if ("query".equals(method.getName())) {
-            boolean isSettings = false;
-            boolean wantsAndroidId = false;
-            for (Object arg : args) {
-                if (arg instanceof Uri) {
-                    if ("settings".equals(((Uri) arg).getAuthority())) {
-                        isSettings = true;
-                    }
-                }
-                if (arg instanceof String[]) {
-                    for (String value : (String[]) arg) {
-                        if ("android_id".equals(value)) {
-                            wantsAndroidId = true;
-                        }
-                    }
-                }
-                if (arg instanceof Bundle) {
-                    String[] selectionArgs = ((Bundle) arg).getStringArray(
-                            "android:query-arg-sql-selection-args");
-                    if (selectionArgs != null) {
-                        for (String value : selectionArgs) {
-                            if ("android_id".equals(value)) {
-                                wantsAndroidId = true;
-                            }
-                        }
-                    }
-                }
-            }
-            if (isSettings && wantsAndroidId) {
-                MatrixCursor cursor = new MatrixCursor(
-                        new String[]{"_id", "name", "value"});
-                cursor.addRow(new Object[]{0, "android_id", androidId});
-                return cursor;
-            }
-        }
-        return null;
+        MatrixCursor cursor = new MatrixCursor(
+                new String[]{"_id", "name", "value"});
+        cursor.addRow(new Object[]{0, "android_id", androidId});
+        return cursor;
     }
 
     /**
@@ -166,24 +145,51 @@ public class SystemProviderStub extends ClassInvocationStub implements BContentP
      * "device_name" in its selection args.
      */
     private Object interceptDeviceName(Method method, Object[] args) {
-        String deviceName = VirtualUserSettings.effectiveDeviceName(
-                VirtualUserSettings.getDeviceName());
         if (args == null) {
             return null;
         }
+        // As above, only a genuine DEVICE_NAME read is recorded.
+        // This one never passes through: the value is always the
+        // profile name, or the neutral "Android" when none is set.
+        boolean wantsDeviceName = wantsSetting(method, args,
+                "GET_global", "device_name");
+        if (!wantsDeviceName) {
+            return null;
+        }
+        String deviceName = VirtualUserSettings.effectiveDeviceName(
+                VirtualUserSettings.getDeviceName());
+        HookAudit.recordPine("Settings.Global.DEVICE_NAME", "PROFILE", preview(deviceName));
+        if ("call".equals(method.getName())) {
+            Bundle result = new Bundle();
+            result.putString("value", deviceName);
+            return result;
+        }
+        MatrixCursor cursor = new MatrixCursor(
+                new String[]{"_id", "name", "value"});
+        cursor.addRow(new Object[]{0, "device_name", deviceName});
+        return cursor;
+    }
+
+    /**
+     * Whether this call/query reads the given setting, with the
+     * same position-independent argument scan the intercepts used
+     * before: call() is (GET_*, name); query() carries the name in
+     * its selection args and the "settings" authority. Other
+     * methods never read a setting.
+     */
+    private static boolean wantsSetting(Method method, Object[] args,
+                                        String getMethod, String name) {
         if ("call".equals(method.getName())) {
             for (int i = 0; i + 1 < args.length; i++) {
-                if ("GET_global".equals(args[i]) && "device_name".equals(args[i + 1])) {
-                    Bundle result = new Bundle();
-                    result.putString("value", deviceName);
-                    return result;
+                if (getMethod.equals(args[i]) && name.equals(args[i + 1])) {
+                    return true;
                 }
             }
-            return null;
+            return false;
         }
         if ("query".equals(method.getName())) {
             boolean isSettings = false;
-            boolean wantsDeviceName = false;
+            boolean wantsName = false;
             for (Object arg : args) {
                 if (arg instanceof Uri) {
                     if ("settings".equals(((Uri) arg).getAuthority())) {
@@ -192,8 +198,8 @@ public class SystemProviderStub extends ClassInvocationStub implements BContentP
                 }
                 if (arg instanceof String[]) {
                     for (String value : (String[]) arg) {
-                        if ("device_name".equals(value)) {
-                            wantsDeviceName = true;
+                        if (name.equals(value)) {
+                            wantsName = true;
                         }
                     }
                 }
@@ -202,20 +208,22 @@ public class SystemProviderStub extends ClassInvocationStub implements BContentP
                             "android:query-arg-sql-selection-args");
                     if (selectionArgs != null) {
                         for (String value : selectionArgs) {
-                            if ("device_name".equals(value)) {
-                                wantsDeviceName = true;
+                            if (name.equals(value)) {
+                                wantsName = true;
                             }
                         }
                     }
                 }
             }
-            if (isSettings && wantsDeviceName) {
-                MatrixCursor cursor = new MatrixCursor(
-                        new String[]{"_id", "name", "value"});
-                cursor.addRow(new Object[]{0, "device_name", deviceName});
-                return cursor;
-            }
+            return isSettings && wantsName;
         }
-        return null;
+        return false;
+    }
+
+    private static String preview(String value) {
+        if (value == null) {
+            return "-";
+        }
+        return value.length() > 48 ? value.substring(0, 48) : value;
     }
 }

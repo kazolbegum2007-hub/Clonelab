@@ -104,6 +104,9 @@
     <string name="diagnostics_system_log_empty">No system log lines for CloneLab yet. Open a cloned app first, then tap Refresh.</string>
     <string name="diagnostics_system_log_failed">Could not read system log: %1$s</string>
     <string name="diagnostics_system_log_readonly">System log comes from the phone\'s log buffer and cannot be cleared here.</string>
+    <string name="diagnostics_hook_audit">Hook audit</string>
+    <string name="diagnostics_hook_audit_header">App requests and results — newest first. Each line shows what a cloned app asked for and what it got.</string>
+    <string name="diagnostics_hook_audit_empty">No hook audit events recorded yet. Open a cloned app first, then tap Refresh.</string>
     <string name="fake_global_location">Set global location</string>
     <string name="fake_global_hint">Pick a location on the map. Every cloned app in this user will then use that one global location.</string>
     <string name="fake_global_applied">Global location applied to all apps in this user</string>

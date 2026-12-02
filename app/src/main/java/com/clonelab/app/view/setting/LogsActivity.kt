@@ -14,6 +14,7 @@ import com.clonelab.app.R
 import com.clonelab.app.data.profile.VirtualProfileStore
 import com.clonelab.app.util.AppLogger
 import com.clonelab.app.util.LogcatReader
+import java.io.File
 import top.niunaijun.blackbox.BlackBoxCore
 import top.niunaijun.blackbox.app.VirtualUserSettings
 import top.niunaijun.blackbox.utils.Md5Utils
@@ -23,9 +24,15 @@ class LogsActivity : AppCompatActivity() {
     private lateinit var appLogButton: Button
     private lateinit var systemLogButton: Button
     private lateinit var identityButton: Button
+    private lateinit var hookAuditButton: Button
     private val createDocument = 4107
 
-    // 0 = App log, 1 = System logcat, 2 = Identity (what clones see).
+    companion object {
+        // Same line cap as the system log view (LogcatReader.MAX_LINES).
+        private const val HOOK_AUDIT_MAX_LINES = 500
+    }
+
+    // 0 = App log, 1 = System logcat, 2 = Identity (what clones see), 3 = Hook audit.
     private var viewMode = 0
     private var pendingExportText: String? = null
 
@@ -76,9 +83,18 @@ class LogsActivity : AppCompatActivity() {
                 refreshLogs()
             }
         }
+        hookAuditButton = Button(this).apply {
+            text = getString(R.string.diagnostics_hook_audit)
+            setOnClickListener {
+                viewMode = 3
+                updateViewButtons()
+                refreshLogs()
+            }
+        }
         viewSwitch.addView(appLogButton, LinearLayout.LayoutParams(0, -2, 1f))
         viewSwitch.addView(systemLogButton, LinearLayout.LayoutParams(0, -2, 1f))
         viewSwitch.addView(identityButton, LinearLayout.LayoutParams(0, -2, 1f))
+        viewSwitch.addView(hookAuditButton, LinearLayout.LayoutParams(0, -2, 1f))
         root.addView(viewSwitch)
 
         logText = TextView(this).apply {
@@ -98,11 +114,21 @@ class LogsActivity : AppCompatActivity() {
         appLogButton.isEnabled = viewMode != 0
         systemLogButton.isEnabled = viewMode != 1
         identityButton.isEnabled = viewMode != 2
+        hookAuditButton.isEnabled = viewMode != 3
     }
 
     private fun refreshLogs() {
         if (viewMode == 2) {
             logText.text = buildIdentityText()
+            return
+        }
+        if (viewMode == 3) {
+            val lines = readHookAuditLines()
+            logText.text = if (lines == null) {
+                getString(R.string.diagnostics_hook_audit_empty)
+            } else {
+                getString(R.string.diagnostics_hook_audit_header) + "\n\n" + lines
+            }
             return
         }
         if (viewMode == 0) {
@@ -124,6 +150,25 @@ class LogsActivity : AppCompatActivity() {
                 if (viewMode == 1) logText.text = text
             }
         }.start()
+    }
+
+    /**
+     * Hook-audit lines, newest first, capped at the same 500 lines the
+     * system log view keeps. The file lives next to the App log
+     * (filesDir/diagnostics/hook-audit.log) and is written by the hook
+     * dispatcher; it may not exist yet when no hook call has been
+     * recorded. Returns null when there is nothing to show, so callers
+     * can fall back to the empty state.
+     */
+    private fun readHookAuditLines(): String? {
+        val file = File(File(filesDir, "diagnostics"), "hook-audit.log")
+        if (!file.exists()) return null
+        val text = try {
+            file.readLines(Charsets.UTF_8).takeLast(HOOK_AUDIT_MAX_LINES).asReversed().joinToString("\n")
+        } catch (e: Exception) {
+            return null
+        }
+        return text.takeIf { it.isNotBlank() }
     }
 
     /**
@@ -208,13 +253,25 @@ class LogsActivity : AppCompatActivity() {
             Toast.makeText(this, R.string.diagnostics_identity_readonly, Toast.LENGTH_LONG).show()
             return
         }
+        if (viewMode == 3) {
+            // The hook audit is a plain log file like the App log, so it
+            // can be cleared the same way.
+            File(File(filesDir, "diagnostics"), "hook-audit.log").delete()
+            refreshLogs()
+            return
+        }
         AppLogger.clear(this@LogsActivity)
         refreshLogs()
     }
 
     private fun exportLogs() {
+        // Read on the UI thread: the export thread must not call getString.
+        val hookAuditEmpty = getString(R.string.diagnostics_hook_audit_empty)
+        val hookAuditHeader = getString(R.string.diagnostics_hook_audit_header)
         Thread {
             val identity = buildIdentityText()
+            val hookAuditLines = readHookAuditLines()
+            val hookAudit = if (hookAuditLines == null) hookAuditEmpty else hookAuditHeader + "\n\n" + hookAuditLines
             val appLog = AppLogger.exportText(this@LogsActivity)
             val systemResult = LogcatReader.read()
             val systemLog = if (systemResult.failed) {
@@ -222,7 +279,7 @@ class LogsActivity : AppCompatActivity() {
             } else {
                 systemResult.text
             }
-            val text = "$identity\n=== CLONELAB APP LOG ===\n$appLog\n\n=== SYSTEM LOGCAT (this app's UID only) ===\n$systemLog\n"
+            val text = "$identity\n=== HOOK AUDIT ===\n$hookAudit\n\n=== CLONELAB APP LOG ===\n$appLog\n\n=== SYSTEM LOGCAT (this app's UID only) ===\n$systemLog\n"
             runOnUiThread {
                 pendingExportText = text
                 val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {

@@ -1,16 +1,22 @@
 package top.niunaijun.blackbox.fake.service;
 
 import android.content.Context;
+import android.os.Build;
 import android.os.IBinder;
-import android.telephony.TelephonyManager;
+import android.telephony.CellInfo;
+import android.telephony.gsm.GsmCellLocation;
 import android.util.Log;
 
+import java.lang.reflect.Constructor;
+import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 
 import black.android.os.BRServiceManager;
+import black.android.telephony.BRCellIdentityGsm;
 import black.com.android.internal.telephony.BRITelephonyStub;
 import top.niunaijun.blackbox.BlackBoxCore;
 import top.niunaijun.blackbox.app.BActivityThread;
@@ -94,6 +100,131 @@ public class ITelephonyManagerProxy extends BinderInvocationStub {
     // identity view reports exactly what this hook does.
     private static String simSerial() {
         return VirtualUserSettings.effectiveSimSerial(VirtualUserSettings.getImsi());
+    }
+
+    /**
+     * The cell identity getCellLocation reports while fake location is
+     * on — never null, never the real cell. On API 29+ the binder
+     * method returns android.telephony.CellIdentity, so a CellIdentityGsm
+     * is built; before API 29 it returns a CellLocation, so a
+     * GsmCellLocation is built instead. A null fake cell yields an
+     * empty identity (every field UNAVAILABLE), which the caller can
+     * still dereference safely.
+     */
+    private static Object fakeCellIdentity(BCell cell) {
+        // API 29 is the release where ITelephony.getCellLocation
+        // started returning CellIdentity; the literal is used because
+        // this module compiles against SDK 28, which has no
+        // Build.VERSION_CODES.Q.
+        if (Build.VERSION.SDK_INT < 29) {
+            GsmCellLocation location = new GsmCellLocation();
+            if (cell != null) {
+                location.setLacAndCid(cell.LAC, cell.CID);
+            }
+            return location;
+        }
+        // API 29+: android.telephony.CellIdentityGsm, built through the
+        // mirror — black.android.telephony.CellIdentityGsm declares the
+        // hidden no-arg constructor, which AOSP still ships (with
+        // @UnsupportedAppUsage(maxTargetSdk = R), reachable at our
+        // targetSdk 30). A bare _new() is the empty identity.
+        android.telephony.CellIdentityGsm identity;
+        try {
+            identity = BRCellIdentityGsm.get()._new();
+        } catch (Throwable e) {
+            identity = fakeCellIdentityLegacy(cell);
+        }
+        if (identity == null) {
+            // No construction path exists on this runtime; there is
+            // nothing non-null to return. (Known last resort.)
+            return null;
+        }
+        if (cell != null) {
+            fillCellIdentity(identity, cell);
+        }
+        return identity;
+    }
+
+    /**
+     * Fallback if the mirror no-arg constructor is gone on some
+     * runtime: the old hidden (mcc, mnc, lac, cid) constructor, which
+     * AOSP shipped up to API 29. Returns null when it does not exist.
+     */
+    private static android.telephony.CellIdentityGsm fakeCellIdentityLegacy(BCell cell) {
+        try {
+            int mcc = cell == null ? 0 : cell.MCC;
+            int mnc = cell == null ? 0 : cell.MNC;
+            int lac = cell == null ? 0 : cell.LAC;
+            int cid = cell == null ? 0 : cell.CID;
+            Constructor<android.telephony.CellIdentityGsm> ctor =
+                    android.telephony.CellIdentityGsm.class.getConstructor(
+                            int.class, int.class, int.class, int.class);
+            return ctor.newInstance(mcc, mnc, lac, cid);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    /**
+     * Fill a CellIdentityGsm from the stored fake cell. LAC/CID live on
+     * CellIdentityGsm itself on every release, so the mirror setters
+     * cover them. MCC/MNC are int fields on the subclass only before
+     * API 29 (the layout the mirror declares); since API 29 the base
+     * CellIdentity keeps them as the String fields mMccStr/mMncStr, so
+     * the mirror setters are tried first and the String fields after.
+     * Every single set is guarded — a missing field must not lose the
+     * whole identity. Values of 0 mean "unset" (real LAC/CID/MCC/MNC
+     * are all >= 1) and are left UNAVAILABLE.
+     */
+    private static void fillCellIdentity(android.telephony.CellIdentityGsm identity, BCell cell) {
+        try {
+            if (cell.LAC > 0) {
+                BRCellIdentityGsm.get(identity)._set_mLac(cell.LAC);
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            if (cell.CID > 0) {
+                BRCellIdentityGsm.get(identity)._set_mCid(cell.CID);
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            if (cell.MCC > 0) {
+                BRCellIdentityGsm.get(identity)._set_mMcc(cell.MCC);
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            if (cell.MNC > 0) {
+                BRCellIdentityGsm.get(identity)._set_mMnc(cell.MNC);
+            }
+        } catch (Throwable ignored) {
+        }
+        if (cell.MCC > 0) {
+            setCellIdentityField(identity, "mMccStr", String.valueOf(cell.MCC));
+        }
+        if (cell.MNC > 0) {
+            setCellIdentityField(identity, "mMncStr", String.valueOf(cell.MNC));
+        }
+    }
+
+    /** Best-effort set of a (possibly inherited, possibly final) field. */
+    private static void setCellIdentityField(Object identity, String name, String value) {
+        try {
+            Class<?> clazz = identity.getClass();
+            while (clazz != null) {
+                try {
+                    Field field = clazz.getDeclaredField(name);
+                    field.setAccessible(true);
+                    field.set(identity, value);
+                    return;
+                } catch (NoSuchFieldException e) {
+                    clazz = clazz.getSuperclass();
+                }
+            }
+        } catch (Throwable ignored) {
+        }
     }
 
     @ProxyMethod("getDeviceId")
@@ -183,11 +314,12 @@ public class ITelephonyManagerProxy extends BinderInvocationStub {
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             Log.d(TAG, "getCellLocation");
             if (BLocationManager.isFakeLocationEnable()) {
+                // Fake is on: never return null — TelephonyManager
+                // dereferences the result with no null check (caller
+                // NPE on Android 16) — and never fall through to the
+                // real cell.
                 BCell cell = BLocationManager.get().getCell(BActivityThread.getUserId(), BActivityThread.getAppPackageName());
-                if (cell != null) {
-                    // TODO Transfer BCell to CdmaCellLocation/GsmCellLocation
-                    return null;
-                }
+                return fakeCellIdentity(cell);
             }
             return method.invoke(who, args);
         }
@@ -198,9 +330,15 @@ public class ITelephonyManagerProxy extends BinderInvocationStub {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             if (BLocationManager.isFakeLocationEnable()) {
-                List<BCell> cell = BLocationManager.get().getAllCell(BActivityThread.getUserId(), BActivityThread.getAppPackageName());
-                // TODO Transfer BCell to CdmaCellLocation/GsmCellLocation
-                return cell;
+                List<BCell> cells = BLocationManager.get().getAllCell(BActivityThread.getUserId(), BActivityThread.getAppPackageName());
+                if (cells != null && !cells.isEmpty()) {
+                    // The caller expects List<CellInfo>; returning the
+                    // stored List<BCell> throws ClassCastException on
+                    // first access. An empty list is a normal
+                    // "no cells visible" answer.
+                    return new ArrayList<CellInfo>();
+                }
+                return null;
             }
             try {
                 return method.invoke(who, args);

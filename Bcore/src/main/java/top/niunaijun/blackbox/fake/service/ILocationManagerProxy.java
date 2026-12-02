@@ -2,6 +2,7 @@ package top.niunaijun.blackbox.fake.service;
 
 import android.content.Context;
 import android.location.LocationManager;
+import android.os.IBinder;
 import android.os.IInterface;
 import android.util.Log;
 
@@ -10,6 +11,7 @@ import java.util.Arrays;
 import java.util.Objects;
 
 import black.android.location.BRILocationListener;
+import black.android.location.BRILocationListenerStub;
 import black.android.location.BRILocationManagerStub;
 import black.android.location.provider.BRProviderProperties;
 import black.android.location.provider.ProviderProperties;
@@ -59,6 +61,42 @@ public class ILocationManagerProxy extends BinderInvocationStub {
         return super.invoke(proxy, method, args);
     }
 
+    /**
+     * The ILocationListener argument of a location call, found by
+     * binder interface descriptor rather than by position — the
+     * argument list differs between releases (API 31+ adds a featureId
+     * argument) and between location methods. Note the repo mirror
+     * (black.android.location.ILocationManager) does not declare
+     * getCurrentLocation at all, so the method name is matched by the
+     * proxy and only the listener is resolved here.
+     */
+    private static IBinder findLocationListener(Object[] args) {
+        if (args == null) {
+            return null;
+        }
+        for (Object arg : args) {
+            if (arg instanceof IInterface) {
+                IBinder binder = ((IInterface) arg).asBinder();
+                if (binder != null && isLocationListener(binder)) {
+                    return binder;
+                }
+            } else if (arg instanceof IBinder) {
+                if (isLocationListener((IBinder) arg)) {
+                    return (IBinder) arg;
+                }
+            }
+        }
+        return null;
+    }
+
+    private static boolean isLocationListener(IBinder binder) {
+        try {
+            return "android.location.ILocationListener".equals(binder.getInterfaceDescriptor());
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
     @ProxyMethod("registerGnssStatusCallback")
     public static class RegisterGnssStatusCallback extends MethodHook {
 
@@ -75,7 +113,10 @@ public class ILocationManagerProxy extends BinderInvocationStub {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             if (BLocationManager.isFakeLocationEnable()) {
-                return BLocationManager.get().getLocation(BActivityThread.getUserId(), BActivityThread.getAppPackageName()).convert2SystemLocation();
+                // No stored location means "no last known location",
+                // not a crash: convert2SystemLocation() on null NPEs.
+                BLocation location = BLocationManager.get().getLocation(BActivityThread.getUserId(), BActivityThread.getAppPackageName());
+                return location == null ? null : location.convert2SystemLocation();
             }
             return method.invoke(who, args);
         }
@@ -87,7 +128,39 @@ public class ILocationManagerProxy extends BinderInvocationStub {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             if (BLocationManager.isFakeLocationEnable()) {
-                return BLocationManager.get().getLocation(BActivityThread.getUserId(), BActivityThread.getAppPackageName()).convert2SystemLocation();
+                // No stored location means "no last known location",
+                // not a crash: convert2SystemLocation() on null NPEs.
+                BLocation location = BLocationManager.get().getLocation(BActivityThread.getUserId(), BActivityThread.getAppPackageName());
+                return location == null ? null : location.convert2SystemLocation();
+            }
+            return method.invoke(who, args);
+        }
+    }
+
+    @ProxyMethod("getCurrentLocation")
+    public static class GetCurrentLocation extends MethodHook {
+
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            if (BLocationManager.isFakeLocationEnable()) {
+                // One-shot request (API 30+): never let it reach the
+                // real GPS while fake location is on. Deliver the
+                // stored fake location through the ILocationListener
+                // argument; with no stored location there is no
+                // answer at all (and still no call to the real service).
+                BLocation location = BLocationManager.get().getLocation(BActivityThread.getUserId(), BActivityThread.getAppPackageName());
+                if (location != null) {
+                    IBinder listener = findLocationListener(args);
+                    if (listener != null) {
+                        try {
+                            IInterface listenerInterface = BRILocationListenerStub.get().asInterface(listener);
+                            BRILocationListener.get(listenerInterface).onLocationChanged(location.convert2SystemLocation());
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                }
+                // getCurrentLocation returns void.
+                return null;
             }
             return method.invoke(who, args);
         }
@@ -135,7 +208,9 @@ public class ILocationManagerProxy extends BinderInvocationStub {
                     BRProviderProperties.get(providerProperties)._set_mHasCellRequirement(false);
                 }
             }
-            return method.invoke(who, args);
+            // Return the mutated object, not a second fresh call —
+            // invoking the real method again discards the fake.
+            return providerProperties;
         }
     }
 

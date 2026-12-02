@@ -20,6 +20,9 @@
     <string name="diagnostics_system_log_empty">暂无 CloneLab 的系统日志。先打开一个分身应用，再点刷新。</string>
     <string name="diagnostics_system_log_failed">无法读取系统日志：%1$s</string>
     <string name="diagnostics_system_log_readonly">系统日志来自手机的日志缓存，不能在这里清除。</string>
+    <string name="diagnostics_hook_audit">Hook 审计</string>
+    <string name="diagnostics_hook_audit_header">应用请求与结果——最新在前。每行显示分身应用请求的内容和得到的结果。</string>
+    <string name="diagnostics_hook_audit_empty">暂无 Hook 审计记录。先打开一个分身应用，再点刷新。</string>
     <string name="fake_location">虚拟定位</string>
     <string name="real_location">真实位置</string>
     <string name="set_location">虚拟定位设置成功:%1$s-%2$s</string>

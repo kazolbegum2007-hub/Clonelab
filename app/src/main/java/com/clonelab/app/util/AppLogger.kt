@@ -15,7 +15,7 @@ object AppLogger {
     @Volatile private var appContext: Context? = null
 
     fun initialize(context: Context) {
-        appContext = context.applicationContext
+        appContext = context
         info("APP", "Application process started")
     }
 

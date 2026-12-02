@@ -15,6 +15,9 @@
     <string name="diagnostics_system_log_empty">暫無 CloneLab 的系統日誌。先開啟一個分身應用，再點重新整理。</string>
     <string name="diagnostics_system_log_failed">無法讀取系統日誌：%1$s</string>
     <string name="diagnostics_system_log_readonly">系統日誌來自手機的日誌緩存，不能在這裡清除。</string>
+    <string name="diagnostics_hook_audit">Hook 審計</string>
+    <string name="diagnostics_hook_audit_header">應用請求與結果——最新在前。每行顯示分身應用請求的內容和得到的結果。</string>
+    <string name="diagnostics_hook_audit_empty">暫無 Hook 審計記錄。先開啟一個分身應用，再點重新整理。</string>
     <string name="fake_location">虛擬定位</string>
     <string name="real_location">真實位置</string>
     <string name="set_location">成功設定虛擬定位：%1$s-%2$s</string>

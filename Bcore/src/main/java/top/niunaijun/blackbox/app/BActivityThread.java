@@ -37,6 +37,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 import black.android.app.ActivityThreadAppBindDataContext;
@@ -375,6 +376,7 @@ public class BActivityThread extends IBActivityThread.Stub {
         fakeStorageManagerStatus();
         fakeWidevineDeviceId();
         fakeWlanMac();
+        fakeOperatorProperties();
 
         AppBindData bindData = new AppBindData();
         bindData.appInfo = applicationInfo;
@@ -513,7 +515,10 @@ public class BActivityThread extends IBActivityThread.Stub {
                         Object[] args = callFrame.args;
                         if (args != null && args.length > 0
                                 && android.media.MediaDrm.PROPERTY_DEVICE_UNIQUE_ID.equals(args[0])) {
-                            callFrame.setResult(fakeWidevineId());
+                            byte[] fakeId = fakeWidevineId();
+                            callFrame.setResult(fakeId);
+                            HookAudit.recordPine("MediaDrm.getPropertyByteArray(PROPERTY_DEVICE_UNIQUE_ID)",
+                                    "PROFILE", "bytes(" + (fakeId == null ? 0 : fakeId.length) + ")");
                         }
                     } catch (Throwable ignored) {
                     }
@@ -551,9 +556,12 @@ public class BActivityThread extends IBActivityThread.Stub {
                         if (target instanceof java.net.NetworkInterface) {
                             String name = ((java.net.NetworkInterface) target).getName();
                             if ("wlan0".equals(name)) {
-                                callFrame.setResult(VirtualUserSettings
+                                byte[] macBytes = VirtualUserSettings
                                         .effectiveMacAddressBytes(
-                                                VirtualUserSettings.getMacAddress()));
+                                                VirtualUserSettings.getMacAddress());
+                                callFrame.setResult(macBytes);
+                                HookAudit.recordPine("NetworkInterface.getHardwareAddress(wlan0)",
+                                        "PROFILE", macPreview(macBytes));
                             }
                         }
                     } catch (Throwable ignored) {
@@ -563,6 +571,128 @@ public class BActivityThread extends IBActivityThread.Stub {
         } catch (Throwable e) {
             Slog.e(TAG, "fake wlan MAC failed", e);
         }
+    }
+
+    // Preview of the MAC bytes actually returned (profile MAC, or the
+    // fixed fake when the profile has none / the profile value is bad).
+    private static String macPreview(byte[] bytes) {
+        if (bytes == null) {
+            return "-";
+        }
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < bytes.length; i++) {
+            if (i > 0) {
+                sb.append(':');
+            }
+            sb.append(String.format(Locale.US, "%02x", bytes[i] & 0xff));
+        }
+        return sb.toString();
+    }
+
+    /**
+     * Operator / country as an app actually reads them: TelephonyManager
+     * reads gsm.operator.* / gsm.sim.operator.* through
+     * android.os.SystemProperties, not through the telephony binder —
+     * so the operator hooks in ITelephonyManagerProxy never fire
+     * (Audit 7 S2-D-03). Hook SystemProperties.get() itself (both
+     * overloads) and answer the six operator keys from the profile:
+     * operator code = MCC+MNC for the profile country (or the first
+     * 5 IMSI digits when no country is set), operator name = "" as
+     * the dead hooks intended, country = the profile country
+     * lower-cased. Every other key passes through untouched, and a
+     * key is only faked when the profile provides a value for it —
+     * otherwise the real value is returned, as before. Fully
+     * guarded: SystemProperties.get() is called constantly, so any
+     * failure here falls through to the real value and can never
+     * break a system-property read. If operator/country ever look
+     * wrong in a clone, this hook is the first suspect.
+     */
+    private void fakeOperatorProperties() {
+        try {
+            Class<?> systemProperties = Class.forName("android.os.SystemProperties");
+            Method get = systemProperties.getMethod("get", String.class);
+            Method getWithDefault = systemProperties.getMethod(
+                    "get", String.class, String.class);
+            MethodHook hook = new MethodHook() {
+                @Override
+                public void beforeCall(Pine.CallFrame callFrame) {
+                    try {
+                        Object[] args = callFrame.args;
+                        if (args == null || args.length == 0
+                                || !(args[0] instanceof String)) {
+                            return;
+                        }
+                        String fake = fakeOperatorProperty((String) args[0]);
+                        if (fake != null) {
+                            callFrame.setResult(fake);
+                            HookAudit.recordPine("SystemProperties.get(gsm.*)", "PROFILE",
+                                    fake.length() > 48 ? fake.substring(0, 48) : fake);
+                        } else if (isOperatorPropertyKey((String) args[0])) {
+                            // Matching gsm.* key, but the profile gives no
+                            // value for it: the real value is returned.
+                            HookAudit.recordPine("SystemProperties.get(gsm.*)",
+                                    "PASSTHROUGH", "-");
+                        }
+                        // Non-operator keys: no recording (hot path).
+                    } catch (Throwable ignored) {
+                    }
+                }
+            };
+            Pine.hook(get, hook);
+            Pine.hook(getWithDefault, hook);
+        } catch (Throwable e) {
+            Slog.e(TAG, "fake operator properties failed", e);
+        }
+    }
+
+    /**
+     * One of the six gsm.* operator keys this hook answers, or false
+     * for every other system-property key (which must never record).
+     */
+    private static boolean isOperatorPropertyKey(String key) {
+        return "gsm.operator.numeric".equals(key)
+                || "gsm.sim.operator.numeric".equals(key)
+                || "gsm.operator.alpha".equals(key)
+                || "gsm.sim.operator.alpha".equals(key)
+                || "gsm.operator.iso-country".equals(key)
+                || "gsm.sim.operator.iso-country".equals(key);
+    }
+
+    /**
+     * The fake value for one system-property key, or null to pass
+     * through to the real value. Cheap string-equals on the key
+     * first: SystemProperties.get() is called often, and only
+     * these six keys are ever faked.
+     */
+    private static String fakeOperatorProperty(String key) {
+        boolean numeric = "gsm.operator.numeric".equals(key)
+                || "gsm.sim.operator.numeric".equals(key);
+        boolean alpha = "gsm.operator.alpha".equals(key)
+                || "gsm.sim.operator.alpha".equals(key);
+        boolean country = "gsm.operator.iso-country".equals(key)
+                || "gsm.sim.operator.iso-country".equals(key);
+        if (!numeric && !alpha && !country) {
+            return null;
+        }
+        String countryCode = VirtualUserSettings.getCountryCode();
+        if (country) {
+            if (countryCode == null || countryCode.isEmpty()) {
+                return null;
+            }
+            return countryCode.toLowerCase(Locale.US);
+        }
+        // numeric / alpha are faked together, only when the profile
+        // gives an operator code (country MCC + "01", or the first
+        // 5 IMSI digits); otherwise the real values stay, as before.
+        String operatorCode = VirtualUserSettings.effectiveOperatorCode(
+                countryCode, VirtualUserSettings.getImsi());
+        if (operatorCode == null) {
+            return null;
+        }
+        if (numeric) {
+            return operatorCode;
+        }
+        return "";
     }
 
     public void loadXposed(Context context) {

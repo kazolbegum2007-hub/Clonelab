@@ -1,6 +1,7 @@
 package top.niunaijun.blackbox.fake.service;
 
 import android.os.IBinder;
+import android.telephony.TelephonyManager;
 
 import java.lang.reflect.Method;
 import java.util.ArrayList;
@@ -141,6 +142,122 @@ public class ISubProxy extends BinderInvocationStub {
 
     @ProxyMethod("getDefaultVoiceSubId")
     public static class GetDefaultVoiceSubId extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            return -1;
+        }
+    }
+
+    // Patch 19 (Audit 7 S2-D-05): the methods below returned the
+    // phone's REAL subscription list / mapping / state through the
+    // public SubscriptionManager API. A clone reports no subscriptions
+    // at all (a Wi-Fi-only device), so the real carrier, MCC/MNC,
+    // country, ICCID and number never leak here either.
+    @ProxyMethod("getAvailableSubscriptionInfoList")
+    public static class GetAvailableSubscriptionInfoList extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            return new ArrayList<>();
+        }
+    }
+
+    @ProxyMethod("getActiveSubscriptionInfoForIccId")
+    public static class GetActiveSubscriptionInfoForIccId extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            return null;
+        }
+    }
+
+    @ProxyMethod("getSlotIndex")
+    public static class GetSlotIndex extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            return -1;
+        }
+    }
+
+    // NOTE: getSubId returns int[] (one sub id per slot), not int, so
+    // it answers with an empty array like getActiveSubIdList above —
+    // returning -1 here would throw at the call site.
+    @ProxyMethod("getSubId")
+    public static class GetSubId extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            return new int[0];
+        }
+    }
+
+    @ProxyMethod("getPhoneId")
+    public static class GetPhoneId extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            return -1;
+        }
+    }
+
+    @ProxyMethod("isActiveSubId")
+    public static class IsActiveSubId extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            return false;
+        }
+    }
+
+    @ProxyMethod("getSimStateForSubscriber")
+    public static class GetSimStateForSubscriber extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            return TelephonyManager.SIM_STATE_ABSENT;
+        }
+    }
+
+    @ProxyMethod("getActiveDataSubscriptionId")
+    public static class GetActiveDataSubscriptionId extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            return -1;
+        }
+    }
+
+    @ProxyMethod("getOpportunisticSubscriptions")
+    public static class GetOpportunisticSubscriptions extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            return new ArrayList<>();
+        }
+    }
+
+    // Per-user default variants (Audit 7: these bypass the -1 fakes
+    // above on versions where they exist). A name that does not exist
+    // on the device's ISub simply never matches, so these are inert
+    // on older versions.
+    @ProxyMethod("getDefaultSubIdAsUser")
+    public static class GetDefaultSubIdAsUser extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            return -1;
+        }
+    }
+
+    @ProxyMethod("getDefaultDataSubIdAsUser")
+    public static class GetDefaultDataSubIdAsUser extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            return -1;
+        }
+    }
+
+    @ProxyMethod("getDefaultSmsSubIdAsUser")
+    public static class GetDefaultSmsSubIdAsUser extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            return -1;
+        }
+    }
+
+    @ProxyMethod("getDefaultVoiceSubIdAsUser")
+    public static class GetDefaultVoiceSubIdAsUser extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             return -1;

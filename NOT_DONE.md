@@ -112,3 +112,51 @@ Android-এর নিয়মে কোনো সাধারণ অ্যা�
 (READ_LOGS সিস্টেম পারমিশন)। ক্লোন অ্যাপগুলো CloneLab-এরই UID-তে চলে
 বলে তাদের ক্র্যাশ আসে, কিন্তু হোস্টে ইনস্টল করা আসল অ্যাপের লগ আসে না।
 এটা Android-এর সীমা, কোডের বাগ না।
+
+## Patch 19-এ নেই (2026-12-02)
+Audit 7-এর বাকি সব — ইচ্ছা করে এই প্যাচে নেওয়া হয়নি:
+- মৃত `getDeviceId` আর `GetLastKnownLocation` হুক — যেমন ছিল
+  তেমনই আছে (ক্ষতিকর নয়; আসল রুট `getDeviceIdWithFeature` /
+  `getLastLocation` আগেই ফেক করা)।
+- খালি প্রোফাইলে আসল Android ID / অপারেটর / GPS যাওয়া
+  (S1-D1) — ডিজাইন সিদ্ধান্ত, হুকের ফিক্স নয়।
+- সব ইউজারে একই ফিক্সড ভুয়া মান (একই MD5/MAC/IP/SIM
+  সিরিয়াল) (S1-D2/S1-D3) — প্রতি ইউজারে আলাদা মান বানানো
+  ডিজাইন বদল, এই প্যাচে নয়।
+- MCC টেবিল শুধু ৩৩ দেশ (S2-D-06) — UI স্পিনারে ওই ৩৩টাই
+  আছে, তাই পৌঁছানো যায় না।
+- `RemoveUpdates` (S3-D9), সেভ-সময়ের re-apply ফাঁক (S3-D10),
+  `getDhcpInfo` / `getPrivilegedConnectedNetwork` (S3-D12), BLE
+  স্ক্যান (S3-D13), Pine-এর চুপচাপ fall-through লগ (S4-D5),
+  `getWho()` null হলে চুপচাপ প্রক্সি মরা (S4-D6),
+  BJobManagerService-এর unresolvable সার্ভিস (S4-D3)।
+- ক্লিপবোর্ড প্রক্সি (S5-D2), হোস্ট সার্ভিসে fall-through
+  (S5-D5), `copyAccountToUser` চেক (S5-D7), v2 ব্যাকআপ (S5-D8),
+  আনইনস্টলে "ফ্রেশ প্রোফাইল" (S5-D9), ব্যাকআপ/ক্লিয়ার/লিস্টিং
+  ছোটখাটো (S5-D10/D11/D12)।
+- `NetworkInterface.getInetAddresses()` (আসল লোকাল IP),
+  `MediaDrm.getPropertyString` (systemId), WebView User-Agent,
+  সেন্সর, /proc/cpuinfo, Play Integrity / SafetyNet, প্রোফাইল
+  প্রক্সির সীমা (S6) — আর same-UID ফাঁক (এক ক্লোন অন্য
+  ইউজারের ডেটা পড়তে পারে) — ডিজাইনের কাজ, এই প্যাচে নয়।
+- `getSingleScanResults` (যাচাই হয়নি বলে যোগ করা হয়নি),
+  `getSubscriptionId(int)` (Android 13+, তালিকায় ছিল না),
+  "iphonesubinfo"-র ServiceManager ক্যাশ বদল (BinderInvocationStub-এ
+  বদলাতে হতো)।
+- NOT FAKEABLE ৪টা (Build ফিল্ড, /proc/cpuinfo, নেটিভ system
+  property, লাইভ সেন্সর) — এই আর্কিটেকচারে করা যায় না।
+
+## Patch 20-এ নেই (2026-12-02)
+Hook audit-এ ইচ্ছা করে নেওয়া হয়নি:
+- প্রতি-অ্যাপ ফিল্টার UI (লাইনে package নাম আছেই, ফিল্টার পরে)।
+- লাইভ auto-refresh (অন্য ভিউগুলোর মতো reopen/Refresh)।
+- নেটিভ/সরাসরি পড়া রেকর্ড করা (Build ফিল্ড, /proc, সেন্সর —
+  interception point-ই নেই)।
+- identity ছাড়া অন্য binder কল রেকর্ড করা।
+- `getCurrentLocation`-কে PROFILE হিসেবে দেখানো (মান listener
+  দিয়ে যায় বলে EMPTY দেখায়)।
+- `getSingleScanResults` হুক নিজে, `getSubscriptionId(int)`,
+  `getDhcpInfo` হুক — তালিকায় আছে, হুক নেই।
+- কোনো হুকের return মান বদলানো — Patch 20 শুধু রেকর্ড করে,
+  এটাই ডিজাইন।
+- same-UID ফাঁক, ক্লিপবোর্ড, BLE — আগের মতোই বাকি।

@@ -1,0 +1,636 @@
+package top.niunaijun.blackbox.app;
+
+import android.content.Context;
+import android.content.pm.ParceledListSlice;
+
+import java.io.BufferedWriter;
+import java.io.File;
+import java.io.FileWriter;
+import java.lang.reflect.Array;
+import java.text.SimpleDateFormat;
+import java.util.Collection;
+import java.util.Date;
+import java.util.HashSet;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+
+import top.niunaijun.blackbox.BlackBoxCore;
+import top.niunaijun.blackbox.fake.frameworks.BLocationManager;
+import top.niunaijun.blackbox.utils.Md5Utils;
+
+/**
+ * Hook-audit recorder for CloneLab Patch 20 (Hook-audit Diagnostics).
+ *
+ * Central sink for the per-clone identity-API audit: Group B calls
+ * {@link #record} from the binder-proxy dispatcher
+ * (ClassInvocationStub — one place covers every proxy at once) and
+ * Group B/C call {@link #recordPine} directly from the Pine hooks and
+ * SystemProviderStub, which never pass through the dispatcher.
+ *
+ * What is written: one line per identity-API call, but de-duplicated —
+ * a file line is written only the first time a
+ * user|package|api key is seen, or when the classification (source)
+ * for that key CHANGES. Repeated identical calls only bump an
+ * in-memory counter, so the log stays small and readable.
+ *
+ * Classification (source) values:
+ * PROFILE — the returned value matches the profile fake for this user.
+ * FAKE    — a fixed/empty fake (empty list, "", 0, -1, fixed constant).
+ * REAL    — the real phone value leaked (or an unmatched hook fell through).
+ * EMPTY   — the hook returned null.
+ * BY_DESIGN — the value passes through on purpose (not an identifier).
+ * ERROR   — the hook threw.
+ *
+ * The classifier table keys are the EXACT strings the dispatcher
+ * matches: Method.getName() on the AIDL interface method, i.e. the
+ * @ProxyMethod values in the proxy files (e.g. "getConnectionInfo",
+ * lowercase g — the hook class is named GetConnectionInfo, but the
+ * dispatcher never sees the class name).
+ *
+ * Never throws, never blocks: every public entry point is wrapped in
+ * try/catch (Throwable) and returns silently when there is no context
+ * or no filesDir. File format mirrors AppLogger: filesDir/diagnostics,
+ * 2 MB max, rotate to hook-audit.log.1.
+ */
+public class HookAudit {
+
+    public static final String FILE_NAME = "hook-audit.log";
+
+    private static final String ROTATED_NAME = FILE_NAME + ".1";
+    private static final long MAX_BYTES = 2 * 1024 * 1024L;
+    private static final int PREVIEW_MAX = 48;
+
+    private static final String HEADER =
+            "# HookAudit — one line per first-seen / source-changed identity-API call.\n"
+            + "# Columns: HH:MM:SS | user=<id> | pkg=<package> | api=<proxy>.<method> | source=<SOURCE> | value=<preview>\n"
+            + "# Sources: PROFILE = matches the profile fake, FAKE = fixed/empty fake, REAL = real phone value leaked,\n"
+            + "#          EMPTY = null result, BY_DESIGN = passes through by design, ERROR = hook threw.";
+
+    /** Method names the dispatcher matches (Method.getName() / @ProxyMethod values). */
+    private static final Set<String> WATCHED = new HashSet<String>();
+
+    /** Watched methods whose real value passes through by design (not an identifier). */
+    private static final Set<String> BY_DESIGN = new HashSet<String>();
+
+    static {
+        // Telephony — ITelephonyManagerProxy (Audit 7 §2a).
+        add("getDeviceId");
+        add("getImeiForSlot");
+        add("getMeidForSlot");
+        add("getLine1NumberForDisplay");
+        add("getSubscriberId");
+        add("getDeviceIdWithFeature");
+        add("getCellLocation");
+        add("getAllCellInfo");
+        add("getSimCountryIso");
+        add("getSimCountryIsoForPhone");
+        add("getNetworkCountryIso");
+        add("getNetworkCountryIsoForPhone");
+        add("getSimOperator");
+        add("getNetworkOperator");
+        add("getSimOperatorName");
+        add("getNetworkOperatorName");
+        add("getSimSerialNumber");
+        add("getNeighboringCellInfo");
+        add("getNetworkTypeForSubscriber");
+        BY_DESIGN.add("getNetworkTypeForSubscriber");
+
+        // IPhoneSubInfo — added in Patch 19 (IPhoneSubInfoProxy).
+        add("getLine1NumberForSubscriber");
+        add("getSubscriberIdForSubscriber");
+        add("getIccSerialNumberForSubscriber");
+        add("getMsisdnForSubscriber");
+        add("getDeviceIdForSubscriber");
+        add("getImeiForSubscriber");
+        add("getMeidForSubscriber");
+
+        // ISub — ISubProxy (incl. getAvailableSubscriptionInfoList, Patch 19).
+        add("getActiveSubscriptionInfoList");
+        add("getAllSubInfoList");
+        add("getAccessibleSubscriptionInfoList");
+        add("getActiveSubscriptionInfo");
+        add("getActiveSubscriptionInfoForSimSlotIndex");
+        add("getActiveSubIdList");
+        add("getActiveSubInfoCount");
+        add("getActiveSubInfoCountMax");
+        add("getDefaultSubId");
+        add("getDefaultDataSubId");
+        add("getDefaultSmsSubId");
+        add("getDefaultVoiceSubId");
+        add("getAvailableSubscriptionInfoList");
+        add("getActiveSubscriptionInfoForIccId");
+        add("getSlotIndex");
+        add("getSubId");
+        add("getPhoneId");
+        add("isActiveSubId");
+        add("getSimStateForSubscriber");
+        add("getActiveDataSubscriptionId");
+        add("getOpportunisticSubscriptions");
+        add("getDefaultSubIdAsUser");
+        add("getDefaultDataSubIdAsUser");
+        add("getDefaultSmsSubIdAsUser");
+        add("getDefaultVoiceSubIdAsUser");
+
+        // Wi-Fi — IWifiManagerProxy. getDhcpInfo has no hook (Audit 7: MISSING,
+        // real local IP / gateway / DNS leak) but is watched so the dispatcher
+        // records it the moment a hook is added; getSingleScanResults is the
+        // dead wifiscanner scan hook — same treatment.
+        add("getConnectionInfo");
+        add("getConfiguredNetworks");
+        add("getPrivilegedConfiguredNetworks");
+        add("getScanResults");
+        add("getSingleScanResults");
+        add("getDhcpInfo");
+
+        // Bluetooth — IBluetoothProxy ("bluetooth" service) and
+        // IBluetoothManagerProxy ("bluetooth_manager" service) share the
+        // same method names, so one table entry covers both.
+        add("getBondedDevices");
+        add("getAddress");
+        add("getName");
+
+        // Location — ILocationManagerProxy. getLastKnownLocation has no such
+        // method on the modern ILocationManager AIDL (Audit 7: DEAD) but is
+        // watched so a future AIDL / hook is covered.
+        add("getLastLocation");
+        add("getLastKnownLocation");
+        add("getCurrentLocation");
+        add("requestLocationUpdates");
+    }
+
+    private static void add(String methodName) {
+        WATCHED.add(methodName);
+    }
+
+    /** One entry per user|package|api key: first-seen time, call count, last source, last value. */
+    private static final class DedupEntry {
+        final long firstSeen;
+        int count;
+        String lastSource;
+        String lastValue;
+
+        DedupEntry(long firstSeen, String source, String value) {
+            this.firstSeen = firstSeen;
+            this.count = 1;
+            this.lastSource = source;
+            this.lastValue = value;
+        }
+    }
+
+    private static final ConcurrentHashMap<String, DedupEntry> sSeen =
+            new ConcurrentHashMap<String, DedupEntry>();
+
+    private HookAudit() {
+    }
+
+    /**
+     * True iff methodName is in the classifier table. Group B calls this
+     * from the dispatcher before recording, so unwatched methods cost
+     * nothing.
+     */
+    public static boolean isWatched(String methodName) {
+        if (methodName == null) {
+            return false;
+        }
+        return WATCHED.contains(methodName);
+    }
+
+    /**
+     * Classify + maybe write one audit event for a binder-proxy call.
+     * Never throws, never blocks.
+     *
+     * @param proxy  proxy class simple name, e.g. "ITelephonyManagerProxy"
+     * @param method dispatcher-matched method name, e.g. "getImeiForSlot"
+     * @param matched true iff a MethodHook matched and ran for this call
+     * @param result  the value returned to the caller (may be null)
+     * @param error   the exception thrown by the hook/call, or null
+     */
+    public static void record(String proxy, String method, boolean matched, Object result, Throwable error) {
+        try {
+            if (method == null || !isWatched(method)) {
+                return;
+            }
+            String source = classify(method, matched, result, error);
+            String api = (proxy == null ? "?" : proxy) + "." + method;
+            maybeWrite(api, source, preview(result));
+        } catch (Throwable ignored) {
+            // Never throw out of the audit path.
+        }
+    }
+
+    /**
+     * Direct recording for Pine hooks and SystemProviderStub (no
+     * classification — the caller already knows the source). Never
+     * throws, never blocks.
+     *
+     * @param api          full api id, e.g. "SystemProviderStub.android_id"
+     *                     or "Pine.NetworkInterface.getHardwareAddress"
+     * @param source       one of PROFILE / FAKE / REAL / EMPTY / ERROR
+     * @param valuePreview short preview of the returned value (may be null)
+     */
+    public static void recordPine(String api, String source, String valuePreview) {
+        try {
+            if (api == null || source == null) {
+                return;
+            }
+            maybeWrite(api, source, valuePreview == null ? "null" : valuePreview);
+        } catch (Throwable ignored) {
+            // Never throw out of the audit path.
+        }
+    }
+
+    /** Returns {@code new File(new File(ctx.getFilesDir(), "diagnostics"), FILE_NAME)}. */
+    public static File auditFile(Context ctx) {
+        return new File(new File(ctx.getFilesDir(), "diagnostics"), FILE_NAME);
+    }
+
+    // ------------------------------------------------------------------
+    // Classification
+    // ------------------------------------------------------------------
+
+    private static String classify(String method, boolean matched, Object result, Throwable error) {
+        try {
+            // 1. Hook threw.
+            if (error != null) {
+                return "ERROR";
+            }
+            // 2. Passes through by design.
+            if (BY_DESIGN.contains(method)) {
+                return "BY_DESIGN";
+            }
+            // 3. No hook matched — the real service answered.
+            if (!matched) {
+                return "REAL";
+            }
+            // 4. Null result.
+            if (result == null) {
+                return "EMPTY";
+            }
+            // 5. Empty / zero / sentinel fake.
+            if (isEmptyFake(result)) {
+                return "FAKE";
+            }
+            // 5b. "No SIM" is the fake answer for the SIM-state query
+            // (TelephonyManager.SIM_STATE_ABSENT == 1, not 0/-1).
+            if ("getSimStateForSubscriber".equals(method)
+                    && result instanceof Number
+                    && ((Number) result).intValue() == 1) {
+                return "FAKE";
+            }
+            // 6. Matches the expected profile fake for this method.
+            if (matchesProfile(method, result)) {
+                return "PROFILE";
+            }
+            // 7. Known fixed fake constant.
+            if (isFixedFake(result)) {
+                return "FAKE";
+            }
+            // 8. Anything else is the real value.
+            return "REAL";
+        } catch (Throwable ignored) {
+            return "REAL";
+        }
+    }
+
+    /** Empty list/array/set/map, "", 0, -1 or false. */
+    private static boolean isEmptyFake(Object result) {
+        if (result instanceof Collection) {
+            return ((Collection<?>) result).isEmpty();
+        }
+        if (result instanceof Map) {
+            return ((Map<?, ?>) result).isEmpty();
+        }
+        // ParceledListSlice is not a Collection — the empty-slice fakes
+        // (getConfiguredNetworks, getScanResults) must still read FAKE.
+        if (result instanceof ParceledListSlice) {
+            java.util.List<?> list = ((ParceledListSlice<?>) result).getList();
+            return list == null || list.isEmpty();
+        }
+        if (result.getClass().isArray()) {
+            return Array.getLength(result) == 0;
+        }
+        if (result instanceof CharSequence) {
+            return ((CharSequence) result).length() == 0;
+        }
+        if (result instanceof Number) {
+            long v = ((Number) result).longValue();
+            return v == 0 || v == -1;
+        }
+        if (result instanceof Boolean) {
+            return !((Boolean) result).booleanValue();
+        }
+        return false;
+    }
+
+    /** Result equals one of the known fixed fake constants. */
+    private static boolean isFixedFake(Object result) {
+        String s = safeString(result);
+        if (s == null) {
+            return false;
+        }
+        if (VirtualUserSettings.DEFAULT_FAKE_MAC.equalsIgnoreCase(s)
+                || VirtualUserSettings.DEFAULT_FAKE_IP.equals(s)
+                || "02:00:00:00:00:00".equalsIgnoreCase(s)
+                || "BlackBox_Wifi".equals(s)
+                || "Android".equals(s)) {
+            return true;
+        }
+        // The shared md5(hostPkg) fallback the telephony hooks return
+        // for IMEI/MEID/IMSI when no profile value is set: a fixed
+        // fake, not the real identifier.
+        try {
+            String hostPkg = BlackBoxCore.getHostPkg();
+            if (hostPkg != null) {
+                String fallback = Md5Utils.md5(hostPkg);
+                if (fallback != null && fallback.equalsIgnoreCase(s)) {
+                    return true;
+                }
+            }
+        } catch (Throwable ignored) {
+            // Fall through to false.
+        }
+        return false;
+    }
+
+    /**
+     * True iff the result equals the expected fake computed from the
+     * profile holder for this method. getCellLocation / location
+     * methods: non-null result while fake location is enabled means
+     * the fake location was delivered.
+     */
+    private static boolean matchesProfile(String method, Object result) {
+        try {
+            String s = safeString(result);
+
+            // Location: a non-null result while fake location is on is
+            // the fake location (null was already classified EMPTY).
+            if ("getCellLocation".equals(method)
+                    || "getLastLocation".equals(method)
+                    || "getLastKnownLocation".equals(method)
+                    || "getCurrentLocation".equals(method)) {
+                return BLocationManager.isFakeLocationEnable();
+            }
+
+            // WifiInfo: its toString carries SSID, MAC and IP — match
+            // any of the expected profile values inside it.
+            if ("getConnectionInfo".equals(method)) {
+                if (s == null) {
+                    return false;
+                }
+                String ssid = VirtualUserSettings.getSsid();
+                if (ssid != null && !ssid.isEmpty() && s.contains(ssid)) {
+                    return true;
+                }
+                if (s.contains("BlackBox_Wifi")) {
+                    return true;
+                }
+                String mac = VirtualUserSettings.getMacAddress();
+                if (mac != null && !mac.isEmpty() && s.contains(mac)) {
+                    return true;
+                }
+                if (s.contains(VirtualUserSettings.DEFAULT_FAKE_MAC)) {
+                    return true;
+                }
+                String ip = VirtualUserSettings.effectiveLocalIp(VirtualUserSettings.getLocalIp());
+                return s.contains(ip);
+            }
+
+            if (s == null) {
+                return false;
+            }
+
+            // IMEI / device id.
+            if ("getDeviceId".equals(method)
+                    || "getDeviceIdWithFeature".equals(method)
+                    || "getImeiForSlot".equals(method)
+                    || "getDeviceIdForSubscriber".equals(method)
+                    || "getImeiForSubscriber".equals(method)) {
+                return equalsAny(s, VirtualUserSettings.getImei(), VirtualUserSettings.getMeid());
+            }
+            // MEID.
+            if ("getMeidForSlot".equals(method)
+                    || "getMeidForSubscriber".equals(method)) {
+                return equalsAny(s, VirtualUserSettings.getMeid());
+            }
+            // IMSI.
+            if ("getSubscriberId".equals(method)
+                    || "getSubscriberIdForSubscriber".equals(method)) {
+                return equalsAny(s, VirtualUserSettings.getImsi());
+            }
+            // Phone number / MSISDN.
+            if ("getLine1NumberForDisplay".equals(method)
+                    || "getLine1NumberForSubscriber".equals(method)
+                    || "getMsisdnForSubscriber".equals(method)) {
+                return equalsAny(s, VirtualUserSettings.getPhoneNumber());
+            }
+            // SIM serial (ICCID) — derived from the profile IMSI.
+            if ("getSimSerialNumber".equals(method)
+                    || "getIccSerialNumberForSubscriber".equals(method)) {
+                String expected = VirtualUserSettings.effectiveSimSerial(VirtualUserSettings.getImsi());
+                return expected != null && expected.equals(s);
+            }
+            // Operator code (MCC+MNC) — derived from profile country / IMSI.
+            if ("getSimOperator".equals(method)
+                    || "getNetworkOperator".equals(method)) {
+                String expected = VirtualUserSettings.effectiveOperatorCode(
+                        VirtualUserSettings.getCountryCode(), VirtualUserSettings.getImsi());
+                return expected != null && expected.equals(s);
+            }
+            // Country ISO — profile country, lower-cased by the hooks.
+            if ("getSimCountryIso".equals(method)
+                    || "getSimCountryIsoForPhone".equals(method)
+                    || "getNetworkCountryIso".equals(method)
+                    || "getNetworkCountryIsoForPhone".equals(method)) {
+                String country = VirtualUserSettings.getCountryCode();
+                return country != null && !country.isEmpty()
+                        && country.toLowerCase(Locale.US).equals(s.toLowerCase(Locale.US));
+            }
+            // Bluetooth name — profile device name (else neutral "Android",
+            // caught by the fixed-fake step).
+            if ("getName".equals(method)) {
+                String expected = VirtualUserSettings.effectiveDeviceName(VirtualUserSettings.getDeviceName());
+                return expected != null && expected.equals(s);
+            }
+            return false;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static boolean equalsAny(String value, String... candidates) {
+        if (value == null) {
+            return false;
+        }
+        for (String candidate : candidates) {
+            if (candidate != null && !candidate.isEmpty() && candidate.equals(value)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // ------------------------------------------------------------------
+    // Value preview
+    // ------------------------------------------------------------------
+
+    /** Stringify the result, truncated to 48 chars. */
+    private static String preview(Object result) {
+        try {
+            if (result == null) {
+                return "null";
+            }
+            if (result instanceof Collection) {
+                int n = ((Collection<?>) result).size();
+                return n == 0 ? "empty list" : "list(" + n + ")";
+            }
+            if (result instanceof Map) {
+                int n = ((Map<?, ?>) result).size();
+                return n == 0 ? "empty map" : "map(" + n + ")";
+            }
+            if (result instanceof ParceledListSlice) {
+                java.util.List<?> list = ((ParceledListSlice<?>) result).getList();
+                int n = list == null ? 0 : list.size();
+                return n == 0 ? "empty list" : "list(" + n + ")";
+            }
+            if (result.getClass().isArray()) {
+                int n = Array.getLength(result);
+                return n == 0 ? "empty array" : "array(" + n + ")";
+            }
+            String s = safeString(result);
+            if (s == null) {
+                return "null";
+            }
+            if (s.length() > PREVIEW_MAX) {
+                return s.substring(0, PREVIEW_MAX);
+            }
+            return s;
+        } catch (Throwable ignored) {
+            return "?";
+        }
+    }
+
+    private static String safeString(Object value) {
+        if (value == null) {
+            return null;
+        }
+        try {
+            return String.valueOf(value);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Dedup + file write
+    // ------------------------------------------------------------------
+
+    /**
+     * Write a line only when the key is first seen OR the source
+     * CHANGED for that key. The count is updated in memory only.
+     */
+    private static void maybeWrite(String api, String source, String value) {
+        String userId = currentUserId();
+        String pkg = currentPackage();
+        String key = userId + "|" + pkg + "|" + api;
+
+        boolean shouldWrite;
+        DedupEntry entry = sSeen.get(key);
+        if (entry == null) {
+            DedupEntry fresh = new DedupEntry(System.currentTimeMillis(), source, value);
+            DedupEntry existing = sSeen.putIfAbsent(key, fresh);
+            if (existing == null) {
+                shouldWrite = true;
+            } else {
+                shouldWrite = updateEntry(existing, source, value);
+            }
+        } else {
+            shouldWrite = updateEntry(entry, source, value);
+        }
+
+        if (shouldWrite) {
+            writeLine(userId, pkg, api, source, value);
+        }
+    }
+
+    /** Bumps the count; returns true iff the source changed since last write. */
+    private static boolean updateEntry(DedupEntry entry, String source, String value) {
+        synchronized (entry) {
+            entry.count++;
+            boolean changed = !source.equals(entry.lastSource);
+            entry.lastSource = source;
+            entry.lastValue = value;
+            return changed;
+        }
+    }
+
+    private static String currentUserId() {
+        try {
+            return String.valueOf(BActivityThread.getUserId());
+        } catch (Throwable ignored) {
+            return "-";
+        }
+    }
+
+    private static String currentPackage() {
+        try {
+            String pkg = BActivityThread.getAppPackageName();
+            return pkg == null ? "-" : pkg;
+        } catch (Throwable ignored) {
+            return "-";
+        }
+    }
+
+    /** One line: HH:MM:SS | user=<id> | pkg=<package> | api=<proxy>.<method> | source=<SOURCE> | value=<preview> */
+    private static void writeLine(String userId, String pkg, String api, String source, String value) {
+        Context ctx = null;
+        try {
+            ctx = BlackBoxCore.getContext();
+        } catch (Throwable ignored) {
+            return;
+        }
+        if (ctx == null) {
+            return;
+        }
+        try {
+            File dir = new File(ctx.getFilesDir(), "diagnostics");
+            if (!dir.exists()) {
+                dir.mkdirs();
+            }
+            File file = auditFile(ctx);
+            boolean isNew = !file.exists();
+            if (file.exists() && file.length() > MAX_BYTES) {
+                File old = new File(dir, ROTATED_NAME);
+                if (old.exists()) {
+                    old.delete();
+                }
+                file.renameTo(old);
+                isNew = true;
+            }
+            String time = new SimpleDateFormat("HH:mm:ss", Locale.US).format(new Date());
+            String line = time + " | user=" + userId + " | pkg=" + pkg
+                    + " | api=" + api + " | source=" + source + " | value=" + value;
+            BufferedWriter writer = null;
+            try {
+                writer = new BufferedWriter(new FileWriter(file, true));
+                if (isNew) {
+                    writer.write(HEADER);
+                    writer.newLine();
+                }
+                writer.write(line);
+                writer.newLine();
+            } finally {
+                if (writer != null) {
+                    try {
+                        writer.close();
+                    } catch (Throwable ignored) {
+                        // Skip silently.
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+            // Any file failure → skip silently.
+        }
+    }
+}

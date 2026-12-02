@@ -72,6 +72,154 @@ System logcat শুধু CloneLab-এর UID-র লগ দেখায় —
 আসবে না; তবে এর পরের ধাপে আরও এরর আসতে পারে, কারণ এখানেই
 বিল্ড থেমে গিয়েছিল।
 
+## Patch 20 — Hook audit Diagnostics: অ্যাপ কী চাইলো আর কী পেলো (2026-12-02)
+
+## কেন এই প্যাচ
+Diagnostics-এ শুধু প্রোফাইলের মান দেখা যেত — অ্যাপ আসলে কোন API
+ডাকলো, আর কী ফেরত পেলো (প্রোফাইলের ভুয়া মান নাকি আসল মান),
+সেটা দেখা যেত না। এই প্যাচে Diagnostics-এ নতুন "Hook audit"
+ট্যাব যোগ হয়েছে: প্রতি ক্লোন অ্যাপে কোন identifier API ডাকা
+হলো, কী ফেরত গেল, সফল (আসল কিছু যায়নি) নাকি ব্যর্থ (আসল মান
+লিক করেছে) — সব এক জায়গায়। শুধু রেকর্ড করা হয়েছে; কোনো হুকের
+ফেরত মান বদলানো হয়নি।
+
+## কী বদলানো হয়েছে
+- নতুন HookAudit.java (Bcore, `top.niunaijun.blackbox.app`) —
+  কেন্দ্রীয় রেকর্ডার। dispatcher (ClassInvocationStub) থেকে সব
+  binder হুকের কল এক জায়গায় রেকর্ড করে; ৬৫টি identity API-র
+  তালিকা (Audit 7 §2 — টেলিফনি, IPhoneSubInfo, ISub, Wi-Fi,
+  ব্লুটুথ, লোকেশন)। প্রতিটা কল classify করে: PROFILE (প্রোফাইলের
+  ভুয়া মান), FAKE (খালি/ফিক্সড ভুয়া মান), REAL (আসল মান লিক),
+  EMPTY (null — কিছু যায়নি), BY_DESIGN (ইচ্ছা করে আসল মান),
+  ERROR (কল throw করেছে), PASSTHROUGH (Pine/Settings-এ ফেক
+  বসানো হয়নি)। একই (ইউজার, অ্যাপ, API) বারবার ডাকলে শুধু
+  প্রথমবার আর source বদলালে লেখে (নইলে লগ ভরে যেত)। ফাইল:
+  filesDir/diagnostics/hook-audit.log, 2 MB-এ rotate
+  (AppLogger-এর মতো)। record()/recordPine() কখনো throw করে
+  না, কখনো ব্লক করে না — context/filesDir না থাকলে চুপচাপ
+  ফিরে যায়।
+- ClassInvocationStub.java — invoke()-এ finally-তে রেকর্ড;
+  আসল মেথড/হুকের সব return/throw পথ আগের মতোই আছে।
+- BActivityThread.java — ৩ Pine হুকে recordPine (Widevine,
+  wlan MAC, operator properties — শুধু ম্যাচ করা কলেই,
+  হট পথে নয়)। SystemProviderStub.java — android_id /
+  DEVICE_NAME intercept-এ recordPine (PROFILE নাকি
+  PASSTHROUGH)।
+- LogsActivity.kt — নতুন "Hook audit" ট্যাব (viewMode 3),
+  নতুন লাইন আগে, ৫০০ লাইন ক্যাপ; export-এ `=== HOOK AUDIT ===`
+  সেকশন (Identity-র পর); ফাইল না থাকলে খালি অবস্থা দেখায়।
+  ৩ নতুন স্ট্রিং (en + zh-rCN + zh-rTW), apostrophe নেই।
+- Classifier ঠিক করা (যাচাইয়ে ধরা) — খালি ParceledListSlice
+  (scan/configured networks) এখন FAKE চেনে (আগে ভুল করে REAL
+  দেখাতো); SIM_STATE_ABSENT (1) FAKE; md5(hostPkg) fallback
+  (IMEI/MEID/IMSI-তে প্রোফাইল না থাকলে) FAKE।
+
+## সীমা (সৎ কথা)
+- হুক দিয়ে যায় না এমন পড়া (Build ফিল্ড, /proc, সেন্সর,
+  নেটিভ system property) রেকর্ড হয় না — ওগুলো দেখা যায় না
+  বলেই ফেকও করা যায় না।
+- `getCurrentLocation`-এর মান listener দিয়ে যায়, return
+  দিয়ে নয় — তাই audit লাইনে EMPTY দেখাবে (আসল লিক হয়নি,
+  সেটাই আসল কথা); PROFILE দেখাবে না।
+- audit ফাইলে আসল identifier থাকতে পারে (লিক দেখানোর
+  জন্যই) — ফাইল private diagnostics ফোল্ডারে থাকে, শুধু
+  user Diagnostics export করলে বাইরে যায়।
+- classification মান-ভিত্তিক: ফেরত মান প্রোফাইলের মানের
+  সাথে মিললেই PROFILE; disabled হুক আসল মান দিলে REAL
+  দেখাবে (হুক আছে কিন্তু বন্ধ — সেটাও লিকই)।
+- `getDhcpInfo` / `getSingleScanResults` তালিকায় আছে কিন্তু
+  হুক নেই — dispatcher ডাকলে তবেই রেকর্ড হবে; এখনো ডাকা
+  হয় না।
+- ফোনে যাচাই হয়নি; GitHub Actions বিল্ডই কম্পাইলের যাচাই।
+  বিল্ডের পর: Meto ক্লোন খুলে Diagnostics → Hook audit
+  ট্যাবে লাইন আসে কিনা দেখুন; App log-ও (Patch 19 ফিক্স)
+  একসাথে যাচাই করুন; export-এ HOOK AUDIT সেকশন আছে কিনা
+  দেখুন।
+
+## Patch 19 — Audit 7-এর মৃত ও ক্র্যাশ-করা হুক ঠিক করা (2026-12-02)
+
+## কেন এই প্যাচ
+Audit 7 (Clonelab-main__7.zip, Patch 18-এর কোড) লাইন বাই লাইন দেখে
+পেয়েছে: ১৪০টি জিনিসের মধ্যে ১৮টা হুক আছে কিন্তু কোনোদিন চলে না,
+আর ৫ জায়গায় হুক অ্যাপ ক্র্যাশ করে। এই প্যাচে শুধু সেই দুটোই ঠিক
+করা হয়েছে — নতুন কোনো ফিচার নেই, UI/স্ট্রিং বদলানো হয়নি।
+
+## কী বদলানো হয়েছে
+- Wi-Fi (IWifiManagerProxy.java, IWifiScannerProxy.java) — সেভ করা
+  নেটওয়ার্ক এখন `ParceledListSlice` ফেরত দেয় (খালি ArrayList-এ
+  caller ClassCastException খেতো); `getScanResults` ভুল সার্ভিস
+  ("wifiscanner") থেকে আসল জায়গায় (IWifiManagerProxy) সরানো
+  হয়েছে — খালি slice ফেরত দেয়, তাই আশেপাশের আসল রাউটার আর
+  দেখা যায় না; লোকাল IP রিফ্লেকশন ফেল করলে এখন লগে দেখা যাবে
+  (আগে চুপচাপ আসল IP থেকে যেত)।
+- সেল + লোকেশন (ITelephonyManagerProxy.java, ILocationManagerProxy.java) —
+  fake location অন থাকলে `getCellLocation` আর null দেয় না, আসল
+  সেলেও যায় না — ফেক সেল থেকে CellIdentityGsm বানিয়ে দেয় (সেল
+  না থাকলে খালি identity, তাও null নয়); `getAllCellInfo` এখন
+  খালি `List<CellInfo>` দেয় (আগে `List<BCell>` দিয়ে caller
+  ClassCastException খেতো); `getLastLocation` / `getLastKnownLocation`
+  লোকেশন না থাকলে null দেয় (আগে NPE); `getCurrentLocation` নতুন
+  হুক — fake on থাকলে স্টোর করা ফেক লোকেশন listener-এ পৌঁছে দেয়,
+  না থাকলে কিছুই করে না, আসল GPS-এ যায় না; `GetProviderProperties`
+  আর আসল মেথড দুবার ডেকে ফেকটা ফেলে দেয় না।
+- জব (IJobServiceProxy.java) — API 34-এ schedule/enqueue/cancel-এ
+  `namespace` প্রথম আর্গুমেন্ট এসেছে বলে `args[0]`-তে JobInfo খুঁজে
+  প্রতিটা জব কলে ClassCastException হতো; এখন API লেভেল দেখে
+  `args[1]` (৩৪+) বা `args[0]` (৩৩-) থেকে নেওয়া হয়, আর
+  `cancelAllInNamespace` হুক যোগ হয়েছে। Patch 10-এর null-JobInfo
+  আচরণ (RESULT_FAILURE) অক্ষত।
+- অপারেটর (BActivityThread.java) — TelephonyManager অপারেটর/
+  দেশ SystemProperties (`gsm.*operator*`) থেকে পড়ে বলে Patch 11-এর
+  ৬টা হুক কোনোদিন চলেনি। নতুন Pine হুক `fakeOperatorProperties()`
+  `SystemProperties.get()`-এর দুটো ওভারলোডেই বসে: প্রোফাইলের দেশ
+  থাকলে operator code (MCC+MNC), operator নাম "" আর দেশ
+  (ছোট হাতের) দেয়; প্রোফাইলে না থাকলে আসল মানই যায়। অন্য কোনো
+  কী-তে হাত দেওয়া হয় না। মৃত ITelephonyManagerProxy হুকগুলো
+  যেমন ছিল তেমনই আছে (ক্ষতিকর নয়)।
+- IPhoneSubInfo + ISub (IPhoneSubInfoProxy.java, ISubProxy.java) —
+  IMSI/ICCID/ফোন নম্বর/IMEI/MEID এখন আসল লেয়ার
+  (IPhoneSubInfo)-এ হুক করা হয়েছে, একই ফেক নিয়মে; ISub-এ
+  `getAvailableSubscriptionInfoList` সহ ১৩টা নতুন হুক — ক্লোন
+  এখন কোনো সাবস্ক্রিপশনই দেখায় না (Wi-Fi-শুধু ডিভাইসের মতো)।
+  `getSubId`-এর রিটার্ন int[] বলে -1-এর বদলে খালি int[] দেওয়া
+  হয়েছে (নইলে ক্র্যাশ করত)।
+- ব্লুটুথ (IBluetoothProxy.java নতুন + HookManager.java) — নতুন
+  প্রক্সি আসল "bluetooth" সার্ভিসে: `getBondedDevices` খালি,
+  `getAddress` 02:00:00:00:00:00, `getName` প্রোফাইলের ডিভাইস
+  নাম (না থাকলে "Android")। ম্যানেজার প্রক্সির মৃত
+  getBondedDevices হুক যেমন ছিল তেমনই আছে।
+- App log (AppLogger.kt, এক লাইন) — `initialize()` এখন পাওয়া
+  base context-টাই রাখে (`context.applicationContext` নয়, সেটা
+  attachBaseContext-এ null থাকে বলে সব লগ চিরকাল হারিয়ে যেত)।
+  এই প্যাচের পর Diagnostics → App log-এ লাইন দেখা যাওয়া উচিত।
+
+## সীমা (সৎ কথা)
+- android-mirror-এ IWifiManager / IPhoneSubInfo / ISub /
+  IJobScheduler-এর কোনো মেথড সিগনেচার নেই (শুধু Stub) — তাই
+  নতুন হুকগুলোর নাম/সিগনেচার AOSP জ্ঞান + Audit 7 দিয়ে যাচাই
+  করা হয়েছে, মিরর দিয়ে নয়। নাম-ভিত্তিক dispatch-এ ভুল নাম
+  থাকলে হুকটা শুধু কোনোদিন মেলে না, ক্র্যাশ করে না।
+- `getSingleScanResults` আবার যোগ করা হয়নি — Android 16-এর
+  IWifiManager-এ সেটা আছে কিনা যাচাই করা যায়নি (মিররে নেই,
+  ওয়েব সার্চেও AIDL পাওয়া যায়নি)।
+- `fakeCellIdentity` এক কোণায় null দিতে পারে — mirror
+  constructor আর পুরনো 4-int constructor দুটোই ফেল করলে
+  (তখনই শুধু আগের NPE ফিরে আসে); ফোনে যাচাই করতে হবে।
+- `SystemProperties.get` স্ট্যাটিক মেথড — Pine-এর আগের হুকগুলো
+  সব instance মেথডের; স্ট্যাটিক হুক করতে না পারলে লগ লিখে
+  আগের মতো পাস-থ্রু হবে, কিছু ভাঙবে না। অপারেটর/দেশ ভুল
+  দেখালে এই হুকটাই প্রথম সন্দেহ।
+- `getCurrentLocation`-এর ডেলিভারি সরাসরি binder কল
+  (BLocationManagerService-এর মতো handler-এ পোস্ট করা নয়) —
+  ফোনে যাচাই করতে হবে।
+- IPhoneSubInfo-র injection বদলানো হয়নি — ServiceManager
+  ক্যাশ থেকে সরাসরি "iphonesubinfo" নেওয়া caller-রা প্রক্সি
+  এড়াতে পারে (বাকি ফাঁক)।
+- এই প্যাচে Meto-র পুরনো অ্যাকাউন্টের মূল সন্দেহ (সার্ভারের
+  IP/ইতিহাস/মডেল ফিঙ্গারপ্রিন্ট) ঠিক হয় না — সেটা কোডের
+  বাইরে। ফোনে যাচাই না করে কোনো ফিক্স নিশ্চিত বলা যায় না;
+  GitHub Actions বিল্ডই কম্পাইলের যাচাই।
+
 ## Patch 18 হটফিক্স (2026-12-02)
 প্রথম বিল্ড GitHub Actions-এ রিসোর্স মার্জে ফেল করেছে — AAPT এরর, `strings.xml`-এর ১৬০ ও ১৬৪ নম্বর লাইনে (Patch 17-এর `user_profile_device_name_hint` আর `user_profile_screen_hint`) "unescaped apostrophe"। কারণ: ওই দুটো স্ট্রিংয়ে `phone's` / `app's`-এর আগে দুটো ব্যাকস্ল্যাশ (`\\'`) ছিল — AAPT-তে `\\` মানে একটা ব্যাকস্ল্যাশ, তারপর `'` থাকে খালি, তাই এরর। আমার ভুল — Patch 17-এর স্ট্রিং লেখার সময় ডাবল ব্যাকস্ল্যাশ ঢুকে গিয়েছিল, আর আমার স্ক্যান শুধু ঠিক আগের অক্ষরটা দেখতো বলে ধরা পড়েনি। ৩ জায়গাতেই একটা করে ব্যাকস্ল্যাশ (`\'`) করা হয়েছে, আর স্ক্যানও ঠিক করা হয়েছে (অ্যাপোস্ট্রফির আগে বিজোড় সংখ্যক ব্যাকস্ল্যাশ থাকলেই এস্কেপ ধরা হয়) — এখন ৩ ফাইলেই ০টা আনএস্কেপড অ্যাপোস্ট্রফি।
 
