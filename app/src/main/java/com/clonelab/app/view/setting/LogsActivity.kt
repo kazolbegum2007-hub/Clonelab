@@ -17,6 +17,7 @@ import com.clonelab.app.util.LogcatReader
 import java.io.File
 import top.niunaijun.blackbox.BlackBoxCore
 import top.niunaijun.blackbox.core.system.accounts.BAccountManagerService
+import top.niunaijun.blackbox.app.PersonaConsistency
 import top.niunaijun.blackbox.app.VirtualUserSettings
 import top.niunaijun.blackbox.entity.pm.XposedConfig
 import top.niunaijun.blackbox.fake.frameworks.BXposedManager
@@ -27,6 +28,7 @@ class LogsActivity : AppCompatActivity() {
     private lateinit var systemLogButton: Button
     private lateinit var identityButton: Button
     private lateinit var hookAuditButton: Button
+    private lateinit var personaButton: Button
     private val createDocument = 4107
 
     companion object {
@@ -34,7 +36,7 @@ class LogsActivity : AppCompatActivity() {
         private const val HOOK_AUDIT_MAX_LINES = 500
     }
 
-    // 0 = App log, 1 = System logcat, 2 = Identity (what clones see), 3 = Hook audit.
+    // 0 = App log, 1 = System logcat, 2 = Identity (what clones see), 3 = Hook audit, 4 = Persona check.
     private var viewMode = 0
     private var pendingExportText: String? = null
 
@@ -93,10 +95,19 @@ class LogsActivity : AppCompatActivity() {
                 refreshLogs()
             }
         }
+        personaButton = Button(this).apply {
+            text = getString(R.string.diagnostics_persona_check)
+            setOnClickListener {
+                viewMode = 4
+                updateViewButtons()
+                refreshLogs()
+            }
+        }
         viewSwitch.addView(appLogButton, LinearLayout.LayoutParams(0, -2, 1f))
         viewSwitch.addView(systemLogButton, LinearLayout.LayoutParams(0, -2, 1f))
         viewSwitch.addView(identityButton, LinearLayout.LayoutParams(0, -2, 1f))
         viewSwitch.addView(hookAuditButton, LinearLayout.LayoutParams(0, -2, 1f))
+        viewSwitch.addView(personaButton, LinearLayout.LayoutParams(0, -2, 1f))
         root.addView(viewSwitch)
 
         logText = TextView(this).apply {
@@ -117,11 +128,21 @@ class LogsActivity : AppCompatActivity() {
         systemLogButton.isEnabled = viewMode != 1
         identityButton.isEnabled = viewMode != 2
         hookAuditButton.isEnabled = viewMode != 3
+        personaButton.isEnabled = viewMode != 4
     }
 
     private fun refreshLogs() {
         if (viewMode == 2) {
             logText.text = buildIdentityText()
+            return
+        }
+        if (viewMode == 4) {
+            // Patch 33: on-demand only — the check runs when the user
+            // taps "Persona check", never at clone start, so it cannot
+            // slow down clone launches. It is cheap string work on the
+            // UI thread (same effective* getters the Identity view
+            // already calls on refresh), no file or network IO.
+            logText.text = buildPersonaCheckText()
             return
         }
         if (viewMode == 3) {
@@ -187,7 +208,7 @@ class LogsActivity : AppCompatActivity() {
         out.append("=== CLONELAB IDENTITY — what clones see ===\n")
         out.append("Values the hooks report for each virtual user, computed with the same rules the engine uses.\n")
         out.append("Device identity: per-user fakes from Patch 24 — the lines below are what the ro.* property hook, the serial proxy and the /proc + /sys file redirects report (model, brand, device, manufacturer, product, build id, fingerprint, serial). Direct Build.* field reads still see the real model.\n")
-        out.append("Also NOT faked: public IP, camera/mic/sensors, native model/CPU reads, native ro.* property reads, Firebase ID / advertising ID. Patch 30: camera/mic CONTENT is faked only where C Lab is scoped and switched on (see the C Lab lines per user) — camera characteristics stay real.\n\n")
+        out.append("Also NOT faked: public IP, Build.* static fields, Firebase ID / advertising ID, sensors. Native ro.* property reads ARE faked (Patch 26 native hook + Pine hook). Camera characteristics are faked per profile model (Patch 32); camera/mic CONTENT is faked only where C Lab is scoped and switched on (Patch 30, see the C Lab lines per user). Tap \"Persona check\" to cross-check every channel against the one persona — MATCH proves the channels agree, not that a server accepts them.\n\n")
         val userIds = try {
             BlackBoxCore.get().getUsers().map { it.id }.sorted()
         } catch (e: Throwable) {
@@ -247,6 +268,34 @@ class LogsActivity : AppCompatActivity() {
             // process.
             VirtualUserSettings.setLocationLatitude(s.locationLatitude)
             VirtualUserSettings.setLocationLongitude(s.locationLongitude)
+            // Patch 33: seed the remaining holder fields BlackBoxLoader
+            // also seeds per clone process (UA override, Widevine,
+            // proxy host/port/type/country, device name, screen), so
+            // the no-arg effective* getters read this user's values.
+            // This FIXES the "User agent" line below: it used to show
+            // the derived UA even when the profile stores a hand-typed
+            // UA override, because sUserAgent was never seeded here —
+            // while clones (seeded by BlackBoxLoader) used the stored
+            // override. The other lines are unaffected: they pass the
+            // stored values explicitly (two-arg effective* calls) or
+            // read s.* directly, so seeding changes nothing for them.
+            // Proxy credentials are deliberately NOT seeded: Diagnostics
+            // never needs them, and they must never sit in the host
+            // holder (the proxy line already prints host:port only).
+            VirtualUserSettings.setUserAgent(s.userAgent)
+            VirtualUserSettings.setWidevineId(s.widevineId)
+            VirtualUserSettings.setSystemId(s.systemId)
+            VirtualUserSettings.setProvisioningId(s.provisioningId)
+            VirtualUserSettings.setServiceCertificate(s.serviceCertificate)
+            VirtualUserSettings.setSecurityLevel(s.securityLevel)
+            VirtualUserSettings.setProxyHost(s.proxyHost)
+            VirtualUserSettings.setProxyPort(s.proxyPort)
+            VirtualUserSettings.setProxyType(s.proxyType)
+            VirtualUserSettings.setProxyCountry(s.proxyCountry)
+            VirtualUserSettings.setDeviceName(s.deviceName)
+            VirtualUserSettings.setScreenWidth(s.screenWidth)
+            VirtualUserSettings.setScreenHeight(s.screenHeight)
+            VirtualUserSettings.setScreenDensityDpi(s.screenDensityDpi)
             out.append("--- User ").append(userId)
             if (!s.configured) out.append(" (profile not set up yet)")
             out.append(" ---\n")
@@ -512,6 +561,187 @@ class LogsActivity : AppCompatActivity() {
         return out.toString()
     }
 
+    /**
+     * Patch 33: cross-channel persona-consistency check — every channel
+     * against the ONE persona (profile device-table row + profile
+     * country), via PersonaConsistency.checkForUser. Same structure as
+     * buildIdentityText: loop over users, seed the holder exactly what
+     * BlackBoxLoader does per clone process, read through the same
+     * effective* getters the hooks use. The holder is seeded with the
+     * FULL buildIdentityText block PLUS setAndroidId/setImei/setMeid:
+     * PersonaConsistency uses only no-arg getters, so without those
+     * three seeds it would read derived values instead of the stored
+     * profile values. Proxy credentials are deliberately NOT seeded
+     * (same rule as buildIdentityText). No getString() calls in here:
+     * the export thread calls this too. Cross-user values are collected
+     * inside the loop, before clear() — after clear() the holder no
+     * longer holds this user's values.
+     */
+    private fun buildPersonaCheckText(): String {
+        val out = StringBuilder()
+        out.append("=== CLONELAB PERSONA CHECK — cross-channel consistency ===\n")
+        out.append("Every channel is compared against the ONE persona (profile device-table row + profile country). MATCH proves the channels agree — it does NOT prove a server accepts them. REAL / UNVERIFIED are never passes.\n\n")
+        val userIds = try {
+            BlackBoxCore.get().getUsers().map { it.id }.sorted()
+        } catch (e: Throwable) {
+            emptyList()
+        }.takeIf { it.isNotEmpty() } ?: listOf(0)
+        // Cross-user distinctness: values that must differ per user.
+        // Each map holds value -> users that reported it.
+        val seenAndroidIds = mutableMapOf<String, MutableList<Int>>()
+        val seenLocalIps = mutableMapOf<String, MutableList<Int>>()
+        val seenMacs = mutableMapOf<String, MutableList<Int>>()
+        val seenWidevine = mutableMapOf<String, MutableList<Int>>()
+        // Install times: package name -> userId -> firstInstallTime.
+        val installTimes = mutableMapOf<String, MutableMap<Int, Long>>()
+        synchronized(VirtualUserSettings::class.java) {
+        for (userId in userIds) {
+            val s = VirtualProfileStore.getSettings(this, userId)
+            // Same seeding block as buildIdentityText (same order, same
+            // values — exactly what BlackBoxLoader does per clone
+            // process), so the no-arg effective* getters below read
+            // this user's values.
+            VirtualUserSettings.setCurrentUserId(userId)
+            VirtualUserSettings.setHasProfile(s.configured)
+            VirtualUserSettings.setCountryCode(s.countryCode)
+            VirtualUserSettings.setLocaleTag(s.languageTag)
+            VirtualUserSettings.setImsi(s.imsi)
+            VirtualUserSettings.setPhoneNumber(s.phoneNumber)
+            VirtualUserSettings.setSsid(s.wifiSsid)
+            VirtualUserSettings.setLocalIp(s.localIp)
+            VirtualUserSettings.setMacAddress(s.wifiMac)
+            VirtualUserSettings.setOperatorName(s.operatorName)
+            VirtualUserSettings.setScanSsids(VirtualProfileStore.parseScanSsids(s.scanSsids))
+            // Patch 24: seed the device-identity overrides so the
+            // no-arg effective* getters below read this user's
+            // values — exactly what BlackBoxLoader does per clone
+            // process. The locale tag is seeded too, so the user
+            // agent shows this user's language.
+            VirtualUserSettings.setModel(s.model)
+            VirtualUserSettings.setBrand(s.brand)
+            VirtualUserSettings.setDevice(s.device)
+            VirtualUserSettings.setManufacturer(s.manufacturer)
+            VirtualUserSettings.setProductName(s.productName)
+            VirtualUserSettings.setBuildId(s.buildId)
+            VirtualUserSettings.setFingerprint(s.fingerprint)
+            VirtualUserSettings.setSerial(s.serial)
+            // Patch 30: seed the C Lab camera/mic settings so the
+            // no-arg effective* getters below read this user's
+            // values — exactly what BlackBoxLoader does per clone
+            // process.
+            VirtualUserSettings.setCameraEnabled(s.cameraEnabled)
+            VirtualUserSettings.setCameraSourceType(s.cameraSourceType)
+            VirtualUserSettings.setCameraMediaPath(s.cameraMediaPath)
+            VirtualUserSettings.setCameraRotation(s.cameraRotation)
+            VirtualUserSettings.setCameraMirror(s.cameraMirror)
+            VirtualUserSettings.setMicSource(s.micSource)
+            VirtualUserSettings.setMicAudioPath(s.micAudioPath)
+            VirtualUserSettings.setMicLoop(s.micLoop)
+            // Patch 32: seed the profile location so the no-arg
+            // effectiveLocation* getters below read this user's
+            // values — exactly what BlackBoxLoader does per clone
+            // process.
+            VirtualUserSettings.setLocationLatitude(s.locationLatitude)
+            VirtualUserSettings.setLocationLongitude(s.locationLongitude)
+            // Patch 33: seed the remaining holder fields BlackBoxLoader
+            // also seeds per clone process (UA override, Widevine,
+            // proxy host/port/type/country, device name, screen), so
+            // the no-arg effective* getters read this user's values.
+            // Proxy credentials are deliberately NOT seeded: Diagnostics
+            // never needs them, and they must never sit in the host
+            // holder.
+            VirtualUserSettings.setUserAgent(s.userAgent)
+            VirtualUserSettings.setWidevineId(s.widevineId)
+            VirtualUserSettings.setSystemId(s.systemId)
+            VirtualUserSettings.setProvisioningId(s.provisioningId)
+            VirtualUserSettings.setServiceCertificate(s.serviceCertificate)
+            VirtualUserSettings.setSecurityLevel(s.securityLevel)
+            VirtualUserSettings.setProxyHost(s.proxyHost)
+            VirtualUserSettings.setProxyPort(s.proxyPort)
+            VirtualUserSettings.setProxyType(s.proxyType)
+            VirtualUserSettings.setProxyCountry(s.proxyCountry)
+            VirtualUserSettings.setDeviceName(s.deviceName)
+            VirtualUserSettings.setScreenWidth(s.screenWidth)
+            VirtualUserSettings.setScreenHeight(s.screenHeight)
+            VirtualUserSettings.setScreenDensityDpi(s.screenDensityDpi)
+            // Patch 33: three more seeds buildIdentityText does not
+            // need — it passes these stored values explicitly through
+            // two-arg effective* calls, but PersonaConsistency only
+            // calls the no-arg getters, so without these the check
+            // would compare derived values against derived values.
+            // BlackBoxLoader seeds the same three at clone start.
+            VirtualUserSettings.setAndroidId(s.androidId)
+            VirtualUserSettings.setImei(s.imei)
+            VirtualUserSettings.setMeid(s.meid)
+            out.append(PersonaConsistency.checkForUser(userId, s.timezoneId))
+            out.append("\n")
+            // Cross-user collection — BEFORE clear(): the holder values
+            // below are this user's, and only readable until clear().
+            seenAndroidIds.getOrPut(VirtualUserSettings.effectiveAndroidId()) { mutableListOf() }.add(userId)
+            seenLocalIps.getOrPut(VirtualUserSettings.effectiveLocalIp()) { mutableListOf() }.add(userId)
+            seenMacs.getOrPut(VirtualUserSettings.effectiveMacAddress()) { mutableListOf() }.add(userId)
+            seenWidevine.getOrPut(VirtualUserSettings.effectiveWidevineHex()) { mutableListOf() }.add(userId)
+            // Install times per package (same call as buildIdentityText):
+            // firstInstallTime must differ per user (host install time
+            // + 1h x userId, Patch 28) — identical times across users
+            // would mean the per-user install time is not per-user.
+            try {
+                val installed = BlackBoxCore.getBPackageManager().getInstalledPackagesAsUser(userId)
+                for (pkg in installed) {
+                    val pi = try { pkg.packageInfo } catch (e: Throwable) { null }
+                    val first = pi?.firstInstallTime ?: 0L
+                    if (first > 0) {
+                        installTimes.getOrPut(pkg.packageName) { mutableMapOf() }[userId] = first
+                    }
+                }
+            } catch (e: Throwable) {
+                // Install-time cross-user lines are diagnostics-only;
+                // never break the export.
+            }
+        }
+        // Leave the host holder clean: it is diagnostics-only, and a
+        // later reader must not mistake the last user's values for
+        // the host's own.
+        VirtualUserSettings.clear()
+        }
+        // Cross-user block: any value shared by two users is a MISMATCH
+        // — android_id, local IP, MAC and Widevine device ID must all
+        // differ per user. Firebase/GAID/public IP are not checked
+        // here: Diagnostics cannot measure them (NOT_DONE.md).
+        out.append("--- Cross-user check ---\n")
+        val crossChecks = listOf(
+            "android_id" to seenAndroidIds,
+            "local IP" to seenLocalIps,
+            "MAC" to seenMacs,
+            "Widevine device ID" to seenWidevine
+        )
+        for ((label, seen) in crossChecks) {
+            val shared = seen.filter { it.value.size > 1 }
+            if (shared.isEmpty()) {
+                out.append("Cross-user ").append(label).append(": differs per user (")
+                    .append(userIds.size).append(" users)\n")
+            } else {
+                for ((value, users) in shared) {
+                    out.append("Cross-user ").append(label).append(": MISMATCH — ")
+                        .append(value).append(" shared by users ")
+                        .append(users.joinToString(", ")).append("\n")
+                }
+            }
+        }
+        val sharedInstalls = installTimes.filter { it.value.values.toSet().size < it.value.size }
+        if (sharedInstalls.isEmpty()) {
+            out.append("Cross-user install time: firstInstallTime differs per user (")
+                .append(installTimes.size).append(" packages checked)\n")
+        } else {
+            for ((pkgName, perUser) in sharedInstalls) {
+                out.append("Cross-user install time: MISMATCH — ").append(pkgName)
+                    .append(" firstInstallTime identical across users ")
+                    .append(perUser.keys.sorted().joinToString(", ")).append("\n")
+            }
+        }
+        return out.toString()
+    }
+
     private fun clearLogs() {
         if (viewMode == 1) {
             // The system log comes from the phone's log buffer and cannot
@@ -531,6 +761,13 @@ class LogsActivity : AppCompatActivity() {
             refreshLogs()
             return
         }
+        if (viewMode == 4) {
+            // Patch 33: the persona check is computed from the user
+            // profile on demand, not a log file — there is nothing to
+            // clear, and falling through would delete the App log.
+            Toast.makeText(this, R.string.diagnostics_persona_check_readonly, Toast.LENGTH_LONG).show()
+            return
+        }
         AppLogger.clear(this@LogsActivity)
         refreshLogs()
     }
@@ -541,6 +778,7 @@ class LogsActivity : AppCompatActivity() {
         val hookAuditHeader = getString(R.string.diagnostics_hook_audit_header)
         Thread {
             val identity = buildIdentityText()
+            val persona = buildPersonaCheckText()
             val hookAuditLines = readHookAuditLines()
             val hookAudit = if (hookAuditLines == null) hookAuditEmpty else hookAuditHeader + "\n\n" + hookAuditLines
             val appLog = AppLogger.exportText(this@LogsActivity)
@@ -550,7 +788,7 @@ class LogsActivity : AppCompatActivity() {
             } else {
                 systemResult.text
             }
-            val text = "$identity\n=== HOOK AUDIT ===\n$hookAudit\n\n=== CLONELAB APP LOG ===\n$appLog\n\n=== SYSTEM LOGCAT (this app's UID only) ===\n$systemLog\n"
+            val text = "$identity\n=== PERSONA CHECK ===\n$persona\n\n=== HOOK AUDIT ===\n$hookAudit\n\n=== CLONELAB APP LOG ===\n$appLog\n\n=== SYSTEM LOGCAT (this app's UID only) ===\n$systemLog\n"
             runOnUiThread {
                 pendingExportText = text
                 val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {

@@ -5,6 +5,56 @@
 একটাই জিপ। রেপো রুটে আনজিপ করলেই Replace / Add হয়ে যাবে। ভেতরে
 `Clonelab-main/Clonelab-main/` নেস্টেড ফোল্ডার নেই।
 
+## Patch 33 — Diagnostics + persona-consistency check (2026-12-03)
+
+## কেন
+ফিঙ্গারপ্রিন্ট-ফেকিং গবেষণার মূলনীতি: "সব চ্যানেলে ফেক, নইলে একটাও নয় — এক চ্যানেল ফেক + আরেকটা আসল, দুটো আসলের চেয়েও খারাপ (cross-check-এ অমিল = Tampered Request)"। Patch 19–32 চ্যানেল ধরে ধরে ফেক বানিয়েছে, কিন্তু কোনো জায়গায় এক নজরে দেখা যেত না — এক ইউজারের সব চ্যানেল একই persona (প্রোফাইলের device-table সারি + দেশ) বলছে কি না। এই প্যাচে সেই cross-check দৃশ্যমান করা হয়েছে: Diagnostics-এ নতুন "Persona check" ট্যাব — প্রতি ইউজারে প্রতিটি চ্যানেল MATCH / MISMATCH, আর এখনো-আসল চ্যানেল সৎভাবে REAL, পড়া যায় না এমন চ্যানেল UNVERIFIED। এটা 26–33 প্ল্যানের শেষ প্যাচ। **এই প্যাচ শুধু পড়ে আর রিপোর্ট করে — কোনো হুক বা ফেক মান বদলানো হয়নি।** কোনো চেকে আসল হুক-বাগ ধরা পড়লে সেটা ঠিক করা হয়নি, NOT_DONE.md-তে লেখা আছে।
+
+## কী বদলানো হয়েছে
+- **PersonaConsistency (নতুন ফাইল):** `Bcore/.../app/PersonaConsistency.java` — `checkForUser(userId, timezoneId)`। প্রতি ইউজারের ব্লক: header + চ্যানেল-লাইন + `Persona: N/M MATCH` সামারি (MISMATCH / SKIP / REAL / UNVERIFIED তালিকাসহ)। সব মান হোল্ডার-seed করা অবস্থায় সেই একই effective\* getter / `BActivityThread.fakeSystemProperty()` resolver দিয়ে পড়া হয়, যা হুকগুলো ব্যবহার করে — তাই চেকটি দেখায় অ্যাপ যা পাবে, স্টোর করা মানের দ্বিতীয় কপি নয়। শুধু read-only: কোনো setter কল, ফাইল write, stored-value বদল নেই। ক্লোন-স্টার্টে চলে না — Diagnostics থেকে চাহিদা-মাফিক (on-demand) ডাকা হয়।
+- **LogsActivity (ঠিক করা + নতুন ফাংশন):** `app/.../view/setting/LogsActivity.kt` — নতুন `buildPersonaCheckText()`: `buildIdentityText()`-এর পুরো seeding ব্লক হুবহু নকল + ৩টি বাড়তি seed লাইন (`setAndroidId` / `setImei` / `setMeid` — Identity two-arg কলে স্টোর করা মান সরাসরি পাস করে, কিন্তু Persona শুধু no-arg getter ডাকে বলে এই ৩টি seed না করলে চেকটি derived-মান বনাম derived-মান মেলাত)। প্রতি ইউজারে `PersonaConsistency.checkForUser()` ডাকা হয়; cross-user সংগ্রহ loop-এর ভেতরে, `clear()`-এর আগে (android_id / local IP / MAC / Widevine device ID + প্রতি প্যাকেজের firstInstallTime); loop-শেষে cross-user ব্লক। `exportLogs()`-এ background thread-এ `=== PERSONA CHECK ===` সেকশন (Identity-র পরে, Hook audit-এর আগে); `clearLogs()`-এ viewMode 4 শাখা — readonly toast + return (নইলে fall-through হয়ে App log মুছে যেত)। `buildPersonaCheckText()`-এর ভেতরে `getString()` নেই (export thread UI thread নয়)। Kotlin ≤1.4।
+- **strings.xml:** `app/.../res/values/strings.xml` — ২টি নতুন স্ট্রিং: `diagnostics_persona_check` ("Persona check", বাটনের লেবেল) আর `diagnostics_persona_check_readonly` (Clear-এর toast)। দুটোতেই apostrophe নেই।
+- **VirtualUserSettings (১টি overload):** `Bcore/.../app/VirtualUserSettings.java` — নতুন no-arg `effectiveWidevineHex()` → `effectiveWidevineHex(sUserId, sWidevineId)`, ঠিক `effectiveProvisioningHex()` / `effectiveServiceCertificateHex()`-এর no-arg রূপের মতো। আর কোনো বদল নেই।
+
+## চ্যানেল-ভিত্তিক verdict-নিয়ম
+শুধু MATCH / MISMATCH গণনায় যায় (`N/M MATCH`); REAL / UNVERIFIED / SKIP কখনো গণনায় যায় না, কখনো pass হিসেবে লেখা হয় না। আসল-থাকা চ্যানেল কখনো MATCH দেখাবে না।
+- **Model:** ro.product.model == effectiveModel == UA model → MATCH। /proc/cpuinfo Hardware = manufacturer + model (same getter; redirect install UNVERIFIED)।
+- **Build:** ro.build.id + ro.build.fingerprint + UA Build id → MATCH।
+- **ro.\* identity (বাকি ৪ কী):** ro.product.brand/device/manufacturer/name বনাম effectiveBrand/Device/Manufacturer/ProductName → MATCH।
+- **Serial:** ro.serialno == effectiveSerial → MATCH (cpuinfo Serial / /sys serial / getSerialForPackage — same getter; redirect install UNVERIFIED)। Revision = serial-এর প্রথম ৪ অক্ষর (by-construction নিয়ম)।
+- **/proc/version:** হোস্টের আসল /proc/version পড়ে kernel token নিয়ে expected ফেক স্ট্রিং পুনর্গণনা (`"Linux version " + kernel + " (builder@buildhost) #1 SMP PREEMPT"`) — read-back নয়, recompute। পড়া/parse গেলে MATCH; না গেলে UNVERIFIED, কখনো MATCH নয়। kernel token আসল থাকাটা REAL-by-design — MISMATCH নয়।
+- **Android version / Chrome version:** টেবিল-সারি বনাম UA Android → MATCH; UA Chrome parse হলে MATCH — তবে "no independent expected Chrome version; MATCH means UA ↔ hints agree" (W1)।
+- **MediaDrm:** systemId + securityLevel — স্টোর করা মান থাকলে সেটা, নইলে টেবিল; টেবিল-সারি না থাকলে SKIP (MD5 fallback চেক করা হয় না)।
+- **MediaDrm byte[]:** deviceUniqueId / provisioningUniqueId / serviceCertificate — প্রতিটি ৩২-hex, তিনটি একে-অপরের সঙ্গে coincide করে না → MATCH। এক ইউজারে derived-মান — cross-user আলাদা হওয়া Diagnostics-এর cross-user ব্লকে।
+- **Country:** operator iso + sim operator iso + operator alpha (gsm.\* resolver) + operator numeric পুরোটা (mcc + "01", resolver == effectiveOperatorCode — same resolver বলে MCC + suffix-ই চেক হয়) + SIM iso + locale + timezone + GPS + proxy — সব প্রযোজ্য sub-check মিললে MATCH, একটাও অমিল হলে MISMATCH। GPS-এ লোকেশন না থাকলে `NO LOCATION (clone reports real GPS) — DIFFERS` (Patch 32-এর শব্দের সঙ্গে মেলানো, MISMATCH-ই থাকে)।
+- **Network:** DHCP/wlan0 IP + MAC — স্টোর করা মান থাকলে সেটা, নইলে derived। স্টোর করা না থাকলে চেকটি শুধু "seeding ঠিক আছে" প্রমাণ করে (tautology-সীমা)।
+- **Android ID:** ১৬-hex ফরম্যাট → MATCH (স্টোর করা থাকলে "(from profile)", নইলে "(auto per-user)")। এক ইউজারে stored বনাম derived মেলানো যায় না — আসল শক্তি cross-user ব্লক।
+- **Wi-Fi scan:** scan list খালি নয়; প্রতিটি BSSID বৈধ MAC, একে-অপরের থেকে আর Wi-Fi MAC থেকে আলাদা; saved SSID == scan[0] বা স্টোর করা SSID → MATCH।
+- **Bluetooth:** bonded নাম খালি নয়; bonded address বৈধ MAC, Wi-Fi MAC ও scan BSSID থেকে আলাদা → MATCH। adapter address 02:00:00:00:00:00 assert-only লাইন (MATCH নয়)।
+- **Camera:** rear + front CameraSpec-এর আন্তঃসঙ্গতি — pixelW×pixelH ≈ MP×10⁶ (±৫%), physicalSize ০.৮/০.৬ অনুপাত, focalMm > 0, aperture > 0, minFocus >= 0, OIS {0,1} iff rear OIS, flash rear-only → MATCH। এটা CameraSpec-এর নিজের সঙ্গে নিজের সঙ্গতি — আসল `CameraCharacteristics.get()` read-back নয় (Diagnostics থেকে read-back পথ নেই)। টেবিল-সারি না থাকলে REAL (pass-through)। ফেক করা হয়নি এমন কী — SCALER_STREAM_CONFIGURATION_MAP, SENSOR_ORIENTATION, ultrawide/telephoto — আলাদা REAL লাইন, কখনো MATCH নয়।
+- **SIM/sub:** sub id == 1+userId + SIM serial পুনর্গণনা (`"89"+imsi[0:15]+"01"`, IMSI ছোট হলে derived-IMSI নিয়ম) + slot 0 / phoneId 0 / SIM_STATE 5 → MATCH।
+- **Install time:** প্রতি ইনস্টল করা প্যাকেজে firstInstallTime > 0 && <= lastUpdateTime → MATCH; একটাও ভাঙলে MISMATCH (প্যাকেজ-নামসহ); কোনো প্যাকেজ না থাকলে বা একটাও পড়া না গেলে SKIP; পড়তে ব্যর্থ হলে UNVERIFIED। Bcore থেকেই সরাসরি ডাকা হয় (`BlackBoxCore.getBPackageManager().getInstalledPackagesAsUser(userId)` — BlackBoxCore Bcore-র ক্লাস, public static; LogsActivity একই কল একই host-প্রসেস থেকে করে) — LogsActivity-তে detour লাগেনি, নতুন overload/paremeterও নয়।
+- **Accounts:** INFO verdict — কখনো MATCH গণনায় যায় না। count + distinct type-গুলো ছাপা হয়, নাম কখনো নয়; per-user ফাইল accounts-\<userId\>.conf আছে কি না লেখা হয় (না থাকলেও স্বাভাবিক, MISMATCH নয়)।
+- **Installer:** UNVERIFIED — expected com.android.vending (clone PMS proxy-র কনস্ট্যান্ট); Diagnostics থেকে clean read-back নেই, প্রমাণ শুধু Hook audit / clone runtime।
+- **এখনো REAL (কখনো pass নয়):** Build.\* static ফিল্ড (৭-এর মধ্যে কয়টি আলাদা গোনা হয়), Firebase Installation ID, GAID, পাবলিক IP। **UNVERIFIED (কখনো MATCH নয়):** WebView proxy rule order, Client Hints-এর আসল WebView-এ প্রয়োগ, /proc + /sys redirect ইনস্টল, installer।
+- **Cross-user ব্লক (LogsActivity):** android_id / local IP / MAC / Widevine device ID — দুই ইউজারে এক হলে "MISMATCH — \<মান\> shared by users A and B", সব আলাদা হলে "differs per user (N users)"। প্রতি প্যাকেজের firstInstallTime ইউজার-ভেদে আলাদা কি না (host install time + ১ ঘণ্টা × userId, Patch 28) — এক হলে MISMATCH। Firebase/GAID/পাবলিক IP cross-user ব্লকেও আসে না — Diagnostics থেকে মাপা যায় না।
+
+## সৎ সীমা
+- এখানে কম্পাইল হয়নি, ফোনেও টেস্ট হয়নি — GitHub Actions-ই কম্পাইল চেক।
+- **MATCH মানে শুধু চ্যানেলগুলো পরস্পরের সঙ্গে মেলে।** সার্ভার মানবে কি না, তা প্রমাণ করে না (পাবলিক IP, সার্ভার-সাইড ফিঙ্গারপ্রিন্ট, অ্যাকাউন্ট-ইতিহাস Diagnostics-এর বাইরে)।
+- **by-construction MATCH-গুলো সীমিত:** ro.\*/operator/Client Hints/MediaDrm-এর অনেক চেক একই getter/resolver দুদিক থেকে পড়ে — এগুলো "হুক ইনস্টল হয়েছে" প্রমাণ করে না, শুধু "মানগুলো পরস্পরের সঙ্গে সঙ্গত" প্রমাণ করে। ইনস্টল-প্রমাণ শুধু Hook audit-এর PROFILE লাইন (clone runtime)।
+- **/proc/version MATCH-টাও recompute:** expected স্ট্রিং হোস্ট-ফাইল থেকেই বানানো — redirect বসেছে কি না, তা এতে প্রমাণ হয় না।
+- **Patch 32 zip-এ ভাঙা LogsActivity ঢুকে গিয়েছিল** (buildPersonaCheckText() ছিল না, স্ট্রিং ছিল না) — Patch 33 zip-এ অবশ্যই ঠিক করা LogsActivity.kt থাকতে হবে, নইলে Patch 32 ইনস্টল করা ফোনে Diagnostics বিল্ড ভাঙবে।
+- ফোন-প্রমাণ বাকি (টেস্ট তালিকা নিচে)।
+
+## Patch 33 টেস্ট করার তালিকা (ফোনে)
+1. Patch 33 বিল্ড করে Diagnostics খুলে "Persona check" ট্যাপ করলে প্রতি user-এর ব্লক আসে কি না; `N/N MATCH` সামারি ঠিক কি না।
+2. দুই user-এর android_id / local IP / MAC / Widevine ID আলাদা দেখায় কি না (cross-user ব্লক)।
+3. দেশ বদলে (ES → IT) Country লাইন MATCH থাকে কি না; timezone বদলে MISMATCH ধরা পড়ে কি না।
+4. হাতে-লেখা model override-এ Camera REAL লাইন আসে কি না; table-মডেলে camera আন্তঃসঙ্গতি MATCH।
+5. Export .txt-এ `=== PERSONA CHECK ===` সেকশন আসে কি না; Clear চাপলে App log মোছে না (readonly toast আসে)।
+6. Hook audit-এ `Pine.CameraCharacteristics.get` PROFILE লাইন আর `MediaDrm.getPropertyString(systemId)` PROFILE লাইন — persona-র দাবির সঙ্গে মেলে কি না (runtime প্রমাণ)।
+
 ## Patch 32 — ক্যামেরা/মাইক characteristics + GPS সঙ্গতি (2026-12-03)
 
 ## কেন

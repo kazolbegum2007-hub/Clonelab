@@ -1231,6 +1231,15 @@ public class VirtualUserSettings {
         return md5.toLowerCase(Locale.US);
     }
 
+    /**
+     * Patch 33: no-arg form — the holder-seeded value, like
+     * effectiveProvisioningHex() and effectiveServiceCertificateHex().
+     * PersonaConsistency reads the holder, so it needs this form.
+     */
+    public static String effectiveWidevineHex() {
+        return effectiveWidevineHex(sUserId, sWidevineId);
+    }
+
     public static byte[] effectiveWidevineId(int userId, String widevineHex) {
         return hexToBytes(effectiveWidevineHex(userId, widevineHex));
     }

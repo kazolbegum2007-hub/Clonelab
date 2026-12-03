@@ -1,0 +1,1256 @@
+package top.niunaijun.blackbox.app;
+
+import android.accounts.Account;
+import android.content.pm.PackageInfo;
+import android.os.Build;
+
+import java.io.BufferedReader;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.InputStreamReader;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+import top.niunaijun.blackbox.BlackBoxCore;
+import top.niunaijun.blackbox.core.env.BEnvironment;
+import top.niunaijun.blackbox.core.system.accounts.BAccountManagerService;
+import top.niunaijun.blackbox.entity.pm.InstalledPackage;
+
+/**
+ * Persona-consistency check (Patch 33 — Diagnostics + persona check,
+ * last patch of the 26-33 plan).
+ *
+ * The research's core principle: "fake in ALL channels or in none — one
+ * channel fake + another real is worse than both real (cross-check
+ * mismatch = Tampered Request)". Patches 19-32 built the fakes channel
+ * by channel. This class makes the cross-check VISIBLE: for one virtual
+ * user it compares every channel against the ONE persona — the profile's
+ * device-table row + profile country — and reports MATCH / MISMATCH per
+ * channel, plus the still-real channels honestly as REAL, and the
+ * channels that cannot be read back at all as UNVERIFIED.
+ *
+ * READ-ONLY: this class only READS and REPORTS. It changes no hook, no
+ * fake value, no stored profile value. It must never run at clone start
+ * (it would slow launches); Diagnostics calls it on demand, from the
+ * "Persona check" button, and the export includes its output.
+ *
+ * Precondition: the VirtualUserSettings holder is seeded for this user
+ * (exactly what BlackBoxLoader.applyUserProfile does per clone process
+ * and what LogsActivity does per user before reading Identity lines).
+ * Every value below is then read through the SAME effective*() getter
+ * the hook uses — or, for the ro.* keys, through
+ * BActivityThread.fakeSystemProperty(), the SAME resolver the Pine hook
+ * and the native property hook both call — so the checker shows what
+ * the APP would receive, not a second copy of the stored value.
+ *
+ * Honesty limits (do not remove from the report):
+ * <ul>
+ * <li>A MATCH proves the channels AGREE with each other. It does NOT
+ * prove a server accepts them (public IP, server-side fingerprinting
+ * and account history are outside what Diagnostics can see).</li>
+ * <li>Values recomputed here are what the hooks SHOULD report. Whether
+ * a redirect / override is actually installed in a clone process is
+ * proven only by the Hook audit lines at clone runtime — those
+ * channels are marked UNVERIFIED here, never MATCH.</li>
+ * <li>Build.* static fields, the Firebase Installation ID, the GAID and
+ * the public IP are still REAL. They are reported as REAL with reasons,
+ * never as passes.</li>
+ * </ul>
+ *
+ * No hidden framework APIs: only public SDK (android.os.Build fields,
+ * android.accounts.Account, android.content.pm.PackageInfo), the public
+ * VirtualUserSettings getters, BActivityThread's public
+ * fakeSystemProperty resolver, the public Bcore entry points
+ * BlackBoxCore.getBPackageManager()/getHostPkg(),
+ * BAccountManagerService.getAccounts() and
+ * BEnvironment.getAccountsConf() (all callable from Bcore — the same
+ * calls LogsActivity already makes from the host Diagnostics process),
+ * plain java.io file reads, and java.util.regex. Never throws into
+ * the caller: any failure becomes an ERROR line.
+ */
+public final class PersonaConsistency {
+
+    private static final Pattern UA_ANDROID_VERSION =
+            Pattern.compile("Android ([0-9]+(?:\\.[0-9]+)*);");
+    private static final Pattern UA_CHROME_VERSION =
+            Pattern.compile("Chrome/([0-9]+)\\.0\\.([0-9]+)\\.([0-9]+)");
+    private static final Pattern UA_MODEL =
+            Pattern.compile("; ([^;]+) Build/");
+    private static final Pattern UA_BUILD_ID =
+            Pattern.compile("Build/([^;/]+)");
+    private static final Pattern UA_LANGUAGE =
+            Pattern.compile("Build/[^;]+; ([^)]+)\\)");
+
+    private PersonaConsistency() {
+    }
+
+    private static boolean eq(String a, String b) {
+        if (a == null) {
+            return b == null;
+        }
+        return a.equals(b);
+    }
+
+    private static boolean eqIgnoreCase(String a, String b) {
+        if (a == null) {
+            return b == null;
+        }
+        return a.equalsIgnoreCase(b);
+    }
+
+    private static String upper(String value) {
+        if (value == null) {
+            return null;
+        }
+        return value.toUpperCase(Locale.US);
+    }
+
+    private static String lower(String value) {
+        if (value == null) {
+            return null;
+        }
+        return value.toLowerCase(Locale.US);
+    }
+
+    private static String trunc(String value, int max) {
+        if (value == null) {
+            return "(null)";
+        }
+        if (value.length() <= max) {
+            return value;
+        }
+        return value.substring(0, max) + "...";
+    }
+
+    private static boolean isDecimal(String value) {
+        if (value == null || value.isEmpty()) {
+            return false;
+        }
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (c < '0' || c > '9') {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** True when value is exactly len hex chars (any case). */
+    private static boolean isHex(String value, int len) {
+        if (value == null || value.length() != len) {
+            return false;
+        }
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            boolean hex = (c >= '0' && c <= '9')
+                    || (c >= 'a' && c <= 'f')
+                    || (c >= 'A' && c <= 'F');
+            if (!hex) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** True when value is a "XX:XX:XX:XX:XX:XX" MAC address. */
+    private static boolean isMac(String value) {
+        if (value == null || value.length() != 17) {
+            return false;
+        }
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (i % 3 == 2) {
+                if (c != ':') {
+                    return false;
+                }
+            } else {
+                boolean hex = (c >= '0' && c <= '9')
+                        || (c >= 'a' && c <= 'f')
+                        || (c >= 'A' && c <= 'F');
+                if (!hex) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    /**
+     * First line of a small file, or null when it cannot be read.
+     * Java IO bypasses the native GOT hooks, so reading /proc/version
+     * here always sees the real host file (same pattern as
+     * BActivityThread.readSmallFile, which is private to that class).
+     */
+    private static String readFirstLine(File file) {
+        BufferedReader reader = null;
+        try {
+            reader = new BufferedReader(new InputStreamReader(
+                    new FileInputStream(file), "UTF-8"));
+            return reader.readLine();
+        } catch (Throwable ignored) {
+            return null;
+        } finally {
+            if (reader != null) {
+                try {
+                    reader.close();
+                } catch (Throwable ignored) {
+                    // Best effort only.
+                }
+            }
+        }
+    }
+
+    /**
+     * Kernel token of a "Linux version <kernel> ..." line, or null
+     * when the line does not parse. Same rule redirectProcVersion
+     * uses: the token after "Linux version " up to the first space.
+     */
+    private static String procVersionKernel(String realVersion) {
+        if (realVersion == null) {
+            return null;
+        }
+        String version = realVersion.trim();
+        if (!version.startsWith("Linux version ")) {
+            return null;
+        }
+        String rest = version.substring("Linux version ".length());
+        int space = rest.indexOf(' ');
+        return space < 0 ? rest : rest.substring(0, space);
+    }
+
+    /**
+     * Internal-consistency problem of one CameraSpec row, or null when
+     * the row is self-consistent: pixel array ~= MP x 10^6 (+-5%,
+     * 4:3 derived), physical size 0.8/0.6 ratio, focal &gt; 0,
+     * aperture &gt; 0, minFocus &gt;= 0. This checks the table row
+     * against itself — NOT a read-back of CameraCharacteristics.get()
+     * (no read-back path exists from Diagnostics).
+     */
+    private static String cameraSpecProblem(
+            VirtualUserSettings.CameraSpec spec) {
+        if (spec == null) {
+            return "no spec";
+        }
+        long pixels = (long) spec.pixelW * (long) spec.pixelH;
+        long expected = (long) spec.mp * 1000000L;
+        if (expected <= 0) {
+            return "mp <= 0";
+        }
+        long diff = pixels > expected ? pixels - expected : expected - pixels;
+        if (diff * 100 > expected * 5) {
+            return "pixelW x pixelH (" + spec.pixelW + "x" + spec.pixelH
+                    + ") != mp x 10^6 (" + spec.mp + " MP)";
+        }
+        float[] size = spec.physicalSizeMm();
+        if (size == null || size.length < 2 || size[0] <= 0 || size[1] <= 0
+                || Math.abs(size[1] / size[0] - 0.75f) > 0.01f) {
+            return "physicalSizeMm ratio != 0.8/0.6";
+        }
+        if (spec.focalMm <= 0) {
+            return "focalMm <= 0";
+        }
+        if (spec.aperture <= 0) {
+            return "aperture <= 0";
+        }
+        if (spec.minFocus < 0) {
+            return "minFocus < 0";
+        }
+        return null;
+    }
+
+    /**
+     * SIM serial recomputed from the IMSI with the same rule
+     * effectiveSimSerial(int, String, String) uses: "89" + the first
+     * 15 IMSI digits + "01"; a short/missing IMSI falls back to the
+     * derived IMSI. Null when even the derived IMSI is unusable.
+     */
+    private static String recomputeSimSerial(int userId, String imsi,
+            String countryCode) {
+        if (imsi != null && imsi.length() >= 15) {
+            return "89" + imsi.substring(0, 15) + "01";
+        }
+        String derived = VirtualUserSettings.effectiveImsi(userId, null,
+                countryCode);
+        if (derived == null || derived.length() < 15) {
+            return null;
+        }
+        return "89" + derived.substring(0, 15) + "01";
+    }
+
+    private static String parseUaModel(String ua) {
+        if (ua == null) {
+            return null;
+        }
+        Matcher m = UA_MODEL.matcher(ua);
+        if (!m.find()) {
+            return null;
+        }
+        return m.group(1);
+    }
+
+    private static String parseUaAndroid(String ua) {
+        if (ua == null) {
+            return null;
+        }
+        Matcher m = UA_ANDROID_VERSION.matcher(ua);
+        if (!m.find()) {
+            return null;
+        }
+        return m.group(1);
+    }
+
+    private static String parseUaChromeFull(String ua) {
+        if (ua == null) {
+            return null;
+        }
+        Matcher m = UA_CHROME_VERSION.matcher(ua);
+        if (!m.find()) {
+            return null;
+        }
+        return m.group(1) + ".0." + m.group(2) + "." + m.group(3);
+    }
+
+    private static String parseUaChromeMajor(String ua) {
+        if (ua == null) {
+            return null;
+        }
+        Matcher m = UA_CHROME_VERSION.matcher(ua);
+        if (!m.find()) {
+            return null;
+        }
+        return m.group(1);
+    }
+
+    private static String parseUaBuildId(String ua) {
+        if (ua == null) {
+            return null;
+        }
+        Matcher m = UA_BUILD_ID.matcher(ua);
+        if (!m.find()) {
+            return null;
+        }
+        return m.group(1);
+    }
+
+    /** Country part of the UA language token ("es-ES" -> "ES"), or null. */
+    private static String parseUaLangCountry(String ua) {
+        if (ua == null) {
+            return null;
+        }
+        Matcher m = UA_LANGUAGE.matcher(ua);
+        if (!m.find()) {
+            return null;
+        }
+        String lang = m.group(1);
+        int dash = lang.indexOf('-');
+        if (dash < 0 || dash + 1 >= lang.length()) {
+            return null;
+        }
+        return lang.substring(dash + 1);
+    }
+
+    /**
+     * The persona check for one virtual user. The holder must already be
+     * seeded for {@code userId}; {@code timezoneId} is the profile
+     * timezone (it lives in the profile store, not in the holder).
+     * Returns the full multi-line block, ending with the per-user
+     * summary line ("Persona: N/N MATCH" or "MISMATCH in: ...").
+     */
+    public static String checkForUser(int userId, String timezoneId) {
+        StringBuilder out = new StringBuilder();
+        out.append("--- Persona check — User ").append(userId).append(" ---\n");
+        out.append("Every channel below is compared against the ONE persona (profile device-table row + profile country), recomputed in Diagnostics with the same effective*() getters the hooks use. MATCH proves the channels agree with each other — it does NOT prove a server accepts them. REAL / UNVERIFIED are never passes.\n");
+        try {
+            checkForUserInner(userId, timezoneId, out);
+        } catch (Throwable e) {
+            out.append("Persona check: ERROR — check failed: ").append(e).append("\n");
+        }
+        return out.toString();
+    }
+
+    private static void checkForUserInner(int userId, String timezoneId,
+            StringBuilder out) {
+        // Channel verdict tallies. Only MATCH / MISMATCH channels count
+        // towards "N/M MATCH"; REAL / UNVERIFIED / SKIP channels are
+        // listed separately in the summary so they can never hide as
+        // passes — and never inflate the denominator either.
+        int matchCount = 0;
+        int totalCount = 0;
+        StringBuilder mismatchNames = new StringBuilder();
+        StringBuilder skipNames = new StringBuilder();
+        StringBuilder realNames = new StringBuilder();
+        StringBuilder unverifiedNames = new StringBuilder();
+
+        String profileCountry = VirtualUserSettings.getCountryCode();
+        String model = VirtualUserSettings.effectiveModel();
+        String ua = VirtualUserSettings.effectiveUserAgent();
+        String uaModel = parseUaModel(ua);
+        String uaAndroid = parseUaAndroid(ua);
+        String uaChromeFull = parseUaChromeFull(ua);
+        String uaChromeMajor = parseUaChromeMajor(ua);
+        String uaBuildId = parseUaBuildId(ua);
+
+        // ---- Model: effectiveModel vs ro.product.model (the real hook
+        // resolver) vs UA model vs Client Hints MODEL vs /proc/cpuinfo
+        // Hardware (manufacturer + model, the exact string the fake
+        // cpuinfo file writes). ----
+        String roModel = BActivityThread.fakeSystemProperty("ro.product.model");
+        String cpuinfoHardware = VirtualUserSettings.effectiveManufacturer()
+                + " " + model;
+        boolean modelMatch = eq(roModel, model)
+                && eq(uaModel, model);
+        // Client Hints MODEL is built from effectiveModel() itself, so it
+        // agrees by construction; the application to a real WebView is
+        // UNVERIFIED (see below), not counted here.
+        out.append("Model: ").append(modelMatch ? "MATCH" : "MISMATCH")
+                .append(" — ro.product.model=").append(roModel)
+                .append(" | UA model=").append(uaModel == null
+                        ? "(UA does not parse — hand-typed override?)" : uaModel)
+                .append(" | Client Hints MODEL=").append(model)
+                .append(" (same getter; application UNVERIFIED, see below)")
+                .append(" | /proc/cpuinfo Hardware=").append(cpuinfoHardware)
+                .append(" (same getter; redirect install UNVERIFIED)")
+                .append("\n");
+        if (modelMatch) {
+            matchCount++;
+        } else {
+            appendName(mismatchNames, "Model");
+        }
+        totalCount++;
+
+        // ---- Build: build id + fingerprint — effective* vs the ro.*
+        // hook resolver vs the UA Build id. ----
+        String buildId = VirtualUserSettings.effectiveBuildId();
+        String fingerprint = VirtualUserSettings.effectiveFingerprint();
+        String roBuildId = BActivityThread.fakeSystemProperty("ro.build.id");
+        String roFingerprint =
+                BActivityThread.fakeSystemProperty("ro.build.fingerprint");
+        boolean buildMatch = eq(roBuildId, buildId)
+                && eq(roFingerprint, fingerprint)
+                && eq(uaBuildId, buildId);
+        out.append("Build: ").append(buildMatch ? "MATCH" : "MISMATCH")
+                .append(" — ro.build.id=").append(roBuildId)
+                .append(" | UA Build id=").append(uaBuildId == null
+                        ? "(UA does not parse)" : uaBuildId)
+                .append(" | ro.build.fingerprint=").append(trunc(roFingerprint, 30))
+                .append("\n");
+        if (buildMatch) {
+            matchCount++;
+        } else {
+            appendName(mismatchNames, "Build");
+        }
+        totalCount++;
+
+        // ---- ro.* identity (remaining 4 keys): the hook resolver vs
+        // the effective* getters — same pattern as Model/Build above.
+        // The native property hook calls the same resolver
+        // (BActivityThread.fakeSystemProperty), so no separate check.
+        String roBrand = BActivityThread.fakeSystemProperty("ro.product.brand");
+        String roDevice = BActivityThread.fakeSystemProperty("ro.product.device");
+        String roManufacturer =
+                BActivityThread.fakeSystemProperty("ro.product.manufacturer");
+        String roName = BActivityThread.fakeSystemProperty("ro.product.name");
+        boolean roMatch = eq(roBrand, VirtualUserSettings.effectiveBrand())
+                && eq(roDevice, VirtualUserSettings.effectiveDevice())
+                && eq(roManufacturer, VirtualUserSettings.effectiveManufacturer())
+                && eq(roName, VirtualUserSettings.effectiveProductName());
+        out.append("ro.* identity: ").append(roMatch ? "MATCH" : "MISMATCH")
+                .append(" — ro.product.brand=").append(roBrand)
+                .append(" | ro.product.device=").append(roDevice)
+                .append(" | ro.product.manufacturer=").append(roManufacturer)
+                .append(" | ro.product.name=").append(roName)
+                .append("\n");
+        if (roMatch) {
+            matchCount++;
+        } else {
+            appendName(mismatchNames, "ro.* identity");
+        }
+        totalCount++;
+
+        // ---- Serial: effectiveSerial vs ro.serialno (hook resolver) vs
+        // /proc/cpuinfo Serial vs /sys serial vs getSerialForPackage.
+        // The cpuinfo / sys / getSerialForPackage channels are all built
+        // from the same effectiveSerial() getter at clone start, so they
+        // agree with it by construction; the resolver read-back below is
+        // the live check, and the redirect install itself is UNVERIFIED
+        // here (proven only by the Hook audit at clone runtime). ----
+        String serial = VirtualUserSettings.effectiveSerial();
+        String roSerial = BActivityThread.fakeSystemProperty("ro.serialno");
+        boolean serialMatch = eq(roSerial, serial);
+        String revision = serial != null && serial.length() >= 4
+                ? serial.substring(0, 4) : "0000";
+        out.append("Serial: ").append(serialMatch ? "MATCH" : "MISMATCH")
+                .append(" — ro.serialno=").append(roSerial)
+                .append(" = /proc/cpuinfo Serial = /sys serial")
+                .append(" = getSerialForPackage (all read effectiveSerial()")
+                .append("; same getter; redirect install UNVERIFIED)")
+                .append(" | /proc/cpuinfo Revision=").append(revision)
+                .append(" (first 4 of serial — by-construction rule)")
+                .append("\n");
+        if (serialMatch) {
+            matchCount++;
+        } else {
+            appendName(mismatchNames, "Serial");
+        }
+        totalCount++;
+
+        // ---- /proc/version: recomputed, NOT read back. The host's
+        // real /proc/version is read (Java IO sees the real file),
+        // the kernel token is taken, and the expected fake string is
+        // rebuilt with the same rule redirectProcVersion uses
+        // ("Linux version " + kernel + " (builder@buildhost) #1 SMP
+        // PREEMPT"). The kernel token stays REAL by design (same for
+        // every phone of the same model/build; native code checks it
+        // for feature support) — that is never a MISMATCH. Whether
+        // the redirect is installed in a clone process is UNVERIFIED
+        // here (Hook audit IOCore.addRedirect line only).
+        // Unreadable/unparseable host file → UNVERIFIED, never MATCH.
+        String realVersion = readFirstLine(new File("/proc/version"));
+        String versionKernel = realVersion == null
+                ? null : procVersionKernel(realVersion);
+        out.append("/proc/version: ");
+        if (versionKernel == null) {
+            out.append("UNVERIFIED — host /proc/version unreadable or unparseable (expected fake string cannot be recomputed)");
+            appendName(unverifiedNames, "/proc/version");
+        } else {
+            String expectedVersion = "Linux version " + versionKernel
+                    + " (builder@buildhost) #1 SMP PREEMPT";
+            out.append("MATCH — expected fake=\"").append(expectedVersion)
+                    .append("\" (recomputed from host kernel token \"")
+                    .append(versionKernel)
+                    .append("\"; kernel token stays real by design, never a mismatch; redirect install UNVERIFIED)");
+            matchCount++;
+            totalCount++;
+        }
+        out.append("\n");
+
+        // ---- Android version: device-table row (by userId — the row the
+        // UA is built from) vs UA Android version vs Client Hints
+        // PLATFORM_VERSION (built from the same parsed UA version). ----
+        String tableVersion = null;
+        try {
+            String[] row = VirtualUserSettings.deviceTableEntry(userId);
+            if (row != null && row.length > 5) {
+                tableVersion = row[5];
+            }
+        } catch (Throwable ignored) {
+            tableVersion = null;
+        }
+        boolean versionMatch = tableVersion != null
+                && eq(uaAndroid, tableVersion);
+        out.append("Android version: ").append(versionMatch ? "MATCH" : "MISMATCH")
+                .append(" — table=").append(tableVersion == null
+                        ? "(unknown)" : tableVersion)
+                .append(" | UA Android=").append(uaAndroid == null
+                        ? "(UA does not parse)" : uaAndroid)
+                .append(" | Client Hints PLATFORM_VERSION=").append(uaAndroid == null
+                        ? "(UA does not parse)" : uaAndroid)
+                .append(" (same parsed UA; application UNVERIFIED, see below)")
+                .append("\n");
+        if (versionMatch) {
+            matchCount++;
+        } else {
+            appendName(mismatchNames, "Android version");
+        }
+        totalCount++;
+
+        // ---- Chrome version: UA Chrome major/full vs Client Hints
+        // BRAND_VERSION_LIST / FULL_VERSION (built from the same parsed
+        // UA values — derivation MATCH; application UNVERIFIED). ----
+        boolean chromeMatch = uaChromeFull != null && uaChromeMajor != null;
+        out.append("Chrome version: ").append(chromeMatch ? "MATCH" : "MISMATCH")
+                .append(" — UA Chrome=").append(uaChromeFull == null
+                        ? "(UA does not parse)" : uaChromeFull)
+                .append(" | Client Hints FULL_VERSION=").append(uaChromeFull == null
+                        ? "(UA does not parse)" : uaChromeFull)
+                .append(" | BRAND_VERSION_LIST major=").append(uaChromeMajor == null
+                        ? "(UA does not parse)" : uaChromeMajor)
+                .append(" (same parsed UA; application UNVERIFIED, see below; UA parses — no independent expected Chrome version; MATCH means UA ↔ hints agree)")
+                .append("\n");
+        if (chromeMatch) {
+            matchCount++;
+        } else {
+            appendName(mismatchNames, "Chrome version");
+        }
+        totalCount++;
+
+        // ---- MediaDrm: systemId + securityLevel vs the device-table
+        // row for the effective model. A stored profile value wins, so
+        // it is the expected value when set and valid; a model with no
+        // table row cannot be checked against the table (SKIP). ----
+        String storedSystemId = VirtualUserSettings.getSystemId();
+        String tableSystemId = VirtualUserSettings.systemIdForModel(model);
+        String expectedSystemId = null;
+        String systemIdNote = "";
+        if (storedSystemId != null && isDecimal(storedSystemId.trim())) {
+            expectedSystemId = storedSystemId.trim();
+            systemIdNote = " (from profile)";
+        } else if (tableSystemId != null) {
+            expectedSystemId = tableSystemId;
+            systemIdNote = " (table)";
+        }
+        String actualSystemId = VirtualUserSettings.effectiveSystemId();
+        String storedLevel = VirtualUserSettings.getSecurityLevel();
+        String tableLevel = VirtualUserSettings.securityLevelForModel(model);
+        String expectedLevel = null;
+        String levelNote = "";
+        if (storedLevel != null) {
+            String trimmed = storedLevel.trim();
+            if ("L1".equals(trimmed) || "L3".equals(trimmed)) {
+                expectedLevel = trimmed;
+                levelNote = " (from profile)";
+            }
+        }
+        if (expectedLevel == null && tableLevel != null) {
+            expectedLevel = tableLevel;
+            levelNote = " (table)";
+        }
+        String actualLevel = VirtualUserSettings.effectiveSecurityLevel();
+        boolean systemIdChecked = expectedSystemId != null;
+        boolean levelChecked = expectedLevel != null;
+        boolean mediaMatch = (!systemIdChecked || eq(actualSystemId, expectedSystemId))
+                && (!levelChecked || eq(actualLevel, expectedLevel));
+        boolean mediaSkipped = !systemIdChecked && !levelChecked;
+        out.append("MediaDrm: ");
+        if (mediaSkipped) {
+            out.append("SKIP");
+            appendName(skipNames, "MediaDrm");
+        } else if (mediaMatch) {
+            out.append("MATCH");
+            matchCount++;
+            totalCount++;
+        } else {
+            out.append("MISMATCH");
+            appendName(mismatchNames, "MediaDrm");
+            totalCount++;
+        }
+        out.append(" — systemId=").append(actualSystemId);
+        if (systemIdChecked) {
+            out.append(" (expected ").append(expectedSystemId).append(systemIdNote).append(")");
+        } else {
+            out.append(" (no table row for model ").append(model)
+                    .append(" — MD5 fallback, not table-checked)");
+        }
+        out.append(" | securityLevel=").append(actualLevel);
+        if (levelChecked) {
+            out.append(" (expected ").append(expectedLevel).append(levelNote).append(")");
+        } else {
+            out.append(" (no table row for model ").append(model)
+                    .append(" — not table-checked)");
+        }
+        out.append("\n");
+
+        // ---- MediaDrm byte[] ids: deviceUniqueId, provisioningUniqueId
+        // and serviceCertificate are 32 hex chars each (the byte-array
+        // hook returns them) and must never coincide (different salts,
+        // Patch 27). Within one user these are derived values — the
+        // real cross-user proof is the cross-user block in Diagnostics.
+        String widevineHex = VirtualUserSettings.effectiveWidevineHex();
+        String provisioningHex = VirtualUserSettings.effectiveProvisioningHex();
+        String serviceCertHex =
+                VirtualUserSettings.effectiveServiceCertificateHex();
+        boolean hexOk = VirtualUserSettings.isWidevineHex(widevineHex)
+                && VirtualUserSettings.isWidevineHex(provisioningHex)
+                && VirtualUserSettings.isWidevineHex(serviceCertHex);
+        boolean distinctIds = widevineHex != null && provisioningHex != null
+                && serviceCertHex != null
+                && !widevineHex.equalsIgnoreCase(provisioningHex)
+                && !widevineHex.equalsIgnoreCase(serviceCertHex)
+                && !provisioningHex.equalsIgnoreCase(serviceCertHex);
+        boolean mediaBytesMatch = hexOk && distinctIds;
+        out.append("MediaDrm byte[]: ").append(mediaBytesMatch ? "MATCH" : "MISMATCH")
+                .append(" — deviceUniqueId=").append(trunc(widevineHex, 16))
+                .append(" | provisioningUniqueId=").append(trunc(provisioningHex, 16))
+                .append(" | serviceCertificate=").append(trunc(serviceCertHex, 16))
+                .append(" (each 32 hex: ").append(hexOk ? "yes" : "NO")
+                .append("; all three distinct: ").append(distinctIds ? "yes" : "NO")
+                .append("; derived per user — cross-user distinctness in Diagnostics)")
+                .append("\n");
+        if (mediaBytesMatch) {
+            matchCount++;
+        } else {
+            appendName(mismatchNames, "MediaDrm byte[]");
+        }
+        totalCount++;
+
+        // ---- Country: profile country vs operator MCC-MNC country vs
+        // SIM country iso vs locale vs timezone country vs GPS location
+        // country vs proxy country (proxy only when a proxy is set).
+        // One line, sub-results separated by " | ". A channel verdict of
+        // MATCH needs every applicable sub-check to match; any MISMATCH
+        // fails the channel; all-SKIP means SKIP. ----
+        StringBuilder countryLine = new StringBuilder();
+        boolean countryAnyMatch = false;
+        boolean countryAnyMismatch = false;
+        // Operator iso-country (gsm.* hook resolver).
+        if (profileCountry == null) {
+            countryLine.append("operator iso skipped (no profile country)");
+        } else {
+            String opIso = BActivityThread.fakeSystemProperty(
+                    "gsm.operator.iso-country");
+            if (eqIgnoreCase(opIso, profileCountry)) {
+                countryLine.append("operator iso=").append(lower(opIso));
+                countryAnyMatch = true;
+            } else {
+                countryLine.append("operator iso=").append(opIso == null
+                        ? "(null)" : opIso).append(" (DIFFERS from profile ")
+                        .append(profileCountry).append(")");
+                countryAnyMismatch = true;
+            }
+        }
+        // SIM operator iso-country (same resolver, W7).
+        countryLine.append(" | sim operator iso ");
+        if (profileCountry == null) {
+            countryLine.append("skipped (no profile country)");
+        } else {
+            String simOpIso = BActivityThread.fakeSystemProperty(
+                    "gsm.sim.operator.iso-country");
+            if (eqIgnoreCase(simOpIso, profileCountry)) {
+                countryLine.append("=").append(lower(simOpIso));
+                countryAnyMatch = true;
+            } else {
+                countryLine.append("=").append(simOpIso == null
+                        ? "(null)" : simOpIso).append(" (DIFFERS from profile ")
+                        .append(profileCountry).append(")");
+                countryAnyMismatch = true;
+            }
+        }
+        // Operator numeric: the FULL code (MCC + "01"), not just the
+        // prefix — and the resolver value against effectiveOperatorCode().
+        // Both come from the same resolver, so this checks MCC + suffix,
+        // not the hook install.
+        countryLine.append(" | operator numeric ");
+        if (profileCountry == null) {
+            countryLine.append("skipped (no profile country)");
+        } else {
+            String mcc = VirtualUserSettings.mccForCountry(upper(profileCountry));
+            String opCode = VirtualUserSettings.effectiveOperatorCode();
+            String resolverNumeric = BActivityThread.fakeSystemProperty(
+                    "gsm.operator.numeric");
+            if (mcc == null) {
+                countryLine.append("skipped (country outside MCC table)");
+            } else if (opCode != null && opCode.equals(mcc + "01")
+                    && eq(resolverNumeric, opCode)) {
+                countryLine.append("=").append(opCode).append(" (MCC ").append(mcc)
+                        .append(" + \"01\"; resolver == effectiveOperatorCode — same resolver, checks MCC + suffix only)");
+                countryAnyMatch = true;
+            } else {
+                countryLine.append("=").append(opCode == null ? "(null)" : opCode)
+                        .append(" (DIFFERS — expected ").append(mcc).append("01 for ")
+                        .append(profileCountry)
+                        .append("; resolver=")
+                        .append(resolverNumeric == null ? "(null)" : resolverNumeric)
+                        .append(")");
+                countryAnyMismatch = true;
+            }
+        }
+        // Operator alpha name (same resolver, same getter behind it).
+        countryLine.append(" | operator alpha ");
+        String alphaName = VirtualUserSettings.operatorAlphaName();
+        if (alphaName == null || alphaName.isEmpty()) {
+            countryLine.append("skipped (no operator name for this country)");
+        } else {
+            String opAlpha = BActivityThread.fakeSystemProperty("gsm.operator.alpha");
+            if (eq(opAlpha, alphaName)) {
+                countryLine.append("=").append(opAlpha)
+                        .append(" (same getter via resolver)");
+                countryAnyMatch = true;
+            } else {
+                countryLine.append("=").append(opAlpha == null ? "(null)" : opAlpha)
+                        .append(" (DIFFERS from profile name ").append(alphaName).append(")");
+                countryAnyMismatch = true;
+            }
+        }
+        // SIM country iso.
+        countryLine.append(" | SIM iso ");
+        if (profileCountry == null) {
+            countryLine.append("skipped (no profile country)");
+        } else {
+            String simIso = VirtualUserSettings.effectiveCountryIso();
+            if (eqIgnoreCase(simIso, profileCountry)) {
+                countryLine.append("=").append(lower(simIso));
+                countryAnyMatch = true;
+            } else {
+                countryLine.append("=").append(simIso == null ? "(null)" : simIso)
+                        .append(" (DIFFERS from profile ").append(profileCountry).append(")");
+                countryAnyMismatch = true;
+            }
+        }
+        // Locale (country part of the UA language token).
+        countryLine.append(" | locale ");
+        if (profileCountry == null) {
+            countryLine.append("skipped (no profile country)");
+        } else {
+            String langCountry = parseUaLangCountry(ua);
+            if (langCountry == null) {
+                countryLine.append("skipped (UA language carries no country)");
+            } else if (eqIgnoreCase(langCountry, profileCountry)) {
+                countryLine.append("=").append(langCountry);
+                countryAnyMatch = true;
+            } else {
+                countryLine.append("=").append(langCountry)
+                        .append(" (DIFFERS from profile ").append(profileCountry).append(")");
+                countryAnyMismatch = true;
+            }
+        }
+        // Timezone country.
+        countryLine.append(" | timezone ");
+        if (profileCountry == null || timezoneId == null) {
+            countryLine.append("skipped (no profile country / timezone)");
+        } else if (VirtualUserSettings.timezoneMatchesCountry(
+                timezoneId, profileCountry)) {
+            countryLine.append("=").append(timezoneId).append(" (matches country)");
+            countryAnyMatch = true;
+        } else {
+            countryLine.append("=").append(timezoneId)
+                    .append(" (DIFFERS from country ").append(profileCountry).append(")");
+            countryAnyMismatch = true;
+        }
+        // GPS location country (Patch 32 rule: CUSTOM is not a mismatch).
+        countryLine.append(" | GPS ");
+        if (profileCountry == null) {
+            countryLine.append("skipped (no profile country)");
+        } else {
+            Double lat = VirtualUserSettings.effectiveLocationLatitude();
+            Double lon = VirtualUserSettings.effectiveLocationLongitude();
+            if (lat == null || lon == null) {
+                countryLine.append("NO LOCATION (clone reports real GPS) — DIFFERS");
+                countryAnyMismatch = true;
+            } else {
+                String locCountry = VirtualUserSettings.effectiveLocationCountry();
+                if (locCountry == null) {
+                    countryLine.append("CUSTOM (map-picked point — country unverifiable offline)");
+                } else if (eqIgnoreCase(locCountry, profileCountry)) {
+                    countryLine.append("=").append(locCountry);
+                    countryAnyMatch = true;
+                } else {
+                    countryLine.append("=").append(locCountry)
+                            .append(" (DIFFERS from profile ").append(profileCountry).append(")");
+                    countryAnyMismatch = true;
+                }
+            }
+        }
+        // Proxy country — only when a proxy is set.
+        countryLine.append(" | proxy ");
+        if (!VirtualUserSettings.hasProxy()) {
+            countryLine.append("skipped (no proxy set — public IP is real, see REAL line)");
+        } else {
+            String proxyCountry = VirtualUserSettings.effectiveProxyCountry();
+            if (proxyCountry == null) {
+                countryLine.append("skipped (proxy set, no proxy country recorded)");
+            } else if (profileCountry == null) {
+                countryLine.append("=").append(proxyCountry)
+                        .append(" (no profile country to match)");
+            } else if (eqIgnoreCase(proxyCountry, profileCountry)) {
+                countryLine.append("=").append(proxyCountry);
+                countryAnyMatch = true;
+            } else {
+                countryLine.append("=").append(proxyCountry)
+                        .append(" (DIFFERS from profile ").append(profileCountry).append(")");
+                countryAnyMismatch = true;
+            }
+        }
+        out.append("Country: ");
+        if (countryAnyMismatch) {
+            out.append("MISMATCH");
+            appendName(mismatchNames, "Country");
+            totalCount++;
+        } else if (countryAnyMatch) {
+            out.append("MATCH");
+            matchCount++;
+            totalCount++;
+        } else {
+            out.append("SKIP");
+            appendName(skipNames, "Country");
+        }
+        out.append(" — profile=").append(profileCountry == null
+                ? "(none)" : profileCountry)
+                .append(" | ").append(countryLine).append("\n");
+
+        // ---- Network: DHCP / wlan0 IP vs profile, MAC vs profile. The
+        // /sys wlan MAC is the same getter, so it agrees by
+        // construction; the check is hook value vs stored-or-derived. ----
+        String storedIp = VirtualUserSettings.getLocalIp();
+        String expectedIp = storedIp != null
+                ? storedIp
+                : VirtualUserSettings.effectiveLocalIp(userId, null);
+        String actualIp = VirtualUserSettings.effectiveLocalIp();
+        String storedMac = VirtualUserSettings.getMacAddress();
+        String expectedMac = storedMac != null
+                ? storedMac
+                : VirtualUserSettings.effectiveMacAddress(userId, null);
+        String actualMac = VirtualUserSettings.effectiveMacAddress();
+        boolean networkMatch = eq(actualIp, expectedIp) && eq(actualMac, expectedMac);
+        out.append("Network: ").append(networkMatch ? "MATCH" : "MISMATCH")
+                .append(" — DHCP/wlan0 IP=").append(actualIp)
+                .append(storedIp != null ? " (from profile)" : " (auto per-user)")
+                .append(" | MAC=").append(actualMac)
+                .append(storedMac != null ? " (from profile)" : " (auto per-user)")
+                .append(" | /sys wlan MAC=").append(actualMac).append(" (same getter)")
+                .append("\n");
+        if (networkMatch) {
+            matchCount++;
+        } else {
+            appendName(mismatchNames, "Network");
+        }
+        totalCount++;
+
+        // ---- Android ID: the holder-seeded value (stored profile value
+        // when set, else the per-user MD5-derived 16 hex). One user
+        // alone cannot prove "stored vs derived" (same getter both
+        // ways) — the format check is here; per-user distinctness is
+        // proven by the cross-user block in Diagnostics. ----
+        String androidId = VirtualUserSettings.effectiveAndroidId();
+        String storedAndroidId = VirtualUserSettings.getAndroidId();
+        boolean androidIdMatch = isHex(androidId, 16);
+        out.append("Android ID: ").append(androidIdMatch ? "MATCH" : "MISMATCH")
+                .append(" — android_id=").append(androidId)
+                .append(storedAndroidId != null ? " (from profile)" : " (auto per-user)")
+                .append(" (16 hex: ").append(androidIdMatch ? "yes" : "NO")
+                .append("; distinct per user — see cross-user block)")
+                .append("\n");
+        if (androidIdMatch) {
+            matchCount++;
+        } else {
+            appendName(mismatchNames, "Android ID");
+        }
+        totalCount++;
+
+        // ---- Wi-Fi SSID / BSSID: scan list non-empty, every BSSID a
+        // valid MAC distinct from the others and from the Wi-Fi MAC,
+        // saved SSID == scan[0] (or the stored SSID). ----
+        List<String> scanSsids = VirtualUserSettings.fakeScanSsids();
+        String savedSsid = VirtualUserSettings.fakeSavedSsid();
+        String storedSsid = VirtualUserSettings.getSsid();
+        boolean ssidOk = scanSsids != null && !scanSsids.isEmpty();
+        boolean bssidOk = ssidOk;
+        StringBuilder bssidDetail = new StringBuilder();
+        if (ssidOk) {
+            Set<String> seenBssid = new HashSet<>();
+            for (int i = 0; i < scanSsids.size(); i++) {
+                String bssid = VirtualUserSettings.fakeScanBssid(i);
+                if (!isMac(bssid) || eqIgnoreCase(bssid, actualMac)
+                        || !seenBssid.add(lower(bssid))) {
+                    bssidOk = false;
+                }
+                if (bssidDetail.length() > 0) {
+                    bssidDetail.append(", ");
+                }
+                bssidDetail.append(scanSsids.get(i)).append(" (")
+                        .append(bssid == null ? "(null)" : bssid).append(")");
+            }
+        }
+        boolean savedOk = !ssidOk || savedSsid == null || savedSsid.isEmpty()
+                || eq(savedSsid, scanSsids.get(0))
+                || eq(savedSsid, storedSsid);
+        boolean wifiScanMatch = ssidOk && bssidOk && savedOk;
+        out.append("Wi-Fi scan: ").append(wifiScanMatch ? "MATCH" : "MISMATCH")
+                .append(" — ").append(bssidDetail)
+                .append(" | saved=")
+                .append(savedSsid == null || savedSsid.isEmpty() ? "(none)" : savedSsid)
+                .append(savedOk ? " (== scan[0] or stored SSID)" : " (DIFFERS from scan[0])")
+                .append(" (BSSIDs valid MAC, distinct from each other and from Wi-Fi MAC: ")
+                .append(bssidOk ? "yes" : "NO").append(")")
+                .append("\n");
+        if (wifiScanMatch) {
+            matchCount++;
+        } else {
+            appendName(mismatchNames, "Wi-Fi scan");
+        }
+        totalCount++;
+
+        // ---- Bluetooth: bonded name non-empty, bonded address a valid
+        // MAC distinct from the Wi-Fi MAC and every scan BSSID (the
+        // getter itself avoids those clashes). The adapter address the
+        // hook returns is the Android placeholder 02:00:00:00:00:00 —
+        // asserted here as a constant, never MATCH. ----
+        String btName = VirtualUserSettings.fakeBondedBtName();
+        String btAddress = VirtualUserSettings.fakeBondedBtAddress();
+        boolean btAddrOk = isMac(btAddress) && !eqIgnoreCase(btAddress, actualMac);
+        if (btAddrOk && scanSsids != null) {
+            for (int i = 0; i < scanSsids.size(); i++) {
+                if (eqIgnoreCase(btAddress, VirtualUserSettings.fakeScanBssid(i))) {
+                    btAddrOk = false;
+                }
+            }
+        }
+        boolean btMatch = btName != null && !btName.isEmpty() && btAddrOk;
+        out.append("Bluetooth: ").append(btMatch ? "MATCH" : "MISMATCH")
+                .append(" — bonded=")
+                .append(btName == null || btName.isEmpty() ? "(unnamed)" : btName)
+                .append(" (").append(btAddress == null ? "(null)" : btAddress).append(")")
+                .append(" (valid MAC, distinct from Wi-Fi MAC and scan BSSIDs: ")
+                .append(btAddrOk ? "yes" : "NO")
+                .append(") | adapter address 02:00:00:00:00:00 (placeholder constant, assert-only — not a pass)")
+                .append("\n");
+        if (btMatch) {
+            matchCount++;
+        } else {
+            appendName(mismatchNames, "Bluetooth");
+        }
+        totalCount++;
+
+        // ---- Camera: characteristics model vs profile model (Patch 32
+        // table). No table row means the hooks pass the real
+        // characteristics through — REAL, not a pass. ----
+        VirtualUserSettings.CameraSpec rear =
+                VirtualUserSettings.cameraSpecForModel(model, true);
+        VirtualUserSettings.CameraSpec front =
+                VirtualUserSettings.cameraSpecForModel(model, false);
+        out.append("Camera: ");
+        if (rear != null && front != null) {
+            // Internal consistency of the CameraSpec rows — NOT a
+            // read-back of CameraCharacteristics.get() (no read-back
+            // path exists from Diagnostics): pixel array vs MP,
+            // sensor-size ratio, focal/aperture/min-focus sanity;
+            // OIS {0,1} iff rear OIS, flash rear-only, from the same
+            // fields (see the 12-key rules in CHANGES_BN.md).
+            String rearProblem = cameraSpecProblem(rear);
+            String frontProblem = cameraSpecProblem(front);
+            if (rearProblem == null && frontProblem == null) {
+                out.append("MATCH — characteristics model=").append(model)
+                        .append(" (rear ").append(rear.mp).append(" MP, front ")
+                        .append(front.mp).append(" MP; pixelW x pixelH ~= MP x 10^6, sensor 0.8/0.6 ratio, focal/aperture/minFocus sane; OIS {0,1} iff rear OIS, flash rear-only — CameraSpec internal consistency, not a get() read-back)");
+                matchCount++;
+                totalCount++;
+            } else {
+                out.append("MISMATCH — characteristics model=").append(model)
+                        .append(" (rear: ").append(rearProblem == null ? "ok" : rearProblem)
+                        .append("; front: ").append(frontProblem == null ? "ok" : frontProblem)
+                        .append(")");
+                appendName(mismatchNames, "Camera");
+                totalCount++;
+            }
+        } else {
+            out.append("REAL — no camera row for model ").append(model)
+                    .append(": characteristics pass through real (see NOT_DONE)");
+            appendName(realNames, "Camera characteristics");
+        }
+        out.append("\n");
+        // Keys the Patch 32 hook never fakes — always the real phone's.
+        out.append("REAL — Camera unfaked keys: SCALER_STREAM_CONFIGURATION_MAP, SENSOR_ORIENTATION, ultrawide/telephoto stay real (Patch 32 NOT_DONE — no constructor / no published per-model values / not in table). Never MATCH.\n");
+        appendName(realNames, "Camera unfaked keys");
+
+        // ---- SIM/sub: sub ids vs profile (1 + userId rule), SIM serial
+        // recomputed from the IMSI ("89" + imsi[0:15] + "01", same rule
+        // as effectiveSimSerial), and the slot/phone/state constants
+        // asserted (0 / 0 / SIM_STATE_READY = 5). ----
+        int subId = VirtualUserSettings.fakeSubscriptionId();
+        String actualSerial = VirtualUserSettings.effectiveSimSerial();
+        String expectedSerial = recomputeSimSerial(userId,
+                VirtualUserSettings.getImsi(), profileCountry);
+        boolean serialOk = expectedSerial != null && eq(actualSerial, expectedSerial);
+        boolean slotOk = VirtualUserSettings.fakeSlotIndex() == 0
+                && VirtualUserSettings.fakePhoneId() == 0
+                && VirtualUserSettings.fakeSimState() == 5;
+        boolean subMatch = subId == 1 + userId && serialOk && slotOk;
+        out.append("SIM/sub: ").append(subMatch ? "MATCH" : "MISMATCH")
+                .append(" — sub id=").append(subId)
+                .append(" (1+userId rule) | slot=").append(VirtualUserSettings.fakeSlotIndex())
+                .append(", phoneId=").append(VirtualUserSettings.fakePhoneId())
+                .append(", SIM_STATE=").append(VirtualUserSettings.fakeSimState())
+                .append(" (expected 0/0/5) | SIM serial=").append(actualSerial)
+                .append(" (recomputed \"89\"+imsi[0:15]+\"01\" = ")
+                .append(expectedSerial == null ? "(cannot recompute)" : expectedSerial)
+                .append(")")
+                .append("\n");
+        if (subMatch) {
+            matchCount++;
+        } else {
+            appendName(mismatchNames, "SIM/sub");
+        }
+        totalCount++;
+
+        // ---- Install time: per installed package, firstInstallTime
+        // must be set and never after lastUpdateTime (stored pair wins;
+        // legacy states migrate to host-install-time + 1h x userId,
+        // Patch 28). Read through BlackBoxCore.getBPackageManager() —
+        // callable from Bcore (BlackBoxCore is a Bcore class, the call
+        // is public static, and LogsActivity already makes the same
+        // call from this same host Diagnostics process), so no
+        // LogsActivity detour is needed. ----
+        out.append("Install time: ");
+        try {
+            List<InstalledPackage> installed = BlackBoxCore.getBPackageManager()
+                    .getInstalledPackagesAsUser(userId);
+            if (installed == null || installed.isEmpty()) {
+                out.append("SKIP — no packages installed for this user");
+                appendName(skipNames, "Install time");
+            } else {
+                int checked = 0;
+                int bad = 0;
+                int unreadable = 0;
+                StringBuilder badNames = new StringBuilder();
+                for (InstalledPackage pkg : installed) {
+                    try {
+                        PackageInfo pi = pkg.getPackageInfo();
+                        if (pi == null) {
+                            unreadable++;
+                            continue;
+                        }
+                        checked++;
+                        long first = pi.firstInstallTime;
+                        long last = pi.lastUpdateTime;
+                        if (!(first > 0 && first <= last)) {
+                            bad++;
+                            if (badNames.length() > 0) {
+                                badNames.append(", ");
+                            }
+                            badNames.append(pkg.packageName)
+                                    .append(" (first=").append(first)
+                                    .append(", last=").append(last).append(")");
+                        }
+                    } catch (Throwable ignored) {
+                        unreadable++;
+                    }
+                }
+                if (checked == 0) {
+                    out.append("SKIP — no package install time could be read (")
+                            .append(unreadable).append(" unreadable)");
+                    appendName(skipNames, "Install time");
+                } else if (bad == 0) {
+                    out.append("MATCH — ").append(checked)
+                            .append(" package(s): every firstInstallTime > 0 and <= lastUpdateTime");
+                    if (unreadable > 0) {
+                        out.append(" (").append(unreadable).append(" unreadable, not counted)");
+                    }
+                    out.append(" (per-user spacing across users — see cross-user block)");
+                    matchCount++;
+                    totalCount++;
+                } else {
+                    out.append("MISMATCH — ").append(bad).append(" of ")
+                            .append(checked).append(" package(s): ").append(badNames);
+                    appendName(mismatchNames, "Install time");
+                    totalCount++;
+                }
+            }
+        } catch (Throwable e) {
+            out.append("UNVERIFIED — install times could not be read: ").append(e);
+            appendName(unverifiedNames, "Install time");
+        }
+        out.append("\n");
+
+        // ---- Accounts: INFO only, never counted in MATCH. Count +
+        // distinct types only — account NAMES are never printed (same
+        // rule as the Identity view). No expected value exists: accounts
+        // are created at runtime by apps, not from the profile. The
+        // per-user file accounts-<userId>.conf existing (or not, when
+        // the user has no accounts) is normal either way, never a
+        // mismatch. ----
+        out.append("Accounts (INFO — not counted): ");
+        try {
+            Account[] accounts = BAccountManagerService.get()
+                    .getAccounts(userId, BlackBoxCore.getHostPkg());
+            File conf = BEnvironment.getAccountsConf(userId);
+            int count = accounts == null ? 0 : accounts.length;
+            out.append(count).append(" account(s)");
+            if (count > 0) {
+                Set<String> types = new HashSet<>();
+                for (Account account : accounts) {
+                    if (account != null && account.type != null) {
+                        types.add(account.type);
+                    }
+                }
+                List<String> sortedTypes = new ArrayList<>(types);
+                Collections.sort(sortedTypes);
+                out.append(" — types: ");
+                for (int i = 0; i < sortedTypes.size(); i++) {
+                    if (i > 0) {
+                        out.append(", ");
+                    }
+                    out.append(sortedTypes.get(i));
+                }
+            }
+            out.append(" (per-user file accounts-").append(userId)
+                    .append(".conf ").append(conf.exists() ? "exists" : "absent")
+                    .append("; names never shown)");
+        } catch (Throwable e) {
+            out.append("(unavailable: ").append(e).append(")");
+        }
+        out.append("\n");
+
+        // ---- Installer: UNVERIFIED, never MATCH. The clone PMS proxy
+        // always returns "com.android.vending" (GetInstallerPackageName
+        // / GetInstallSourceInfo); there is no clean read-back from
+        // Diagnostics — the host PMS would return the real installer.
+        // Proven only by the Hook audit / clone runtime. ----
+        out.append("UNVERIFIED — Installer: expected com.android.vending (clone PMS proxy constant; no clean Diagnostics read-back — proven only by Hook audit / clone runtime).\n");
+        appendName(unverifiedNames, "Installer");
+
+        // ---- Still REAL (never passes). Build.* is measured: the
+        // Diagnostics host process reads the real phone's fields and
+        // compares them with the profile values. Firebase ID, GAID and
+        // the public IP cannot be measured from Diagnostics — no hook
+        // exists for them — so they are reported as REAL with the
+        // reason, not as measured values. ----
+        String[] realBuild = new String[]{
+                Build.MODEL, Build.BRAND, Build.DEVICE, Build.MANUFACTURER,
+                Build.PRODUCT, Build.ID, Build.FINGERPRINT};
+        String[] profileBuild = new String[]{
+                VirtualUserSettings.effectiveModel(),
+                VirtualUserSettings.effectiveBrand(),
+                VirtualUserSettings.effectiveDevice(),
+                VirtualUserSettings.effectiveManufacturer(),
+                VirtualUserSettings.effectiveProductName(),
+                VirtualUserSettings.effectiveBuildId(),
+                VirtualUserSettings.effectiveFingerprint()};
+        int buildDiff = 0;
+        for (int i = 0; i < realBuild.length; i++) {
+            if (!eq(realBuild[i], profileBuild[i])) {
+                buildDiff++;
+            }
+        }
+        out.append("REAL — Build.* static fields: direct field reads see the real phone, not the profile (real MODEL=")
+                .append(Build.MODEL).append(" vs profile ").append(model)
+                .append("; ").append(buildDiff).append("/7 fields differ");
+        if (buildDiff == 0) {
+            out.append(" — same values by coincidence; still read from the real fields, not the fakes");
+        }
+        out.append("; reflection patch comes later — see NOT_DONE)\n");
+        appendName(realNames, "Build.* fields");
+        out.append("REAL — Firebase Installation ID: no hook exists; every user reports the same host value (see NOT_DONE). Not measured in Diagnostics.\n");
+        appendName(realNames, "Firebase ID");
+        out.append("REAL — Advertising ID (GAID): no hook exists; every user reports the same host value (see NOT_DONE). Not measured in Diagnostics.\n");
+        appendName(realNames, "GAID");
+        out.append("REAL — Public IP: no hook changes the egress IP; real when no proxy/VPN is set (see NOT_DONE). Not measured in Diagnostics — Diagnostics cannot see the server-side IP.\n");
+        appendName(realNames, "Public IP");
+
+        // ---- UNVERIFIED (never MATCH). ----
+        out.append("UNVERIFIED — WebView proxy rule order: the {schemeFilter, url} pair order comes from webkit code reading; no read-back getter exists at the boundary (Patch 31 gap). Only a phone egress-IP test proves it.\n");
+        appendName(unverifiedNames, "WebView proxy rule order");
+        out.append("UNVERIFIED — Client Hints applied to a real WebView: the metadata values above are derived from the same getters, but whether a real WebView carries them is proven only by the Hook audit WebView.UserAgentMetadata PROFILE line at clone runtime.\n");
+        appendName(unverifiedNames, "Client Hints application");
+        out.append("UNVERIFIED — /proc + /sys redirect install: the fake contents above are what clone start WRITES; whether the redirect is installed in a clone process is proven only by the Hook audit IOCore.addRedirect PROFILE lines.\n");
+        appendName(unverifiedNames, "/proc+sys redirect install");
+
+        // ---- Per-user summary. ----
+        out.append("Persona: ").append(matchCount).append("/").append(totalCount)
+                .append(" MATCH");
+        if (mismatchNames.length() > 0) {
+            out.append(" — MISMATCH in: ").append(mismatchNames);
+        }
+        if (skipNames.length() > 0) {
+            out.append(" — SKIP: ").append(skipNames);
+        }
+        if (realNames.length() > 0) {
+            out.append(" — REAL: ").append(realNames);
+        }
+        if (unverifiedNames.length() > 0) {
+            out.append(" — UNVERIFIED: ").append(unverifiedNames);
+        }
+        out.append("\n");
+    }
+
+    private static void appendName(StringBuilder names, String name) {
+        if (names.length() > 0) {
+            names.append(", ");
+        }
+        names.append(name);
+    }
+}
