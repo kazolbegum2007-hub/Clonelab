@@ -148,25 +148,34 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
     }
 
     /**
-     * Patch 41 (A): minimal synthetic LinkProperties from the profile
-     * fake IP — the fail-open when fakeLinkProperties() returned null
-     * (its hidden-API reflection failed) or the real service returned
-     * null. Built with PUBLIC android.net API ONLY — new
-     * LinkProperties(), LinkAddress(InetAddress, int),
-     * RouteInfo(IpPrefix, InetAddress, String), addLinkAddress /
-     * addDnsServer / addRoute / setInterfaceName — deliberately none
-     * of the hidden copy-constructor / set* reflection
-     * fakeLinkProperties uses, so this path still works when THAT
-     * reflection is what failed. Branch analysis (read, not guessed):
-     * fakeLinkProperties can only fail in its reflection calls (copy
-     * constructor, LinkAddress/RouteInfo constructors,
-     * setLinkAddresses/setDnsServers/setRoutes) — parseIp is pure Java
-     * on a valid profile IP, and the real object's public getters
-     * cannot fail. The synthetic therefore reads the real object only
-     * defensively (any failure there falls back to wlan0 / /24 /
-     * 0.0.0.0/0 defaults, never aborts the build). DNS = gateway, one
-     * default route via the gateway. No real address ever enters the
-     * result. Returns null only if even the public-API build fails.
+     * Patch 41 (A), rewritten in Patch 45: minimal synthetic
+     * LinkProperties from the profile fake IP — the fail-open when
+     * fakeLinkProperties() returned null (its hidden-API reflection
+     * failed) or the real service returned null. Patch 41's comment
+     * claimed this was built with PUBLIC android.net API ONLY — that
+     * was WRONG: the P44 build failed with exactly 6 errors here
+     * (lines 205-211), because the SDK 28 stubs Bcore compiles
+     * against hide IpPrefix(String), the LinkProperties() no-arg
+     * constructor, setInterfaceName, the LinkAddress(InetAddress,
+     * int) constructor, addDnsServer and the RouteInfo(IpPrefix,
+     * InetAddress, String) constructor. Every hidden member is now
+     * reached by REFLECTION ONLY (helpers below), exactly like
+     * fakeLinkProperties — but through a DIFFERENT, smaller
+     * reflection set (no-arg constructor + add* methods, no copy
+     * constructor and no set* bulk setters), so this path can still
+     * work when the fake's copy/set* reflection is what failed.
+     * Branch analysis (read, not guessed): fakeLinkProperties can
+     * only fail in its reflection calls (copy constructor,
+     * LinkAddress/RouteInfo constructors,
+     * setLinkAddresses/setDnsServers/setRoutes) — parseIp is pure
+     * Java on a valid profile IP, and the real object's public
+     * getters cannot fail. The synthetic therefore reads the real
+     * object only defensively (any failure there falls back to
+     * wlan0 / /24 / 0.0.0.0/0 defaults, never aborts the build).
+     * DNS = gateway, one default route via the gateway. No real
+     * address ever enters the result. Returns null only if even the
+     * reflective build fails (each reflective step fails open to
+     * null in its own try/catch).
      */
     private static LinkProperties syntheticLinkProperties(LinkProperties real) {
         try {
@@ -202,13 +211,58 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
                 }
             }
             if (dest == null) {
-                dest = new IpPrefix("0.0.0.0/0");
+                try {
+                    dest = newIpPrefix("0.0.0.0/0");
+                } catch (Throwable t) {
+                    Log.w(TAG, "Failed to build synthetic IpPrefix; returning null", t);
+                    return null;
+                }
             }
-            LinkProperties synth = new LinkProperties();
-            synth.setInterfaceName(iface);
-            synth.addLinkAddress(new LinkAddress(fakeAddr, prefix));
-            synth.addDnsServer(gatewayAddr);
-            synth.addRoute(new RouteInfo(dest, gatewayAddr, iface));
+            LinkProperties synth;
+            try {
+                synth = newLinkProperties();
+            } catch (Throwable t) {
+                Log.w(TAG, "Failed to build synthetic LinkProperties object; returning null", t);
+                return null;
+            }
+            try {
+                setInterfaceName(synth, iface);
+            } catch (Throwable t) {
+                Log.w(TAG, "Failed to set synthetic interface name; returning null", t);
+                return null;
+            }
+            LinkAddress linkAddress;
+            try {
+                linkAddress = newLinkAddress(fakeAddr, prefix);
+            } catch (Throwable t) {
+                Log.w(TAG, "Failed to build synthetic LinkAddress; returning null", t);
+                return null;
+            }
+            try {
+                addLinkAddress(synth, linkAddress);
+            } catch (Throwable t) {
+                Log.w(TAG, "Failed to add synthetic LinkAddress; returning null", t);
+                return null;
+            }
+            try {
+                addDnsServer(synth, gatewayAddr);
+            } catch (Throwable t) {
+                Log.w(TAG, "Failed to add synthetic DNS server; returning null", t);
+                return null;
+            }
+            RouteInfo route;
+            try {
+                route = newRouteInfo(dest, gatewayAddr, iface);
+            } catch (Throwable t) {
+                Log.w(TAG, "Failed to build synthetic RouteInfo; returning null", t);
+                return null;
+            }
+            try {
+                addRoute(synth, route);
+            } catch (Throwable t) {
+                Log.w(TAG, "Failed to add synthetic route; returning null", t);
+                return null;
+            }
             return synth;
         } catch (Throwable t) {
             Log.w(TAG, "Failed to build synthetic LinkProperties", t);
@@ -235,9 +289,10 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
         }
     }
 
-    // Hidden members of LinkProperties / LinkAddress / RouteInfo,
-    // reached by reflection (see fakeLinkProperties). Each throws on
-    // failure so the caller falls through to the null fail-safe.
+    // Hidden members of LinkProperties / LinkAddress / RouteInfo /
+    // IpPrefix, reached by reflection (see fakeLinkProperties and
+    // syntheticLinkProperties). Each throws on failure so the caller
+    // falls through to the null fail-safe.
     private static LinkProperties copyLinkProperties(LinkProperties real) throws Throwable {
         Constructor<LinkProperties> ctor =
                 LinkProperties.class.getDeclaredConstructor(LinkProperties.class);
@@ -275,6 +330,47 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
         Method m = LinkProperties.class.getDeclaredMethod("setRoutes", List.class);
         m.setAccessible(true);
         m.invoke(fake, routes);
+    }
+
+    // Patch 45: the synthetic path's own reflection set — the no-arg
+    // constructor and the add* methods. No direct use of the hidden
+    // members anywhere: the SDK 28 stubs hide all of these.
+    private static LinkProperties newLinkProperties() throws Throwable {
+        Constructor<LinkProperties> ctor =
+                LinkProperties.class.getDeclaredConstructor();
+        ctor.setAccessible(true);
+        return ctor.newInstance();
+    }
+
+    private static IpPrefix newIpPrefix(String prefix) throws Throwable {
+        Constructor<IpPrefix> ctor =
+                IpPrefix.class.getDeclaredConstructor(String.class);
+        ctor.setAccessible(true);
+        return ctor.newInstance(prefix);
+    }
+
+    private static void setInterfaceName(LinkProperties synth, String iface) throws Throwable {
+        Method m = LinkProperties.class.getDeclaredMethod("setInterfaceName", String.class);
+        m.setAccessible(true);
+        m.invoke(synth, iface);
+    }
+
+    private static void addLinkAddress(LinkProperties synth, LinkAddress address) throws Throwable {
+        Method m = LinkProperties.class.getDeclaredMethod("addLinkAddress", LinkAddress.class);
+        m.setAccessible(true);
+        m.invoke(synth, address);
+    }
+
+    private static void addDnsServer(LinkProperties synth, InetAddress dns) throws Throwable {
+        Method m = LinkProperties.class.getDeclaredMethod("addDnsServer", InetAddress.class);
+        m.setAccessible(true);
+        m.invoke(synth, dns);
+    }
+
+    private static void addRoute(LinkProperties synth, RouteInfo route) throws Throwable {
+        Method m = LinkProperties.class.getDeclaredMethod("addRoute", RouteInfo.class);
+        m.setAccessible(true);
+        m.invoke(synth, route);
     }
 
     /**

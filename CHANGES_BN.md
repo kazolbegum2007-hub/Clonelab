@@ -5,6 +5,30 @@
 একটাই জিপ। রেপো রুটে আনজিপ করলেই Replace / Add হয়ে যাবে। ভেতরে
 `Clonelab-main/Clonelab-main/` নেস্টেড ফোল্ডার নেই।
 
+## Patch 45 — synthetic LinkProperties-এর কম্পাইল ফেইল ফিক্স: সব hidden API reflection-এ (2026-12-03)
+
+## কেন
+P44 বিল্ড `:Bcore:compileDebugJavaWithJavac`-এ ফেল করেছে (লগ `logs_127441286076.zip`, রান 2026-12-03 14:05:09 UTC; step 5 SDK ইনস্টল পাস করেছে — build.yml ফিক্স কাজ করেছে)। ঠিক ৬টি এরর, সব `IConnectivityManagerProxy.java`-র `syntheticLinkProperties()`-এ (Patch 41-এর নতুন মেথড, লাইন ২০৫–২১১): `IpPrefix(String)` not public, `LinkProperties()` not public, `setInterfaceName` cannot find symbol, `LinkAddress(InetAddress, int)` constructor not applicable (stub-এ শুধু `LinkAddress(InterfaceAddress)`), `addDnsServer` cannot find symbol, `RouteInfo(IpPrefix, InetAddress, String)` constructor not applicable (stub-এ শুধু `RouteInfo(InetAddress)`)। মেথডের কমেন্ট দাবি করেছিল "PUBLIC API ONLY" — সেটা ভুল ছিল: SDK 28 stub এই ৬ সদস্যকেই লুকিয়ে রাখে। পুরোনো `fakeLinkProperties()` কম্পাইল হয় — সেটা আগে থেকেই reflection ব্যবহার করে।
+
+## কী বদলানো হয়েছে (file:line)
+- **`IConnectivityManagerProxy.java` — `syntheticLinkProperties()` সম্পূর্ণ reflection-এ লেখা (লাইন ১৮০–২৭২):** ৬টি direct hidden কলের একটিও আর নেই — `new IpPrefix(...)`, `new LinkProperties()`, `synth.setInterfaceName(...)`, `new LinkAddress(...)`, `synth.addDnsServer(...)`, `new RouteInfo(...)` সব মোছা। প্রতিটি reflective ধাপ নিজের try/catch-এ, ফেল করলে Log.w + null return (আগের মতো fail-open; null মানেই synthetic-ও বানানো যায়নি)।
+- **পুনঃব্যবহৃত হেল্পার (আগের, অপরিবর্তিত):** `newLinkAddress(fakeAddr, prefix)` ও `newRouteInfo(dest, gatewayAddr, iface)` — `fakeLinkProperties()`-এর reflection হেল্পার।
+- **নতুন হেল্পার (৬টি, একই প্যাটার্ন — `getDeclaredConstructor`/`getDeclaredMethod` + `setAccessible`, লাইন ৩৩৮–৩৭৪):** `newLinkProperties()` (no-arg ctor), `newIpPrefix(String)`, `setInterfaceName(LinkProperties, String)`, `addLinkAddress(LinkProperties, LinkAddress)`, `addDnsServer(LinkProperties, InetAddress)`, `addRoute(LinkProperties, RouteInfo)`।
+- **ভুল কমেন্ট ঠিক করা:** "Built with PUBLIC android.net API ONLY" দাবি মুছে সত্য লেখা হয়েছে — সব hidden সদস্য reflection-only; তবে synthetic পথ fake-এর থেকে আলাদা, ছোট reflection সেট ব্যবহার করে (no-arg ctor + add* মেথড; copy ctor ও set* bulk setter নেই), তাই fake-এর copy/set* reflection ফেল করলেও এই পথ চলতে পারে।
+- **আচরণ অপরিবর্তিত:** profile fake IP থেকে synthetic, DNS = gateway, gateway দিয়ে একটাই default route, আসল অবজেক্ট null/খারাপ হলে wlan0 / /24 / 0.0.0.0/0 ডিফল্ট, আসল ঠিকানা কখনো ফলে ঢোকে না। `fakeLinkProperties()`, hook/dispatcher লজিক ও audit লাইন ছোঁয়া হয়নি।
+- **ছোঁয়া হয়নি:** build.yml (বেসেরটাই ঠিক), xCam (সরানোই আছে, কিছু ফেরানো হয়নি), অন্য কোনো ফাইল নয়।
+
+## যাচাই (এখানে — কম্পাইল নয়)
+- নিষিদ্ধ direct কলের grep: `new LinkProperties(`, `new IpPrefix(`, `new LinkAddress(`, `new RouteInfo(`, `.setInterfaceName(`, `.addDnsServer(`, `.addLinkAddress(`, `.addRoute(` — প্রতিটি 0 হিট।
+- বন্ধনী-ব্যালান্স (string/comment বাদ দিয়ে): `{}` 69/69, `()` 189/189, `[]` 7/7 — OK।
+- মেথড ও নতুন হেল্পার পুরোটা আবার পড়ে দেখা হয়েছে।
+- এখানে কম্পাইল করা হয়নি — প্রমাণ শুধু পরের সবুজ GitHub Actions বিল্ড (NOT_DONE দেখুন)।
+
+## Patch 45 টেস্ট করার তালিকা (ফোনে — Diagnostics #21)
+1. বিল্ড: `:Bcore:compileDebugJavaWithJavac` পাস করে, ৬ এররের একটিও আর নেই, APK artifact আসে।
+2. Diagnostics #21-তে getLinkProperties synthetic লাইন (আগের মতো — P44-এর টেস্ট তালিকা দেখুন)।
+3. বাকি #21 চেক (MMKV, Hook Health, native ধাপ-লাইন) অপরিবর্তিত — P44-এর তালিকা দেখুন।
+
 ## Patch 44 — xCam / C Lab সম্পূর্ণ অপসারণ (ব্যবহারকারীর নির্দেশ) + বাকি সব কাজ রাখা (2026-12-03)
 
 ## কেন
