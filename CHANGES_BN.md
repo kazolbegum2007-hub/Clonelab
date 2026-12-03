@@ -5,6 +5,33 @@
 একটাই জিপ। রেপো রুটে আনজিপ করলেই Replace / Add হয়ে যাবে। ভেতরে
 `Clonelab-main/Clonelab-main/` নেস্টেড ফোল্ডার নেই।
 
+## Patch 28 — স্টোরেজ / ক্লোন-চিহ্ন: নিজের প্যাকেজের আসল version/signature, Installer, per-user ইনস্টল-সময়, accounts.conf per-user (2026-12-03)
+
+## কেন
+ফিঙ্গারপ্রিন্ট-ফেকিং গবেষণার গ্রুপ ৯ (স্টোরেজ/ক্লোন-চিহ্ন) দেখিয়েছে, ক্লোন ধরা পড়ে প্যাকেজ আর স্টোরেজের মেটাডেটা দিয়ে: নিজের প্যাকেজে ভুয়া version/signature fallback অ্যাপের সেশন মারে (DualSpaceLivre-শিক্ষা: ভুয়া fallback-এ Instagram সেশন মরেছিল), installer-সোর্স আসল থাকলে ক্লোন বোঝা যায়, ইনস্টল-সময় "now" হলে সব ক্লোনের একই সময় হয়, আর AccountManager-এর একটাই শেয়ার্ড `accounts.conf` ফাইল সব ইউজারের অ্যাকাউন্ট একসঙ্গে রাখে। এই প্যাচে ইঞ্জিন + Diagnostics — দুটোই করা হয়েছে।
+
+## কী বদলানো হয়েছে
+- **নিজের প্যাকেজে আসল version/signature (আইটেম ১):** `getPackageInfo`-তে versionCode/versionName আর signatures/signingInfo এখন পার্স করা APK (`BPackage`) থেকেই আসে — ভুয়া/খালি fallback নেই। হোস্টে একই অ্যাপ ইনস্টল থাকলে আগে হোস্টের স্বাক্ষর আসত — এখন হোস্টেরটা শুধু fallback, যখন পার্স করা মান নেই। `mSigningDetails == null` (পুরনো ডেটা) হলে আগে NPE হয়ে পুরো `PackageInfo` null হতো — এখন গার্ড করা, ক্লোন নিজের প্যাকেজের তথ্য হারাবে না। হোস্ট-প্যাকেজ (CloneLab নিজে) স্পেশাল কেস অপরিবর্তিত।
+- **Installer / install source (আইটেম ২):** `getInstallerPackageName` যাচাই করা — আগেই wired, `com.android.vending` ফেরে। নতুন: `getInstallSourceInfo` (API 30+, অ্যাপগুলো এখন এটাই ব্যবহার করে) প্রক্সি যোগ করা — `InstallSourceInfo` SDK 28 স্টাবে নেই বলে শুধু reflection-এ বানানো হয় (সরাসরি রেফারেন্স কোথাও নেই): initiating = `com.android.vending`, installing = `com.android.vending`, originating = null; getter দিয়ে যাচাই করে তবেই ফেরত দেওয়া হয়। Reflection ব্যর্থ হলে আসল PMS-এ fail-open।
+- **Per-user ইনস্টল-সময় (আইটেম ৩ — নিশ্চিত বাগ ছিল):** `generatePackageInfo` আর `firstInstallTime=0, lastUpdateTime=0` দেয় না। `BPackageUserState`-এ `firstInstallTime` + `lastUpdateTime` যোগ করা (Parcelable, পুরনো পার্সেল নিরাপদে পড়া যায় — plausibility + rewind গার্ডসহ)। ইনস্টল-সময়ে একবার সেট হয় (`installPackageAsUserLocked`); পুনরায় ইনস্টলে প্রথম সময় অপরিবর্তিত থাকে, শুধু lastUpdateTime এগোয়। Query-time "now" কখনো নয়। পুরনো 0-মান একবার migrate হয় (derive করে সংরক্ষণ করা হয়): হোস্ট CloneLab অ্যাপের আসল firstInstallTime + প্রতি userId-তে ১ ঘণ্টা অফসেট — প্রতি ইউজারে আলাদা, স্থির, `firstInstallTime ≤ lastUpdateTime ≤ now`। কোঅর্ডিনেটর-যোগ: `BUserInfo.createTime` মৃত ফিল্ড ছিল (কখনো সেট হতো না, সবসময় 0) — এখন `createUserLocked`-এ আসল তৈরির সময় বসানো হয়, যাতে ভবিষ্যতে আসল per-user timestamp থাকে।
+- **ইনস্টলড অ্যাপ virtual-only যাচাই + এক ফাঁক বন্ধ (আইটেম ৪):** `getInstalledPackages`, `getInstalledApplicationsListInternal`, `queryIntentActivities`/`resolveIntent`/`queryIntentServices`/`queryBroadcastReceivers`, `getPackagesForUid`, ফ্রেমওয়ার্ক-স্তর `BPackageManager`, `IPackageManagerProxy` — সব যাচাই করে দেখা গেছে শুধু ভার্চুয়াল প্যাকেজ ফেরত দেয়; হোস্ট প্যাকেজে কোনো fall-through নেই। একটাই অসঙ্গতি পাওয়া গেছে ও বন্ধ করা হয়েছে: `getInstalledPackages` GMS শিম প্যাকেজ (`com.google.android.gms`, `com.google.android.gsf`, `com.android.vending` …) দেখাত, অথচ `getInstalledApplications` আর `getInstalledPackagesAsUser` সেগুলো লুকায় — দুই লিস্ট তুলনা করলে শিম ধরা পড়ত। এখন তিন পথেই একই `GmsCore.isGoogleAppOrService` বর্জন। রানিং প্রসেস: `BActivityManagerService.getRunningAppProcesses` শুধু এই ভার্চুয়াল ইউজারের এই প্যাকেজের প্রসেস ফেরত দেয় (buid-কীড `mProcessMap`) — কোড বদল লাগেনি।
+- **accounts.conf per-user (আইটেম ৫ — শেয়ার্ড-ফাইল বাগ বন্ধ):** অ্যাকাউন্ট এখন প্রতি ভার্চুয়াল ইউজারে আলাদা ফাইলে: `blackbox/system/accounts-<userId>.conf` (`BEnvironment.getAccountsConf(int)`)। Load/save/lazy-load সব per-userId; `saveAllAccounts()`-এর সিগনেচার একই, ভেতরে প্রত্যেক ইউজারের ফাইল আলাদা লেখে। একবারের মাইগ্রেশন: প্রথম লঞ্চে পুরনো শেয়ার্ড `accounts.conf` পড়ে প্রতি ইউজারে ভাগ করে, তারপর পুরনো ফাইল + তার `.bak` মুছে দেয় — দুই সত্যের উৎস থাকে না। মাইগ্রেশন ব্যর্থ হলে কিছু মোছে না, পরের স্টার্টে আবার চেষ্টা করে। ইউজার মোছা: `BUserManagerService.deleteUser()` থেকে `BAccountManagerService.deleteUserAccounts(userId)` ডাকে — মেমরি + per-user ফাইল + `.bak` তিনটেই যায়। `RemoveUserExecutor` ইচ্ছা করে ছোঁয়া হয়নি — সেটা per-package আর clear-data-তেও চলে।
+- **Keystore alias-prefix (আইটেম ৬): বাস্তবায়ন হয়নি — শুধু মূল্যায়ন।** Bcore-এ Keystore হুক নেই; Pine হুক কারিগরিভাবে সম্ভব, কিন্তু key-generation পথ java KeyStore মেথড এড়িয়ে keystore2 ডেমনে যায়, `aliases()` enumeration-এ prefix ফাঁস হয়, attestation-এর ডিভাইস-শনাক্তকারী তবুও সব ক্লোনে একই থাকে। বিস্তারিত NOT_DONE.md-এ।
+- **MediaStore / DownloadManager / SAF (আইটেম ৭): বাস্তবায়ন হয়নি — শুধু মূল্যায়ন।** কার্সর ফিল্টারের নিরাপদ পার্থক্য-নিয়ম নেই (ক্লোনের নিজের MediaStore ফাইলও আসল শেয়ার্ড স্টোরেজে থাকে); DownloadManager-এ destination getter নেই; SAF অসম্ভব (আউট-অফ-প্রসেস পিকার, UID-ভিত্তিক গ্রান্ট)। বিস্তারিত NOT_DONE.md-এ।
+- **Diagnostics:** Identity-তে প্রতি ইউজারে দুটি নতুন লাইন — `Accounts: N — types: … (per-user file accounts-<id>.conf)` (অ্যাকাউন্টের নাম দেখানো হয় না) আর প্রতি ইনস্টল করা প্যাকেজে `Installed <pkg>: first install <তারিখ>, last update <তারিখ> (stored per user, never "now")`।
+
+## সৎ সীমা
+- এখানে কম্পাইল হয়নি, ফোনেও টেস্ট হয়নি — GitHub Actions-ই কম্পাইল চেক। per-user ইনস্টল-সময় আর অ্যাকাউন্ট-আইসোলেশন শুধু ফোন-রানেই প্রমাণ হবে (দুই ইউজারে আলাদা ইনস্টল-সময়, অ্যাকাউন্ট ভাগ না হওয়া)।
+- MediaStore/SAF পূর্ণ আইসোলেশন root ছাড়া অসম্ভব — এই প্যাচে মিটিগেশনও বাস্তবায়ন হয়নি (নিরাপদ নিয়ম নেই)।
+- `InstallSourceInfo` কনস্ট্রাক্টর @hide — Android 15/16-এ reflection ব্লক হলে fail-open পথে আসল PMS-এর উত্তর আসবে; ফোন-টেস্টে দেখা যাবে।
+
+## Patch 28 টেস্ট করার তালিকা (ফোনে)
+1. Meto ক্লোন চালিয়ে যাচাই — `getPackageInfo` নিজের প্যাকেজে আসল version/signature দেয় কি না (হোস্টে Meto ইনস্টল থাকা অবস্থায়ও)।
+2. `getInstallSourceInfo` তিনটি ফিল্ডেই `com.android.vending` / null দেয় কি না (API 30+ ফোনে)।
+3. Diagnostics Identity-তে প্রতি ইউজারের প্রতি প্যাকেজের first install / last update আলাদা ও স্থির কি না (দুই ইউজারে একই প্যাকেজের সময় যেন আলাদা হয়, আর দুবার export-এ একই থাকে)।
+4. দুই ইউজারে আলাদা অ্যাকাউন্ট যোগ করে Identity এক্সপোর্ট — প্রতি ইউজারের `Accounts:` লাইনে শুধু তার নিজের সংখ্যা/type আসতে হবে। Termux-এ `ls .../blackbox/system/accounts*.conf` — পুরনো `accounts.conf` থাকবে না, `accounts-0.conf`, `accounts-1.conf` … থাকবে।
+5. ইউজার ১ মুছে আবার `ls` — `accounts-1.conf` (+ `.bak`) থাকবে না; ইউজার ১ আবার বানালে তার `Accounts: 0` আসবে (পুরনো অ্যাকাউন্ট ফিরবে না)।
+
 ## Patch 27 — MediaDrm শেষ করা: systemId দশমিক ফরম্যাট ফিক্স + প্রভিশনিং / সার্ভিস সার্টিফিকেট / সিকিউরিটি লেভেল (2026-12-03)
 
 ## কেন

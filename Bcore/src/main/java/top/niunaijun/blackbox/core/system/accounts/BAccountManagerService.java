@@ -121,56 +121,157 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
         loadAuthenticatorCache(packageName);
     }
 
+    // Patch 28: accounts are stored per virtual user
+    // (accounts-<userId>.conf, see BEnvironment.getAccountsConf(int)).
+    // systemReady() migrates the old shared accounts.conf once, then
+    // loads every per-user file that exists.
     private void loadAccounts() {
+        migrateLegacyAccountsConf();
+        File systemDir = BEnvironment.getSystemDir();
+        File[] files = systemDir.listFiles();
+        if (files == null) {
+            return;
+        }
+        for (File file : files) {
+            String name = file.getName();
+            if (!name.startsWith("accounts-") || !name.endsWith(".conf")) {
+                continue;
+            }
+            String idPart = name.substring("accounts-".length(),
+                    name.length() - ".conf".length());
+            int userId;
+            try {
+                userId = Integer.parseInt(idPart);
+            } catch (NumberFormatException e) {
+                continue;
+            }
+            BUserAccounts accounts = readUserAccountsFile(file);
+            if (accounts != null) {
+                accounts.userId = userId;
+                synchronized (mUserAccountsMap) {
+                    mUserAccountsMap.put(userId, accounts);
+                }
+            }
+        }
+    }
+
+    /**
+     * Patch 28: one-time migration of the old shared accounts.conf into
+     * per-user accounts-&lt;userId&gt;.conf files. After a successful split
+     * the legacy file (and its AtomicFile backup) is deleted so it is
+     * never read again; if the legacy file is absent this is a no-op.
+     * If migration fails, the legacy file is kept so the next start can
+     * retry — nothing is deleted on failure.
+     */
+    private void migrateLegacyAccountsConf() {
+        File legacyFile = BEnvironment.getAccountsConf();
+        if (!legacyFile.exists()) {
+            return;
+        }
         Parcel parcel = Parcel.obtain();
         InputStream is = null;
         try {
-            File userInfoConf = BEnvironment.getAccountsConf();
-            if (!userInfoConf.exists()) {
-                return;
-            }
-            is = new FileInputStream(BEnvironment.getAccountsConf());
+            is = new FileInputStream(legacyFile);
             byte[] bytes = FileUtils.toByteArray(is);
             parcel.unmarshall(bytes, 0, bytes.length);
             parcel.setDataPosition(0);
 
-            HashMap<Integer, BUserAccounts> accountsMap = parcel.readHashMap(BUserAccounts.class.getClassLoader());
-            if (accountsMap == null)
-                return;
-            synchronized (mUserAccountsMap) {
-                mUserAccountsMap.clear();
-                for (Integer key : accountsMap.keySet()) {
-                    mUserAccountsMap.put(key, accountsMap.get(key));
+            HashMap<Integer, BUserAccounts> accountsMap =
+                    parcel.readHashMap(BUserAccounts.class.getClassLoader());
+            if (accountsMap != null) {
+                for (Map.Entry<Integer, BUserAccounts> entry : accountsMap.entrySet()) {
+                    int userId = entry.getKey();
+                    BUserAccounts accounts = entry.getValue();
+                    if (accounts == null) {
+                        continue;
+                    }
+                    accounts.userId = userId;
+                    saveUserAccounts(userId, accounts);
                 }
             }
         } catch (Exception e) {
             e.printStackTrace();
+            return;
+        } finally {
+            parcel.recycle();
+            CloseUtils.close(is);
+        }
+        deleteAccountsFile(legacyFile);
+        Slog.d(TAG, "Migrated legacy accounts.conf to per-user files");
+    }
+
+    private BUserAccounts readUserAccountsFile(File file) {
+        Parcel parcel = Parcel.obtain();
+        InputStream is = null;
+        try {
+            if (!file.exists()) {
+                return null;
+            }
+            is = new FileInputStream(file);
+            byte[] bytes = FileUtils.toByteArray(is);
+            parcel.unmarshall(bytes, 0, bytes.length);
+            parcel.setDataPosition(0);
+            return parcel.readParcelable(BUserAccounts.class.getClassLoader());
+        } catch (Exception e) {
+            e.printStackTrace();
+            return null;
         } finally {
             parcel.recycle();
             CloseUtils.close(is);
         }
     }
 
+    private void saveUserAccounts(int userId, BUserAccounts accounts) {
+        Parcel parcel = Parcel.obtain();
+        AtomicFile atomicFile = new AtomicFile(BEnvironment.getAccountsConf(userId));
+        FileOutputStream fileOutputStream = null;
+        try {
+            parcel.writeParcelable(accounts, 0);
+            try {
+                fileOutputStream = atomicFile.startWrite();
+                FileUtils.writeParcelToOutput(parcel, fileOutputStream);
+                atomicFile.finishWrite(fileOutputStream);
+            } catch (IOException e) {
+                e.printStackTrace();
+                atomicFile.failWrite(fileOutputStream);
+            } finally {
+                CloseUtils.close(fileOutputStream);
+            }
+        } finally {
+            parcel.recycle();
+        }
+    }
+
     private void saveAllAccounts() {
         synchronized (mUserAccountsMap) {
-            Parcel parcel = Parcel.obtain();
-            AtomicFile atomicFile = new AtomicFile(BEnvironment.getAccountsConf());
-            FileOutputStream fileOutputStream = null;
-            try {
-                parcel.writeMap(mUserAccountsMap);
-                try {
-                    fileOutputStream = atomicFile.startWrite();
-                    FileUtils.writeParcelToOutput(parcel, fileOutputStream);
-                    atomicFile.finishWrite(fileOutputStream);
-                } catch (IOException e) {
-                    e.printStackTrace();
-                    atomicFile.failWrite(fileOutputStream);
-                } finally {
-                    CloseUtils.close(fileOutputStream);
-                }
-            } finally {
-                parcel.recycle();
+            for (Map.Entry<Integer, BUserAccounts> entry : mUserAccountsMap.entrySet()) {
+                saveUserAccounts(entry.getKey(), entry.getValue());
             }
+        }
+    }
+
+    /**
+     * Patch 28: delete one virtual user's accounts — the in-memory entry
+     * and its per-user file. Called from BUserManagerService.deleteUser;
+     * never called for clear-data (RemoveUserExecutor is per-package and
+     * must not touch it — wiping one app must not wipe the user's accounts).
+     */
+    public void deleteUserAccounts(int userId) {
+        synchronized (mUserAccountsMap) {
+            mUserAccountsMap.remove(userId);
+        }
+        deleteAccountsFile(BEnvironment.getAccountsConf(userId));
+    }
+
+    private void deleteAccountsFile(File file) {
+        // AtomicFile keeps a "<name>.bak" backup; delete it too, or the
+        // next openRead() would restore the deleted file from the backup.
+        File backup = new File(file.getPath() + ".bak");
+        if (backup.exists()) {
+            backup.delete();
+        }
+        if (file.exists()) {
+            file.delete();
         }
     }
 
@@ -1216,7 +1317,14 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
         synchronized (mUserAccountsMap) {
             BUserAccounts bUserAccounts = mUserAccountsMap.get(userId);
             if (bUserAccounts == null) {
-                bUserAccounts = new BUserAccounts();
+                // Patch 28: lazy-load this user's own file (a file that
+                // exists but was not loaded at systemReady). A fresh user
+                // has no file yet and gets an empty store.
+                bUserAccounts = readUserAccountsFile(BEnvironment.getAccountsConf(userId));
+                if (bUserAccounts == null) {
+                    bUserAccounts = new BUserAccounts();
+                }
+                bUserAccounts.userId = userId;
                 mUserAccountsMap.put(userId, bUserAccounts);
             }
             return mUserAccountsMap.get(userId);

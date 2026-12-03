@@ -54,8 +54,24 @@ public class BEnvironment {
         return new File(getSystemDir(), "user.conf");
     }
 
+    /**
+     * Patch 28: legacy SHARED accounts file. Kept ONLY as the one-time
+     * migration source for BAccountManagerService — after migration it is
+     * deleted and never read or written again. New code must use
+     * {@link #getAccountsConf(int)}.
+     */
     public static File getAccountsConf() {
         return new File(getSystemDir(), "accounts.conf");
+    }
+
+    /**
+     * Patch 28: per-virtual-user accounts file, e.g.
+     * blackbox/system/accounts-1.conf. One file per userId, so one
+     * user's accounts can never leak into another user's view and a
+     * deleted user's file can be removed with that user.
+     */
+    public static File getAccountsConf(int userId) {
+        return new File(getSystemDir(), "accounts-" + userId + ".conf");
     }
 
     public static File getUidConf() {

@@ -410,6 +410,14 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
                 if (!ps.getInstalled(userId)) {
                     continue;
                 }
+                // Patch 28: hide the cloned GMS shim packages here too,
+                // like getInstalledApplicationsListInternal and
+                // getInstalledPackagesAsUser already do — otherwise an app
+                // comparing the two lists sees the GMS packages in one
+                // list but not the other.
+                if (GmsCore.isGoogleAppOrService(ps.pkg.packageName)) {
+                    continue;
+                }
                 PackageInfo pi = getPackageInfo(ps.pkg.packageName, flags, userId);
                 if (pi != null) {
                     list.add(pi);
@@ -760,6 +768,19 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
             }
             synchronized (mPackages) {
                 bPackageSettings.setInstalled(true, userId);
+                // Patch 28 (Group 9-3): per-(pkg,userId) install times,
+                // set once here at install time — never at query time.
+                // A re-install keeps the original firstInstallTime and
+                // only moves lastUpdateTime to now; a fresh install (or a
+                // legacy state migrated from 0) gets now for both.
+                BPackageUserState userState = bPackageSettings.userState.get(userId);
+                if (userState != null) {
+                    long now = System.currentTimeMillis();
+                    if (userState.firstInstallTime <= 0) {
+                        userState.firstInstallTime = now;
+                    }
+                    userState.lastUpdateTime = now;
+                }
                 bPackageSettings.save();
             }
             mComponentResolver.removeAllComponents(bPackageSettings.pkg);

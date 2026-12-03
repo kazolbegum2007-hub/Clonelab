@@ -13,6 +13,7 @@ import android.content.pm.PackageParser;
 import android.content.pm.PermissionInfo;
 import android.content.pm.ProviderInfo;
 import android.content.pm.ServiceInfo;
+import android.content.pm.Signature;
 import android.content.res.AssetManager;
 import android.content.res.Resources;
 import android.os.Build;
@@ -61,12 +62,148 @@ public class PackageManagerCompat {
         if (p != null) {
             PackageInfo packageInfo = null;
             try {
-                packageInfo = generatePackageInfo(p, flags, 0, 0, state, userId);
+                // Patch 28 (Group 9-3): the stored per-(pkg,userId) install
+                // times — never 0,0 at query time (see getInstallTimes).
+                long[] installTimes = getInstallTimes(ps, state, userId);
+                packageInfo = generatePackageInfo(p, flags, installTimes[0], installTimes[1], state, userId);
             } catch (Throwable ignored) {
             }
             return packageInfo;
         }
         return null;
+    }
+
+    // Patch 28 (Group 9-3): per-(pkg,userId) install times. The stored
+    // values in BPackageUserState win; a legacy state (0 = unset, from
+    // before Patch 28) is migrated ONCE — derived, then persisted — never
+    // "now" at query time. BUserInfo.createTime cannot be the migration
+    // base: it is a dead field, never assigned anywhere in the tree
+    // (always 0). The base is therefore the host (CloneLab) app's real
+    // firstInstallTime from the host PMS, plus one hour per userId so
+    // every virtual user gets a different time; System.currentTimeMillis()
+    // is used only as a clamp so the result never exceeds now. The
+    // derivation is deterministic, so even a state that cannot be
+    // persisted (e.g. an Xposed module visible to all users, which has no
+    // stored state) reads the same stable value on every query.
+    private static final long INSTALL_TIME_MIGRATION_HOUR_MS = 3600000L;
+    private static volatile long sMigrationBaseTime = -1;
+
+    private static long[] getInstallTimes(BPackageSettings ps, BPackageUserState state, int userId) {
+        long first = state.firstInstallTime;
+        long last = state.lastUpdateTime;
+        if (first > 0 && last > 0) {
+            // Stored pair wins; only repair an inconsistent pair
+            // (cannot arise from the install/migration writers).
+            if (first > last) {
+                last = first;
+            }
+            return new long[]{first, last};
+        }
+        if (!state.installed) {
+            // Not installed for this user — no PackageInfo is produced
+            // anyway, so there is nothing to migrate.
+            return new long[]{first, last};
+        }
+        long derived = deriveLegacyInstallTime(ps.pkg, userId);
+        if (derived <= 0) {
+            return new long[]{first, last};
+        }
+        long now = System.currentTimeMillis();
+        if (first <= 0) {
+            first = derived;
+        }
+        if (last <= 0) {
+            last = derived;
+        }
+        if (first > now) {
+            first = now;
+        }
+        if (last < first) {
+            last = first;
+        }
+        if (last > now) {
+            last = now;
+        }
+        if (first > last) {
+            first = last;
+        }
+        // Persist once into the STORED state — the `state` argument is a
+        // copy made by BPackageSettings.readUserState(), so writing to it
+        // would change nothing. A null stored state (e.g. Xposed module
+        // visible to all users) simply keeps the derived value
+        // transiently; it is deterministic, so it stays stable.
+        synchronized (ps) {
+            BPackageUserState stored = ps.userState.get(userId);
+            if (stored != null) {
+                boolean changed = false;
+                if (stored.firstInstallTime <= 0) {
+                    stored.firstInstallTime = first;
+                    changed = true;
+                }
+                if (stored.lastUpdateTime <= 0) {
+                    stored.lastUpdateTime = last;
+                    changed = true;
+                }
+                if (changed) {
+                    ps.save();
+                }
+            }
+        }
+        return new long[]{first, last};
+    }
+
+    private static long deriveLegacyInstallTime(BPackage p, int userId) {
+        long base = getMigrationBaseTime(p);
+        if (base <= 0) {
+            return 0;
+        }
+        long derived = base + (long) userId * INSTALL_TIME_MIGRATION_HOUR_MS;
+        long now = System.currentTimeMillis();
+        if (derived > now) {
+            derived = now;
+        }
+        return derived > 0 ? derived : 0;
+    }
+
+    private static long getMigrationBaseTime(BPackage p) {
+        if (sMigrationBaseTime < 0) {
+            long base = 0;
+            try {
+                PackageInfo hostInfo = BlackBoxCore.getContext().getPackageManager()
+                        .getPackageInfo(BlackBoxCore.getHostPkg(), 0);
+                if (hostInfo != null && hostInfo.firstInstallTime > 0) {
+                    base = hostInfo.firstInstallTime;
+                }
+            } catch (Throwable ignored) {
+            }
+            sMigrationBaseTime = base;
+        }
+        if (sMigrationBaseTime > 0) {
+            return sMigrationBaseTime;
+        }
+        // Fallback: the virtual APK file's last-modified time
+        // (per-package, made per-user by the userId offset above).
+        try {
+            if (p != null && p.baseCodePath != null) {
+                long t = new File(p.baseCodePath).lastModified();
+                if (t > 0) {
+                    return t;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return 0;
+    }
+
+    // Patch 28: the host PMS copy of a package, only used as a fallback
+    // when the parsed APK has no signatures — null when the host does not
+    // have the package installed.
+    private static PackageInfo getHostPackageInfo(String packageName, int flags) {
+        try {
+            return BlackBoxCore.getContext().getPackageManager().getPackageInfo(packageName, flags);
+        } catch (PackageManager.NameNotFoundException ignored) {
+            return null;
+        }
     }
 
     public static PackageInfo generatePackageInfo(BPackage p, int flags, long firstInstallTime, long lastUpdateTime, BPackageUserState state, int userId) {
@@ -200,26 +337,37 @@ public class PackageManagerCompat {
                 }
             }
         }
-        PackageInfo base = null;
-        try {
-            base = BlackBoxCore.getContext().getPackageManager().getPackageInfo(p.packageName, flags);
-        } catch (PackageManager.NameNotFoundException ignored) {
-        }
+        // Patch 28 (Group 9-1): a clone asking for its own package must
+        // get the REAL version/signature of the APK it actually runs —
+        // the parsed BPackage values (versionCode/versionName above are
+        // already taken straight from the parsed APK). No fake/empty
+        // fallback (DualSpaceLivre lesson: a fake fallback killed
+        // Instagram sessions). The host PMS copy is only a fallback when
+        // the parsed values are missing: the host may have a different
+        // build of the same package installed, and its signature would
+        // then be the WRONG one for the code the clone runs. The old code
+        // also NPE'd the whole PackageInfo to null when
+        // p.mSigningDetails was null (old persisted data) — guarded now,
+        // so a missing signing detail can never turn the clone's own
+        // package into a null PackageInfo.
         if ((flags & PackageManager.GET_SIGNATURES) != 0) {
-            if (base == null) {
+            if (p.mSignatures != null && p.mSignatures.length > 0) {
                 pi.signatures = p.mSignatures;
             } else {
-                pi.signatures = base.signatures;
+                PackageInfo base = getHostPackageInfo(p.packageName, flags);
+                pi.signatures = base != null && base.signatures != null ? base.signatures : p.mSignatures;
             }
         }
         if (BuildCompat.isPie()) {
             if ((flags & PackageManager.GET_SIGNING_CERTIFICATES) != 0) {
-                if (base == null) {
+                Signature[] signingCerts = p.mSigningDetails != null ? p.mSigningDetails.signatures : null;
+                if (signingCerts != null && signingCerts.length > 0) {
                     PackageParser.SigningDetails signingDetails = PackageParser.SigningDetails.UNKNOWN;
-                    BRPackageParserSigningDetails.get(signingDetails)._set_signatures(p.mSigningDetails.signatures);
+                    BRPackageParserSigningDetails.get(signingDetails)._set_signatures(signingCerts);
                     pi.signingInfo = BRSigningInfo.get()._new(signingDetails);
                 } else {
-                    pi.signingInfo = base.signingInfo;
+                    PackageInfo base = getHostPackageInfo(p.packageName, flags);
+                    pi.signingInfo = base != null ? base.signingInfo : null;
                 }
             }
         }

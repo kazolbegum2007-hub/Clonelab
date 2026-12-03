@@ -16,6 +16,7 @@ import com.clonelab.app.util.AppLogger
 import com.clonelab.app.util.LogcatReader
 import java.io.File
 import top.niunaijun.blackbox.BlackBoxCore
+import top.niunaijun.blackbox.core.system.accounts.BAccountManagerService
 import top.niunaijun.blackbox.app.VirtualUserSettings
 
 class LogsActivity : AppCompatActivity() {
@@ -368,7 +369,37 @@ class LogsActivity : AppCompatActivity() {
                 "(not set)"
             }
             out.append("Default location: ").append(location).append("\n")
-            out.append("Fake location: turns ON for this user's apps when a default location is saved (pattern OWN_MODE)\n\n")
+            // Patch 28: per-user accounts (accounts-<userId>.conf) — names
+            // never shown, only count + types.
+            try {
+                val userAccounts = BAccountManagerService.get().getAccounts(userId, packageName)
+                out.append("Accounts: ").append(userAccounts.size)
+                if (userAccounts.isNotEmpty()) {
+                    out.append(" — types: ").append(userAccounts.map { it.type }.distinct().sorted().joinToString(", "))
+                }
+                out.append(" (per-user file accounts-").append(userId).append(".conf)").append("\n")
+            } catch (e: Throwable) {
+                out.append("Accounts: (unavailable)\n")
+            }
+            out.append("Fake location: turns ON for this user's apps when a default location is saved (pattern OWN_MODE)\n")
+            // Patch 28: per-user install times (stored at install, never "now").
+            try {
+                val installed = BlackBoxCore.getBPackageManager().getInstalledPackagesAsUser(userId)
+                val dateFormat = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.US)
+                for (pkg in installed) {
+                    val pi = try { pkg.packageInfo } catch (e: Throwable) { null }
+                    val first = pi?.firstInstallTime ?: 0L
+                    val last = pi?.lastUpdateTime ?: 0L
+                    out.append("Installed ").append(pkg.packageName).append(": first install ")
+                        .append(if (first > 0) dateFormat.format(java.util.Date(first)) else "(not set)")
+                        .append(", last update ")
+                        .append(if (last > 0) dateFormat.format(java.util.Date(last)) else "(not set)")
+                        .append(" (stored per user, never \"now\")").append("\n")
+                }
+            } catch (e: Throwable) {
+                // install-time lines are diagnostics-only; never break the export.
+            }
+            out.append("\n")
         }
         // Leave the host holder clean: it is diagnostics-only, and a
         // later reader must not mistake the last user's values for

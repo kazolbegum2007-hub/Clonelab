@@ -10,6 +10,7 @@ import android.content.pm.ProviderInfo;
 import android.content.pm.ResolveInfo;
 import android.content.pm.ServiceInfo;
 
+import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -417,6 +418,114 @@ public class IPackageManagerProxy extends BinderInvocationStub {
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             // fake google play
             return "com.android.vending";
+        }
+    }
+
+    @ProxyMethod("getInstallSourceInfo")
+    public static class GetInstallSourceInfo extends MethodHook {
+        private static final String PLAY_STORE = "com.android.vending";
+
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            // Patch 28 (Group 9-2): the modern install-source API
+            // (API 30+, the one apps actually use now). InstallSourceInfo
+            // does not exist in the SDK 28 stubs, so the value is built
+            // by reflection only — never referenced directly. The three
+            // package names must agree with getInstallerPackageName
+            // above (all com.android.vending, originating null). The
+            // hook is registered by method name (ClassInvocationStub
+            // dispatches on method.getName()), so on runtimes below API
+            // 30 — where IPackageManager has no such method — it simply
+            // never fires.
+            Object info = createInstallSourceInfo();
+            if (info != null) {
+                return info;
+            }
+            // Reflection failed (unexpected constructor shape, hidden-API
+            // block, ...): fail open to the real PMS, like the other
+            // fall-throughs in this proxy.
+            try {
+                return method.invoke(who, args);
+            } catch (Throwable ignored) {
+                return null;
+            }
+        }
+
+        private static Object createInstallSourceInfo() {
+            try {
+                Class<?> clazz = Class.forName("android.content.pm.InstallSourceInfo");
+                for (Constructor<?> ctor : clazz.getConstructors()) {
+                    Object result = tryConstructor(clazz, ctor, false);
+                    if (result != null) {
+                        return result;
+                    }
+                    result = tryConstructor(clazz, ctor, true);
+                    if (result != null) {
+                        return result;
+                    }
+                }
+            } catch (Throwable t) {
+                Slog.e(TAG, "getInstallSourceInfo reflection failed", t);
+            }
+            return null;
+        }
+
+        // Builds one InstallSourceInfo from a constructor whose
+        // parameters are the three package names (String) plus, on newer
+        // releases, the initiating SigningInfo and/or (packageSource,
+        // updateOwner). The AOSP constructor's String order differs
+        // between releases (initiating/installing/originating), so the
+        // null (originating) is tried in the last String slot first,
+        // then in the middle slot; the result is only accepted when the
+        // public getters read back (vending, vending, null). A
+        // constructor with any other parameter shape (e.g. the Parcel
+        // one) is skipped.
+        private static Object tryConstructor(Class<?> clazz, Constructor<?> ctor, boolean nullInMiddle) {
+            try {
+                Class<?>[] types = ctor.getParameterTypes();
+                int stringCount = 0;
+                for (Class<?> type : types) {
+                    if (type == String.class) {
+                        stringCount++;
+                    } else if (type == int.class
+                            || "android.content.pm.SigningInfo".equals(type.getName())) {
+                        // Fillable: 0 = PACKAGE_SOURCE_STORE, null SigningInfo.
+                    } else {
+                        return null;
+                    }
+                }
+                if (stringCount != 3) {
+                    return null;
+                }
+                Object[] ctorArgs = new Object[types.length];
+                int stringIndex = 0;
+                for (int i = 0; i < types.length; i++) {
+                    if (types[i] == String.class) {
+                        boolean isNullSlot = nullInMiddle ? stringIndex == 1 : stringIndex == 2;
+                        ctorArgs[i] = isNullSlot ? null : PLAY_STORE;
+                        stringIndex++;
+                    } else if (types[i] == int.class) {
+                        ctorArgs[i] = 0;
+                    } else {
+                        ctorArgs[i] = null;
+                    }
+                }
+                Object result = ctor.newInstance(ctorArgs);
+                return verifyInstallSourceInfo(clazz, result) ? result : null;
+            } catch (Throwable ignored) {
+                return null;
+            }
+        }
+
+        private static boolean verifyInstallSourceInfo(Class<?> clazz, Object info) {
+            try {
+                String initiating = (String) clazz.getMethod("getInitiatingPackageName").invoke(info);
+                String installing = (String) clazz.getMethod("getInstallingPackageName").invoke(info);
+                String originating = (String) clazz.getMethod("getOriginatingPackageName").invoke(info);
+                return PLAY_STORE.equals(initiating) && PLAY_STORE.equals(installing) && originating == null;
+            } catch (Throwable ignored) {
+                return false;
+            }
         }
     }
 

@@ -16,6 +16,7 @@ import java.util.List;
 
 import top.niunaijun.blackbox.core.env.BEnvironment;
 import top.niunaijun.blackbox.core.system.ISystemService;
+import top.niunaijun.blackbox.core.system.accounts.BAccountManagerService;
 import top.niunaijun.blackbox.core.system.pm.BPackageManagerService;
 import top.niunaijun.blackbox.utils.CloseUtils;
 import top.niunaijun.blackbox.utils.FileUtils;
@@ -95,6 +96,12 @@ public class BUserManagerService extends IBUserManagerService.Stub implements IS
                 saveUserInfoLocked();
                 FileUtils.deleteDir(BEnvironment.getUserDir(userId));
                 FileUtils.deleteDir(BEnvironment.getExternalUserDir(userId));
+                // Patch 28: the deleted user's per-user accounts file
+                // (accounts-<userId>.conf) must go too, or its accounts
+                // would come back if the user id is ever reused. This is
+                // the single deletion point — NOT RemoveUserExecutor,
+                // which also runs on clear-data of a single app.
+                BAccountManagerService.get().deleteUserAccounts(userId);
             }
         }
     }
@@ -103,6 +110,10 @@ public class BUserManagerService extends IBUserManagerService.Stub implements IS
         BUserInfo bUserInfo = new BUserInfo();
         bUserInfo.id = userId;
         bUserInfo.status = BUserStatus.ENABLE;
+        // Patch 28: record the real per-user creation time — BUserInfo.createTime
+        // was never set anywhere (always 0). Future per-user timestamps (e.g.
+        // install-time migration) can use it.
+        bUserInfo.createTime = System.currentTimeMillis();
         mUsers.put(userId, bUserInfo);
         synchronized (mUsers) {
             saveUserInfoLocked();
