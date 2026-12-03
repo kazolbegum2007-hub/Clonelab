@@ -356,6 +356,13 @@ Hook audit-এ ইচ্ছা করে নেওয়া হয়নি:
 - **ফোন-টেস্টে যাচাই বাকি** — (1) ক্লোনে sensor-info অ্যাপে প্রোফাইল মডেলের সেন্সর (A54-তে barometer নেই, 7a-তে আছে; Y17s gyro virtual); (2) Hook audit-এ `Pine.SensorManager.getSensorList` / `getDefaultSensor` PROFILE বনাম FAKE (fabrication ব্যর্থ হলে কোন টাইপে); (3) দুই ইউজারে accel/gyro/light-এর মান আলাদা (seeded per-user) + একই ইউজারে |accel| ~9.8; (4) barometer-মডেলের ক্লোনে আসল ফোনে barometer থাকলে মান আসে কি না; (5) সেন্সর-অ্যাপে ক্র্যাশ না হওয়া + unregister-এর পর পুনরায় register; (6) Diagnostics Identity "Sensors:" লাইন + Persona check Sensors MATCH; (7) আসল ফোনের dumpsys ডাম্প দিয়ে SENSOR_TABLE-এর সংখ্যা মেলানো।
 - Play Integrity, পাবলিক IP, MediaStore/SAF, same-UID ছিদ্র, deny-by-default, `isActiveSubId` classifier — আগের মতোই বাকি (Patch 21/22/23/24/25/26/27/28/29/30/31/32/33/34-এর তালিকা দেখুন)।
 
+## Patch 38-এ নেই (2026-12-03)
+- **x86 এমুলেটর সাপোর্ট — ইচ্ছা করে বাদ।** shadowhook 2.0.1-এ x86 নেই; x86 এমুলেটর বিল্ড দরকার হলে shadowhook-এর x86 পোর্ট লাগবে (upstream দেয় না)।
+- **Dobby inline __openat choke-point — আগের মতোই বাকি (Patch 26)।** এই প্যাচ শুধু x86 বাদ দিয়েছে; GOT-স্তরের হুকের সীমা (libc-ভেতরের কল, /apex লাইব্রেরি, স্ট্যাটিক লিংক, dlsym পয়েন্টার, হাতে-লেখা syscall) অপরিবর্তিত।
+- **Java কোড / CMakeLists.txt ছোঁয়া হয়নি (ইচ্ছা করে)।** Patch 36-র Java ফিক্স আর Patch 37-র bytesig ফিক্স যেমন আছে তেমনই আছে; DEVICE_TABLE, সেন্সর, Play Integrity, পাবলিক IP, xCam/C Lab — আগের মতোই বাকি।
+- **ফোন-টেস্টে যাচাই বাকি** — বিল্ড সবুজ + APK artifact; অ্যাপ খোলে কি না; Meto ক্লোনে নেটিভ হুক কাজ করে কি না।
+- সেন্সর, Play Integrity, পাবলিক IP, MediaStore/SAF, same-UID ছিদ্র, deny-by-default, `isActiveSubId` classifier — আগের মতোই বাকি (Patch 21–37-এর তালিকা দেখুন)।
+
 ## Patch 37-এ নেই (2026-12-03)
 - **arm64-v8a লিংক এখনো চেষ্টা হয়নি।** বিল্ড প্রথম ফেইল করা ABI (armeabi-v7a)-তেই থামে; একই CMakeLists ফিক্স দুই ABI-তেই প্রযোজ্য, তবে arm64 ধাপে নতুন এরর আসতে পারে (যেমন arch-নির্দিষ্ট সোর্স)।
 - **Dobby inline __openat choke-point — আগের মতোই বাকি (Patch 26)।** এই প্যাচ শুধু bytesig duplicate সরিয়েছে; GOT-স্তরের হুকের সীমা (libc-ভেতরের কল, /apex লাইব্রেরি, স্ট্যাটিক লিংক, dlsym পয়েন্টার, হাতে-লেখা syscall) অপরিবর্তিত।

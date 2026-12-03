@@ -14,7 +14,11 @@ android {
         consumerProguardFiles "consumer-rules.pro"
         ndk {
             // 设置支持的SO库架构
-            abiFilters 'armeabi-v7a', 'arm64-v8a', 'x86'
+            // Patch 38: x86 বাদ — shadowhook 2.0.1-এ x86 (i386) সাপোর্ট নেই
+            // (shadowhook_cpu_context_t শুধু __aarch64__/__arm__-এ defined);
+            // app-এর APK split-ও শুধু armeabi-v7a + arm64-v8a (app/build.gradle),
+            // pine-core-ও শুধু এই দুটো ABI — x86 .so বানানো হতো কিন্তু প্যাকেজ হতো না।
+            abiFilters 'armeabi-v7a', 'arm64-v8a'
         }
     }
 

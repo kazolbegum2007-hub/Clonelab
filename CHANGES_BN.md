@@ -5,6 +5,25 @@
 একটাই জিপ। রেপো রুটে আনজিপ করলেই Replace / Add হয়ে যাবে। ভেতরে
 `Clonelab-main/Clonelab-main/` নেস্টেড ফোল্ডার নেই।
 
+## Patch 38 — x86 নেটিভ বিল্ড বাদ (shadowhook-এর x86 সাপোর্ট নেই) (2026-12-03)
+
+## কেন
+Patch 37-র bytesig ফিক্স কাজ করেছে — বিল্ড লগ (run 2026-12-03 09:36 UTC) দেখাচ্ছে armeabi-v7a [65/65] আর arm64-v8a [62/62] `libblackbox.so` লিংক হয়েছে। তারপর বিল্ড x86-এ গিয়ে ফেইল করেছে:
+`Bcore/src/main/cpp/third_party/shadowhook/include/shadowhook.h:184:42: error: unknown type name 'shadowhook_cpu_context_t'` — `> Task :Bcore:externalNativeBuildDebug FAILED`, টার্গেট i686।
+
+## কী বদলেছে
+- **`Bcore/build.gradle:17` (একটাই আসল বদল)** — `abiFilters 'armeabi-v7a', 'arm64-v8a', 'x86'` → `abiFilters 'armeabi-v7a', 'arm64-v8a'`। কারণ যাচাই করা: `shadowhook_cpu_context_t` শুধু `#elif defined(__aarch64__)` আর `#elif defined(__arm__)`-এ defined (shadowhook.h ~167, ~176); x86 (`__i386__`)-এ কোনো ব্রাঞ্চই নেওয়া হয় না, কিন্তু লাইন 184 ওই টাইপটা শর্ত ছাড়াই ব্যবহার করে — upstream shadowhook 2.0.1-এ x86 সাপোর্টই নেই। শুধু `NativePropertyHook.cpp` গার্ড করলে হতো না — bytehook নিজেও shadowhook.h include করে (`bh_task_manager.c:42`), তাই bytehook-এর নিজের সোর্সও x86-এ ফেইল করত। ভেন্ডর করা shadowhook হেডার ছোঁয়া হয়নি (Patch 26-র নিয়ম), per-file x86 গার্ডও দেওয়া হয়নি।
+- **যাচাই করা যুক্তি:** টেস্ট ফোন দুটোই arm64 (iQOO I2302, vivo V2310); `app/build.gradle`-এর APK split শুধু armeabi-v7a (লাইন 31/51) আর arm64-v8a (লাইন 41/61) — x86 .so বানানো হতো কিন্তু কখনো প্যাকেজ হতো না; `Bcore/pine-core/build.gradle:22`-ও শুধু এই দুটো ABI। সব `.gradle` + `.github/workflows/*.yml` ফাইলে `x86` খুঁজে দেখা হয়েছে — আর কোথাও x86 নেই, শুধু এই এক জায়গাতেই ছিল।
+- **Scan 7 (নতুন)** — সব `*.gradle` + workflow `.yml`-এ `x86` grep; abiFilters-এ আর x86 নেই।
+
+## সৎ সীমা
+- **এখানে কম্পাইল হয়নি — এই প্যাচের একমাত্র প্রমাণ পরের GitHub Actions বিল্ড।** সবুজ বিল্ড + APK artifact = ঠিক হয়েছে; ইনস্টল করার APK arm64-টাই।
+- **x86 এমুলেটরে আর চলবে না** — এই বিল্ডে x86 সাপোর্ট নেই। x86 এমুলেটর বিল্ড কখনো দরকার হলে shadowhook-এর x86 পোর্ট লাগবে, যা upstream দেয় না।
+
+## Patch 38 টেস্ট করার তালিকা (ফোনে)
+1. Patch 38 বিল্ড সবুজ হয় কি না (এটাই এই প্যাচের প্রমাণ) — `:Bcore:externalNativeBuildDebug` পাস করে, APK artifact আসে কি না।
+2. arm64 APK ইনস্টল করে অ্যাপ খোলে কি না; Meto ক্লোনে নেটিভ হুক (ro.*) কাজ করে কি না।
+
 ## Patch 37 — নেটিভ লিংক-ফিক্স (bytesig.c duplicate) (2026-12-03)
 
 ## কেন
