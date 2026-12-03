@@ -75,15 +75,83 @@ public class SystemProviderStub extends ClassInvocationStub implements BContentP
         if (deviceNameResult != null) {
             return deviceNameResult;
         }
-        if (args != null && args.length > 0) {
-            Object arg = args[0];
-            if (arg instanceof String) {
-                args[0] = BlackBoxCore.getHostPkg();
-            } else if (arg.getClass().getName().equals(BRAttributionSource.getRealClass().getName())) {
-                ContextCompat.fixAttributionSourceState(arg, BlackBoxCore.getHostUid());
-            }
+        // Patch 40 (Diagnostics #18 LoginActivity crash): the old code
+        // only inspected args[0] for an AttributionSource, but on
+        // Android 11+ IContentProvider.call() is
+        // call(callingPkg, attributionSource, method, arg, extras) —
+        // args[0] is the callingPkg String, the AttributionSource is
+        // args[1] (same position in query/insert/update/delete/
+        // bulkInsert/openFile/getType). The old else-if branch could
+        // therefore never fire for any provider method, the parcelled
+        // source kept the virtual uid 10001 while the Binder calling
+        // uid is the host uid 10764, and system_server threw
+        // SecurityException ("Calling uid: 10764 doesn't match source
+        // uid: 10001") on the first Meto launch. Scan ALL args.
+        // Runs after the intercepts above, so android_id / device
+        // name answers are untouched (they return before this point).
+        fixProviderArgs(args);
+        try {
+            return method.invoke(mBase, args);
+        } catch (Throwable e) {
+            // Fail open: a provider-call failure must NEVER crash the
+            // app (this invoke is the inner frame of the #18 stack:
+            // SystemProviderStub.java:86). DeviceConfig reads get an
+            // empty Bundle ("no settings found") and fall back to
+            // their default, so the Activity resumes. The ERROR line
+            // is the proof.
+            Throwable cause = e.getCause() == null ? e : e.getCause();
+            HookAudit.recordPine("SystemProviderStub." + method.getName(),
+                    "ERROR", String.valueOf(cause));
+            return safeDefault(method);
         }
-        return method.invoke(mBase, args);
+    }
+
+    /**
+     * Replaces the callingPkg String (args[0], host pkg as before)
+     * and fixes every AttributionSource found anywhere in args.
+     * Uid policy unchanged from before: always the host uid.
+     * Best effort: on Android 10 and below there is no
+     * AttributionSource at all, and if the fix itself fails the call
+     * below still runs under its own fail-open catch.
+     */
+    private static void fixProviderArgs(Object[] args) {
+        if (args == null || args.length == 0) {
+            return;
+        }
+        if (args[0] instanceof String) {
+            args[0] = BlackBoxCore.getHostPkg();
+        }
+        try {
+            String attributionSourceClassName = BRAttributionSource.getRealClass().getName();
+            for (Object arg : args) {
+                if (arg != null && arg.getClass().getName().equals(attributionSourceClassName)) {
+                    ContextCompat.fixAttributionSourceState(arg, BlackBoxCore.getHostUid());
+                }
+            }
+        } catch (Throwable ignored) {
+            // Best effort only; see above.
+        }
+    }
+
+    /**
+     * Safe default for a failed provider call. call() gets an empty
+     * Bundle, query() an empty cursor with the settings columns;
+     * int-returning methods get 0 (returning null there would throw
+     * NullPointerException when the dynamic proxy unboxes it);
+     * everything else gets null.
+     */
+    private static Object safeDefault(Method method) {
+        String name = method.getName();
+        if ("call".equals(name)) {
+            return new Bundle();
+        }
+        if ("query".equals(name)) {
+            return new MatrixCursor(new String[]{"_id", "name", "value"});
+        }
+        if ("update".equals(name) || "delete".equals(name) || "bulkInsert".equals(name)) {
+            return 0;
+        }
+        return null;
     }
 
     /**

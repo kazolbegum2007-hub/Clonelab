@@ -97,19 +97,26 @@ class XpActivity : LoadingActivity() {
 
     override fun onStart() {
         super.onStart()
-        // Patch 39: auto-install the bundled C Lab (xCam v1.2)
-        // module the first time the Xposed page opens in this
-        // process, so it shows in the list and can be enabled
-        // without a manual APK import. Fail-open: a failed install
-        // only toasts once — the page still loads, and installing
-        // a module by hand (FAB) works as before. On success the
-        // list refreshes so the new module appears at once.
+        // Patch 40: auto-install the bundled C Lab (xCam v1.2)
+        // BOTH ways the first time the Xposed page opens in this
+        // process — as the module (P39 path, kept) and as a
+        // launchable app in every existing virtual user, so it
+        // appears inside the clones. The profile screen is the
+        // primary trigger (it knows its user); this page is the
+        // backup for users never opened in a profile. Fail-open:
+        // a failed install only toasts once — the page still
+        // loads, and installing a module by hand (FAB) works as
+        // before. On success the list refreshes so the new module
+        // appears at once.
         if (!CLabInstaller.autoAttemptDone) {
             CLabInstaller.autoAttemptDone = true
-            CLabInstaller.ensureInstalled(this) { ok, msg ->
+            CLabInstaller.ensureDualInstalledForAllUsers(this) { ok, msg ->
                 runOnUiThread {
                     if (ok) {
                         viewModel.getInstalledModule()
+                        if (msg != null) {
+                            toast(msg)
+                        }
                     } else if (msg != null) {
                         toast("C Lab auto-install failed: $msg")
                     }

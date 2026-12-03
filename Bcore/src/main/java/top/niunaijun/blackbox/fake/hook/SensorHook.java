@@ -226,9 +226,7 @@ public final class SensorHook {
                             HookAudit.recordPine(
                                     "Pine.SensorManager.getSensorList",
                                     "PROFILE",
-                                    fake.size() + " sensors ("
-                                            + VirtualUserSettings
-                                            .effectiveModel() + ")");
+                                    sensorListPreview(type, fake.size()));
                         } else {
                             HookAudit.recordPine(
                                     "Pine.SensorManager.getSensorList",
@@ -236,7 +234,8 @@ public final class SensorHook {
                                     "filtered real fallback for types "
                                             + sFallbackTypes
                                             + " (fabrication failed), "
-                                            + fake.size() + " sensors");
+                                            + sensorListPreview(type,
+                                                    fake.size()));
                         }
                     } catch (Throwable ignored) {
                         // A failed fake must never break the read:
@@ -303,9 +302,7 @@ public final class SensorHook {
                             HookAudit.recordPine(
                                     "Pine.SensorManager.getDynamicSensorList",
                                     "PROFILE",
-                                    fake.size() + " sensors ("
-                                            + VirtualUserSettings
-                                            .effectiveModel() + ")");
+                                    sensorListPreview(type, fake.size()));
                         } else {
                             HookAudit.recordPine(
                                     "Pine.SensorManager.getDynamicSensorList",
@@ -313,7 +310,8 @@ public final class SensorHook {
                                     "filtered real fallback for types "
                                             + sFallbackTypes
                                             + " (fabrication failed), "
-                                            + fake.size() + " sensors");
+                                            + sensorListPreview(type,
+                                                    fake.size()));
                         }
                     } catch (Throwable ignored) {
                         // A failed fake must never break the read:
@@ -433,6 +431,28 @@ public final class SensorHook {
     // ------------------------------------------------------------------
     // Fabricated sensor cache
     // ------------------------------------------------------------------
+
+    /**
+     * Patch 40: the audit preview for a sensor-list call must name
+     * the requested type. {@code getSensorList(TYPE_PROXIMITY)}
+     * correctly returns 1 sensor and
+     * {@code getSensorList(TYPE_ALL)} returns the full roster, but
+     * the old preview ("N sensors (model)") hid the type, so a
+     * per-type call looked like a broken roster (Diagnostics #18:
+     * user 0 "1 sensors" twice and "10 sensors" once — three
+     * launches, whose first sensor call differed). TYPE_ALL has no
+     * short name ({@code sensorTypeShortName(-1)} would print
+     * "type -1"), so it is spelled "ALL". Behaviour is unchanged:
+     * only the string passed to {@code HookAudit.recordPine}.
+     */
+    private static String sensorListPreview(int type, int size) {
+        String typeName = type == Sensor.TYPE_ALL
+                ? "ALL"
+                : VirtualUserSettings.sensorTypeShortName(type);
+        return "type=" + typeName + " (" + type + "): "
+                + size + " sensors ("
+                + VirtualUserSettings.effectiveModel() + ")";
+    }
 
     /**
      * The fabricated list for getSensorList(type): the full roster

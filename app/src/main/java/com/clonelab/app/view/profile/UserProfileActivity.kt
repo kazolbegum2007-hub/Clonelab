@@ -22,6 +22,7 @@ import com.clonelab.app.data.profile.CLabInstaller
 import com.clonelab.app.data.profile.CLabSettingsWriter
 import com.clonelab.app.data.profile.VirtualProfileStore
 import com.clonelab.app.databinding.ActivityUserProfileBinding
+import com.clonelab.app.util.AppLogger
 import com.clonelab.app.util.inflate
 import com.clonelab.app.util.toast
 import com.clonelab.app.view.base.LoadingActivity
@@ -1504,7 +1505,7 @@ class UserProfileActivity : LoadingActivity() {
         val xpOn = try { BXposedManager.get().isXPEnable() } catch (e: Throwable) { false }
         val clabOn = try { BXposedManager.get().isModuleEnable(XposedConfig.CLAB_PACKAGE) } catch (e: Throwable) { false }
         if (!xpOn || !clabOn) {
-            val offHint = sectionHint("Camera & Mic (C Lab) is off: enable Xposed and the C Lab module on the Xposed page first, then come back here to pick which clones it runs in. C Lab is a separate Xposed module (xCam fork, GPL-3.0).")
+            val offHint = sectionHint("Camera & Mic (C Lab) is off: C Lab installs itself automatically from the bundled xCam v1.2 when Xposed is on. If Xposed is off, enable it on the Xposed page first, then come back here to pick which clones it runs in. C Lab is a separate Xposed module (xCam fork, GPL-3.0).")
             container.addView(offHint, insertAt++)
             val openXpButton = android.widget.Button(this).apply {
                 layoutParams = LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(4) }
@@ -1512,47 +1513,126 @@ class UserProfileActivity : LoadingActivity() {
                 setOnClickListener { XpActivity.start(this@UserProfileActivity) }
             }
             container.addView(openXpButton, insertAt++)
-            // Patch 39: one-tap install of the bundled C Lab module
-            // (xCam v1.2, shipped inside the APK). Only offered when
-            // Xposed itself is already on — installing the module
-            // while Xposed is off would leave it inert, and the
-            // Xposed page is the right place to turn Xposed on.
-            // Install + enable runs in the background (CLabInstaller
-            // is fail-open: a missing asset or failed install only
-            // toasts, never crashes). On success this section is
-            // rebuilt in place so the scope switches appear at once
-            // — the profile fields above it are untouched.
+            // Patch 40: the bundled C Lab installs AUTOMATICALLY
+            // now — dual install (module + launchable app in this
+            // user, CLabInstaller.ensureDualInstalled) — as soon as
+            // this profile screen opens with Xposed on and C Lab
+            // missing, once per process per user
+            // (markProfileAutoAttempt). No trip to the Xposed page
+            // is needed any more. The button below is the manual
+            // retry after a failed auto-install; it always runs.
             if (xpOn && !clabOn) {
+                val installStatus = TextView(this).apply {
+                    layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) }
+                    textSize = 14f
+                    text = "Installing C Lab automatically…"
+                }
                 val installButton = android.widget.Button(this).apply {
                     layoutParams = LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(4) }
                     text = "Install C Lab now (bundled xCam v1.2)"
                 }
-                installButton.setOnClickListener {
+                fun runDualInstall() {
                     installButton.isEnabled = false
                     installButton.text = "Installing C Lab…"
-                    CLabInstaller.ensureInstalled(this@UserProfileActivity) { ok, msg ->
+                    installStatus.text = "Installing C Lab (module + app)…"
+                    CLabInstaller.ensureDualInstalled(this@UserProfileActivity, userId) { ok, msg ->
                         runOnUiThread {
                             if (ok) {
-                                toast("C Lab installed — pick which clones it runs in below.")
+                                toast(if (msg != null) "C Lab installed — $msg" else "C Lab installed — pick which clones it runs in below.")
                                 container.removeView(offHint)
                                 container.removeView(openXpButton)
                                 container.removeView(installButton)
+                                container.removeView(installStatus)
                                 addPatch30CLabFields()
                             } else {
                                 installButton.isEnabled = true
                                 installButton.text = "Install C Lab now (bundled xCam v1.2)"
+                                installStatus.text = "C Lab install failed: ${msg ?: "unknown error"} — tap Install C Lab to retry."
                                 toast("C Lab install failed: ${msg ?: "unknown error"}")
                             }
                         }
                     }
                 }
+                installButton.setOnClickListener { runDualInstall() }
                 container.addView(installButton, insertAt++)
+                container.addView(installStatus, insertAt++)
+                if (CLabInstaller.markProfileAutoAttempt(userId)) {
+                    runDualInstall()
+                } else {
+                    installStatus.text = "C Lab is not installed yet — tap Install C Lab to install it."
+                }
             }
             return
         }
 
         container.addView(sectionLabel("Camera & Mic (C Lab)"), insertAt++)
         container.addView(sectionHint("C Lab — xCam v1.2 by hazbu (https://github.com/hazbu/xCam), GPL-3.0, bundled with CloneLab. It replaces the camera feed with a video or image and the mic input with an audio file, per clone. Default is the real camera and mic — nothing is faked until you switch it on and scope it to a clone below."), insertAt++)
+        // Patch 40: open the C Lab APP inside this clone. The
+        // module alone has no launcher entry the user can tap —
+        // the bundled APK does (MainActivity, MAIN/LAUNCHER), so
+        // once it is installed as a normal app in this user
+        // (CLabInstaller dual install) it opens here, and the
+        // user picks video/photo inside it. The state line never
+        // uses BlackBoxCore.isInstalled: while the module is
+        // enabled that reads true for every user (phantom), so
+        // CLabInstaller.isAppInstalled (per-user data dir) is the
+        // real check. A failed launch retries the install once
+        // instead of sending the user to an empty module screen.
+        val clabAppStatus = TextView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) }
+            textSize = 14f
+        }
+        container.addView(clabAppStatus, insertAt++)
+        val openClabAppButton = android.widget.Button(this).apply {
+            layoutParams = LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(4) }
+        }
+        fun refreshClabAppState() {
+            if (CLabInstaller.isAppInstalled(userId)) {
+                clabAppStatus.text = "C Lab app is installed in this user — open it to pick a video or photo for the camera, or audio for the mic."
+                openClabAppButton.text = "Open C Lab app"
+            } else {
+                clabAppStatus.text = "C Lab app is not installed in this user yet — tap below to add it to this user's app list."
+                openClabAppButton.text = "Install C Lab app in this user"
+            }
+        }
+        fun openClabApp() {
+            val launched = try {
+                BlackBoxCore.get().launchApk(CLabInstaller.CLAB_PACKAGE, userId)
+            } catch (e: Throwable) {
+                false
+            }
+            if (launched) {
+                AppLogger.success("CLAB", "C Lab app launched in virtual user $userId")
+            } else {
+                AppLogger.failure("CLAB", "C Lab app launch failed in virtual user $userId")
+                toast("C Lab app could not be opened — try installing it again.")
+            }
+        }
+        openClabAppButton.setOnClickListener {
+            if (CLabInstaller.isAppInstalled(userId)) {
+                openClabApp()
+            } else {
+                openClabAppButton.isEnabled = false
+                openClabAppButton.text = "Installing C Lab app…"
+                clabAppStatus.text = "Installing C Lab app in this user…"
+                CLabInstaller.ensureDualInstalled(this@UserProfileActivity, userId) { ok, msg ->
+                    runOnUiThread {
+                        openClabAppButton.isEnabled = true
+                        refreshClabAppState()
+                        if (ok) {
+                            if (msg != null) {
+                                toast("C Lab installed — $msg")
+                            }
+                            openClabApp()
+                        } else {
+                            toast("C Lab install failed: ${msg ?: "unknown error"}")
+                        }
+                    }
+                }
+            }
+        }
+        container.addView(openClabAppButton, insertAt++)
+        refreshClabAppState()
         container.addView(sectionLabel("C Lab scope — which clones it runs in"), insertAt++)
         clabScopeHint = TextView(this).apply {
             layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) }
