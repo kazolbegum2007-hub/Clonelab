@@ -18,24 +18,76 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <atomic>
 #include <mutex>
 #include <string>
 #include <vector>
 
 #include <android/dlext.h>
+#include <arpa/inet.h>
 #include <dirent.h>
 #include <dlfcn.h>
 #include <elf.h>
 #include <fcntl.h>
+#include <ifaddrs.h>
 #include <limits.h>
 #include <link.h>
+#include <net/if.h>
+#include <netinet/in.h>
+#include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
+#include "../BoxCore.h"
 #include "../IO.h"
 #include "../Log.h"
 #include "LibXposedNative.h"
+
+// Patch 49: SIOC* request codes (linux/sockios.h). Guarded so the
+// system header wins when it defines them — the values below are the
+// canonical Linux numbers, used only as a fallback.
+#ifndef SIOCGIFHWADDR
+#define SIOCGIFHWADDR 0x8927
+#endif
+#ifndef SIOCGIFADDR
+#define SIOCGIFADDR 0x8915
+#endif
+#ifndef SIOCGIFNETMASK
+#define SIOCGIFNETMASK 0x891b
+#endif
+#ifndef SIOCGIFFLAGS
+#define SIOCGIFFLAGS 0x8913
+#endif
+#ifndef SIOCGIFBRDADDR
+#define SIOCGIFBRDADDR 0x8919
+#endif
+#ifndef SIOCGIFDSTADDR
+#define SIOCGIFDSTADDR 0x8917
+#endif
+#ifndef SIOCGIFMTU
+#define SIOCGIFMTU 0x8921
+#endif
+#ifndef SIOCGIFINDEX
+#define SIOCGIFINDEX 0x8933
+#endif
+#ifndef SIOCGIFCONF
+#define SIOCGIFCONF 0x8912
+#endif
+#ifndef SIOCSIFHWADDR
+#define SIOCSIFHWADDR 0x8924
+#endif
+#ifndef SIOCSIFADDR
+#define SIOCSIFADDR 0x8916
+#endif
+#ifndef SIOCSIFNETMASK
+#define SIOCSIFNETMASK 0x891c
+#endif
+#ifndef SIOCSIFFLAGS
+#define SIOCSIFFLAGS 0x8914
+#endif
 
 #include <errno.h>
 
@@ -77,6 +129,256 @@ inline void logDenied(const char *symbol, const char *path) {
     if (path != nullptr) {
         ALOGD("NativeIOHook: %s EACCES for %s", symbol, path);
     }
+}
+
+// ---------------------------------------------------------------------------
+// Patch 49: native Live Trace — MEASUREMENT ONLY (log only, fakes nothing).
+//
+// Why: Diagnostics #23/#24 proved every watched Java API returns the
+// profile value, yet Meto still restores the old account. The remaining
+// suspect reads are native (libc open/ioctl/getifaddrs from Meto's own
+// .so), which no Java hook can see. These wrappers already intercept
+// those calls for the redirect; Patch 49 only makes the interceptions
+// visible in live-trace.log, via a JNI up-call to
+// LiveTrace.recordSampled (same fail-silent pattern as BoxCore.cpp's
+// recordHookHealth/recordHookAuditPine — FindClass fresh is avoided
+// here: the class + method id are cached once by initTrace, so the hot
+// path does no class loading).
+//
+// Cost when tracing is OFF: one clock_gettime + two cached atomic reads
+// per wrapped call (the flag file is polled at most once per second).
+// When tracing is ON, one JNI up-call per logged line — the Java side
+// folds repeats (see LiveTrace.recordSampled).
+//
+// Recursion guards (both, belt and braces):
+//  (a) thread_local s_inNativeLog — set around the JNI up-call, so any
+//      wrapped call re-entered from inside the up-call skips logging;
+//  (b) paths under CloneLab's own diagnostics dir (the live-trace.log /
+//      flag file itself) are never logged — LiveTrace's own file writes
+//      must never re-enter these wrappers.
+// ::access in the flag gate calls libc directly: libblackbox.so is
+// excluded from GOT patching (isDataLibPath), so it can never be
+// wrapped, and resolveAtPath/my_* only ever call saved real_* pointers.
+//
+// Volume control: sensitive paths (isSensitivePath) get one line per
+// (api,path) per second; every other open shares ONE aggregate sample
+// key ("NativeIO.mundane" — one line/sec total, last path + folded
+// count, Java side). Total native lines are capped at
+// kNativeTraceCap per process lifetime (counted in emitNativeTrace;
+// suppressed lines are counted, never written).
+//
+// errno: every wrapper saves errno right after the real call and
+// restores it after logging — the JNI up-call may clobber errno.
+// ---------------------------------------------------------------------------
+
+// Patch 49 state. All fail-open: if initTrace never ran (or failed),
+// s_traceReady stays false and every emit is a no-op.
+thread_local bool s_inNativeLog = false;
+static std::atomic<int> s_nativeEmitted{0};
+static std::atomic<int> s_nativeSuppressed{0};
+static const int kNativeTraceCap = 2000;  // max native lines per process lifetime
+static std::string g_diagDir;             // <filesDir>/diagnostics
+static std::string g_traceFlagPath;       // <filesDir>/diagnostics/live-trace.enabled
+static std::atomic<long> s_tracePollMs{0};
+static std::atomic<bool> s_traceFlagOn{false};
+static std::atomic<bool> s_traceReady{false};
+static jclass g_liveTraceClass = nullptr;  // global ref, set by initTrace
+static jmethodID g_recordSampledMid = nullptr;
+
+static bool startsWithStr(const char *s, const char *prefix) {
+    if (s == nullptr || prefix == nullptr) return false;
+    size_t n = strlen(prefix);
+    return strncmp(s, prefix, n) == 0;
+}
+
+// Sensitive paths: always eligible for a per-path line (1/sec per path).
+// These are the paths a fingerprint read would touch — /proc/cpuinfo,
+// /sys/class/net/wlan0/address, /proc/net/*, /sys/devices/* and the
+// shared-storage / system-state paths. Everything else is mundane.
+static bool isSensitivePath(const char *path) {
+    if (path == nullptr) return false;
+    if (startsWithStr(path, "/proc/") || startsWithStr(path, "/sys/") ||
+        startsWithStr(path, "/dev/") || startsWithStr(path, "/storage/") ||
+        startsWithStr(path, "/sdcard") || startsWithStr(path, "/data/misc") ||
+        startsWithStr(path, "/data/system")) {
+        return true;
+    }
+    size_t len = strlen(path);
+    return len > 5 && strcmp(path + len - 5, ".prop") == 0;
+}
+
+// CloneLab's own diagnostics dir: LiveTrace's own file writes must never
+// re-enter these wrappers (plus the thread_local guard above).
+static bool isDiagnosticsPath(const char *path) {
+    if (path == nullptr || g_diagDir.empty()) return false;
+    return startsWithStr(path, g_diagDir.c_str());
+}
+
+static const char *errnoName(int e) {
+    switch (e) {
+        case EACCES: return "EACCES";
+        case ENOENT: return "ENOENT";
+        case EPERM: return "EPERM";
+        case ENOTDIR: return "ENOTDIR";
+        case EINVAL: return "EINVAL";
+        case ENODEV: return "ENODEV";
+        case ENOSYS: return "ENOSYS";
+        case EFAULT: return "EFAULT";
+        case EBADF: return "EBADF";
+        case EAGAIN: return "EAGAIN";
+        case ENOMEM: return "ENOMEM";
+        case ELOOP: return "ELOOP";
+        case ENAMETOOLONG: return "ENAMETOOLONG";
+        case EIO: return "EIO";
+        case EEXIST: return "EEXIST";
+        case ENOSPC: return "ENOSPC";
+        case EROFS: return "EROFS";
+        case EINTR: return "EINTR";
+        case EMFILE: return "EMFILE";
+        case ENFILE: return "ENFILE";
+        default: return nullptr;
+    }
+}
+
+// Cheap off-gate: poll the flag file at most once per second (the file
+// itself is the cross-process switch — the host creates/deletes it).
+static bool traceGate() {
+    if (!s_traceReady.load(std::memory_order_acquire)) return false;
+    struct timespec ts{};
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    long nowMs = static_cast<long>(ts.tv_sec) * 1000L + ts.tv_nsec / 1000000L;
+    long last = s_tracePollMs.load(std::memory_order_relaxed);
+    if (nowMs - last < 1000) {
+        return s_traceFlagOn.load(std::memory_order_relaxed);
+    }
+    s_tracePollMs.store(nowMs, std::memory_order_relaxed);
+    bool on = !g_traceFlagPath.empty() && ::access(g_traceFlagPath.c_str(), F_OK) == 0;
+    s_traceFlagOn.store(on, std::memory_order_relaxed);
+    return on;
+}
+
+// JNIEnv for the calling thread. Follows BoxCore::ensureEnvCreated's
+// precedent (NativePropertyHook's JNI up-call does the same): an
+// unattached native thread is attached and stays attached for the
+// process lifetime. Fail-silent: null means "skip this line".
+static JNIEnv *getTraceEnv() {
+    JavaVM *vm = BoxCore::getJavaVM();
+    if (vm == nullptr) return nullptr;
+    JNIEnv *env = nullptr;
+    if (vm->GetEnv(reinterpret_cast<void **>(&env), JNI_VERSION_1_6) == JNI_OK) {
+        return env;
+    }
+    if (vm->AttachCurrentThread(&env, nullptr) == JNI_OK) {
+        return env;
+    }
+    return nullptr;
+}
+
+// One native line into LiveTrace.recordSampled. Never throws, never
+// blocks the wrapped call beyond one JNI round-trip. The cap counts
+// lines actually emitted (up-calls that ran); sampled-out lines were
+// already folded by Java and never reach here.
+static void emitNativeTrace(const char *api, const char *source,
+                            const std::string &value, bool ok,
+                            const char *reason, const std::string &sampleKey) {
+    if (s_inNativeLog) return;
+    if (!traceGate()) return;
+    if (s_nativeEmitted.load(std::memory_order_relaxed) >= kNativeTraceCap) {
+        s_nativeSuppressed.fetch_add(1, std::memory_order_relaxed);
+        static std::atomic<bool> s_capLogged{false};
+        bool expected = false;
+        if (s_capLogged.compare_exchange_strong(expected, true)) {
+            ALOGD("NativeIOHook: native trace cap %d reached, further native lines suppressed",
+                  kNativeTraceCap);
+        }
+        return;
+    }
+    s_inNativeLog = true;
+    JNIEnv *env = getTraceEnv();
+    if (env != nullptr && g_liveTraceClass != nullptr && g_recordSampledMid != nullptr) {
+        jstring japi = env->NewStringUTF(api);
+        jstring jsource = env->NewStringUTF(source);
+        jstring jvalue = env->NewStringUTF(value.c_str());
+        jstring jreason = env->NewStringUTF(reason == nullptr ? "ok" : reason);
+        jstring jkey = env->NewStringUTF(sampleKey.c_str());
+        if (japi != nullptr && jsource != nullptr && jvalue != nullptr &&
+            jreason != nullptr && jkey != nullptr) {
+            env->CallStaticVoidMethod(g_liveTraceClass, g_recordSampledMid,
+                                      japi, jsource, jvalue,
+                                      ok ? JNI_TRUE : JNI_FALSE, jreason, jkey);
+        }
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        if (japi != nullptr) env->DeleteLocalRef(japi);
+        if (jsource != nullptr) env->DeleteLocalRef(jsource);
+        if (jvalue != nullptr) env->DeleteLocalRef(jvalue);
+        if (jreason != nullptr) env->DeleteLocalRef(jreason);
+        if (jkey != nullptr) env->DeleteLocalRef(jkey);
+        s_nativeEmitted.fetch_add(1, std::memory_order_relaxed);
+    }
+    s_inNativeLog = false;
+}
+
+// Value for an open/stat-family line: path (48 chars, like LiveTrace's
+// preview) + " -> <redirected path>" when a redirect rule matched +
+// " errno=<NAME>" when the call failed. Never file contents.
+static std::string tracePathValue(const char *orig, const char *redir,
+                                  bool succeeded, int savedErrno) {
+    std::string value(orig == nullptr ? "?" : orig);
+    if (value.size() > 48u) value.resize(48u);
+    if (redir != nullptr && redir != orig) {
+        value += " -> ";
+        std::string r(redir);
+        if (r.size() > 48u) r.resize(48u);
+        value += r;
+    }
+    if (!succeeded) {
+        value += " errno=";
+        const char *name = errnoName(savedErrno);
+        if (name != nullptr) {
+            value += name;
+        } else {
+            value += std::to_string(savedErrno);
+        }
+    }
+    return value;
+}
+
+// One LiveTrace line for an open-family call. orig = path the caller
+// asked for (resolved absolute path for *at variants), redir = path
+// actually passed to libc (== orig when no redirect rule matched).
+// Sensitive paths: one line per (api,path) per second. Everything else:
+// one aggregate line per second total ("NativeIO.mundane" — last path +
+// folded count, Java side). Diagnostics-dir paths are never logged.
+static void traceOpen(const char *api, const char *orig, const char *redir,
+                      bool succeeded, int savedErrno) {
+    if (orig == nullptr || isDiagnosticsPath(orig)) return;
+    if (!traceGate()) return;  // cheap pre-check before building strings
+    bool redirected = redir != nullptr && redir != orig;
+    const char *source = !succeeded ? "NATIVE-ERROR"
+                         : redirected ? "NATIVE-REDIRECTED" : "NATIVE-REAL";
+    std::string key;
+    if (isSensitivePath(orig)) {
+        key = std::string(api) + "|" + orig;
+    } else {
+        key = "NativeIO.mundane";
+    }
+    emitNativeTrace(api, source, tracePathValue(orig, redir, succeeded, savedErrno),
+                    succeeded, "ok", key);
+}
+
+// Same as traceOpen, but only for sensitive paths — stat/access on a
+// mundane path stays silent (volume: stat is called on every file the
+// app touches). Sample key is always per (api,path).
+static void traceSensitivePath(const char *api, const char *orig, const char *redir,
+                               bool succeeded, int savedErrno) {
+    if (orig == nullptr || !isSensitivePath(orig) || isDiagnosticsPath(orig)) return;
+    if (!traceGate()) return;
+    bool redirected = redir != nullptr && redir != orig;
+    const char *source = !succeeded ? "NATIVE-ERROR"
+                         : redirected ? "NATIVE-REDIRECTED" : "NATIVE-REAL";
+    std::string key = std::string(api) + "|" + orig;
+    emitNativeTrace(api, source, tracePathValue(orig, redir, succeeded, savedErrno),
+                    succeeded, "ok", key);
 }
 
 // ---------------------------------------------------------------------------
@@ -129,6 +431,10 @@ ssize_t (*real_readlink)(const char *, char *, size_t);
 ssize_t (*real_readlinkat)(int, const char *, char *, size_t);
 char *(*real_getcwd)(char *, size_t);
 char *(*real___getcwd)(char *, size_t);
+// Patch 49: ioctl (SIOCGIFHWADDR etc.) + getifaddrs — same GOT patcher,
+// same fail-open rules as the rest of this file.
+int (*real_ioctl)(int, unsigned long, ...);
+int (*real_getifaddrs)(struct ifaddrs **);
 
 // redirectPath 命中规则时返回 malloc 的新串，否则原样返回入参
 inline const char *tryRedirect(const char *path) {
@@ -262,7 +568,10 @@ int my_open(const char *path, int flags, ...) {
     }
     const char *redir = tryRedirect(path);
     int r = real_open(redir, flags, mode);
-    if (r < 0 && errno == EACCES) logDenied("open", path);
+    int savedErrno = errno;  // Patch 49: logging below may clobber errno
+    if (r < 0 && savedErrno == EACCES) logDenied("open", path);
+    traceOpen("NativeIO.open", path, redir, r >= 0, savedErrno);
+    errno = savedErrno;
     releaseRedirect(path, redir);
     return r;
 }
@@ -285,7 +594,10 @@ int my_openat(int dirfd, const char *path, int flags, ...) {
     int useDirfd = resolved != nullptr ? AT_FDCWD : dirfd;
     const char *redir = tryRedirect(effective);
     int r = real_openat(useDirfd, redir, flags, mode);
-    if (r < 0 && errno == EACCES) logDenied("openat", path);
+    int savedErrno = errno;  // Patch 49: logging below may clobber errno
+    if (r < 0 && savedErrno == EACCES) logDenied("openat", path);
+    traceOpen("NativeIO.openat", effective, redir, r >= 0, savedErrno);
+    errno = savedErrno;
     releaseRedirect(effective, redir);
     free(resolved);
     return r;
@@ -294,7 +606,10 @@ int my_openat(int dirfd, const char *path, int flags, ...) {
 int my___open_2(const char *path, int flags) {
     const char *redir = tryRedirect(path);
     int r = real___open_2(redir, flags);
-    if (r < 0 && errno == EACCES) logDenied("__open_2", path);
+    int savedErrno = errno;  // Patch 49: logging below may clobber errno
+    if (r < 0 && savedErrno == EACCES) logDenied("__open_2", path);
+    traceOpen("NativeIO.__open_2", path, redir, r >= 0, savedErrno);
+    errno = savedErrno;
     releaseRedirect(path, redir);
     return r;
 }
@@ -309,7 +624,10 @@ int my___openat_2(int dirfd, const char *path, int flags) {
     int useDirfd = resolved != nullptr ? AT_FDCWD : dirfd;
     const char *redir = tryRedirect(effective);
     int r = real___openat_2(useDirfd, redir, flags);
-    if (r < 0 && errno == EACCES) logDenied("__openat_2", path);
+    int savedErrno = errno;  // Patch 49: logging below may clobber errno
+    if (r < 0 && savedErrno == EACCES) logDenied("__openat_2", path);
+    traceOpen("NativeIO.__openat_2", effective, redir, r >= 0, savedErrno);
+    errno = savedErrno;
     releaseRedirect(effective, redir);
     free(resolved);
     return r;
@@ -318,7 +636,10 @@ int my___openat_2(int dirfd, const char *path, int flags) {
 FILE *my_fopen(const char *path, const char *mode) {
     const char *redir = tryRedirect(path);
     FILE *f = real_fopen(redir, mode);
-    if (f == nullptr && errno == EACCES) logDenied("fopen", path);
+    int savedErrno = errno;  // Patch 49: logging below may clobber errno
+    if (f == nullptr && savedErrno == EACCES) logDenied("fopen", path);
+    traceOpen("NativeIO.fopen", path, redir, f != nullptr, savedErrno);
+    errno = savedErrno;
     releaseRedirect(path, redir);
     return f;
 }
@@ -350,7 +671,10 @@ int my_mkdirat(int dirfd, const char *path, mode_t mode) {
 int my_access(const char *path, int mode) {
     const char *redir = tryRedirect(path);
     int r = real_access(redir, mode);
-    if (r != 0 && errno == EACCES) logDenied("access", path);
+    int savedErrno = errno;  // Patch 49: logging below may clobber errno
+    if (r != 0 && savedErrno == EACCES) logDenied("access", path);
+    traceSensitivePath("NativeIO.access", path, redir, r == 0, savedErrno);
+    errno = savedErrno;
     releaseRedirect(path, redir);
     return r;
 }
@@ -365,7 +689,10 @@ int my_faccessat(int dirfd, const char *path, int mode, int flag) {
     int useDirfd = resolved != nullptr ? AT_FDCWD : dirfd;
     const char *redir = tryRedirect(effective);
     int r = real_faccessat(useDirfd, redir, mode, flag);
-    if (r != 0 && errno == EACCES) logDenied("faccessat", path);
+    int savedErrno = errno;  // Patch 49: logging below may clobber errno
+    if (r != 0 && savedErrno == EACCES) logDenied("faccessat", path);
+    traceSensitivePath("NativeIO.faccessat", effective, redir, r == 0, savedErrno);
+    errno = savedErrno;
     releaseRedirect(effective, redir);
     free(resolved);
     return r;
@@ -383,7 +710,10 @@ int my_fstatat(int dirfd, const char *path, struct stat *buf, int flags) {
     int useDirfd = resolved != nullptr ? AT_FDCWD : dirfd;
     const char *redir = tryRedirect(effective);
     int r = real_fstatat(useDirfd, redir, buf, flags);
-    if (r != 0 && errno == EACCES) logDenied("fstatat", path);
+    int savedErrno = errno;  // Patch 49: logging below may clobber errno
+    if (r != 0 && savedErrno == EACCES) logDenied("fstatat", path);
+    traceSensitivePath("NativeIO.fstatat", effective, redir, r == 0, savedErrno);
+    errno = savedErrno;
     releaseRedirect(effective, redir);
     free(resolved);
     return r;
@@ -399,7 +729,10 @@ int my_fstatat64(int dirfd, const char *path, struct stat64 *buf, int flags) {
     int useDirfd = resolved != nullptr ? AT_FDCWD : dirfd;
     const char *redir = tryRedirect(effective);
     int r = real_fstatat64(useDirfd, redir, buf, flags);
-    if (r != 0 && errno == EACCES) logDenied("fstatat64", path);
+    int savedErrno = errno;  // Patch 49: logging below may clobber errno
+    if (r != 0 && savedErrno == EACCES) logDenied("fstatat64", path);
+    traceSensitivePath("NativeIO.fstatat64", effective, redir, r == 0, savedErrno);
+    errno = savedErrno;
     releaseRedirect(effective, redir);
     free(resolved);
     return r;
@@ -497,7 +830,10 @@ DIR *my_opendir(const char *path) {
 int my_stat(const char *path, struct stat *buf) {
     const char *redir = tryRedirect(path);
     int r = real_stat(redir, buf);
-    if (r != 0 && errno == EACCES) logDenied("stat", path);
+    int savedErrno = errno;  // Patch 49: logging below may clobber errno
+    if (r != 0 && savedErrno == EACCES) logDenied("stat", path);
+    traceSensitivePath("NativeIO.stat", path, redir, r == 0, savedErrno);
+    errno = savedErrno;
     releaseRedirect(path, redir);
     return r;
 }
@@ -505,7 +841,10 @@ int my_stat(const char *path, struct stat *buf) {
 int my_lstat(const char *path, struct stat *buf) {
     const char *redir = tryRedirect(path);
     int r = real_lstat(redir, buf);
-    if (r != 0 && errno == EACCES) logDenied("lstat", path);
+    int savedErrno = errno;  // Patch 49: logging below may clobber errno
+    if (r != 0 && savedErrno == EACCES) logDenied("lstat", path);
+    traceSensitivePath("NativeIO.lstat", path, redir, r == 0, savedErrno);
+    errno = savedErrno;
     releaseRedirect(path, redir);
     return r;
 }
@@ -513,7 +852,10 @@ int my_lstat(const char *path, struct stat *buf) {
 int my_stat64(const char *path, struct stat64 *buf) {
     const char *redir = tryRedirect(path);
     int r = real_stat64(redir, buf);
-    if (r != 0 && errno == EACCES) logDenied("stat64", path);
+    int savedErrno = errno;  // Patch 49: logging below may clobber errno
+    if (r != 0 && savedErrno == EACCES) logDenied("stat64", path);
+    traceSensitivePath("NativeIO.stat64", path, redir, r == 0, savedErrno);
+    errno = savedErrno;
     releaseRedirect(path, redir);
     return r;
 }
@@ -541,7 +883,10 @@ int my_faccessat2(int dirfd, const char *path, int mode, int flags) {
     int useDirfd = resolved != nullptr ? AT_FDCWD : dirfd;
     const char *redir = tryRedirect(effective);
     int r = real_faccessat2(useDirfd, redir, mode, flags);
-    if (r != 0 && errno == EACCES) logDenied("faccessat2", path);
+    int savedErrno = errno;  // Patch 49: logging below may clobber errno
+    if (r != 0 && savedErrno == EACCES) logDenied("faccessat2", path);
+    traceSensitivePath("NativeIO.faccessat2", effective, redir, r == 0, savedErrno);
+    errno = savedErrno;
     releaseRedirect(effective, redir);
     free(resolved);
     return r;
@@ -578,7 +923,10 @@ int my___openat(int dirfd, const char *path, int flags, ...) {
     int useDirfd = resolved != nullptr ? AT_FDCWD : dirfd;
     const char *redir = tryRedirect(effective);
     int r = real___openat(useDirfd, redir, flags, mode);
-    if (r < 0 && errno == EACCES) logDenied("__openat", path);
+    int savedErrno = errno;  // Patch 49: logging below may clobber errno
+    if (r < 0 && savedErrno == EACCES) logDenied("__openat", path);
+    traceOpen("NativeIO.__openat", effective, redir, r >= 0, savedErrno);
+    errno = savedErrno;
     releaseRedirect(effective, redir);
     free(resolved);
     return r;
@@ -601,7 +949,10 @@ int my___open(const char *path, int flags, ...) {
     }
     const char *redir = tryRedirect(path);
     int r = real___open(redir, flags, mode);
-    if (r < 0 && errno == EACCES) logDenied("__open", path);
+    int savedErrno = errno;  // Patch 49: logging below may clobber errno
+    if (r < 0 && savedErrno == EACCES) logDenied("__open", path);
+    traceOpen("NativeIO.__open", path, redir, r >= 0, savedErrno);
+    errno = savedErrno;
     releaseRedirect(path, redir);
     return r;
 }
@@ -616,7 +967,10 @@ int my_creat(const char *path, mode_t mode) {
     }
     const char *redir = tryRedirect(path);
     int r = real_creat(redir, mode);
-    if (r < 0 && errno == EACCES) logDenied("creat", path);
+    int savedErrno = errno;  // Patch 49: logging below may clobber errno
+    if (r < 0 && savedErrno == EACCES) logDenied("creat", path);
+    traceOpen("NativeIO.creat", path, redir, r >= 0, savedErrno);
+    errno = savedErrno;
     releaseRedirect(path, redir);
     return r;
 }
@@ -628,7 +982,10 @@ FILE *my_freopen(const char *path, const char *mode, FILE *stream) {
     }
     const char *redir = tryRedirect(path);
     FILE *f = real_freopen(redir, mode, stream);
-    if (f == nullptr && errno == EACCES) logDenied("freopen", path);
+    int savedErrno = errno;  // Patch 49: logging below may clobber errno
+    if (f == nullptr && savedErrno == EACCES) logDenied("freopen", path);
+    traceOpen("NativeIO.freopen", path, redir, f != nullptr, savedErrno);
+    errno = savedErrno;
     releaseRedirect(path, redir);
     return f;
 }
@@ -689,6 +1046,167 @@ char *my_getcwd(char *buf, size_t size) {
         ssize_t len = static_cast<ssize_t>(strlen(r));
         rewriteReturnedPath(r, size, len, true);
     }
+    return r;
+}
+
+// ---------------------------------------------------------------------------
+// Patch 49: ioctl + getifaddrs — same GOT patcher, same fail-open rules.
+// The prime suspect is SIOCGIFHWADDR (0x8927): the real Wi-Fi MAC, read
+// natively — no Java hook can see it, and no Java fake covers it.
+// The returned MAC itself is NOT logged (only the fact of the read:
+// interface + request + fd target) — the call is the evidence.
+// ---------------------------------------------------------------------------
+
+static const char *ioctlRequestName(unsigned long request) {
+    switch (request) {
+        case SIOCGIFHWADDR: return "SIOCGIFHWADDR";
+        case SIOCGIFADDR: return "SIOCGIFADDR";
+        case SIOCGIFNETMASK: return "SIOCGIFNETMASK";
+        case SIOCGIFFLAGS: return "SIOCGIFFLAGS";
+        case SIOCGIFBRDADDR: return "SIOCGIFBRDADDR";
+        case SIOCGIFDSTADDR: return "SIOCGIFDSTADDR";
+        case SIOCGIFMTU: return "SIOCGIFMTU";
+        case SIOCGIFINDEX: return "SIOCGIFINDEX";
+        case SIOCGIFCONF: return "SIOCGIFCONF";
+        case SIOCSIFHWADDR: return "SIOCSIFHWADDR";
+        case SIOCSIFADDR: return "SIOCSIFADDR";
+        case SIOCSIFNETMASK: return "SIOCSIFNETMASK";
+        case SIOCSIFFLAGS: return "SIOCSIFFLAGS";
+        default: return nullptr;
+    }
+}
+
+// SIOC* network codes 0x8900-0x89FF + wireless extensions 0x8B00-0x8BFF.
+// Only these are logged: binder/ashmem ioctls fire at IPC rates and can
+// leak no identity, so they stay silent (see NOT_DONE.md Patch 49 —
+// the brief's "or fd target looks like a network device" clause is
+// deliberately narrowed to SIOC* for this reason; a non-SIOC ioctl on
+// a socket, e.g. FIONBIO, cannot read an address or MAC).
+static bool isNetworkIoctl(unsigned long request) {
+    return (request >= 0x8900 && request <= 0x89FF) ||
+           (request >= 0x8B00 && request <= 0x8BFF);
+}
+
+int my_ioctl(int fd, unsigned long request, ...) {
+    void *arg = nullptr;
+    {
+        va_list ap;
+        va_start(ap, request);
+        arg = va_arg(ap, void *);
+        va_end(ap);
+    }
+    if (real_ioctl == nullptr) {
+        errno = ENOSYS;
+        return -1;
+    }
+    int r = real_ioctl(fd, request, arg);
+    int savedErrno = errno;  // Patch 49: logging below may clobber errno
+    if (isNetworkIoctl(request)) {
+        // fd -> target via the saved real readlink (never the wrapper:
+        // resolveAtPath already relies on real_readlink for the same
+        // reason — a wrapped readlink here would recurse into logging).
+        std::string fdTarget = "?";
+        if (real_readlink != nullptr) {
+            char link[64];
+            snprintf(link, sizeof(link), "/proc/self/fd/%d", fd);
+            char target[PATH_MAX];
+            ssize_t n = real_readlink(link, target, sizeof(target) - 1);
+            if (n > 0) {
+                target[n] = '\0';
+                fdTarget = target;
+            }
+        }
+        // ifreq name: only valid to read for SIOC* requests (the caller
+        // must have passed a struct ifreq — the kernel reads the same
+        // field, so a live call guarantees a valid pointer). SIOCGIFCONF
+        // takes struct ifconf instead, whose first bytes are NOT a name.
+        std::string ifname = "?";
+        if (request == SIOCGIFCONF) {
+            ifname = "(ifconf)";
+        } else if (arg != nullptr) {
+            const struct ifreq *ifr = static_cast<const struct ifreq *>(arg);
+            char name[IFNAMSIZ + 1];
+            memcpy(name, ifr->ifr_name, IFNAMSIZ);
+            name[IFNAMSIZ] = '\0';
+            if (name[0] != '\0') ifname = name;
+        }
+        const char *reqName = ioctlRequestName(request);
+        char reqBuf[16];
+        if (reqName == nullptr) {
+            snprintf(reqBuf, sizeof(reqBuf), "0x%lX", request);
+            reqName = reqBuf;
+        }
+        std::string value = ifname + " " + reqName + " " + fdTarget;
+        if (r != 0) {
+            value += " errno=";
+            const char *en = errnoName(savedErrno);
+            if (en != nullptr) {
+                value += en;
+            } else {
+                value += std::to_string(savedErrno);
+            }
+        }
+        std::string key = std::string("NativeIO.ioctl|") + ifname + "|" + reqName;
+        emitNativeTrace("NativeIO.ioctl", r == 0 ? "NATIVE-REAL" : "NATIVE-ERROR",
+                        value, r == 0, "ok", key);
+    }
+    errno = savedErrno;
+    return r;
+}
+
+// getifaddrs: walk the returned list (read-only — the CALLER still owns
+// freeifaddrs) and log one line per interface with its kernel address.
+// The address IS the real one: getifaddrs reads kernel state directly,
+// the Java LinkProperties fake does not cover it — that is exactly the
+// finding this patch is meant to surface. AF_PACKET etc. (no IP
+// address) are skipped; a failed call logs one NATIVE-ERROR line.
+int my_getifaddrs(struct ifaddrs **ifap) {
+    if (real_getifaddrs == nullptr) {
+        errno = ENOSYS;
+        return -1;
+    }
+    int r = real_getifaddrs(ifap);
+    int savedErrno = errno;  // Patch 49: logging below may clobber errno
+    if (r == 0 && ifap != nullptr && *ifap != nullptr) {
+        for (struct ifaddrs *ifa = *ifap; ifa != nullptr; ifa = ifa->ifa_next) {
+            if (ifa->ifa_addr == nullptr) continue;
+            int family = ifa->ifa_addr->sa_family;
+            const char *famName = nullptr;
+            char addrBuf[INET6_ADDRSTRLEN];
+            if (family == AF_INET) {
+                const struct sockaddr_in *sin =
+                        reinterpret_cast<const struct sockaddr_in *>(ifa->ifa_addr);
+                if (inet_ntop(AF_INET, &sin->sin_addr, addrBuf, sizeof(addrBuf)) == nullptr) {
+                    continue;
+                }
+                famName = "IPv4";
+            } else if (family == AF_INET6) {
+                const struct sockaddr_in6 *sin6 =
+                        reinterpret_cast<const struct sockaddr_in6 *>(ifa->ifa_addr);
+                if (inet_ntop(AF_INET6, &sin6->sin6_addr, addrBuf, sizeof(addrBuf)) == nullptr) {
+                    continue;
+                }
+                famName = "IPv6";
+            } else {
+                continue;  // AF_PACKET etc. — no printable address, skip
+            }
+            std::string ifname(ifa->ifa_name == nullptr ? "?" : ifa->ifa_name);
+            std::string value = ifname + " " + famName + " " + addrBuf;
+            std::string key = std::string("NativeIO.getifaddrs|") + ifname + "|" + famName;
+            emitNativeTrace("NativeIO.getifaddrs", "NATIVE-REAL", value, true, "ok", key);
+        }
+    } else if (r != 0) {
+        std::string value = "getifaddrs failed errno=";
+        const char *en = errnoName(savedErrno);
+        if (en != nullptr) {
+            value += en;
+        } else {
+            value += std::to_string(savedErrno);
+        }
+        emitNativeTrace("NativeIO.getifaddrs", "NATIVE-ERROR", value, false,
+                        "ok", "NativeIO.getifaddrs|error");
+    }
+    errno = savedErrno;
     return r;
 }
 
@@ -790,7 +1308,18 @@ HookEntry g_entries[] = {
         {"fstat",            (void *) my_fstat,              (void **) &real_fstat},
         {"fstat64",          (void *) my_fstat64,            (void **) &real_fstat64},
         {"faccessat2",       (void *) my_faccessat2,         (void **) &real_faccessat2},
+        // Patch 49: ioctl (SIOCGIFHWADDR — real Wi-Fi MAC) + getifaddrs.
+        {"ioctl",            (void *) my_ioctl,              (void **) &real_ioctl},
+        {"getifaddrs",       (void *) my_getifaddrs,         (void **) &real_getifaddrs},
 };
+
+// Patch 49: GOT slots rewritten per g_entries symbol, for BoxCore's
+// HookHealth verdict (OK = real resolved; the count is only how many
+// importing /data libs were seen at install — later dlopen rescans
+// patch new libs, so 0 at install is not a failure). Incremented in
+// hookCallback next to writeGotEntry; already-patched libs are skipped
+// by the sentinel cache, so a slot is normally counted once.
+static int g_entryPatchCounts[sizeof(g_entries) / sizeof(g_entries[0])] = {};
 
 // resolveRemaining: 通过 dlsym 兜底填充仍未解析的 real 指针
 static void *g_foundLoaderDlopen;
@@ -1122,6 +1651,8 @@ int hookCallback(struct dl_phdr_info *info, size_t, void *data) {
                         *e.real = *got;
                     }
                     writeGotEntry(got, e.hook);
+                    // Patch 49: per-symbol patch count for HookHealth.
+                    g_entryPatchCounts[&e - g_entries]++;
                     if (firstGot == 0) {
                         firstGot = reinterpret_cast<uintptr_t>(got);
                         firstVal = e.hook;
@@ -1167,6 +1698,118 @@ void doInstallLocked() {
 void NativeIOHook::install() {
     std::lock_guard<std::mutex> lock(g_installMutex);
     doInstallLocked();
+}
+
+// Patch 49: native Live Trace setup. Resolves the diagnostics dir once
+// (BlackBoxCore context = the host app context, shared by every process
+// of this UID) and caches the LiveTrace.recordSampled up-call, so the
+// hot path does no class loading. Called once from BoxCore.enableIO
+// before install(). Every step fail-silent: a null anywhere leaves
+// tracing off (traceReady()==false) and clones are unaffected.
+void NativeIOHook::initTrace(JNIEnv *env) {
+    if (env == nullptr) return;
+    jclass bbClass = env->FindClass("top/niunaijun/blackbox/BlackBoxCore");
+    if (bbClass == nullptr) {
+        env->ExceptionClear();
+        return;
+    }
+    jmethodID getCtx = env->GetStaticMethodID(bbClass, "getContext",
+                                              "()Landroid/content/Context;");
+    if (getCtx == nullptr) {
+        env->ExceptionClear();
+        env->DeleteLocalRef(bbClass);
+        return;
+    }
+    jobject ctx = env->CallStaticObjectMethod(bbClass, getCtx);
+    if (ctx == nullptr || env->ExceptionCheck()) {
+        env->ExceptionClear();
+        env->DeleteLocalRef(bbClass);
+        return;
+    }
+    jclass ctxClass = env->GetObjectClass(ctx);
+    jmethodID getFilesDir = env->GetMethodID(ctxClass, "getFilesDir",
+                                             "()Ljava/io/File;");
+    jobject dir = nullptr;
+    if (getFilesDir != nullptr) {
+        dir = env->CallObjectMethod(ctx, getFilesDir);
+    }
+    if (dir == nullptr || env->ExceptionCheck()) {
+        env->ExceptionClear();
+        env->DeleteLocalRef(ctx);
+        env->DeleteLocalRef(bbClass);
+        return;
+    }
+    jclass fileClass = env->GetObjectClass(dir);
+    jmethodID getAbs = env->GetMethodID(fileClass, "getAbsolutePath",
+                                        "()Ljava/lang/String;");
+    jstring path = nullptr;
+    if (getAbs != nullptr) {
+        path = (jstring) env->CallObjectMethod(dir, getAbs);
+    }
+    if (path == nullptr || env->ExceptionCheck()) {
+        env->ExceptionClear();
+        env->DeleteLocalRef(dir);
+        env->DeleteLocalRef(ctx);
+        env->DeleteLocalRef(bbClass);
+        return;
+    }
+    const char *chars = env->GetStringUTFChars(path, nullptr);
+    if (chars == nullptr) {
+        env->ExceptionClear();
+        env->DeleteLocalRef(path);
+        env->DeleteLocalRef(dir);
+        env->DeleteLocalRef(ctx);
+        env->DeleteLocalRef(bbClass);
+        return;
+    }
+    g_diagDir = std::string(chars) + "/diagnostics";
+    g_traceFlagPath = g_diagDir + "/live-trace.enabled";
+    env->ReleaseStringUTFChars(path, chars);
+    env->DeleteLocalRef(path);
+    env->DeleteLocalRef(dir);
+    env->DeleteLocalRef(ctx);
+    env->DeleteLocalRef(bbClass);
+    // Cache the up-call (class + method id) now, not per wrapped call.
+    jclass local = env->FindClass("top/niunaijun/blackbox/app/LiveTrace");
+    if (local == nullptr) {
+        env->ExceptionClear();
+        return;
+    }
+    jmethodID mid = env->GetStaticMethodID(local, "recordSampled",
+            "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZLjava/lang/String;Ljava/lang/String;)V");
+    if (mid == nullptr) {
+        env->ExceptionClear();
+        env->DeleteLocalRef(local);
+        return;
+    }
+    g_liveTraceClass = (jclass) env->NewGlobalRef(local);
+    env->DeleteLocalRef(local);
+    if (g_liveTraceClass == nullptr) {
+        env->ExceptionClear();
+        return;
+    }
+    g_recordSampledMid = mid;
+    s_traceReady.store(true, std::memory_order_release);
+}
+
+bool NativeIOHook::traceReady() {
+    return s_traceReady.load(std::memory_order_acquire);
+}
+
+int NativeIOHook::patchedCount(const char *name) {
+    if (name == nullptr) return 0;
+    for (size_t i = 0; i < sizeof(g_entries) / sizeof(g_entries[0]); ++i) {
+        if (strcmp(g_entries[i].name, name) == 0) return g_entryPatchCounts[i];
+    }
+    return 0;
+}
+
+bool NativeIOHook::isRealResolved(const char *name) {
+    if (name == nullptr) return false;
+    for (auto &e : g_entries) {
+        if (strcmp(e.name, name) == 0) return *e.real != nullptr;
+    }
+    return false;
 }
 
 bool NativeIOHook::addNamedHook(const void *func, void *replace, void **backup) {
@@ -1234,6 +1877,22 @@ bool NativeIOHook::addNamedHook(const void *, void *, void **) {
 }
 
 bool NativeIOHook::removeNamedHook(const void *) {
+    return false;
+}
+
+// Patch 49: no GOT patch on this arch, so the native trace stays off.
+void NativeIOHook::initTrace(JNIEnv *) {
+}
+
+bool NativeIOHook::traceReady() {
+    return false;
+}
+
+int NativeIOHook::patchedCount(const char *) {
+    return 0;
+}
+
+bool NativeIOHook::isRealResolved(const char *) {
     return false;
 }
 

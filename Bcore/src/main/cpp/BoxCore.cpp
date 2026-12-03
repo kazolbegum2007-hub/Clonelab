@@ -5,6 +5,7 @@
 #include "BoxCore.h"
 #include "Log.h"
 #include "IO.h"
+#include <cstdio>
 #include <cstring>
 #include <jni.h>
 #include <JniHook/JniHook.h>
@@ -257,6 +258,29 @@ static void recordHookAuditPine(JNIEnv *env, const char *api,
     env->DeleteLocalRef(cls);
 }
 
+// Patch 49: one native-GOT symbol's HookHealth verdict. OK = the real
+// function resolved via dlsym (N GOT slots patched at install; later
+// dlopen rescans patch new libs, so 0 at install is not a failure).
+// FAILED = dlsym found no such symbol, so the GOT patch was never
+// installed (fail-open — the clone still runs, the symbol just is not
+// traced). The count is the install-time count from NativeIOHook.
+static void recordNativeSymbolHealth(JNIEnv *env, const char *key, const char *symbol) {
+    if (env == nullptr || key == nullptr || symbol == nullptr) {
+        return;
+    }
+    if (!NativeIOHook::isRealResolved(symbol)) {
+        std::string reason = std::string("dlsym(RTLD_DEFAULT, \"") + symbol +
+                "\") returned NULL — GOT patch never installed (fail-open)";
+        recordHookHealth(env, key, "FAILED", reason.c_str());
+        return;
+    }
+    char buf[192];
+    snprintf(buf, sizeof(buf),
+            "real resolved; %d GOT slots patched at install (later dlopen rescans patch new libs)",
+            NativeIOHook::patchedCount(symbol));
+    recordHookHealth(env, key, "OK", buf);
+}
+
 void enableIO(JNIEnv *env, jclass clazz) {
     IO::init(env);
     nativeHook(env);
@@ -273,16 +297,39 @@ void enableIO(JNIEnv *env, jclass clazz) {
     recordHookHealth(env, "native.BinderHook.init", "OK",
             "init() returned (void - no failure signal)");
     if (g_libc_hook_enabled) {
+        // Patch 49: native Live Trace setup (measurement only — log,
+        // fakes nothing). initTrace caches the LiveTrace up-call +
+        // flag-file path; a failure only disables native lines —
+        // clones are unaffected. Runs only in :pN processes:
+        // enableIO is reached only from IOCore.enableRedirect, called
+        // only from BActivityThread.handleBindApplication.
+        NativeIOHook::initTrace(env);
+        if (NativeIOHook::traceReady()) {
+            recordHookHealth(env, "native.NativeIOHook.trace", "OK",
+                    "LiveTrace up-call cached; flag-file gate active (log-only, nothing faked)");
+        } else {
+            recordHookHealth(env, "native.NativeIOHook.trace", "FAILED",
+                    "LiveTrace class/method or filesDir lookup failed — native trace off, clones unaffected");
+        }
         NativeIOHook::install();
-#if defined(__aarch64__)
+#if defined(__aarch64__) || defined(__arm__)
         // NativeIOHook::install() is void too — no per-library
         // failure signal exists (a failed dlsym resolve only logs
         // inside doInstallLocked). OK here means "install() returned".
+        // Patch 49: the arch gate used to say __aarch64__ only, but
+        // the GOT patcher has covered 32-bit ARM since Patch 39 — a
+        // 32-bit clone wrongly reported SKIPPED "arm64-only".
         recordHookHealth(env, "native.NativeIOHook.install", "OK",
                 "install() returned (void - no per-library failure signal; scan counts only in logcat)");
+        recordNativeSymbolHealth(env, "native.NativeIOHook.ioctl", "ioctl");
+        recordNativeSymbolHealth(env, "native.NativeIOHook.getifaddrs", "getifaddrs");
 #else
         recordHookHealth(env, "native.NativeIOHook.install", "SKIPPED",
-                "arm64-only GOT patch; no-op on this arch");
+                "no GOT patch on this arch (arm64 / 32-bit ARM only)");
+        recordHookHealth(env, "native.NativeIOHook.ioctl", "SKIPPED",
+                "no GOT patch on this arch (arm64 / 32-bit ARM only)");
+        recordHookHealth(env, "native.NativeIOHook.getifaddrs", "SKIPPED",
+                "no GOT patch on this arch (arm64 / 32-bit ARM only)");
 #endif
         // Patch 26: shadowhook_init + bytehook_init + the four
         // __system_property_* hooks. Same per-app opt-out as the GOT hook
@@ -316,6 +363,12 @@ void enableIO(JNIEnv *env, jclass clazz) {
         }
     } else {
         recordHookHealth(env, "native.NativeIOHook.install", "SKIPPED",
+                "disabled for this app (LibcHookConfig)");
+        recordHookHealth(env, "native.NativeIOHook.trace", "SKIPPED",
+                "disabled for this app (LibcHookConfig)");
+        recordHookHealth(env, "native.NativeIOHook.ioctl", "SKIPPED",
+                "disabled for this app (LibcHookConfig)");
+        recordHookHealth(env, "native.NativeIOHook.getifaddrs", "SKIPPED",
                 "disabled for this app (LibcHookConfig)");
         recordHookHealth(env, "native.NativePropertyHook.install", "SKIPPED",
                 "disabled for this app (LibcHookConfig)");

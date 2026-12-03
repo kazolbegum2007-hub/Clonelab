@@ -58,6 +58,16 @@ import top.niunaijun.blackbox.BlackBoxCore;
  * reasons carry only the exception's simple class name, never its
  * message. Fail-open: every entry point catches Throwable and
  * returns silently — trace code can never fail a real hook call.
+ *
+ * Patch 49 — native entry point: NativeIOHook.cpp calls
+ * recordSampled(api, source, value, ok, reason, sampleKey) via JNI
+ * for native open/ioctl/getifaddrs/sensitive-stat calls (sources
+ * NATIVE-REAL / NATIVE-REDIRECTED / NATIVE-ERROR). The caller supplies
+ * its own sample key (per (api,path) for sensitive paths, one
+ * aggregate key for mundane opens), and native values get a 120-char
+ * preview cap so a "path -&gt; redirected path" value survives whole.
+ * The sample map is capped at 1024 keys — past that, new native keys
+ * fold into "NativeIO.overflow" instead of growing the map.
  */
 public final class LiveTrace {
 
@@ -67,6 +77,16 @@ public final class LiveTrace {
     private static final String ROTATED_NAME = FILE_NAME + ".1";
     private static final long MAX_BYTES = 2 * 1024 * 1024L;
     private static final int PREVIEW_MAX = 48;
+
+    /** Native lines (Patch 49): value is "path -> redirected path", so the
+     * 48-char cap would cut the redirect target off. 120 keeps both halves. */
+    private static final int PREVIEW_MAX_NATIVE = 120;
+
+    /** Native sample keys carry a distinct path per key (Patch 49), so the
+     * sample map can grow with distinct paths. Past this many keys, new
+     * native keys fold into one aggregate key instead of growing the map. */
+    private static final int MAX_SAMPLE_KEYS = 1024;
+    private static final String NATIVE_OVERFLOW_KEY = "NativeIO.overflow";
 
     /** Last 2000 trace lines, oldest first. */
     private static final int MAX_RING_LINES = 2000;
@@ -81,6 +101,10 @@ public final class LiveTrace {
             "# LiveTrace — every intercepted call while tracing is ON (no dedup).\n"
             + "# Columns: HH:MM:SS.mmm | user=<id> | pkg=<package> | api=<proxy>.<method> | source=<SOURCE> | ok=OK/FAIL | reason=<short> | value=<preview>\n"
             + "# Sources: PROFILE = profile fake, FAKE = fixed/empty fake, REAL = real phone value, EMPTY = null, BY_DESIGN = passes through, ERROR = hook threw.\n"
+            + "# Native sources (Patch 49): NATIVE-REAL = native call served the real file/device, NATIVE-REDIRECTED = IO redirect served a fake file, NATIVE-ERROR = native call failed (errno in value).\n"
+            + "# NativeIO.* (Patch 49, measurement only — nothing faked): NativeIO.open/openat/fopen/__open_2/__openat_2/__open/__openat/creat/freopen (open64 logs as .open, openat64 as .openat) = native file opens, value = path + \" -> fake\" when redirected; NativeIO.ioctl = SIOC* network ioctls incl. SIOCGIFHWADDR (real Wi-Fi MAC read — the MAC itself is NOT logged, only interface + request + fd target); NativeIO.getifaddrs = one line per interface with its real kernel address (the Java LinkProperties fake does not cover it); NativeIO.stat/access/fstatat = sensitive paths only (/proc /sys /dev /storage /sdcard /data/misc /data/system *.prop).\n"
+            + "# Native sampling: sensitive paths 1/sec per (api,path); mundane opens share one aggregate key (one line/sec total, last path + folded count); native lines cap at 2000 per process.\n"
+            + "# GOT-patch limit: only PLT calls from patched /data libs are seen — libc-internal calls, system libs, static code and raw syscalls still bypass.\n"
             + "# High-frequency APIs (sensors, stat) are sampled 1/sec — \"x<N> calls\" counts the calls folded into that line.";
 
     private static final ArrayDeque<String> sRing = new ArrayDeque<String>();
@@ -223,15 +247,59 @@ public final class LiveTrace {
             if (!isEnabled()) {
                 return;
             }
+            recordInternal(api, source, value, ok, reason, sampleKey(api), PREVIEW_MAX);
+        } catch (Throwable ignored) {
+            // Never throw out of the trace path.
+        }
+    }
+
+    /**
+     * Patch 49: native entry point, called from NativeIOHook.cpp via JNI
+     * (cached class + method id — no class loading on the hot path).
+     * Same contract as record(), except the caller supplies the sample
+     * key itself (native keys are per (api,path); the mundane aggregate
+     * key is "NativeIO.mundane") and values get the longer native
+     * preview cap (120) so a "path -&gt; redirected path" value survives
+     * whole. Never throws, never blocks the hook call.
+     *
+     * @param sampleKey 1/sec sample key, e.g. "NativeIO.open|/proc/cpuinfo"
+     *                  or "NativeIO.mundane"; null = record every call
+     */
+    public static void recordSampled(String api, String source, String value,
+                                     boolean ok, String reason, String sampleKey) {
+        try {
+            if (api == null || source == null) {
+                return;
+            }
+            if (!isEnabled()) {
+                return;
+            }
+            String key = sampleKey;
+            if (key != null && key.startsWith("NativeIO.")
+                    && !sSamples.containsKey(key) && sSamples.size() >= MAX_SAMPLE_KEYS) {
+                // Distinct-path key flood: fold into one aggregate key
+                // instead of growing the sample map without bound.
+                key = NATIVE_OVERFLOW_KEY;
+            }
+            recordInternal(api, source, value, ok, reason, key, PREVIEW_MAX_NATIVE);
+        } catch (Throwable ignored) {
+            // Never throw out of the trace path.
+        }
+    }
+
+    /** Shared write path for record() and recordSampled(). Never throws. */
+    private static void recordInternal(String api, String source, String value,
+                                       boolean ok, String reason, String key,
+                                       int previewMax) {
+        try {
             int folded = 0;
-            String key = sampleKey(api);
             if (key != null) {
                 folded = sampleFold(key);
                 if (folded < 0) {
                     return;
                 }
             }
-            String line = formatLine(api, source, value, ok, reason, folded);
+            String line = formatLine(api, source, value, ok, reason, folded, previewMax);
             synchronized (sRing) {
                 sRing.addLast(line);
                 while (sRing.size() > MAX_RING_LINES) {
@@ -309,7 +377,8 @@ public final class LiveTrace {
     // ------------------------------------------------------------------
 
     private static String formatLine(String api, String source, String value,
-                                     boolean ok, String reason, int folded) {
+                                     boolean ok, String reason, int folded,
+                                     int previewMax) {
         String userId;
         try {
             userId = String.valueOf(BActivityThread.getUserId());
@@ -329,7 +398,7 @@ public final class LiveTrace {
                 + " | source=" + oneLine(source)
                 + " | ok=" + (ok ? "OK" : "FAIL")
                 + " | reason=" + oneLine(reason == null ? "?" : reason)
-                + " | value=" + preview(value);
+                + " | value=" + preview(value, previewMax);
         if (folded > 0) {
             line += " | x" + (folded + 1) + " calls";
         }
@@ -338,13 +407,18 @@ public final class LiveTrace {
 
     /** Truncate to 48 chars, strip newlines so one call is one line. */
     private static String preview(String value) {
+        return preview(value, PREVIEW_MAX);
+    }
+
+    /** Same, with an explicit cap (Patch 49: native values use 120). */
+    private static String preview(String value, int max) {
         try {
             if (value == null) {
                 return "null";
             }
             String s = oneLine(value);
-            if (s.length() > PREVIEW_MAX) {
-                return s.substring(0, PREVIEW_MAX);
+            if (s.length() > max) {
+                return s.substring(0, max);
             }
             return s;
         } catch (Throwable ignored) {

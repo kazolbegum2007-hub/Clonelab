@@ -17,15 +17,33 @@
 // /sys 序列号）本身仍是 Patch 24 的 IOCore.addRedirect 规则，不另设机制。
 // 引擎限度：GOT 层只能覆盖经 PLT 的调用；libc 内部调用、系统库、静态
 // 链接代码与手写 syscall 仍绕过。statx 因 compileSdk 28 无声明而未加。
+// Patch 49: 同一 GOT 补丁现也覆盖 ioctl（SIOCGIFHWADDR 等）与
+// getifaddrs，并把 open/ioctl/getifaddrs 与 sensitive stat/access 的
+// 调用记入 Live Trace（只记日志、不伪造——见 NativeIOHook.cpp）。
 //
 
 #ifndef BLACKBOX_NATIVEIOHOOK_H
 #define BLACKBOX_NATIVEIOHOOK_H
 
+#include <jni.h>
+
 class NativeIOHook {
 public:
     // 扫描当前已加载库并打补丁。可重复调用（新库加载后刷新），幂等。
     static void install();
+
+    // Patch 49: native Live Trace setup + install-time status for
+    // BoxCore's HookHealth records. initTrace caches the LiveTrace
+    // up-call and the flag-file path; call once from enableIO before
+    // install(). All fail-open: traceReady()==false simply means no
+    // native lines are emitted (log-only patch — clones unaffected).
+    static void initTrace(JNIEnv *env);
+    static bool traceReady();
+    // GOT slots rewritten for one symbol so far (0 = no importing
+    // /data lib seen yet — later dlopen rescans still patch new libs).
+    static int patchedCount(const char *name);
+    // Whether dlsym(RTLD_DEFAULT, name) resolved the real function.
+    static bool isRealResolved(const char *name);
 
     // libxposed 102 native 模块的 hook_func：按 func 真实地址反查导出符号名，
     // 对 /data 下所有库（含后续加载的）改写 GOT 指向 replace，backup 带回真实
