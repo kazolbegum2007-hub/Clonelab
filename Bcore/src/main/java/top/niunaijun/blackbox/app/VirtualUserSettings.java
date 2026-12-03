@@ -48,6 +48,10 @@ public class VirtualUserSettings {
     private static volatile String sPhoneNumber;
     private static volatile String sSsid;
     private static volatile String sWidevineId;
+    private static volatile String sSystemId;
+    private static volatile String sProvisioningId;
+    private static volatile String sServiceCertificate;
+    private static volatile String sSecurityLevel;
     private static volatile String sDeviceName;
     private static volatile String sLocalIp;
     private static volatile String sOperatorName;
@@ -596,6 +600,10 @@ public class VirtualUserSettings {
         sPhoneNumber = null;
         sSsid = null;
         sWidevineId = null;
+        sSystemId = null;
+        sProvisioningId = null;
+        sServiceCertificate = null;
+        sSecurityLevel = null;
         sDeviceName = null;
         sLocalIp = null;
         sOperatorName = null;
@@ -1175,6 +1183,315 @@ public class VirtualUserSettings {
     }
 
     // ------------------------------------------------------------------
+    // Patch 27: Widevine systemId (decimal) + provisioningUniqueId +
+    // serviceCertificate + securityLevel.
+    //
+    // systemId bug (Patch 21/24): the getPropertyString("systemId")
+    // hook returned effectiveWidevineHex — a 32-hex string. A real
+    // systemId is a SMALL DECIMAL provisioning id (e.g. 26759), so
+    // the 32-hex value was itself a clone tell. The fix is per-MODEL:
+    // each DEVICE_TABLE row carries its own decimal systemId
+    // (column 8), and the hook returns that — never the widevine hex,
+    // never a country-derived value. A stored override wins only
+    // when it is a non-empty DECIMAL string; a stored 32-hex value
+    // (left over from the old buggy hook) is ignored and the table
+    // value is used instead, so the old format can never surface.
+    //
+    // provisioningUniqueId / serviceCertificate are byte[] properties
+    // read through the same getPropertyByteArray hook as the device
+    // unique id. Each derives its own 32-hex value from its own salt
+    // ("widevine-provisioning:" / "widevine-service-cert:") + userId
+    // + hostPkg — deliberately DIFFERENT salts from the widevine
+    // device-id salt ("widevine-device-id:"), so the three values
+    // never coincide with each other or with the device unique id.
+    //
+    // securityLevel is a getPropertyString value ("L1"/"L3"), covered
+    // by the same string hook as systemId. Column 9 of the table
+    // holds it ("L1" for every row — see the table comment).
+    //
+    // Model-change rule (same shape as Patch 23's subscription
+    // rule): when the profile model changes, the stored systemId
+    // must re-derive from the NEW model ONLY if it still holds the
+    // OLD model's auto-generated value. There is no engine-side
+    // hook point for a model change — the model is picked in the
+    // profile screen (UserProfileActivity), which owns the re-roll
+    // (like regenerateStaleDeviceFields on a country change). The
+    // helpers for that wiring are systemIdForModel() (the table
+    // value for a model, null when the model is not a table row)
+    // and isAutoSystemId() (true when a value is one of the table's
+    // systemIds): the UI re-rolls the stored systemId to
+    // systemIdForModel(newModel) only when isAutoSystemId(old
+    // stored value) is true, and never touches a hand-typed value.
+    // A stored value left EMPTY needs no re-roll at all — the
+    // effective* helpers below always derive from the CURRENT
+    // effective model, so an empty stored value follows a model
+    // change automatically.
+    // ------------------------------------------------------------------
+
+    /** True when the value is a non-empty string of decimal digits only. */
+    public static boolean isDecimalString(String value) {
+        if (value == null || value.isEmpty()) {
+            return false;
+        }
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (c < '0' || c > '9') {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * The device-table row for a model name (column 0 match), or null
+     * when the model is not one of the table rows (e.g. hand-typed).
+     * The UI re-roll helpers and the effective* fallbacks share it.
+     */
+    public static String[] deviceRowForModel(String model) {
+        if (model == null) {
+            return null;
+        }
+        String trimmed = model.trim();
+        if (trimmed.isEmpty()) {
+            return null;
+        }
+        for (int i = 0; i < DEVICE_TABLE.length; i++) {
+            if (trimmed.equals(DEVICE_TABLE[i][0])) {
+                return DEVICE_TABLE[i].clone();
+            }
+        }
+        return null;
+    }
+
+    /**
+     * The table systemId (column 8) for a model name, or null when
+     * the model is not a table row. UI wiring: on a model change,
+     * set the stored systemId to this for the NEW model — but only
+     * when the old stored value still passes isAutoSystemId().
+     */
+    public static String systemIdForModel(String model) {
+        String[] row = deviceRowForModel(model);
+        if (row == null || row.length <= 8) {
+            return null;
+        }
+        return row[8];
+    }
+
+    /**
+     * Last-resort decimal systemId (the first table row's value),
+     * for hook catch-fallbacks that must return a decimal even when
+     * the effective* helper itself threw — which it never does by
+     * design, so this is belt-and-braces only.
+     */
+    public static String fallbackSystemId() {
+        return DEVICE_TABLE[0][8];
+    }
+
+    /**
+     * True when the value is one of the device table's systemIds
+     * (column 8) — i.e. it is an auto-generated value, not one the
+     * user typed by hand. A hand-typed value that happens to equal
+     * a table systemId is indistinguishable from a generated one
+     * (same known limit as Patch 23's subscription rule).
+     */
+    public static boolean isAutoSystemId(String value) {
+        if (value == null || value.isEmpty()) {
+            return false;
+        }
+        String trimmed = value.trim();
+        for (int i = 0; i < DEVICE_TABLE.length; i++) {
+            if (trimmed.equals(DEVICE_TABLE[i][8])) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** The table securityLevel (column 9) for a model name, or null when the model is not a table row. */
+    public static String securityLevelForModel(String model) {
+        String[] row = deviceRowForModel(model);
+        if (row == null || row.length <= 9) {
+            return null;
+        }
+        return row[9];
+    }
+
+    public static void setSystemId(String systemId) {
+        sSystemId = systemId;
+    }
+
+    public static String getSystemId() {
+        return sSystemId;
+    }
+
+    /**
+     * The Widevine systemId a clone reports (MediaDrm
+     * getPropertyString("systemId")): a SMALL DECIMAL string. The
+     * stored profile value wins when it is a non-empty decimal
+     * string; otherwise the device-table value for the user's
+     * effective model (profile model when set, else the table row
+     * picked by userId). A stored 32-hex value is NOT decimal, so
+     * it is ignored — the old buggy format can never be returned.
+     * A hand-typed model outside the table gets a stable small
+     * decimal derived from MD5("system-id:" + userId + ":" +
+     * model) (10000–99999), so the value stays decimal and stable
+     * per user+model. Never throws: the last resort is the first
+     * table row's systemId.
+     */
+    public static String effectiveSystemId() {
+        return effectiveSystemId(sUserId, sSystemId);
+    }
+
+    public static String effectiveSystemId(int userId, String storedSystemId) {
+        if (storedSystemId != null) {
+            String trimmed = storedSystemId.trim();
+            if (isDecimalString(trimmed)) {
+                return trimmed;
+            }
+        }
+        try {
+            String model = effectiveModel(userId, sModel);
+            String tableId = systemIdForModel(model);
+            if (tableId != null) {
+                return tableId;
+            }
+            String md5 = Md5Utils.md5("system-id:" + userId + ":" + model);
+            if (md5 != null && md5.length() >= 7) {
+                try {
+                    long v = Long.parseLong(md5.substring(0, 7), 16) % 90000L + 10000L;
+                    return String.valueOf(v);
+                } catch (Throwable ignored) {
+                    // Fall through to the table-row fallback below.
+                }
+            }
+        } catch (Throwable ignored) {
+            // Fall through to the table-row fallback below.
+        }
+        return DEVICE_TABLE[0][8];
+    }
+
+    public static void setProvisioningId(String provisioningId) {
+        sProvisioningId = provisioningId;
+    }
+
+    public static String getProvisioningId() {
+        return sProvisioningId;
+    }
+
+    /**
+     * The Widevine provisioning unique id (32 hex) a clone reports
+     * (MediaDrm getPropertyByteArray("provisioningUniqueId")): the
+     * stored profile value when it is a valid 32-hex string, else
+     * MD5("widevine-provisioning:" + userId + ":" + hostPkg) — a
+     * different salt from the device-id derivation, so this value
+     * never equals the device unique id. Same pattern as
+     * effectiveWidevineHex.
+     */
+    public static String effectiveProvisioningHex(int userId, String stored) {
+        if (isWidevineHex(stored)) {
+            return stored.toLowerCase(Locale.US);
+        }
+        String md5 = Md5Utils.md5("widevine-provisioning:" + userId + ":"
+                + BlackBoxCore.getHostPkg());
+        if (md5 == null) {
+            return "00000000000000000000000000000000";
+        }
+        return md5.toLowerCase(Locale.US);
+    }
+
+    public static String effectiveProvisioningHex() {
+        return effectiveProvisioningHex(sUserId, sProvisioningId);
+    }
+
+    public static byte[] effectiveProvisioningId(int userId, String stored) {
+        return hexToBytes(effectiveProvisioningHex(userId, stored));
+    }
+
+    public static byte[] effectiveProvisioningId() {
+        return effectiveProvisioningId(sUserId, sProvisioningId);
+    }
+
+    public static void setServiceCertificate(String serviceCertificate) {
+        sServiceCertificate = serviceCertificate;
+    }
+
+    public static String getServiceCertificate() {
+        return sServiceCertificate;
+    }
+
+    /**
+     * The Widevine service certificate (32 hex) a clone reports
+     * (MediaDrm getPropertyByteArray("serviceCertificate")): the
+     * stored profile value when it is a valid 32-hex string, else
+     * MD5("widevine-service-cert:" + userId + ":" + hostPkg) — its
+     * own salt, different from both the device-id and the
+     * provisioning salts. Same pattern as effectiveWidevineHex.
+     */
+    public static String effectiveServiceCertificateHex(int userId, String stored) {
+        if (isWidevineHex(stored)) {
+            return stored.toLowerCase(Locale.US);
+        }
+        String md5 = Md5Utils.md5("widevine-service-cert:" + userId + ":"
+                + BlackBoxCore.getHostPkg());
+        if (md5 == null) {
+            return "00000000000000000000000000000000";
+        }
+        return md5.toLowerCase(Locale.US);
+    }
+
+    public static String effectiveServiceCertificateHex() {
+        return effectiveServiceCertificateHex(sUserId, sServiceCertificate);
+    }
+
+    public static byte[] effectiveServiceCertificate(int userId, String stored) {
+        return hexToBytes(effectiveServiceCertificateHex(userId, stored));
+    }
+
+    public static byte[] effectiveServiceCertificate() {
+        return effectiveServiceCertificate(sUserId, sServiceCertificate);
+    }
+
+    public static void setSecurityLevel(String securityLevel) {
+        sSecurityLevel = securityLevel;
+    }
+
+    public static String getSecurityLevel() {
+        return sSecurityLevel;
+    }
+
+    /**
+     * The Widevine security level a clone reports (MediaDrm
+     * getPropertyString("securityLevel")): "L1" or "L3". The stored
+     * profile value wins when it is exactly "L1" or "L3";
+     * otherwise the device-table value (column 9) for the user's
+     * effective model — "L1" for every row today. Any other stored
+     * value is ignored, so a typo can never surface as a level no
+     * device reports. Never throws: the last resort is "L1".
+     */
+    public static String effectiveSecurityLevel() {
+        return effectiveSecurityLevel(sUserId, sSecurityLevel);
+    }
+
+    public static String effectiveSecurityLevel(int userId, String stored) {
+        if (stored != null) {
+            String trimmed = stored.trim();
+            if ("L1".equals(trimmed) || "L3".equals(trimmed)) {
+                return trimmed;
+            }
+        }
+        try {
+            String model = effectiveModel(userId, sModel);
+            String level = securityLevelForModel(model);
+            if (level != null && !level.isEmpty()) {
+                return level;
+            }
+        } catch (Throwable ignored) {
+            // Fall through to "L1" below.
+        }
+        return "L1";
+    }
+
+    // ------------------------------------------------------------------
     // Patch 24: per-user fake device identity (Build fields) + WebView
     // user agent.
     //
@@ -1202,19 +1519,39 @@ public class VirtualUserSettings {
     //
     // Table columns: 0 model, 1 brand, 2 device, 3 manufacturer,
     // 4 product, 5 Android version, 6 build id, 7 build number
-    // (the fingerprint's incremental part). Every row is one
+    // (the fingerprint's incremental part), 8 Widevine systemId
+    // (small decimal — Patch 27), 9 Widevine securityLevel
+    // ("L1" for every row — Patch 27). Every row is one
     // real, plausible device, so model/brand/device/manufacturer/
     // product always agree with each other — a mix (e.g. a Pixel
     // model with a Samsung brand) would itself be a fingerprint.
+    //
+    // Patch 27 — systemId values (column 8): the real systemId is a
+    // SMALL DECIMAL provisioning id, not a 32-hex string (the Patch
+    // 21/24 hook returned the 32-hex widevine derivation by mistake —
+    // a value no real device ever reports, so it was itself a
+    // clone tell). Each row carries one plausible small decimal,
+    // taken from the real values seen in the research
+    // (26759, 33098, 34953, 40417, 41556, 2147483647):
+    //   SM-A546B -> 26759, Pixel 7a -> 33098,
+    //   Redmi Note 12 -> 34953, SM-S911B -> 40417,
+    //   V2310 -> 41556, CPH2487 -> 2147483647 (2^31-1, the largest
+    //   signed 32-bit value — observed as a real systemId).
+    // The systemId is per-MODEL (from the device-table row), never
+    // per-country: a provisioning id belongs to the device, not to
+    // the SIM country. SecurityLevel (column 9) is "L1" for all 6
+    // rows: most shipped devices are L1 (hardware-backed Widevine),
+    // and L3 would claim software-only DRM for a flagship model —
+    // a mismatch an app could spot.
     // ------------------------------------------------------------------
 
     private static final String[][] DEVICE_TABLE = {
-        {"SM-A546B", "samsung", "a54x", "samsung", "a54xnsxx", "14", "UP1A.231005.007", "A546BXXU8DXA1"},
-        {"Pixel 7a", "google", "lynx", "Google", "lynx", "14", "UP1A.231005.007", "TQ3A.230901.001"},
-        {"Redmi Note 12", "Xiaomi", "topaz", "Xiaomi", "topaz_global", "13", "TKQ1.221013.002", "V14.0.5.0.TMGMIXM"},
-        {"SM-S911B", "samsung", "dm1q", "samsung", "dm1qxxx", "14", "UP1A.231005.007", "S911BXXU3BWKC"},
-        {"V2310", "vivo", "V2310", "vivo", "V2310", "14", "UP1A.231005.007", "V2310_13.1.8.1"},
-        {"CPH2487", "OPPO", "CPH2487", "OPPO", "CPH2487", "13", "TP1A.220905.001", "CPH2487_13.1.0.581"}
+        {"SM-A546B", "samsung", "a54x", "samsung", "a54xnsxx", "14", "UP1A.231005.007", "A546BXXU8DXA1", "26759", "L1"},
+        {"Pixel 7a", "google", "lynx", "Google", "lynx", "14", "UP1A.231005.007", "TQ3A.230901.001", "33098", "L1"},
+        {"Redmi Note 12", "Xiaomi", "topaz", "Xiaomi", "topaz_global", "13", "TKQ1.221013.002", "V14.0.5.0.TMGMIXM", "34953", "L1"},
+        {"SM-S911B", "samsung", "dm1q", "samsung", "dm1qxxx", "14", "UP1A.231005.007", "S911BXXU3BWKC", "40417", "L1"},
+        {"V2310", "vivo", "V2310", "vivo", "V2310", "14", "UP1A.231005.007", "V2310_13.1.8.1", "41556", "L1"},
+        {"CPH2487", "OPPO", "CPH2487", "OPPO", "CPH2487", "13", "TP1A.220905.001", "CPH2487_13.1.0.581", "2147483647", "L1"}
     };
 
     /** Number of device rows the profile screen can pick from. */

@@ -28,7 +28,9 @@ import java.util.TimeZone
  * Per-virtual-user profile: language, timezone, country, a default fake
  * location, a custom Android ID, a custom Wi-Fi MAC, an optional
  * HTTP(S) proxy, a custom IMEI / MEID / IMSI, a phone number, a
- * Wi-Fi network name, a device name, a screen size and a local IP.
+ * Wi-Fi network name, a device name, a screen size, a local IP,
+ * and a Widevine system ID / provisioning ID / service certificate
+ * / security level.
  * Nothing here is fixed: every field can be set, changed or cleared
  * from this screen, and an empty field means "use the default" (the
  * phone's own value, or the built-in fake value).
@@ -44,8 +46,9 @@ import java.util.TimeZone
  * Picking a country fills the country-specific fields for it
  * (language, timezone, phone number, IMSI, operator name, default
  * location) and generates any identity field still empty — Android ID,
- * MAC, IMEI, MEID, Widevine ID, device name, screen, local IP, Wi-Fi
- * name and the Wi-Fi scan networks. A field that already has a value
+ * MAC, IMEI, MEID, Widevine ID, Widevine system ID, provisioning ID,
+ * service certificate and security level, device name, screen, local IP,
+ * Wi-Fi name and the Wi-Fi scan networks. A field that already has a value
  * is never overwritten by a country pick, whether it was typed by hand
  * or filled by an earlier pick — except the four stored subscription
  * fields (phone number, IMSI, operator name, scan networks), which a
@@ -101,6 +104,20 @@ import java.util.TimeZone
  * country change re-rolls values that still hold a table entry.
  * No user-agent field: the UA is derived from the model, so it
  * follows the model field (see VirtualUserSettings).
+ *
+ * Patch 27: the rest of the Widevine identity is here now —
+ * systemId (a small DECIMAL string, not 32-hex — the old format
+ * was wrong), provisioningUniqueId and serviceCertificate (32 hex
+ * each) and securityLevel ("L1"/"L3"). Each has an EditText +
+ * Generate button in the layout, next to the Widevine device ID,
+ * filled by a country pick only while empty and never overwriting
+ * a hand-typed value. The systemId follows the model: a model
+ * change (model Generate, block Generate, country-change re-roll,
+ * or save with a hand-typed model) re-rolls a stored systemId
+ * that still holds a device-table value to the new model's table
+ * value (see rerollSystemIdForNewModel); a blank systemId needs
+ * no re-roll — it auto-derives from the current model at runtime.
+ * Country does not drive the systemId (a model has no country).
  */
 class UserProfileActivity : LoadingActivity() {
 
@@ -360,6 +377,25 @@ class UserProfileActivity : LoadingActivity() {
         viewBinding.generateWidevineIdButton.setOnClickListener {
             viewBinding.widevineIdEdit.setText(generateWidevineId())
         }
+        // Patch 27: the rest of the Widevine identity — same
+        // pattern as the device id above (stored value on screen,
+        // Generate fills a derived value).
+        viewBinding.systemIdEdit.setText(settings.systemId ?: "")
+        viewBinding.generateSystemIdButton.setOnClickListener {
+            viewBinding.systemIdEdit.setText(generateSystemId())
+        }
+        viewBinding.provisioningIdEdit.setText(settings.provisioningId ?: "")
+        viewBinding.generateProvisioningIdButton.setOnClickListener {
+            viewBinding.provisioningIdEdit.setText(generateProvisioningId())
+        }
+        viewBinding.serviceCertificateEdit.setText(settings.serviceCertificate ?: "")
+        viewBinding.generateServiceCertificateButton.setOnClickListener {
+            viewBinding.serviceCertificateEdit.setText(generateServiceCertificate())
+        }
+        viewBinding.securityLevelEdit.setText(settings.securityLevel ?: "")
+        viewBinding.generateSecurityLevelButton.setOnClickListener {
+            viewBinding.securityLevelEdit.setText(generateSecurityLevel())
+        }
         viewBinding.phoneNumberEdit.setText(settings.phoneNumber ?: "")
         viewBinding.generatePhoneButton.setOnClickListener {
             viewBinding.phoneNumberEdit.setText(generatePhoneNumber())
@@ -459,6 +495,10 @@ class UserProfileActivity : LoadingActivity() {
             viewBinding.meidEdit.setText("")
             viewBinding.imsiEdit.setText("")
             viewBinding.widevineIdEdit.setText("")
+            viewBinding.systemIdEdit.setText("")
+            viewBinding.provisioningIdEdit.setText("")
+            viewBinding.serviceCertificateEdit.setText("")
+            viewBinding.securityLevelEdit.setText("")
             viewBinding.phoneNumberEdit.setText("")
             viewBinding.deviceNameEdit.setText("")
             viewBinding.screenSpinner.setSelection(0)
@@ -749,6 +789,13 @@ class UserProfileActivity : LoadingActivity() {
         if (viewBinding.imeiEdit.text.isNullOrBlank()) viewBinding.imeiEdit.setText(generateImei())
         if (viewBinding.meidEdit.text.isNullOrBlank()) viewBinding.meidEdit.setText(generateMeid())
         if (viewBinding.widevineIdEdit.text.isNullOrBlank()) viewBinding.widevineIdEdit.setText(generateWidevineId())
+        // Patch 27: the rest of the Widevine identity, same
+        // fill-only-when-empty rule. The systemId is filled below,
+        // after the device block — it follows the model, so the
+        // model must be filled first.
+        if (viewBinding.provisioningIdEdit.text.isNullOrBlank()) viewBinding.provisioningIdEdit.setText(generateProvisioningId())
+        if (viewBinding.serviceCertificateEdit.text.isNullOrBlank()) viewBinding.serviceCertificateEdit.setText(generateServiceCertificate())
+        if (viewBinding.securityLevelEdit.text.isNullOrBlank()) viewBinding.securityLevelEdit.setText(generateSecurityLevel())
         if (viewBinding.deviceNameEdit.text.isNullOrBlank()) viewBinding.deviceNameEdit.setText(generateDeviceName())
         if (viewBinding.localIpEdit.text.isNullOrBlank()) viewBinding.localIpEdit.setText(generateLocalIp())
         if (viewBinding.wifiSsidEdit.text.isNullOrBlank()) viewBinding.wifiSsidEdit.setText(generateSsid())
@@ -760,6 +807,13 @@ class UserProfileActivity : LoadingActivity() {
         // Patch 24: the device block is filled from one random table
         // row, so model/brand/device/... agree with each other.
         fillEmptyDeviceFields()
+        // Patch 27: the systemId follows the model — fill it only
+        // now that the model above is filled (or was already set),
+        // so a table model gets its own table systemId instead of
+        // the fallback for a still-empty model. A stored auto
+        // systemId was already re-rolled to the new model inside
+        // fillEmptyDeviceFields.
+        if (viewBinding.systemIdEdit.text.isNullOrBlank()) viewBinding.systemIdEdit.setText(generateSystemId())
         if (viewBinding.screenSpinner.selectedItemPosition == 0) {
             val preset = generateScreen()
             viewBinding.screenSpinner.setSelection(screenOptions.indexOfFirst { it.first == preset })
@@ -925,6 +979,9 @@ class UserProfileActivity : LoadingActivity() {
      * (e.g. typing "Pixel 7a" by hand) is indistinguishable from a
      * generated one and is re-rolled too — the per-field Generate
      * buttons put a value back.
+     * Patch 27: the stored systemId re-rolls with the model
+     * (see rerollSystemIdForNewModel) — only while it still holds
+     * a table systemId; a hand-typed systemId is kept.
      */
     private fun regenerateStaleDeviceFields() {
         val entry = randomDeviceEntry()
@@ -961,6 +1018,9 @@ class UserProfileActivity : LoadingActivity() {
             && looksLikeAutoSerial(serialEdit.text.toString())) {
             serialEdit.setText(randomHexChars(12, true))
         }
+        // Patch 27: the model may have changed above — re-roll a
+        // stored auto systemId to the new model's table value.
+        rerollSystemIdForNewModel()
         updateDeviceIdentityText()
     }
 
@@ -1058,6 +1118,9 @@ class UserProfileActivity : LoadingActivity() {
             userAgentEdit.setText(generateUserAgent())
             regenerated = true
         }
+        // Patch 27: the model may have changed above — re-roll a
+        // stored auto systemId to the new model's table value.
+        rerollSystemIdForNewModel()
         updateDeviceIdentityText()
         if (!regenerated) {
             toast("Kept values typed by hand — clear a field first to regenerate it.")
@@ -1153,6 +1216,9 @@ class UserProfileActivity : LoadingActivity() {
             filled = true
         }
         if (serialEdit.text.isNullOrBlank()) { serialEdit.setText(randomHexChars(12, true)); filled = true }
+        // Patch 27: the model may have been filled above — re-roll
+        // a stored auto systemId to the new model's table value.
+        rerollSystemIdForNewModel()
         if (filled) updateDeviceIdentityText()
     }
 
@@ -1221,7 +1287,7 @@ class UserProfileActivity : LoadingActivity() {
         container.addView(sectionLabel("Device identity (what clones report)"), insertAt++)
         container.addView(sectionHint("The fake device clones report instead of this phone. Empty means a per-user value is made up for this user. A hand-typed value is never overwritten by a country pick or Generate."), insertAt++)
 
-        modelEdit = addDeviceField(container, insertAt, "Model", "Build.MODEL — for example SM-A546B.", "e.g. SM-A546B", 64) { generateModel() }
+        modelEdit = addDeviceField(container, insertAt, "Model", "Build.MODEL — for example SM-A546B.", "e.g. SM-A546B", 64, afterGenerate = { rerollSystemIdForNewModel() }) { generateModel() }
         insertAt += 3
         brandEdit = addDeviceField(container, insertAt, "Brand", "Build.BRAND — for example samsung.", "e.g. samsung", 64) { generateBrand() }
         insertAt += 3
@@ -1262,7 +1328,9 @@ class UserProfileActivity : LoadingActivity() {
      * One device-identity field row: a label, a hint and an EditText
      * + Generate button row, inserted at [insertAt] (3 views). The
      * Generate button writes [generate] into the field and refreshes
-     * the device summary at once.
+     * the device summary at once, then runs [afterGenerate] (only
+     * the model field uses it — Patch 27: a generated model
+     * re-rolls the stored systemId to the new model's table value).
      */
     private fun addDeviceField(
         container: ViewGroup,
@@ -1271,6 +1339,7 @@ class UserProfileActivity : LoadingActivity() {
         hintText: String,
         example: String,
         maxLength: Int,
+        afterGenerate: (() -> Unit)? = null,
         generate: () -> String
     ): EditText {
         container.addView(sectionLabel(label), insertAt)
@@ -1290,6 +1359,7 @@ class UserProfileActivity : LoadingActivity() {
             setOnClickListener {
                 edit.setText(generate())
                 updateDeviceIdentityText()
+                afterGenerate?.invoke()
             }
         }
         row.addView(edit)
@@ -1459,6 +1529,63 @@ class UserProfileActivity : LoadingActivity() {
         return bytes.joinToString("") { "%02x".format(it) }
     }
 
+    /**
+     * Patch 27 — the Widevine systemId for the model on screen:
+     * the device-table decimal for a table model, else the
+     * effective getter's derivation (a stable small decimal for
+     * a hand-typed model, never the phone's real value). A blank
+     * stored value means "derive from the current model".
+     */
+    private fun generateSystemId(): String {
+        val model = modelEdit.text.toString().trim().ifEmpty { null }
+        return VirtualUserSettings.systemIdForModel(model)
+            ?: VirtualUserSettings.effectiveSystemId(currentUserID(), null)
+    }
+
+    /** Patch 27 — 16 random bytes as 32 hex characters, same style as generateWidevineId. */
+    private fun generateProvisioningId(): String {
+        val bytes = ByteArray(16)
+        java.security.SecureRandom().nextBytes(bytes)
+        return bytes.joinToString("") { "%02x".format(it) }
+    }
+
+    /** Patch 27 — 16 random bytes as 32 hex characters, same style as generateWidevineId. */
+    private fun generateServiceCertificate(): String {
+        val bytes = ByteArray(16)
+        java.security.SecureRandom().nextBytes(bytes)
+        return bytes.joinToString("") { "%02x".format(it) }
+    }
+
+    /** Patch 27 — the Widevine security level for the model on screen ("L1" for every table row today). */
+    private fun generateSecurityLevel(): String {
+        val model = modelEdit.text.toString().trim().ifEmpty { null }
+        return VirtualUserSettings.securityLevelForModel(model) ?: "L1"
+    }
+
+    /**
+     * Patch 27 — model-change re-roll for the stored systemId.
+     * The engine has no hook point for a model change, so the UI
+     * owns it (see the comment above systemIdForModel in
+     * VirtualUserSettings). Only a value that still holds a
+     * device-table systemId is re-rolled — a hand-typed value is
+     * never touched, and a blank field needs nothing (the
+     * effective getter derives from the current model
+     * automatically). When the new model is not a table row there
+     * is no table value to take, so the field is cleared instead
+     * of keeping the old model's id — blank auto-derives a stable
+     * decimal for the new model at runtime.
+     */
+    private fun rerollSystemIdForNewModel() {
+        if (!::modelEdit.isInitialized) return
+        val current = viewBinding.systemIdEdit.text.toString().trim()
+        if (current.isEmpty()) return
+        if (!VirtualUserSettings.isAutoSystemId(current)) return
+        val model = modelEdit.text.toString().trim().ifEmpty { null }
+        val next = VirtualUserSettings.systemIdForModel(model)
+        if (next != null) viewBinding.systemIdEdit.setText(next)
+        else viewBinding.systemIdEdit.setText("")
+    }
+
     /** 15 digits. With a country, MCC + "01" + 10 random digits, so the IMSI matches the country; without one, 15 random digits, the first never zero. */
     private fun generateImsi(countryCode: String? = selectedCountry()): String {
         val random = java.security.SecureRandom()
@@ -1543,6 +1670,33 @@ class UserProfileActivity : LoadingActivity() {
         val widevineId = viewBinding.widevineIdEdit.text.toString().trim().toLowerCase()
         if (widevineId.isNotEmpty() && !widevineId.matches(Regex("[0-9a-f]{32}"))) {
             toast(R.string.user_profile_invalid_widevine_id)
+            return
+        }
+        // Patch 27: the model on screen is final here — if the
+        // stored systemId still holds an auto value for another
+        // model (e.g. the model was typed by hand), re-roll it to
+        // this model's table value now. Hand-typed values are
+        // kept; a blank field stays blank (it auto-derives from
+        // the model at runtime).
+        rerollSystemIdForNewModel()
+        val systemId = viewBinding.systemIdEdit.text.toString().trim()
+        if (systemId.isNotEmpty() && !VirtualUserSettings.isDecimalString(systemId)) {
+            toast(R.string.user_profile_invalid_system_id)
+            return
+        }
+        val provisioningId = viewBinding.provisioningIdEdit.text.toString().trim().toLowerCase()
+        if (provisioningId.isNotEmpty() && !provisioningId.matches(Regex("[0-9a-f]{32}"))) {
+            toast(R.string.user_profile_invalid_provisioning_id)
+            return
+        }
+        val serviceCertificate = viewBinding.serviceCertificateEdit.text.toString().trim().toLowerCase()
+        if (serviceCertificate.isNotEmpty() && !serviceCertificate.matches(Regex("[0-9a-f]{32}"))) {
+            toast(R.string.user_profile_invalid_service_certificate)
+            return
+        }
+        val securityLevel = viewBinding.securityLevelEdit.text.toString().trim().toUpperCase()
+        if (securityLevel.isNotEmpty() && securityLevel != "L1" && securityLevel != "L3") {
+            toast(R.string.user_profile_invalid_security_level)
             return
         }
         val phoneNumber = viewBinding.phoneNumberEdit.text.toString()
@@ -1656,6 +1810,10 @@ class UserProfileActivity : LoadingActivity() {
             phoneNumber = phoneNumber.ifEmpty { null },
             wifiSsid = wifiSsid.ifEmpty { null },
             widevineId = widevineId.ifEmpty { null },
+            systemId = systemId.ifEmpty { null },
+            provisioningId = provisioningId.ifEmpty { null },
+            serviceCertificate = serviceCertificate.ifEmpty { null },
+            securityLevel = securityLevel.ifEmpty { null },
             deviceName = deviceName.ifEmpty { null },
             localIp = localIp.ifEmpty { null },
             screenWidth = screen?.first,

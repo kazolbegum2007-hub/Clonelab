@@ -266,6 +266,22 @@ class LogsActivity : AppCompatActivity() {
             out.append("SIM serial: ").append(VirtualUserSettings.effectiveSimSerial(userId, s.imsi, s.countryCode)).append("\n")
             out.append("Widevine device ID: ").append(VirtualUserSettings.effectiveWidevineHex(userId, s.widevineId))
             out.append(if (s.widevineId != null) " (from profile)" else " (auto per-user, never the real one)").append("\n")
+            // Patch 27: the rest of the Widevine identity — the
+            // values the MediaDrm hooks report (stored profile
+            // value when set, else the per-user derived value).
+            // The systemId is the small DECIMAL the hook returns
+            // (the old 32-hex format was wrong); the service
+            // certificate shows its first 16 hex chars only, to
+            // keep the line short.
+            out.append("Widevine system ID: ").append(VirtualUserSettings.effectiveSystemId(userId, s.systemId))
+            out.append(if (s.systemId != null) " (from profile)" else " (auto per-user, decimal for this model)").append("\n")
+            out.append("Widevine provisioning ID: ").append(VirtualUserSettings.effectiveProvisioningHex(userId, s.provisioningId))
+            out.append(if (s.provisioningId != null) " (from profile)" else " (auto per-user)").append("\n")
+            val serviceCert = VirtualUserSettings.effectiveServiceCertificateHex(userId, s.serviceCertificate)
+            out.append("Widevine service certificate: ").append(serviceCert.substring(0, 16)).append("…")
+            out.append(if (s.serviceCertificate != null) " (from profile, first 16 of 32 hex)" else " (auto per-user, first 16 of 32 hex)").append("\n")
+            out.append("Widevine security level: ").append(VirtualUserSettings.effectiveSecurityLevel(userId, s.securityLevel))
+            out.append(if (s.securityLevel != null) " (from profile)" else " (auto per-user)").append("\n")
             out.append("Device name: ").append(VirtualUserSettings.effectiveDeviceName(s.deviceName)).append("\n")
             // Patch 24: the per-user fake device identity — the values
             // the Build-field hooks report (stored override when set,

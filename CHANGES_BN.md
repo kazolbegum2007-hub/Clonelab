@@ -5,6 +5,33 @@
 একটাই জিপ। রেপো রুটে আনজিপ করলেই Replace / Add হয়ে যাবে। ভেতরে
 `Clonelab-main/Clonelab-main/` নেস্টেড ফোল্ডার নেই।
 
+## Patch 27 — MediaDrm শেষ করা: systemId দশমিক ফরম্যাট ফিক্স + প্রভিশনিং / সার্ভিস সার্টিফিকেট / সিকিউরিটি লেভেল (2026-12-03)
+
+## কেন
+Patch 21-এর MediaDrm হুক `systemId`-তে ৩২-হেক্স মান (আর fallback-এ ৩২টা শূন্য) ফেরত দিত — আসল ডিভাইসে `systemId` ছোট দশমিক সংখ্যা (যেমন 26759)। ফরম্যাট না মিললে অ্যাপ parse-এ ভেঙে যেতে পারে, আর ফরম্যাট-চেকেই fake ধরা পড়ে। এছাড়া `provisioningUniqueId`, `serviceCertificate` আর `securityLevel`-এর কোনো হুকই ছিল না — MediaDrm পড়া অ্যাপ ওই তিনটায় আসল মান পেত। এই প্যাচে ইঞ্জিন হুক + প্রোফাইল UI + Diagnostics — তিনটাই শেষ করা হয়েছে।
+
+## কী বদলানো হয়েছে
+- **ইঞ্জিন (আগেই working copy-তে ছিল, এখানে যাচাই করা হয়েছে)** — `Bcore/src/main/java/top/niunaijun/blackbox/app/VirtualUserSettings.java`: DEVICE_TABLE এখন ১০ কলাম (৮ নম্বরে প্রতি-মডেল দশমিক systemId: SM-A546B 26759, Pixel 7a 33098, Redmi Note 12 34953, SM-S911B 40417, V2310 41556, CPH2487 2147483647; ৯ নম্বরে securityLevel — সব সারিতে "L1")। নতুন API: `setSystemId`/`getSystemId`/`effectiveSystemId` (দশমিক, stored decimal জিতলে সেটাই, নইলে মডেলের টেবিল মান, হাতে-লেখা মডেলে MD5-derived 10000–99999), `setProvisioningId`/`effectiveProvisioningHex`/`effectiveProvisioningId` (৩২-hex, MD5 সল্ট `widevine-provisioning:`), `setServiceCertificate`/`effectiveServiceCertificateHex`/`effectiveServiceCertificate` (৩২-hex, সল্ট `widevine-service-cert:`), `setSecurityLevel`/`effectiveSecurityLevel` ("L1"/"L3", নইলে মডেলের টেবিল মান)। হেল্পার: `systemIdForModel` (টেবিল সারি না হলে null), `isAutoSystemId` (টেবিলের systemId হলেই true), `securityLevelForModel`, `deviceRowForModel`, `isDecimalString`, `fallbackSystemId`। `BActivityThread.java`: `getPropertyString("systemId")` এখন দশমিক `effectiveSystemId()` ফেরত দেয় (catch-fallback-ও দশমিক — পুরনো ৩২-শূন্য fallback নেই); `getPropertyByteArray` এখন `provisioningUniqueId` + `serviceCertificate` ধরে (PROFILE + bytes(16) রেকর্ড); `getPropertyString("securityLevel")` case যোগ হয়েছে। `deviceUniqueId` হুক ছোঁয়া হয়নি।
+- **প্রোফাইল স্টোর** — `app/src/main/java/com/clonelab/app/data/profile/VirtualProfileStore.kt`: Settings-এ `systemId`, `provisioningId`, `serviceCertificate`, `securityLevel` (null = per-user derived মান); widevineId-র মতোই `_widevine_system_id` / `_widevine_provisioning_id` / `_widevine_service_cert` / `_widevine_security_level` কী-তে সেভ, খালি হলে remove।
+- **Apply** — `app/src/main/java/com/clonelab/app/view/main/BlackBoxLoader.kt`: `applyUserProfile`-এ `setWidevineId`-র পাশে `setSystemId` / `setProvisioningId` / `setServiceCertificate` / `setSecurityLevel` (খালি হলে null — একই প্যাটার্ন)।
+- **প্রোফাইল UI** — `app/src/main/res/layout/activity_user_profile.xml`: Widevine device ID ব্লকের পরেই চারটি ব্লক (লেবেল + hint + EditText + Generate বাটন), widevine ব্লকের হুবহু কাঠামো; `app/src/main/java/com/clonelab/app/view/profile/UserProfileActivity.kt`: সেটিংস থেকে লোড, Generate লিসেনার, Reset-এ খালি, দেশ বাছলে খালি ফিল্ডে অটো-ফিল (হাতে-লেখা মান কখনো overwrite হয় না), সেভ-এ ভ্যালিডেশন (systemId দশমিক হতে হবে, provisioning/serviceCertificate ৩২-hex, securityLevel L1/L3)। Generate: systemId — স্ক্রিনের মডেলের টেবিল দশমিক (হাতে-লেখা মডেলে effective derivation); provisioning/serviceCertificate — `generateWidevineId`-র মতো ১৬ র‍্যান্ডম বাইটের ৩২-hex; securityLevel — মডেলের টেবিল লেভেল ("L1")। লেবেলগুলো বাংলা (`values/strings.xml`), চীনা অনুবাদও যোগ হয়েছে (`values-zh-rCN`, `values-zh-rTW`)।
+- **মডেল বদলে systemId re-roll** — ইঞ্জিনে এর কোনো হুক পয়েন্ট নেই, তাই UI-ই করে (`rerollSystemIdForNewModel()`): মডেল Generate বাটন (`addDeviceField`-এ নতুন `afterGenerate` প্যারামিটার), পুরো ডিভাইস ব্লক Generate (`regenerateDeviceFromCountry`), দেশ বদলে ডিভাইস re-roll (`regenerateStaleDeviceFields`), খালি ডিভাইস ফিল্ড ভরা (`fillEmptyDeviceFields`), আর সেভ-এর সময় (হাতে-লেখা মডেলের ক্ষেত্রেও ধরে — সেভের সময় মডেল চূড়ান্ত থাকে)। নিয়ম: পুরনো stored systemId `isAutoSystemId` পাস করলেই নতুন মডেলের `systemIdForModel` বসে; হাতে-লেখা মান কখনো ছোঁয়া হয় না; খালি ফিল্ডে কিছুই লাগে না (effective getter মডেল থেকেই derive করে)। নতুন মডেল টেবিলে না থাকলে টেবিল মান নেই বলে ফিল্ড খালি করা হয় (খালি থাকলে রানটাইমে ওই মডেলের জন্য স্থিতিশীল দশমিক derive হয় — পুরনো মডেলের id রেখে দিলে ভুল হতো)। **দেশ systemId চালায় না** — মডেলের কোনো দেশ নেই, তাই `applyCountryDefaults`-এ subscription ফিল্ডের মতো systemId regenerate হয় না।
+- **Diagnostics Identity** — `app/src/main/java/com/clonelab/app/view/setting/LogsActivity.kt`: "Widevine device ID" লাইনের পাশে চারটি নতুন লাইন — systemId (দশমিক), provisioning ID (hex), service certificate (প্রথম ১৬ hex অক্ষর, লাইন ছোট রাখতে), security level — সব effective getter দিয়ে, তাই দেখানো মান হুক যা জানায় ঠিক সেটাই (from profile / auto per-user ট্যাগসহ)।
+
+## সীমা (সৎ কথা)
+- **কম্পাইল হয়নি এখানে** — GitHub Actions-ই কম্পাইল চেক; ফোনেও টেস্ট হয়নি।
+- আসলে পাঠানো systemId ফোনে প্রমাণ হয়নি — নতুন Diagnostics এক্সপোর্টে "Widevine system ID" লাইনের মান ওই ইউজারের Identity systemId-র সমান হলেই প্রমাণ হবে (Meto-কে `getPropertyString("systemId")` ডাকতে হবে)।
+- হাতে-লেখা systemId টেবিলের কোনো systemId-র সাথে হুবহু মিলে গেলে auto বলে ধরে মডেল বদলে re-roll হয়ে যাবে — Patch 23-এর subscription নিয়মের মতোই সীমা; per-field Generate বাটন দিয়ে ফিরিয়ে আনা যায়।
+- টেবিলে ৬টা ডিভাইস — userId ৬ ব্যবধানে দুই ইউজার একই মডেল (আর একই systemId) পায়; fingerprint/serial/provisioning তখনো আলাদা। বৈচিত্র্য বাড়াতে টেবিলে সারি যোগ করতে হবে।
+- systemId সর্বোচ্চ ১০ ডিজিট (লেআউট maxLength 10) — CPH2487-র 2147483647 (int-সর্বোচ্চ) ঢোকে; এর চেয়ে বড় দশমিক টাইপ করা যায় না, তবে effective getter স্ট্রিং হিসেবেই ফেরত দেয়, int-এ parse করে না।
+- হার্ডওয়্যার keybox/TEE-র আসল MediaDrm মান, Play Integrity, পাবলিক IP, Build.* static ফিল্ড — এই প্যাচে ছোঁয়া হয়নি (NOT_DONE.md দেখুন)।
+
+## Patch 27 টেস্ট করার তালিকা (ফোনে)
+1. GitHub Actions-এ বিল্ড সবুজ হলে প্রোফাইল খুলুন — Widevine device ID-র নিচে চারটি নতুন ফিল্ড (বাংলা লেবেল) দেখা যায় কিনা, Generate চাপলে systemId-তে মডেলের দশমিক (যেমন SM-A546B-তে 26759) বসে কিনা।
+2. মডেল Generate চাপলে systemId নতুন মডেলের টেবিল মানে বদলায় কিনা; systemId-তে হাতে-লেখা মান বসিয়ে মডেল বদলালে সেটা একই থাকে কিনা।
+3. Meto চালিয়ে Diagnostics export-এ দেখুন: "Widevine system ID" লাইনের মান ওই ইউজারের Identity systemId-র সমান (দশমিক), provisioning/serviceCertificate লাইনে ৩২-hex derived মান, security level "L1"।
+4. পুরনো প্রোফাইল (Patch 27-এর আগে সেভ করা) খুললে নতুন ফিল্ডগুলো খালি থাকে কিনা, আর দেশ বাছলে ভরে যায় কিনা।
+
 ## Patch 26 — নেটিভ হুকের ভিত্তি: bhook + নেটিভ প্রপার্টি হুক + __openat সম্প্রসারণ (2026-12-03)
 
 ## কেন

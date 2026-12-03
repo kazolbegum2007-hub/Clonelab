@@ -208,6 +208,22 @@ class BlackBoxLoader {
             settings.widevineId?.let { id ->
                 VirtualUserSettings.setWidevineId(id)
             } ?: VirtualUserSettings.setWidevineId(null)
+            // Patch 27: the rest of the Widevine identity — same
+            // pattern as the device id above (null = the per-user
+            // derived value). Without these, a hand-typed override
+            // would never reach the clone process.
+            settings.systemId?.let { id ->
+                VirtualUserSettings.setSystemId(id)
+            } ?: VirtualUserSettings.setSystemId(null)
+            settings.provisioningId?.let { id ->
+                VirtualUserSettings.setProvisioningId(id)
+            } ?: VirtualUserSettings.setProvisioningId(null)
+            settings.serviceCertificate?.let { cert ->
+                VirtualUserSettings.setServiceCertificate(cert)
+            } ?: VirtualUserSettings.setServiceCertificate(null)
+            settings.securityLevel?.let { level ->
+                VirtualUserSettings.setSecurityLevel(level)
+            } ?: VirtualUserSettings.setSecurityLevel(null)
             settings.deviceName?.let { name ->
                 VirtualUserSettings.setDeviceName(name)
             } ?: VirtualUserSettings.setDeviceName(null)

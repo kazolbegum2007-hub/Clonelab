@@ -521,6 +521,16 @@ public class BActivityThread extends IBActivityThread.Stub {
      * the profile value for a fresh identity after clearing data.
      * Every other property passes through untouched. If DRM video
      * ever stops playing, this hook is the first suspect.
+     *
+     * Patch 27: the same byte-array hook also covers
+     * "provisioningUniqueId" and "serviceCertificate" (both byte[]
+     * properties, both hidden from the SDK 28 stubs, so both are
+     * matched by literal string like "systemId" below — never a
+     * direct hidden constant). Each returns its own per-user derived
+     * 16 bytes from its own salt, so the three byte[] values never
+     * coincide. The deviceUniqueId case below is unchanged from
+     * Patch 21 (same hook point, same 16-byte behaviour, same
+     * recording).
      */
     private void fakeWidevineDeviceId() {
         try {
@@ -531,27 +541,56 @@ public class BActivityThread extends IBActivityThread.Stub {
                 public void beforeCall(Pine.CallFrame callFrame) {
                     try {
                         Object[] args = callFrame.args;
-                        if (args != null && args.length > 0
-                                && android.media.MediaDrm.PROPERTY_DEVICE_UNIQUE_ID.equals(args[0])) {
+                        if (args == null || args.length == 0) {
+                            return;
+                        }
+                        if (android.media.MediaDrm.PROPERTY_DEVICE_UNIQUE_ID.equals(args[0])) {
                             byte[] fakeId = fakeWidevineId();
                             callFrame.setResult(fakeId);
                             HookAudit.recordPine("MediaDrm.getPropertyByteArray(PROPERTY_DEVICE_UNIQUE_ID)",
                                     "PROFILE", "bytes(" + (fakeId == null ? 0 : fakeId.length) + ")");
+                        } else if ("provisioningUniqueId".equals(args[0])) {
+                            // Patch 27: the provisioning unique id is
+                            // a second hardware-bound identifier — it
+                            // must never be the real one either.
+                            byte[] fakeId = VirtualUserSettings.effectiveProvisioningId(
+                                    getUserId(), VirtualUserSettings.getProvisioningId());
+                            callFrame.setResult(fakeId);
+                            HookAudit.recordPine("MediaDrm.getPropertyByteArray(provisioningUniqueId)",
+                                    "PROFILE", "bytes(" + (fakeId == null ? 0 : fakeId.length) + ")");
+                        } else if ("serviceCertificate".equals(args[0])) {
+                            // Patch 27: same rule for the service
+                            // certificate bytes.
+                            byte[] fakeCert = VirtualUserSettings.effectiveServiceCertificate(
+                                    getUserId(), VirtualUserSettings.getServiceCertificate());
+                            callFrame.setResult(fakeCert);
+                            HookAudit.recordPine("MediaDrm.getPropertyByteArray(serviceCertificate)",
+                                    "PROFILE", "bytes(" + (fakeCert == null ? 0 : fakeCert.length) + ")");
                         }
                     } catch (Throwable e) {
                         // S4-D5: never fall through to the real hardware
-                        // ID — log, and return the derived fake bytes
-                        // (16 zero bytes if even that fails).
+                        // values — log, and return the derived fake
+                        // bytes (16 zero bytes if even that fails).
                         Slog.e(TAG, "fakeWidevineDeviceId failed", e);
                         try {
                             Object[] args = callFrame.args;
-                            if (args != null && args.length > 0
-                                    && android.media.MediaDrm.PROPERTY_DEVICE_UNIQUE_ID.equals(args[0])) {
-                                try {
+                            if (args == null || args.length == 0) {
+                                return;
+                            }
+                            try {
+                                if (android.media.MediaDrm.PROPERTY_DEVICE_UNIQUE_ID.equals(args[0])) {
                                     callFrame.setResult(fakeWidevineId());
-                                } catch (Throwable ignored) {
-                                    callFrame.setResult(new byte[16]);
+                                } else if ("provisioningUniqueId".equals(args[0])) {
+                                    callFrame.setResult(VirtualUserSettings.effectiveProvisioningId(
+                                            getUserId(), VirtualUserSettings.getProvisioningId()));
+                                } else if ("serviceCertificate".equals(args[0])) {
+                                    callFrame.setResult(VirtualUserSettings.effectiveServiceCertificate(
+                                            getUserId(), VirtualUserSettings.getServiceCertificate()));
+                                } else {
+                                    return;
                                 }
+                            } catch (Throwable ignored) {
+                                callFrame.setResult(new byte[16]);
                             }
                         } catch (Throwable ignored) {
                         }
@@ -575,31 +614,52 @@ public class BActivityThread extends IBActivityThread.Stub {
                         // the literal "systemId".
                         if (args != null && args.length > 0
                                 && "systemId".equals(args[0])) {
-                            // S6-G-10: systemId is the device provisioning
-                            // ID — fake it with the same 32-hex derivation
-                            // the byte-array hook uses, rendered as hex.
-                            // vendor / securityLevel are not identifiers
-                            // and pass through unchanged.
-                            String fakeId = VirtualUserSettings.effectiveWidevineHex(
-                                    getUserId(), VirtualUserSettings.getWidevineId());
+                            // Patch 27: systemId is a SMALL DECIMAL
+                            // provisioning id, per-model from the
+                            // device table — NOT the 32-hex widevine
+                            // derivation the old hook returned (a
+                            // value no real device ever reports).
+                            String fakeId = VirtualUserSettings.effectiveSystemId();
                             callFrame.setResult(fakeId);
                             HookAudit.recordPine("MediaDrm.getPropertyString(systemId)",
                                     "PROFILE", fakeId);
+                        } else if (args != null && args.length > 0
+                                && "securityLevel".equals(args[0])) {
+                            // Patch 27: "L1"/"L3", per-model from the
+                            // device table ("L1" for every row).
+                            // Same method already hooked for systemId,
+                            // so no second hook is needed.
+                            String level = VirtualUserSettings.effectiveSecurityLevel();
+                            callFrame.setResult(level);
+                            HookAudit.recordPine("MediaDrm.getPropertyString(securityLevel)",
+                                    "PROFILE", level);
                         }
+                        // vendor / other string properties are not
+                        // identifiers and pass through unchanged.
                     } catch (Throwable e) {
                         // S4-D5: same rule as the byte-array hook — log,
-                        // and return the derived fake hex, never the real
-                        // provisioning ID.
+                        // and return the derived fake, never the real
+                        // provisioning ID or security level.
                         Slog.e(TAG, "fakeWidevineDeviceId(getPropertyString) failed", e);
                         try {
                             Object[] args = callFrame.args;
                             if (args != null && args.length > 0
                                     && "systemId".equals(args[0])) {
                                 try {
-                                    callFrame.setResult(VirtualUserSettings.effectiveWidevineHex(
-                                            getUserId(), VirtualUserSettings.getWidevineId()));
+                                    callFrame.setResult(VirtualUserSettings.effectiveSystemId());
                                 } catch (Throwable ignored) {
-                                    callFrame.setResult("00000000000000000000000000000000");
+                                    // effectiveSystemId() never throws
+                                    // by design; this is a decimal
+                                    // last resort, never a 32-hex
+                                    // string.
+                                    callFrame.setResult(VirtualUserSettings.fallbackSystemId());
+                                }
+                            } else if (args != null && args.length > 0
+                                    && "securityLevel".equals(args[0])) {
+                                try {
+                                    callFrame.setResult(VirtualUserSettings.effectiveSecurityLevel());
+                                } catch (Throwable ignored) {
+                                    callFrame.setResult("L1");
                                 }
                             }
                         } catch (Throwable ignored) {

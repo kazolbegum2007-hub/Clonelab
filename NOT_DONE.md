@@ -230,3 +230,13 @@ Hook audit-এ ইচ্ছা করে নেওয়া হয়নি:
 - **`__open`/`__getcwd` আসলে bionic-এ export করে কিনা যাচাই হয়নি** — না করলে ওই এন্ট্রিগুলো নীরবে নিষ্ক্রিয় থাকে (ক্ষতি নেই, তবে কভারেজ দাবি করা যায় না)।
 - **bhook v1.1.0 ব্যবহার করা হয়নি** — Android 16 সাপোর্টের দাবি নেই (README: Android 4.1–14) আর CMake 3.30.5 চায় (প্রজেক্টে 3.10.2); v1.1.2 ব্যবহার করা হয়েছে।
 - Build.* static ফিল্ড সরাসরি পড়া, Play Integrity, পাবলিক IP, MediaStore/SAF, xCam/C Lab, same-UID ছিদ্র, deny-by-default, সেন্সর — আগের মতোই বাকি (Patch 21/22/23/24/25-এর তালিকা দেখুন)।
+
+## Patch 27-এ নেই (2026-12-03)
+- **হার্ডওয়্যার keybox / TEE-র আসল MediaDrm মান — ফেক করা যায় না** — `provisioningUniqueId` / `serviceCertificate` / `systemId`-র Java-স্তরের মান এই প্যাচে fake হয়, কিন্তু Widevine-এর হার্ডওয়্যার-ব্যাকড keybox (TEE-তে বাঁধা device key, attestation) userspace হুক দিয়ে বদলানো যায় না। Playback-এর সময় Widevine সার্ভার keybox যাচাই করলে fake পরিচয় আর আসল keybox-এর অমিল ধরা পড়তে পারে — এটা Patch 27-এর ডিজাইন-সীমা, কোড দিয়ে সারানো যাবে না (গবেষণা রিপোর্টের "genuinely impossible" তালিকা দেখুন)।
+- **হাতে-লেখা মডেলে টেবিল systemId নেই** — মডেল টেবিলের বাইরে হলে `systemIdForModel` null দেয়; তখন stored auto systemId খালি করা হয় আর রানটাইমে MD5-derived স্থিতিশীল দশমিক (10000–99999) আসে। ওই derived মান মডেলের "আসল" systemId নয়, শুধু ফরম্যাট-সঠিক স্থিতিশীল মান — হাতে-লেখা মডেলের আসল systemId জানার কোনো উপায় নেই।
+- **হাতে-লেখা systemId টেবিল মানের সাথে মিলে গেলে re-roll হয়** — auto-বানানো না হাতে লেখা, চেনা যায় না (Patch 23-এর subscription নিয়মের মতোই)। per-field Generate বাটন দিয়ে ফিরিয়ে আনা যায়।
+- **টেবিলে ৬টা ডিভাইস** — userId ৬ ব্যবধানে দুই ইউজার একই মডেল আর একই systemId পায়; fingerprint/serial/provisioning/serviceCertificate তখনো আলাদা (userId-derived)। বৈচিত্র্য বাড়াতে টেবিলে সারি যোগ করতে হবে (এই প্যাচে করা হয়নি)।
+- **systemId ১০ ডিজিটে সীমাবদ্ধ** (লেআউট maxLength 10) — এর চেয়ে বড় দশমিক টাইপ করা যায় না; তবে effective getter স্ট্রিং হিসেবেই ফেরত দেয়, int-এ parse করে না, তাই রানটাইমে সমস্যা নেই।
+- **Diagnostics-এ service certificate পুরোটা দেখায় না** — লাইন ছোট রাখতে প্রথম ১৬ hex অক্ষর + "…" দেখানো হয়; পুরো ৩২ অক্ষর দেখতে Hook audit-এর `MediaDrm.getPropertyByteArray(serviceCertificate)` লাইনের bytes(16) রেকর্ড দেখুন।
+- **অপারেটরের নাম বনাম numeric কোডের অমিল (১৪টা দেশে)** — Patch 22 থেকে বাকি, এই প্যাচে ছোঁয়া হয়নি।
+- Build.* static ফিল্ড সরাসরি পড়া, Play Integrity, পাবলিক IP, MediaStore/SAF, xCam/C Lab, same-UID ছিদ্র, deny-by-default, সেন্সর, `isActiveSubId` classifier — আগের মতোই বাকি (Patch 21/22/23/24/25/26-এর তালিকা দেখুন)।

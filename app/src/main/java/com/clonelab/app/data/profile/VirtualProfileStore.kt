@@ -76,7 +76,19 @@ object VirtualProfileStore {
         // Patch 24 (coordinator): whole-UA override (null = the UA
         // is built from the device fields above, so editing the
         // model changes it; a stored UA wins outright).
-        val userAgent: String? = null
+        val userAgent: String? = null,
+        // Patch 27: Widevine systemId / provisioning / service
+        // certificate / security level overrides (null = the
+        // per-user derived value from VirtualUserSettings).
+        // systemId is a small DECIMAL string (the old 32-hex
+        // format was wrong — real devices report a small decimal
+        // like 26759); provisioning and the service certificate
+        // are 32-hex; securityLevel is "L1" or "L3". A stored
+        // value wins when valid, else the derived value applies.
+        val systemId: String? = null,
+        val provisioningId: String? = null,
+        val serviceCertificate: String? = null,
+        val securityLevel: String? = null
     )
 
     /** Read-only: never creates a profile and never writes. Safe to call
@@ -128,7 +140,11 @@ object VirtualProfileStore {
             buildId = prefs.getString("${key}_device_build_id", null)?.takeIf { it.isNotBlank() },
             fingerprint = prefs.getString("${key}_device_fingerprint", null)?.takeIf { it.isNotBlank() },
             serial = prefs.getString("${key}_device_serial", null)?.takeIf { it.isNotBlank() },
-            userAgent = prefs.getString("${key}_device_user_agent", null)?.takeIf { it.isNotBlank() }
+            userAgent = prefs.getString("${key}_device_user_agent", null)?.takeIf { it.isNotBlank() },
+            systemId = prefs.getString("${key}_widevine_system_id", null)?.takeIf { it.isNotBlank() },
+            provisioningId = prefs.getString("${key}_widevine_provisioning_id", null)?.takeIf { it.isNotBlank() },
+            serviceCertificate = prefs.getString("${key}_widevine_service_cert", null)?.takeIf { it.isNotBlank() },
+            securityLevel = prefs.getString("${key}_widevine_security_level", null)?.takeIf { it.isNotBlank() }
         )
     }
 
@@ -217,6 +233,16 @@ object VirtualProfileStore {
         else edit.putString("${key}_device_serial", settings.serial)
         if (settings.userAgent.isNullOrBlank()) edit.remove("${key}_device_user_agent")
         else edit.putString("${key}_device_user_agent", settings.userAgent)
+        // Patch 27: Widevine systemId / provisioning / service
+        // certificate / security level, same blank-removes rule.
+        if (settings.systemId.isNullOrBlank()) edit.remove("${key}_widevine_system_id")
+        else edit.putString("${key}_widevine_system_id", settings.systemId)
+        if (settings.provisioningId.isNullOrBlank()) edit.remove("${key}_widevine_provisioning_id")
+        else edit.putString("${key}_widevine_provisioning_id", settings.provisioningId)
+        if (settings.serviceCertificate.isNullOrBlank()) edit.remove("${key}_widevine_service_cert")
+        else edit.putString("${key}_widevine_service_cert", settings.serviceCertificate)
+        if (settings.securityLevel.isNullOrBlank()) edit.remove("${key}_widevine_security_level")
+        else edit.putString("${key}_widevine_security_level", settings.securityLevel)
         if (settings.screenWidth == null || settings.screenHeight == null || settings.screenDensityDpi == null) {
             edit.remove("${key}_screen_w").remove("${key}_screen_h").remove("${key}_screen_dpi")
         } else {
