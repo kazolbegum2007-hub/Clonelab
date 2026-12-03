@@ -5,6 +5,43 @@
 একটাই জিপ। রেপো রুটে আনজিপ করলেই Replace / Add হয়ে যাবে। ভেতরে
 `Clonelab-main/Clonelab-main/` নেস্টেড ফোল্ডার নেই।
 
+## Patch 36 — বিল্ড-ফিক্স (Camera.Size + duplicate variable) + DEVICE_TABLE পরিচয়-সংশোধন (2026-12-03)
+
+## কেন
+Patch 35 আপলোডের পর GitHub Actions বিল্ড `:Bcore:compileDebugJavaWithJavac`-এ ফেল করেছে (2026-12-03 08:20 UTC, ~২ম৩০সে) — দুই গ্রুপ এরর: (১) `CameraCharacteristicsHook.java`-তে ৯× "an enclosing instance that contains Camera.Size is required" (`Camera.Size` non-static inner class); (২) `PersonaConsistency.java:1587`-এ "variable buildMatch is already defined"। দুটো লগ (`logs_127286476053.zip` + `logs_127286553942.zip`) পড়ে এরর যাচাই করা হয়েছে। একই প্যাচে Patch 35-এ flagged DEVICE_TABLE পরিচয়-সংশোধন (V2310 = vivo Y17s, CPH2487 = OnePlus 11R 5G) — user "করো" বলেছে।
+
+## কী বদলালো
+- **Camera.Size — reflection helper** (`Bcore/.../fake/hook/CameraCharacteristicsHook.java`): `newCameraSize(int, int)` — `Camera.Size.class.getDeclaredConstructor(Camera.class, int.class, int.class)` + `setAccessible(true)` + `newInstance(null, w, h)`; constructor body শুধু width/height assign করে, outer reference ছোঁয় না, তাই null outer নিরাপদ (কোড-কমেন্টে লেখা)। ৯টা সাইটই helper-এ বদলানো (getPictureSize / getSupportedPictureSizes / getSupportedPreviewSizes / getSupportedVideoSizes / addSizeIfFits); `addSizeIfFits` void → boolean (private helper)। Fail-open: reflection ব্যর্থ হলে getPictureSize null (caller real pass-through), list মেথডগুলো empty list, HookAudit-এ ERROR একবার। কোডবেস-জুড়ে স্ক্যান: ৩৬টি `new X.Y(` হিট — ৯টি Camera.Size (ঠিক করা), বাকি ২৭টি নিরাপদ (static inner class / interface nested / AIDL Stub / anonymous impl); `obj.new Unhook` ৩টি — enclosing instance দেওয়া, বৈধ।
+- **duplicate `buildMatch`** (`Bcore/.../app/PersonaConsistency.java`): int কাউন্টার → `buildFieldsMatch` (১৫৮৭, ১৬২০, ১৬৫১, ১৬৬১); boolean (৭৫৮, ৭৬১, ৭৬৭) ছোঁয়া হয়নি। পরে: `buildMatch` ৩টি, `buildFieldsMatch` ৪টি — প্রতি নামে ১টি declaration। ২৯টি মেথডের duplicate-local স্ক্যান: আর কোনো duplicate নেই (flagged `ignored`/`i`/`e` পুনরাবৃত্তি sibling scope-এ — বৈধ Java)।
+- **DEVICE_TABLE সংশোধন** (`Bcore/.../app/VirtualUserSettings.java`):
+  - V2310 = vivo Y17s: Android "14" → "13"; incremental "V2310_13.1.8.1" → "PD2317F_EX_A_13.0.14.0.W20" (আসল ফোনের About স্ক্রিনের build number); build id "UP1A.231005.007" → "TP1A.220905.001" (coordinator সিদ্ধান্ত: UP1A Android 14-এর build ID — version 13-র সঙ্গে অসামঞ্জস্য; TP1A.220905.001 AOSP Android 13-এর standard build ID, vivo-র Funtouch 13 fingerprint-এ এই ID-ই ব্যবহৃত হয় — V2310-ডাম্পে সরাসরি দেখা যায়নি, NOT_DONE দেখুন)। নতুন fingerprint: `vivo/V2310/V2310:13/TP1A.220905.001/PD2317F_EX_A_13.0.14.0.XXXX:user/release-keys` (শেষ ৪ অক্ষর per-user hex)।
+  - CPH2487 = OnePlus 11R 5G: brand/manufacturer "OPPO" → "OnePlus"; device "CPH2487" → "OP5961L1" (টাস্কে "udon" বলা ছিল — দুটি আসল ডাম্প + UA স্ট্রিং বলছে stock `ro.product.device = OP5961L1`; "udon" কাস্টম-ROM কোডনেম, stock device নয় — প্রমাণ অনুসরণ করা হয়েছে); build id "TP1A.220905.001" → "SKQ1.221119.001"; incremental "CPH2487_13.1.0.581" → "T.R4T3.148cf36-1-a6362" (আসল ডাম্প থেকে)। নতুন fingerprint: `OnePlus/CPH2487/OP5961L1:13/SKQ1.221119.001/T.R4T3.148cf36-1-aXXXX:user/release-keys`।
+  - BUILD_TABLE: V2310 → board k69v1_64_k510, hardware mt6768, SoC MT6769 (Helio G85), MediaTek; CPH2487 → board taro, hardware qcom, SoC SM8475 (Snapdragon 8+ Gen 1), Qualcomm; host "oppo-build-01" → "oneplus-build-01"।
+  - CAMERA_TABLE: V2310 (V29-এর ক্যামেরা ছিল) → rear 50 MP f/1.8 1/2.45" 8160x6120 focal 4.1, OIS নেই, 4K নেই; front 8 MP f/2.0 1/3.49" 3280x2464 focal 2.5। CPH2487 (Reno10-এর ক্যামেরা ছিল) → rear 50 MP f/1.8 1/1.56" 8160x6120 focal 5.7, OIS আছে, 4K আছে; front 16 MP f/2.4 1/3.09" 4656x3492 focal 2.9। Focal mm টেবিল-ফর্মুলায় derived।
+  - SENSOR_TABLE: দুই মডেলের roster যাচাই হয়েছে, row বদলানো হয়নি (Y17s ৯টি — gyro virtual-only, barometer/step নেই; 11R ১০টি — gyro আসল bmi26x, barometer/step নেই — VERIFIED absent)।
+  - PRODUCT "V2310" রাখা হয়েছে (রিজিয়নভেদে V2310T/V2204/V2310_TR/V2310i — PD2317F build-এর সঙ্গে কোনটি মেলে অযাচাইকৃত)।
+- **Migration — user 4 (V2310) ও user 5 (CPH2487)** (`VirtualUserSettings.java` + `UserProfileActivity.kt`): নতুন `OLD_DEVICE_TABLE` (পুরোনো ২ সারি) + `isStaleDeviceValue` / `isOldDeviceValue` / `isOldAutoFingerprint` / `isOldAutoUserAgent` — সংরক্ষিত মান পুরোনো row-র মানের সঙ্গে হুবহু মিললে আর নতুন row-র থেকে আলাদা হলে তাকে unset ধরে সংশোধিত টেবিল থেকে derive করা হয় (read-time guard, `effectiveBrand`/`effectiveDevice`/`effectiveManufacturer`/`effectiveProductName`/`effectiveBuildId`/`effectiveFingerprint`/no-arg `effectiveUserAgent`-এ); হাতে-লেখা মান কখনো ছোঁয় না (P23-র মতো সীমা: হাতে-লেখা মান পুরোনো auto মানের সঙ্গে হুবহু মিলে গেলে সেটাও re-derive হয়)। `effectiveUserAgent()` এখন `effectiveBuildId()` পাঠায়। প্রোফাইল স্ক্রিনে `looksLikeAutoDeviceValue`/`looksLikeAutoFingerprint`-এ পুরোনো মানও auto হিসেবে চেনে (country change-এ re-roll)। সংরক্ষিত prefs-এ কিছু লেখা হয় না (read-time guard মাত্র) — প্রোফাইল স্ক্রিনে পুরোনো মানই দেখাবে, যতক্ষণ না country change বা regenerate (NOT_DONE দেখুন)। Python সিমুলেশন (Java লজিক হুবহু নকল): ৯টি চেক পাস — user 5-র brand/manufacturer/device/buildId stale → OnePlus/OnePlus/OP5961L1/SKQ1.221119.001; হাতে-লেখা "Samsung" অপরিবর্তিত; পুরোনো fingerprint (per-user suffix-সহ) stale; নতুন fingerprint/UA অপরিবর্তিত।
+- "V29"/"Reno10" রিপোতে আর কোথাও নেই; "lahaina" শুধু BUILD_TABLE হেডার-কমেন্টে উদাহরণ হিসেবে; "OPPO" শুধু OLD_DEVICE_TABLE + মাইগ্রেশন-কমেন্টে (ইচ্ছাকৃত) আর বেসের AndroidManifest-এর oppo launcher permission-এ (সম্পর্কহীন)।
+
+## সৎ সীমা
+- এখানে কম্পাইল হয়নি, ফোনেও টেস্ট হয়নি — এই প্যাচের একমাত্র প্রমাণ পরের GitHub Actions বিল্ড (সবুজ = ঠিক হয়েছে)।
+- Camera.Size reflection: `Size(Camera, int, int)` সিগনেচার API 1 থেকে স্থিতিশীল; Android 15/16-এ public কনস্ট্রাক্টরে `setAccessible` hidden-API বিধিনিষেধের আওতায় পড়ে না। ব্যর্থ হলে fail-open (getPictureSize null → caller real pass-through; list মেথড empty list — real নয়)। `Collections.emptyList()` immutable — শুধু ব্যর্থতার পথে ফেরে।
+- V2310 build id TP1A.220905.001 — AOSP Android 13 standard ID, V2310-ডাম্পে সরাসরি দেখা যায়নি (NOT_DONE)। UP1A রাখা আরও খারাপ হতো (version 13 + Android 14 build ID — নিজেই অমিল)।
+- CPH2487 device OP5961L1 — দুটি ডাম্প + UA স্ট্রিং থেকে; "udon" কাস্টম-ROM কোডনেম।
+- CPH2487 board "taro" — Ace 2 (op5913l1) যমজ-ডাম্প + 11R XDA রিপোর্ট থেকে, OP5961L1-র নিজস্ব ডাম্প থেকে নয়।
+- V2310 board k69v1_64_k510 — আগের রাউন্ডের যাচাই থেকে; এই রাউন্ডে V2310-ডাম্প দিয়ে সরাসরি লিঙ্ক পুনঃযাচাই হয়নি।
+- BUILD user/host ("builder"/"vivo-build-01"/"oneplus-build-01") — CONSTANT, অযাচাইকৃত।
+- ক্যামেরার focal mm / pixel array DERIVED (টেবিল-ফর্মুলা), ডিভাইস থেকে পড়া নয়; 11R front 4656x3492 DERIVED (16 MP 4:3)।
+- মাইগ্রেশন read-time guard মাত্র — stored prefs-এ পুরোনো মান থাকে (প্রোফাইল স্ক্রিনে দেখা যায়); clone-side consumer (BlackBoxLoader, LogsActivity) সংশোধিত মান পায়।
+
+## Patch 36 টেস্ট করার তালিকা (ফোনে)
+1. Patch 36 বিল্ড সবুজ হয় কি না (এটাই এই প্যাচের প্রমাণ) — `:Bcore:compileDebugJavaWithJavac`-এ আর Camera.Size / buildMatch এরর নেই।
+2. Meto ক্লোন খুলে Hook audit-এ `Pine.Camera.Parameters.newCameraSize` ERROR লাইন নেই কি না (থাকলে reflection ব্যর্থ — কোন ফোনে)।
+3. User 4 (V2310) ও user 5 (CPH2487)-র ক্লোনে Meto চালিয়ে Diagnostics Identity — brand OnePlus / device OP5961L1 / fingerprint `OnePlus/CPH2487/OP5961L1:13/SKQ1.221119.001/...` আর V2310-র `vivo/V2310/V2310:13/TP1A.220905.001/PD2317F_EX_A_13.0.14.0.XXXX` দেখা যায় কি না — প্রোফাইল স্ক্রিন না খুলেই (guard read-time)।
+4. Persona check-এ Build.* MATCH আসে কি না (নতুন fingerprint-সহ); হাতে-লেখা brand-ওয়ালা প্রোফাইলে পুরোনো মান অপরিবর্তিত থাকে কি না।
+5. ক্যামেরা ব্যবহার করা অ্যাপ (ক্যামেরা/QR স্ক্যানার) ক্লোনে খোলে কি না — `getSupportedPictureSizes` খালি list ফেরে না কি না।
+6. প্রোফাইল স্ক্রিনে user 4/5-র পুরোনো মানই দেখায় কি না (stored prefs — জানা সীমা), আর country change করলে re-roll হয় কি না।
+
 ## Patch 35 — সেন্সর তালিকা + মান per-user ফেক (2026-12-03)
 
 ## কেন

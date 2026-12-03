@@ -1584,7 +1584,7 @@ public final class PersonaConsistency {
         } else {
             LinkedHashMap<String, String> expected = expectedBuildFields();
             Map<String, String> results = buildFieldsResults(buildFields);
-            int buildMatch = 0;
+            int buildFieldsMatch = 0;
             int buildComparable = 0;
             StringBuilder buildRealNames = new StringBuilder();
             StringBuilder buildInfo = new StringBuilder();
@@ -1617,7 +1617,7 @@ public final class PersonaConsistency {
                 }
                 buildComparable++;
                 if (eq(liveValue, profileValue)) {
-                    buildMatch++;
+                    buildFieldsMatch++;
                     if (status != null && "REAL".equals(status)) {
                         // Same value by coincidence: the write failed
                         // but the real phone happens to hold the
@@ -1648,7 +1648,7 @@ public final class PersonaConsistency {
             }
             if (buildRealNames.length() == 0) {
                 out.append("MATCH — Build.* static fields: ")
-                        .append(buildMatch).append("/").append(buildComparable)
+                        .append(buildFieldsMatch).append("/").append(buildComparable)
                         .append(" comparable fields equal the profile");
                 if (buildInfo.length() > 0) {
                     out.append(" (").append(buildInfo).append(")");
@@ -1658,7 +1658,7 @@ public final class PersonaConsistency {
                 totalCount++;
             } else {
                 out.append("REAL — Build.* static fields: ")
-                        .append(buildMatch).append("/").append(buildComparable)
+                        .append(buildFieldsMatch).append("/").append(buildComparable)
                         .append(" comparable fields match the profile; REAL: ")
                         .append(buildRealNames);
                 if (buildInfo.length() > 0) {

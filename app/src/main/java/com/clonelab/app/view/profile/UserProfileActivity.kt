@@ -1167,14 +1167,14 @@ class UserProfileActivity : LoadingActivity() {
         updateDeviceIdentityText()
     }
 
-    /** True when the value is one of the device table's values for that column (model 0, brand 1, device 2, manufacturer 3, product 4, build id 6). */
+    /** True when the value is one of the device table's values for that column (model 0, brand 1, device 2, manufacturer 3, product 4, build id 6). Patch 36: a value that still holds a PRE-Patch-36 table value (e.g. brand "OPPO" for CPH2487) counts as auto too, so a country change re-rolls a stale stored field to the corrected row. */
     private fun looksLikeAutoDeviceValue(column: Int, value: String): Boolean {
         val trimmed = value.trim()
         if (trimmed.isEmpty()) return false
         for (i in 0 until VirtualUserSettings.deviceTableSize()) {
             if (VirtualUserSettings.deviceTableEntry(i)[column] == trimmed) return true
         }
-        return false
+        return VirtualUserSettings.isOldDeviceValue(column, trimmed)
     }
 
     /**
@@ -1188,6 +1188,10 @@ class UserProfileActivity : LoadingActivity() {
     private fun looksLikeAutoFingerprint(value: String): Boolean {
         val trimmed = value.trim()
         if (trimmed.isEmpty()) return false
+        // Patch 36: a fingerprint in the OLD table's shape counts
+        // as auto too, so a country change re-rolls a stale stored
+        // fingerprint to the corrected row.
+        if (VirtualUserSettings.isOldAutoFingerprint(trimmed)) return true
         val suffix = ":user/release-keys"
         for (i in 0 until VirtualUserSettings.deviceTableSize()) {
             val entry = VirtualUserSettings.deviceTableEntry(i)

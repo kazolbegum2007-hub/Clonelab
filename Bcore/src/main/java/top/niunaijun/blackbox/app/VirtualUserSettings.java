@@ -1628,8 +1628,8 @@ public class VirtualUserSettings {
         {"Pixel 7a", "google", "lynx", "Google", "lynx", "14", "UP1A.231005.007", "TQ3A.230901.001", "33098", "L1"},
         {"Redmi Note 12", "Xiaomi", "topaz", "Xiaomi", "topaz_global", "13", "TKQ1.221013.002", "V14.0.5.0.TMGMIXM", "34953", "L1"},
         {"SM-S911B", "samsung", "dm1q", "samsung", "dm1qxxx", "14", "UP1A.231005.007", "S911BXXU3BWKC", "40417", "L1"},
-        {"V2310", "vivo", "V2310", "vivo", "V2310", "14", "UP1A.231005.007", "V2310_13.1.8.1", "41556", "L1"},
-        {"CPH2487", "OPPO", "CPH2487", "OPPO", "CPH2487", "13", "TP1A.220905.001", "CPH2487_13.1.0.581", "2147483647", "L1"}
+        {"V2310", "vivo", "V2310", "vivo", "V2310", "13", "TP1A.220905.001", "PD2317F_EX_A_13.0.14.0.W20", "41556", "L1"},
+        {"CPH2487", "OnePlus", "OP5961L1", "OnePlus", "CPH2487", "13", "SKQ1.221119.001", "T.R4T3.148cf36-1-a6362", "2147483647", "L1"}
     };
 
     /** Number of device rows the profile screen can pick from. */
@@ -1652,6 +1652,221 @@ public class VirtualUserSettings {
     /** The table row a user derives from: picked by userId only, so users differ. */
     private static String[] derivedDeviceEntry(int userId) {
         return deviceTableEntry(userId);
+    }
+
+    // ------------------------------------------------------------------
+    // Patch 36: migration for stored profiles holding the OLD
+    // (pre-Patch-36) auto-generated device values.
+    //
+    // Problem: Patch 36 corrects the DEVICE_TABLE rows for V2310
+    // (vivo Y17s, Android 13) and CPH2487 (OnePlus 11R 5G, brand
+    // OnePlus) — but a stored profile wins over the table: the
+    // effective* getters return the stored value whenever it is
+    // non-empty. Users 4 (V2310) and 5 (CPH2487) already hold the
+    // old wrong values (brand "OPPO", device "CPH2487", build id
+    // "TP1A.220905.001", the ":14/" V2310 fingerprint, the old
+    // fingerprints and user agents), so the table fix alone would
+    // change nothing for them — clones and Diagnostics would keep
+    // reporting the old values.
+    //
+    // Why not the P23 UI re-roll: P23's re-roll lives in
+    // UserProfileActivity and runs ONLY on a country change, and
+    // its detector ("is it a CURRENT table entry") goes blind the
+    // moment the table is corrected — a stored "OPPO" is no longer
+    // a table entry, so regenerateStaleDeviceFields would never
+    // touch it. There is no country change in this fix, and the
+    // user's test flow (build -> install -> Meto -> Diagnostics)
+    // never opens the profile screen, so a UI-only migration
+    // would never run before the test.
+    //
+    // So the same detect-old-auto + regenerate rule is wired at
+    // the single choke point BOTH consumers share — these
+    // effective* getters, which BlackBoxLoader (clone start) and
+    // LogsActivity (Diagnostics) both read after loading the
+    // stored profile. The mechanism is the one already in this
+    // file: effectiveSystemId() ignores a stored 32-hex value
+    // left over from the old buggy hook and derives from the
+    // table instead — a stored value in a known-old shape can
+    // never surface. Here, a stored value that still equals the
+    // OLD row's value for the effective model is treated as
+    // unset, and the getter falls through to the CORRECTED
+    // table exactly as if the field were blank. Nothing is
+    // written back: the stored prefs keep the old value until
+    // the user next saves the profile, but nothing reads it.
+    // A hand-typed value is never touched — only an exact match
+    // to an old auto constant (or the old fingerprint / UA shape
+    // below) counts as stale. Known limit, same as P23's: a
+    // hand-typed value that happens to equal an old auto value
+    // (e.g. typing brand "OPPO" for a CPH2487 by hand) is
+    // indistinguishable from a generated one and is re-derived
+    // too — the profile screen's Generate buttons put a value
+    // back, and the per-field Generate / clear-first rule still
+    // applies. The UI detector below (UserProfileActivity)
+    // is extended with the same old values, so a country change
+    // re-rolls a stale field on screen too.
+    //
+    // OLD rows (pre-Patch-36 DEVICE_TABLE, columns as above).
+    // Only the columns that CHANGED can be stale: V2310's old
+    // brand/device/manufacturer/product are identical to the
+    // new ones, so its fingerprint is stale (old version "14"
+    // + old incremental "V2310_13.1.8.1") and its build id is
+    // stale too (old "UP1A.231005.007" — an Android 14 build ID
+    // — re-derives to "TP1A.220905.001", the standard AOSP
+    // Android 13 build ID); CPH2487 is stale in brand, device,
+    // manufacturer, build id and fingerprint. Product never
+    // changed for either model, so it has no guard.
+    // ------------------------------------------------------------------
+    private static final String[][] OLD_DEVICE_TABLE = {
+        {"V2310", "vivo", "V2310", "vivo", "V2310", "14", "UP1A.231005.007", "V2310_13.1.8.1"},
+        {"CPH2487", "OPPO", "CPH2487", "OPPO", "CPH2487", "13", "TP1A.220905.001", "CPH2487_13.1.0.581"}
+    };
+
+    /** The OLD row for a model name (column 0 match), or null. */
+    private static String[] oldRowForModel(String model) {
+        if (model == null) {
+            return null;
+        }
+        String trimmed = model.trim();
+        if (trimmed.isEmpty()) {
+            return null;
+        }
+        for (int i = 0; i < OLD_DEVICE_TABLE.length; i++) {
+            if (trimmed.equals(OLD_DEVICE_TABLE[i][0])) {
+                return OLD_DEVICE_TABLE[i];
+            }
+        }
+        return null;
+    }
+
+    /**
+     * True when the stored value still equals the OLD table's
+     * value for that column of the given model — i.e. it is an
+     * auto-generated value from before Patch 36, not a hand-typed
+     * one. Only columns whose OLD value differs from the NEW
+     * table's value can return true (brand/device/manufacturer/
+     * buildId for CPH2487; nothing for V2310, whose old values
+     * in these columns are unchanged).
+     */
+    public static boolean isStaleDeviceValue(String model, int column, String value) {
+        if (value == null) {
+            return false;
+        }
+        String trimmed = value.trim();
+        if (trimmed.isEmpty()) {
+            return false;
+        }
+        String[] oldRow = oldRowForModel(model);
+        if (oldRow == null || column < 0 || column >= oldRow.length) {
+            return false;
+        }
+        String[] newRow = deviceRowForModel(model);
+        if (newRow == null || column >= newRow.length) {
+            return false;
+        }
+        // Stale only when the old value differs from the new one:
+        // an unchanged column (e.g. V2310 brand "vivo") was never
+        // wrong and must keep passing through untouched.
+        return trimmed.equals(oldRow[column]) && !oldRow[column].equals(newRow[column]);
+    }
+
+    /**
+     * True when the value equals an OLD table value for that
+     * column of ANY old row (no model known — the profile screen's
+     * looksLikeAutoDeviceValue uses this, so a country change
+     * re-rolls a stale field on screen too).
+     */
+    public static boolean isOldDeviceValue(int column, String value) {
+        if (value == null) {
+            return false;
+        }
+        String trimmed = value.trim();
+        if (trimmed.isEmpty()) {
+            return false;
+        }
+        for (int i = 0; i < OLD_DEVICE_TABLE.length; i++) {
+            String[] oldRow = OLD_DEVICE_TABLE[i];
+            if (column < 0 || column >= oldRow.length) {
+                return false;
+            }
+            String[] newRow = deviceRowForModel(oldRow[0]);
+            if (newRow == null || column >= newRow.length) {
+                continue;
+            }
+            if (trimmed.equals(oldRow[column]) && !oldRow[column].equals(newRow[column])) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * True when the fingerprint is exactly what the OLD table
+     * made for its model: the old row's brand/product/device/
+     * version/buildId prefix + an incremental of the old row's
+     * length (the derived value only swaps its last 4 chars for
+     * per-user hex, so the length still matches) + the
+     * ":user/release-keys" tail. Same shape test as
+     * UserProfileActivity.looksLikeAutoFingerprint, but against
+     * the OLD rows — the new table's rows never match this.
+     */
+    public static boolean isOldAutoFingerprint(String value) {
+        if (value == null) {
+            return false;
+        }
+        String trimmed = value.trim();
+        if (trimmed.isEmpty()) {
+            return false;
+        }
+        String suffix = ":user/release-keys";
+        for (int i = 0; i < OLD_DEVICE_TABLE.length; i++) {
+            String[] oldRow = OLD_DEVICE_TABLE[i];
+            String[] newRow = deviceRowForModel(oldRow[0]);
+            if (newRow == null) {
+                continue;
+            }
+            // Only a row whose fingerprint actually changed can
+            // be stale: compare the full old prefix against the
+            // new one (brand/product/device/version/buildId).
+            String oldPrefix = oldRow[1] + "/" + oldRow[4] + "/" + oldRow[2] + ":"
+                    + oldRow[5] + "/" + oldRow[6] + "/";
+            String newPrefix = newRow[1] + "/" + newRow[4] + "/" + newRow[2] + ":"
+                    + newRow[5] + "/" + newRow[6] + "/";
+            if (oldPrefix.equals(newPrefix) && oldRow[7].length() == newRow[7].length()) {
+                continue;
+            }
+            if (trimmed.startsWith(oldPrefix) && trimmed.endsWith(suffix)
+                    && trimmed.length() == oldPrefix.length() + oldRow[7].length()
+                            + suffix.length()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * True when a stored user agent still holds an OLD
+     * auto-generated UA: the V2310 one says "Android 14" (the
+     * corrected row is Android 13; its build id is unchanged)
+     * and the CPH2487 one carries the old build id
+     * "TP1A.220905.001". A hand-typed UA containing one of
+     * these exact tokens is indistinguishable (same known limit
+     * as the other stale checks).
+     */
+    public static boolean isOldAutoUserAgent(String value) {
+        if (value == null) {
+            return false;
+        }
+        String trimmed = value.trim();
+        if (trimmed.isEmpty()) {
+            return false;
+        }
+        if (trimmed.contains("Android 14; V2310 Build/UP1A.231005.007;")) {
+            return true;
+        }
+        if (trimmed.contains("CPH2487 Build/TP1A.220905.001;")) {
+            return true;
+        }
+        return false;
     }
 
     public static void setModel(String model) {
@@ -1694,7 +1909,8 @@ public class VirtualUserSettings {
     }
 
     public static String effectiveBrand(int userId, String brand) {
-        if (brand != null && !brand.isEmpty()) {
+        if (brand != null && !brand.isEmpty()
+                && !isStaleDeviceValue(effectiveModel(userId, sModel), 1, brand)) {
             return brand;
         }
         return derivedDeviceEntry(userId)[1];
@@ -1714,7 +1930,8 @@ public class VirtualUserSettings {
     }
 
     public static String effectiveDevice(int userId, String device) {
-        if (device != null && !device.isEmpty()) {
+        if (device != null && !device.isEmpty()
+                && !isStaleDeviceValue(effectiveModel(userId, sModel), 2, device)) {
             return device;
         }
         return derivedDeviceEntry(userId)[2];
@@ -1734,7 +1951,8 @@ public class VirtualUserSettings {
     }
 
     public static String effectiveManufacturer(int userId, String manufacturer) {
-        if (manufacturer != null && !manufacturer.isEmpty()) {
+        if (manufacturer != null && !manufacturer.isEmpty()
+                && !isStaleDeviceValue(effectiveModel(userId, sModel), 3, manufacturer)) {
             return manufacturer;
         }
         return derivedDeviceEntry(userId)[3];
@@ -1754,7 +1972,8 @@ public class VirtualUserSettings {
     }
 
     public static String effectiveProductName(int userId, String productName) {
-        if (productName != null && !productName.isEmpty()) {
+        if (productName != null && !productName.isEmpty()
+                && !isStaleDeviceValue(effectiveModel(userId, sModel), 4, productName)) {
             return productName;
         }
         return derivedDeviceEntry(userId)[4];
@@ -1774,7 +1993,8 @@ public class VirtualUserSettings {
     }
 
     public static String effectiveBuildId(int userId, String buildId) {
-        if (buildId != null && !buildId.isEmpty()) {
+        if (buildId != null && !buildId.isEmpty()
+                && !isStaleDeviceValue(effectiveModel(userId, sModel), 6, buildId)) {
             return buildId;
         }
         return derivedDeviceEntry(userId)[6];
@@ -1825,7 +2045,8 @@ public class VirtualUserSettings {
     }
 
     public static String effectiveFingerprint(int userId, String fingerprint) {
-        if (fingerprint != null && !fingerprint.isEmpty()) {
+        if (fingerprint != null && !fingerprint.isEmpty()
+                && !isOldAutoFingerprint(fingerprint)) {
             return fingerprint;
         }
         String[] entry = derivedDeviceEntry(userId);
@@ -1889,10 +2110,16 @@ public class VirtualUserSettings {
      * Diagnostics and the wire agree.
      */
     public static String effectiveUserAgent() {
-        if (sUserAgent != null && !sUserAgent.isEmpty()) {
+        if (sUserAgent != null && !sUserAgent.isEmpty()
+                && !isOldAutoUserAgent(sUserAgent)) {
             return sUserAgent;
         }
-        return effectiveUserAgent(sUserId, sModel, sBuildId, sLocaleTag, sCountryCode);
+        // Patch 36: pass the EFFECTIVE build id, not the raw
+        // stored one — a stored old build id ("TP1A.220905.001"
+        // for CPH2487) would otherwise leak into a derived UA
+        // even though effectiveBuildId() already re-derives it.
+        // A hand-typed build id passes through unchanged.
+        return effectiveUserAgent(sUserId, sModel, effectiveBuildId(), sLocaleTag, sCountryCode);
     }
 
     public static void setUserAgent(String userAgent) {
@@ -2077,11 +2304,15 @@ public class VirtualUserSettings {
     //   board/hardware: the SoC platform codename (VERIFIED public
     //     spec — Exynos 1380, Tensor G2 = gs201, Snapdragon 685 =
     //     bengal, Snapdragon 8 Gen 2 = kalama, Snapdragon 778G =
-    //     lahaina). Samsung reports the platform for both BOARD and
-    //     HARDWARE; Qualcomm devices report "qcom" as HARDWARE.
+    //     lahaina, Snapdragon 8+ Gen 1 = taro, Helio G85 board
+    //     k69v1_64_k510 / hardware mt6768). Samsung reports the
+    //     platform for both BOARD and HARDWARE; Qualcomm devices
+    //     report "qcom" as HARDWARE; MediaTek devices report the
+    //     platform (mt6768) as HARDWARE.
     //   socModel: the chip model number (VERIFIED public spec —
     //     Exynos 1380 = S5E8835, Tensor G2 = GS201, SD 685 = SM6225,
-    //     SD 8 Gen 2 = SM8550, SD 778G = SM7325).
+    //     SD 8 Gen 2 = SM8550, SD 778G = SM7325, SD 8+ Gen 1 =
+    //     SM8475, Helio G85 = MT6769).
     //   socManufacturer: the SoC vendor (VERIFIED public spec).
     //   user/host: CONSTANT — no table column carries them and the
     //     fingerprint format has no slot for them. Samsung builds
@@ -2121,10 +2352,10 @@ public class VirtualUserSettings {
         {"Redmi Note 12", "bengal", "qcom", "SM6225", "Qualcomm", "builder", "miui-ota-bd01"},
         // SM-S911B Galaxy S23 — Snapdragon 8 Gen 2 (SM8550).
         {"SM-S911B", "kalama", "qcom", "SM8550", "Qualcomm", "dpi", "21DJG"},
-        // V2310 vivo V29 — Snapdragon 778G (SM7325).
-        {"V2310", "lahaina", "qcom", "SM7325", "Qualcomm", "builder", "vivo-build-01"},
-        // CPH2487 OPPO Reno10 — Snapdragon 778G (SM7325).
-        {"CPH2487", "lahaina", "qcom", "SM7325", "Qualcomm", "builder", "oppo-build-01"}
+        // V2310 vivo Y17s — MediaTek Helio G85 (MT6769).
+        {"V2310", "k69v1_64_k510", "mt6768", "MT6769", "MediaTek", "builder", "vivo-build-01"},
+        // CPH2487 OnePlus 11R 5G — Snapdragon 8+ Gen 1 (SM8475).
+        {"CPH2487", "taro", "qcom", "SM8475", "Qualcomm", "builder", "oneplus-build-01"}
     };
 
     /** The BUILD_TABLE row for a model name (column 0 match), or null when the model has no row. */
@@ -2371,7 +2602,7 @@ public class VirtualUserSettings {
     // 10 s front; max frame duration 1 s; colour filter RGGB (0).
     // Flash: rear LED flash true on all six models (VERIFIED),
     // front false on all six (no front LED flash on any of them —
-    // "screen flash" on the Redmi Note 12 / Reno10 is not a flash
+    // "screen flash" on the Redmi Note 12 / OnePlus 11R is not a flash
     // unit, so it does not count). All derived values are labelled
     // DERIVED in CHANGES_BN.md, never presented as real specs.
     //
@@ -2457,16 +2688,16 @@ public class VirtualUserSettings {
         // 4000x3000 3.4 mm Dual Pixel AF 4K.
         {"SM-S911B", "50", "1.8", "1.56", "8160", "6120", "5.7", "1", "1",
             "12", "2.2", "2.86", "4000", "3000", "3.4", "1", "1"},
-        // V2310 vivo V29: rear 50 MP f/1.88 1/1.56" 8160x6120
-        // 5.5 mm OIS 4K; front 50 MP f/2.0 1/2.76" 8160x6120
-        // 2.9 mm AF 1080p.
-        {"V2310", "50", "1.88", "1.56", "8160", "6120", "5.5", "1", "1",
-            "50", "2.0", "2.76", "8160", "6120", "2.9", "1", "0"},
-        // CPH2487 OPPO Reno10: rear 64 MP f/1.7 1/2" 9248x6936
-        // 4.6 mm no OIS 4K; front 32 MP f/2.4 1/2.74" 6528x4896
-        // 3.0 mm AF 1080p.
-        {"CPH2487", "64", "1.7", "2.0", "9248", "6936", "4.6", "0", "1",
-            "32", "2.4", "2.74", "6528", "4896", "3.0", "1", "0"}
+        // V2310 vivo Y17s: rear 50 MP f/1.8 1/2.45" 8160x6120
+        // 4.1 mm no OIS 1080p; front 8 MP f/2.0 1/3.49" 3280x2464
+        // 2.5 mm fixed-focus 1080p.
+        {"V2310", "50", "1.8", "2.45", "8160", "6120", "4.1", "0", "0",
+            "8", "2.0", "3.49", "3280", "2464", "2.5", "0", "0"},
+        // CPH2487 OnePlus 11R 5G: rear 50 MP f/1.8 1/1.56" 8160x6120
+        // 5.7 mm OIS 4K; front 16 MP f/2.4 1/3.09" 4656x3492
+        // 2.9 mm fixed-focus 1080p.
+        {"CPH2487", "50", "1.8", "1.56", "8160", "6120", "5.7", "1", "1",
+            "16", "2.4", "3.09", "4656", "3492", "2.9", "0", "0"}
     };
 
     /**
@@ -2624,13 +2855,12 @@ public class VirtualUserSettings {
     //   unknown chip) — an unknown sensor is not claimed either
     //   way. Game rotation vector is OMITTED for Y17s (doubtful
     //   without a real gyro — the research flags it).
-    // - DEVICE_TABLE is NOT changed by this patch (Patch 35
-    //   decision): its V2310 row still says "V29 / Android 14"
-    //   and its CPH2487 row still says brand "OPPO", both WRONG
-    //   per the research (V2310 = vivo Y17s, Android 13;
-    //   CPH2487 = OnePlus 11R 5G, brand "OnePlus"). The SENSOR_TABLE
-    //   rows below already use the CORRECT identities. The table
-    //   correction is a flagged follow-up in NOT_DONE.md.
+    // - DEVICE_TABLE was corrected by Patch 36 (V2310 = vivo Y17s,
+    //   Android 13; CPH2487 = OnePlus 11R 5G, brand "OnePlus") —
+    //   the SENSOR_TABLE rows below already used the CORRECT
+    //   identities. The table correction is done; see the Patch 36
+    //   migration note above effectiveBrand() for how stored
+    //   profiles holding the OLD auto values re-roll.
     // ------------------------------------------------------------------
 
     /** One sensor of one device-table model. */
@@ -2736,11 +2966,16 @@ public class VirtualUserSettings {
         {"SM-S911B", "19", "Step Counter", "STMicroelectronics", "1", "100000.0", "1.0", "0.1", "0", "0", "1", "0", "0", "0"},
         {"SM-S911B", "18", "Step Detector", "STMicroelectronics", "1", "1.0", "1.0", "0.1", "0", "0", "1", "0", "0", "0"},
         // V2310 vivo Y17s (9 sensors, NO barometer, NO step counter /
-        // detector — both unknown on this budget MTK phone, so not
-        // claimed — and NO game rotation vector: doubtful without a
-        // real gyro). Gyroscope is VIRTUAL (vivo official spec).
-        // Chip unknown: generic names. minDelay UNVERIFIED
-        // placeholder (no observed sampling rate for this model).
+        // detector — VERIFIED absent: neither appears in the
+        // specdeviceinfo self-reported sensor list (accel, pseudo-
+        // gyro, magnetometer, ALSPS, fingerprint only) — and NO game
+        // rotation vector: doubtful without a real gyro).
+        // Gyroscope is VIRTUAL (vivo official spec + pseudo-gyro
+        // in the self-reported list). Chip names now known
+        // (lis2hh12_acc, mmc5603/af6133e, stk33532_light) but the
+        // rows keep generic names — the magnetometer chip varies
+        // by unit. minDelay UNVERIFIED placeholder (no observed
+        // sampling rate for this model).
         {"V2310", "1", "Accelerometer", "Generic", "1", "39.2266", "0.01", "0.5", "10000", "0", "0", "0", "0", "0"},
         {"V2310", "4", "Virtual Gyroscope", "vivo", "1", "34.9066", "0.001", "0.5", "10000", "0", "0", "0", "0", "1"},
         {"V2310", "2", "Magnetic Field", "Generic", "1", "2000", "0.15", "0.5", "10000", "0", "0", "0", "0", "0"},
@@ -2750,10 +2985,13 @@ public class VirtualUserSettings {
         {"V2310", "10", "Linear Acceleration", "AOSP", "1", "39.2266", "0.01", "0.5", "10000", "0", "0", "0", "0", "0"},
         {"V2310", "11", "Rotation Vector", "AOSP", "1", "1.0", "0.0001", "0.5", "10000", "0", "0", "0", "0", "0"},
         {"V2310", "20", "Geomagnetic Rotation Vector", "AOSP", "1", "1.0", "0.0001", "0.5", "10000", "0", "0", "0", "0", "0"},
-        // CPH2487 OnePlus 11R 5G (11 sensors, NO barometer —
-        // probably absent — and NO step counter / detector:
-        // unknown chip, so not claimed). Chip unknown: generic
-        // names. minDelay UNVERIFIED placeholder.
+        // CPH2487 OnePlus 11R 5G (10 sensors, NO barometer —
+        // VERIFIED absent: no barometer in the specdeviceinfo
+        // self-reported sensor list or the GSMArena sensor list —
+        // and NO step counter / detector: VERIFIED absent the
+        // same way. Real gyroscope (bmi26x, not virtual).
+        // Chip unknown: generic names. minDelay UNVERIFIED
+        // placeholder.
         {"CPH2487", "1", "Accelerometer", "Generic", "1", "39.2266", "0.01", "0.5", "10000", "0", "0", "0", "0", "0"},
         {"CPH2487", "4", "Gyroscope", "Generic", "1", "34.9066", "0.001", "0.5", "10000", "0", "0", "0", "0", "0"},
         {"CPH2487", "2", "Magnetic Field", "Generic", "1", "2000", "0.15", "0.5", "10000", "0", "0", "0", "0", "0"},

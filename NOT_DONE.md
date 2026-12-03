@@ -355,3 +355,16 @@ Hook audit-এ ইচ্ছা করে নেওয়া হয়নি:
 - **Y17s-এ game rotation vector / step, 11R-এ step / barometer — "অজানা" হিসেবে বাদ।** গবেষণায় এগুলো অজানা (Y17s-এ game RV সন্দেহজনক, step অজানা; 11R-এ barometer সম্ভবত নেই, step অজানা) — তাই টেবিলে ঢোকানো হয়নি। আসল Y17s/11R-এ ডাম্প চালিয়ে দেখা গেলে এগুলো আছে কি নেই — তখন টেবিল আপডেট (পরের প্যাচ)।
 - **ফোন-টেস্টে যাচাই বাকি** — (1) ক্লোনে sensor-info অ্যাপে প্রোফাইল মডেলের সেন্সর (A54-তে barometer নেই, 7a-তে আছে; Y17s gyro virtual); (2) Hook audit-এ `Pine.SensorManager.getSensorList` / `getDefaultSensor` PROFILE বনাম FAKE (fabrication ব্যর্থ হলে কোন টাইপে); (3) দুই ইউজারে accel/gyro/light-এর মান আলাদা (seeded per-user) + একই ইউজারে |accel| ~9.8; (4) barometer-মডেলের ক্লোনে আসল ফোনে barometer থাকলে মান আসে কি না; (5) সেন্সর-অ্যাপে ক্র্যাশ না হওয়া + unregister-এর পর পুনরায় register; (6) Diagnostics Identity "Sensors:" লাইন + Persona check Sensors MATCH; (7) আসল ফোনের dumpsys ডাম্প দিয়ে SENSOR_TABLE-এর সংখ্যা মেলানো।
 - Play Integrity, পাবলিক IP, MediaStore/SAF, same-UID ছিদ্র, deny-by-default, `isActiveSubId` classifier — আগের মতোই বাকি (Patch 21/22/23/24/25/26/27/28/29/30/31/32/33/34-এর তালিকা দেখুন)।
+
+## Patch 36-এ নেই (2026-12-03)
+- **V2310 build id TP1A.220905.001 — V2310-ডাম্পে সরাসরি দেখা যায়নি।** AOSP Android 13-এর standard build ID (T = 13); vivo-র Funtouch 13 fingerprint-এ এই ID-ই ব্যবহৃত হয় (অন্য vivo Android 13 ডিভাইসের প্যাটার্ন)। UP1A.231005.007 রাখা হয়নি — ওটা Android 14-এর ID, version "13"-র সঙ্গে অসামঞ্জস্য (নিজেই tell)। নিশ্চিত করতে আসল V2310 Android 13 build.prop/ফিঙ্গারপ্রিন্ট ডাম্প দরকার।
+- **V2310 product (V2310T / V2204 / V2310_TR / V2310i) — PD2317F build-এর সঙ্গে কোনটি মেলে অজানা।** "V2310" রাখা হয়েছে।
+- **CPH2487 device OP5961L1 বনাম "udon" — ডাম্প-প্রমাণ অনুসরণ করা হয়েছে।** দুটি আসল ডাম্প + UA স্ট্রিং বলছে stock `ro.product.device = OP5961L1`; "udon" কাস্টম-ROM (Lineage) কোডনেম। টাস্কে "udon" বলা ছিল — প্রমাণ ভিন্ন বলেছে বলে OP5961L1 বসানো হয়েছে। OP5961L1-র নিজস্ব build.prop ডাম্প দিয়ে পুনঃযাচাই বাকি।
+- **CPH2487 board "taro" — Ace 2 (op5913l1) যমজ-ডাম্প + 11R XDA রিপোর্ট থেকে।** OP5961L1-র নিজস্ব ডাম্প থেকে নয়।
+- **V2310 board k69v1_64_k510 — আগের রাউন্ডের যাচাই থেকে।** এই রাউন্ডে V2310-ডাম্প দিয়ে সরাসরি লিঙ্ক পুনঃযাচাই হয়নি।
+- **BUILD user/host constants — অযাচাইকৃত (আগের মতোই)।**
+- **ক্যামেরার focal mm / pixel array DERIVED।** টেবিল-ফর্মুলায় গণনা, ডিভাইস থেকে পড়া নয়; 11R front 4656x3492 DERIVED (16 MP 4:3 — Y17s front 3280x2464 DevCheck থেকে পাওয়া)।
+- **SENSOR_TABLE-এর সংখ্যাগত মান এখনো UNVERIFIED placeholder।** শুধু roster/উপস্থিতি যাচাই হয়েছে (Y17s: lis2hh12_acc/pseudo-gyro/mmc5603; 11R: bmi26x/ak0991x/tcs3720 — চিপের নাম এখন জানা, ভবিষ্যতে generic নাম বদলাতে চাইলে ব্যবহার করা যায়)।
+- **মাইগ্রেশন read-time guard মাত্র — stored prefs-এ পুরোনো মান থাকে।** প্রোফাইল স্ক্রিনে user 4/5-র পুরোনো মানই দেখাবে, যতক্ষণ না country change বা হাতে regenerate। Load-time rewrite করা হয়নি (সচেতন সিদ্ধান্ত — stored prefs লেখা আলাদা ঝুঁকি; প্রয়োজন হলে পরের প্যাচ)।
+- **ফোন-টেস্টে যাচাই বাকি** — বিল্ড সবুজ; Meto-তে user 4/5-র নতুন fingerprint; ক্যামেরা-অ্যাপে picture-size list; প্রোফাইল স্ক্রিনে পুরোনো মান + country-change re-roll।
+- সেন্সর, Play Integrity, পাবলিক IP, MediaStore/SAF, same-UID ছিদ্র, deny-by-default, `isActiveSubId` classifier — আগের মতোই বাকি (Patch 21–35-এর তালিকা দেখুন)।

@@ -8,6 +8,7 @@ import android.util.Range;
 import android.util.Size;
 import android.util.SizeF;
 
+import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -76,10 +77,17 @@ import top.niunaijun.blackbox.utils.Slog;
  * computed from sensor size + focal so Camera1 and Camera2 can
  * never disagree, picture/preview/video sizes, flash modes,
  * {@code get("focal-length")} and the view-angle string keys).
- * {@code Camera.Size} HAS a public constructor
- * ({@code public Size(int w, int h)}), so fake size lists are
- * constructible. A Parameters object whose camera was never
- * opened through the hooked open() passes through real.
+ * {@code Camera.Size} has a public constructor
+ * ({@code public Size(int w, int h)}), but it is a NON-static
+ * inner class of {@code Camera}: direct construction from a
+ * static method does NOT compile — it needs an enclosing
+ * {@code Camera} instance. So fake size lists are built through
+ * {@link #newCameraSize(int, int)}, which invokes that same
+ * public constructor by reflection with a null outer instance
+ * (safe: the constructor body only assigns width/height and
+ * never touches the outer reference). A Parameters object whose
+ * camera was never opened through the hooked open() passes
+ * through real.
  *
  * Install point: {@code BActivityThread.handleBindApplication()},
  * right after {@code WebViewUserAgentHook.install()} — hooks are
@@ -563,33 +571,57 @@ public final class CameraCharacteristicsHook {
             return Float.valueOf(spec.verticalViewAngle());
         }
         if ("getPictureSize".equals(methodName)) {
-            return new Camera.Size(spec.pixelW, spec.pixelH);
+            // Null when the reflective construction failed: the
+            // caller then passes through the real value.
+            return newCameraSize(spec.pixelW, spec.pixelH);
         }
         if ("getSupportedPictureSizes".equals(methodName)) {
             // Full resolution first, then the standard sizes that
             // fit inside it (a real list is descending).
             List<Camera.Size> sizes = new ArrayList<Camera.Size>();
-            sizes.add(new Camera.Size(spec.pixelW, spec.pixelH));
-            addSizeIfFits(sizes, 4032, 3024, spec);
-            addSizeIfFits(sizes, 1920, 1080, spec);
-            addSizeIfFits(sizes, 1280, 720, spec);
-            addSizeIfFits(sizes, 640, 480, spec);
+            Camera.Size full = newCameraSize(spec.pixelW, spec.pixelH);
+            if (full == null) {
+                return Collections.emptyList();
+            }
+            sizes.add(full);
+            if (!addSizeIfFits(sizes, 4032, 3024, spec)
+                    || !addSizeIfFits(sizes, 1920, 1080, spec)
+                    || !addSizeIfFits(sizes, 1280, 720, spec)
+                    || !addSizeIfFits(sizes, 640, 480, spec)) {
+                return Collections.emptyList();
+            }
             return sizes;
         }
         if ("getSupportedPreviewSizes".equals(methodName)) {
+            Camera.Size size1080p = newCameraSize(1920, 1080);
+            Camera.Size size720p = newCameraSize(1280, 720);
+            Camera.Size size480p = newCameraSize(640, 480);
+            if (size1080p == null || size720p == null
+                    || size480p == null) {
+                return Collections.emptyList();
+            }
             List<Camera.Size> sizes = new ArrayList<Camera.Size>();
-            sizes.add(new Camera.Size(1920, 1080));
-            sizes.add(new Camera.Size(1280, 720));
-            sizes.add(new Camera.Size(640, 480));
+            sizes.add(size1080p);
+            sizes.add(size720p);
+            sizes.add(size480p);
             return sizes;
         }
         if ("getSupportedVideoSizes".equals(methodName)) {
             List<Camera.Size> sizes = new ArrayList<Camera.Size>();
             if (spec.video4K) {
-                sizes.add(new Camera.Size(3840, 2160));
+                Camera.Size size4k = newCameraSize(3840, 2160);
+                if (size4k == null) {
+                    return Collections.emptyList();
+                }
+                sizes.add(size4k);
             }
-            sizes.add(new Camera.Size(1920, 1080));
-            sizes.add(new Camera.Size(1280, 720));
+            Camera.Size size1080p = newCameraSize(1920, 1080);
+            Camera.Size size720p = newCameraSize(1280, 720);
+            if (size1080p == null || size720p == null) {
+                return Collections.emptyList();
+            }
+            sizes.add(size1080p);
+            sizes.add(size720p);
             return sizes;
         }
         if ("getSupportedFlashModes".equals(methodName)) {
@@ -608,13 +640,97 @@ public final class CameraCharacteristicsHook {
         return null;
     }
 
-    private static void addSizeIfFits(List<Camera.Size> sizes,
+    /**
+     * Adds the size when it fits inside the profile resolution.
+     * Returns false only when the reflective construction failed
+     * (the caller then returns an empty list); a size that does
+     * not fit is skipped and returns true.
+     */
+    private static boolean addSizeIfFits(List<Camera.Size> sizes,
             int width, int height, VirtualUserSettings.CameraSpec spec) {
         if (width == spec.pixelW && height == spec.pixelH) {
-            return;
+            return true;
         }
         if (width <= spec.pixelW && height <= spec.pixelH) {
-            sizes.add(new Camera.Size(width, height));
+            Camera.Size size = newCameraSize(width, height);
+            if (size == null) {
+                return false;
+            }
+            sizes.add(size);
+        }
+        return true;
+    }
+
+    /**
+     * Cached reflective constructor for {@link Camera.Size}, or
+     * null until the first successful lookup.
+     */
+    private static Constructor<Camera.Size> sCameraSizeConstructor;
+
+    /**
+     * True once the {@link Camera.Size} constructor lookup (or a
+     * construction) has failed, so the failure is audited only
+     * once instead of on every size read.
+     */
+    private static boolean sCameraSizeFailed;
+
+    /**
+     * Creates a {@link Camera.Size} for the given dimensions.
+     *
+     * Why reflection: {@code Camera.Size} is a NON-static inner
+     * class of {@code Camera}, so direct construction from a
+     * static method does not compile — it needs an enclosing
+     * {@code Camera} instance, which this hook does not
+     * have. The compiled constructor is
+     * {@code Size(Camera outer, int width, int height)}; it is
+     * invoked here with a null outer instance, which is safe
+     * because the constructor body only assigns width/height and
+     * never touches the outer reference. This uses only
+     * reflection on a public constructor (no hidden framework
+     * API), so it compiles against the SDK 28 stubs.
+     *
+     * Fail-open: returns null when the lookup or the construction
+     * fails. Callers turn that into a null picture size (the hook
+     * then passes through the real value) or an empty size list
+     * (a valid return). The failure is recorded once in HookAudit
+     * as ERROR.
+     */
+    private static synchronized Camera.Size newCameraSize(
+            int width, int height) {
+        try {
+            if (sCameraSizeConstructor == null && !sCameraSizeFailed) {
+                try {
+                    Constructor<Camera.Size> ctor =
+                            Camera.Size.class.getDeclaredConstructor(
+                                    Camera.class, int.class, int.class);
+                    ctor.setAccessible(true);
+                    sCameraSizeConstructor = ctor;
+                } catch (Throwable e) {
+                    sCameraSizeFailed = true;
+                    Slog.e(TAG, "Camera.Size constructor lookup failed", e);
+                    HookAudit.recordPine(
+                            "Pine.Camera.Parameters.newCameraSize",
+                            "ERROR",
+                            "Camera.Size reflection failed: " + e);
+                    return null;
+                }
+            }
+            if (sCameraSizeConstructor == null) {
+                return null;
+            }
+            return (Camera.Size) sCameraSizeConstructor.newInstance(
+                    null, Integer.valueOf(width),
+                    Integer.valueOf(height));
+        } catch (Throwable e) {
+            if (!sCameraSizeFailed) {
+                sCameraSizeFailed = true;
+                Slog.e(TAG, "Camera.Size newInstance failed", e);
+                HookAudit.recordPine(
+                        "Pine.Camera.Parameters.newCameraSize",
+                        "ERROR",
+                        "Camera.Size newInstance failed: " + e);
+            }
+            return null;
         }
     }
 
