@@ -103,6 +103,19 @@ public class NativeCore {
         return IOCore.get().redirectPath(path);
     }
 
+    /**
+     * Patch 26: native property hook's value lookup, called from C++
+     * (BoxCore::fakeSystemProperty). Returns the fake value for one
+     * system-property key, or null to pass through to the real value.
+     * Delegates to BActivityThread.fakeSystemProperty — the exact same
+     * helpers the Pine SystemProperties hook calls — so the native hook
+     * and the Java hook can never disagree about a key.
+     */
+    @Keep
+    public static String getFakeSystemProperty(String key) {
+        return BActivityThread.fakeSystemProperty(key);
+    }
+
     @Keep
     public static long[] loadEmptyDex() {
         try {

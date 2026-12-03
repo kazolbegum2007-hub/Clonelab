@@ -10,6 +10,7 @@
 #include <Hook/VMClassLoaderHook.h>
 #include <Hook/UnixFileSystemHook.h>
 #include <Hook/NativeIOHook.h>
+#include <Hook/NativePropertyHook.h>
 #include <Hook/UnityCompatPatch.h>
 #include <Hook/LibXposedNative.h>
 #include <Hook/BinderHook.h>
@@ -24,6 +25,7 @@ struct {
     jmethodID redirectPathFile;
     jmethodID loadEmptyDex;
     jmethodID loadEmptyDexL;
+    jmethodID getFakeSystemPropertyId;
     int api_level;
 } VMEnv;
 
@@ -62,6 +64,48 @@ jlongArray BoxCore::loadEmptyDex(JNIEnv *env) {
     return (jlongArray) env->CallStaticObjectMethod(VMEnv.NativeCoreClass, VMEnv.loadEmptyDex);
 }
 
+// Patch 26: NativePropertyHook's value lookup. Same pattern as
+// redirectPathString above — native calls back into a Java static method.
+// Fail-open by contract: any failure (no method id, no env, JNI exception,
+// null result) returns false and the hook passes through the real value.
+bool BoxCore::fakeSystemProperty(const char *key, std::string *out) {
+    if (key == nullptr || out == nullptr) {
+        return false;
+    }
+    if (VMEnv.getFakeSystemPropertyId == nullptr) {
+        return false;
+    }
+    JNIEnv *env = ensureEnvCreated();
+    if (env == nullptr) {
+        return false;
+    }
+    jstring jkey = env->NewStringUTF(key);
+    if (jkey == nullptr) {
+        env->ExceptionClear();
+        return false;
+    }
+    jstring result = (jstring) env->CallStaticObjectMethod(
+            VMEnv.NativeCoreClass, VMEnv.getFakeSystemPropertyId, jkey);
+    env->DeleteLocalRef(jkey);
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        return false;
+    }
+    if (result == nullptr) {
+        return false;
+    }
+    const char *chars = env->GetStringUTFChars(result, nullptr);
+    if (chars == nullptr) {
+        env->ExceptionClear();
+        env->DeleteLocalRef(result);
+        return false;
+    }
+    *out = chars;
+    env->ReleaseStringUTFChars(result, chars);
+    env->DeleteLocalRef(result);
+    return true;
+}
+
 int BoxCore::getApiLevel() {
     return VMEnv.api_level;
 }
@@ -94,6 +138,16 @@ void init(JNIEnv *env, jobject clazz, jint api_level) {
                                                     "(Ljava/io/File;)Ljava/io/File;");
     VMEnv.loadEmptyDex = env->GetStaticMethodID(VMEnv.NativeCoreClass, "loadEmptyDex",
                                                 "()[J");
+    // Patch 26: may be absent on an older build — a null id only disables
+    // the native property fakes (fail-open), so clear any exception here
+    // instead of letting it poison later JNI calls in init().
+    VMEnv.getFakeSystemPropertyId = env->GetStaticMethodID(VMEnv.NativeCoreClass,
+                                                           "getFakeSystemProperty",
+                                                           "(Ljava/lang/String;)Ljava/lang/String;");
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        VMEnv.getFakeSystemPropertyId = nullptr;
+    }
 
     JniHook::InitJniHook(env, api_level);
 }
@@ -118,6 +172,13 @@ void enableIO(JNIEnv *env, jclass clazz) {
     nativeHook(env);
     if (g_libc_hook_enabled) {
         NativeIOHook::install();
+        // Patch 26: shadowhook_init + bytehook_init + the four
+        // __system_property_* hooks. Same per-app opt-out as the GOT hook
+        // above (bytehook also rewrites GOT entries, so an app that scans
+        // GOT tables would see it too). Runs only in :pN processes:
+        // enableIO is reached only from IOCore.enableRedirect, called
+        // only from BActivityThread.handleBindApplication.
+        NativePropertyHook::install();
     }
 }
 

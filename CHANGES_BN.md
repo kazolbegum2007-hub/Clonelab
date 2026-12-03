@@ -5,6 +5,31 @@
 একটাই জিপ। রেপো রুটে আনজিপ করলেই Replace / Add হয়ে যাবে। ভেতরে
 `Clonelab-main/Clonelab-main/` নেস্টেড ফোল্ডার নেই।
 
+## Patch 26 — নেটিভ হুকের ভিত্তি: bhook + নেটিভ প্রপার্টি হুক + __openat সম্প্রসারণ (2026-12-03)
+
+## কেন
+ফিঙ্গারপ্রিন্ট-ফেকিং রিসার্চের গ্রুপ ২ ও ৩: Java হুক (Pine) দিয়ে শুধু Java রিডার ধরা যায় — নেটিভ কোড `__system_property_get` দিয়ে `ro.*` পড়লে আর `open`/`openat` দিয়ে `/proc/cpuinfo` পড়লে আসল মান পেয়ে যায়। তাই সিগন্যাল ফেক করার আগে নেটিভ হুকের ভিত্তি লাগবে — এই প্যাচ সেটাই বানায়।
+
+## কী বদলানো হয়েছে
+- **bhook v1.1.2 + shadowhook 2.0.1 vendored** (`Bcore/src/main/cpp/third_party/bytehook/` ও `third_party/shadowhook/`, দুটোরই MIT LICENSE রাখা আছে)। **v1.1.0 ব্যবহার করা হয়নি** — ওটার Android 16 সাপোর্টের দাবি নেই (README: Android 4.1–14) আর ওর CMakeLists `cmake_minimum_required 3.30.5` চায় (প্রজেক্টে CMake 3.10.2)। v1.1.2 দাবি করে Android 4.1–17, C11-এ নামা (C17 নয়), NDK 21-এ চলে। `bh_jni.c`/`sh_jni.c` বাদ দেওয়া হয়েছে (দুটোতেই `JNI_OnLoad` আছে — `BoxCore.cpp:192`-এ already আছে, ডুপ্লিকেট সিম্বল হতো)। ভেন্ডর করা সোর্সে কোনো পরিবর্তন করা হয়নি। Prefab/AAR পথ ব্যবহার করা হয়নি (schema v2 + ndk 23 মেটাডাটা, AGP 4.0.1-এ যাচাই হয়নি)।
+- **CMakeLists.txt**: explicit ফাইল তালিকা, arm/arm64-এই `enable_language(ASM)`, arm64-এ `-Wl,-z,max-page-size=16384` `LINK_FLAGS` প্রপার্টি দিয়ে (`target_link_options` নয় — CMake 3.13+ চায়)। Gradle-এ কিছু বদলানো হয়নি।
+- **নতুন `NativePropertyHook.{h,cpp}`**: `__system_property_get`, `__system_property_find`, `__system_property_read`, `__system_property_foreach` — চারটাই `bytehook_hook_all("libc.so", ...)` দিয়ে হুক করা (শুধু `get` হুক করলে `CachedProperty` ক্যাশ দিয়ে আসল মান বেরিয়ে যেত)। Init ক্রম: `shadowhook_init(SHADOWHOOK_MODE_SHARED, false)` আগে, তারপর `bytehook_init(BYTEHOOK_MODE_AUTOMATIC, false)`; শুধু `:pN` প্রসেসে (`enableIO` পথে, `NativeIOHook::install()`-এর পাশে, একই per-app opt-out)। মান একটাই source of truth: নেটিভ প্রক্সি → `BoxCore::fakeSystemProperty` → `NativeCore.getFakeSystemProperty` → `BActivityThread.fakeSystemProperty` → Pine হুকেরই `fakeOperatorProperty`/`fakeIdentityProperty` — Java আর নেটিভ একই কী-তে একই per-user effective মান দেয় (প্রোফাইল থাকলে প্রোফাইল, নইলে userId-derived, কখনো ফিক্সড শেয়ার্ড fake নয়)। মান প্রতি কলে lazily পড়া হয়, নেটিভে ক্যাশ করা হয় না। Allowlist: `ro.product.*`, `ro.build.{id,fingerprint,version.release,version.incremental,tags,type}`, `ro.hardware`, `ro.soc.*`, `ro.serialno`, `gsm.*` — এর বাইরে কিছু fake হয় না (`ro.build.version.sdk`, `ro.secure`, `ro.debuggable`, `ro.boot.*`, `persist.sys.*` কখনো নয়)। `find`/`foreach` ইচ্ছা করে transparent forwarder (জাল `prop_info` বানানো নিরাপদ নয় — opaque struct, shared memory); `read` আসল read স্ক্র্যাচ বাফারে ডেকে তারপর fake মান বদলে দেয়। সব হুক fail-open (ব্যতিক্রম হলে আসল মান, কখনো ক্র্যাশ নয়)।
+- **__openat সম্প্রসারণ (`NativeIOHook.cpp`)**: নতুন GOT এন্ট্রি — `__openat`/`__open`, `creat`/`creat64`, `freopen`, `readlink`/`readlinkat` (ফেরত আসা টার্গেটও rewrite হয়), `getcwd`/`__getcwd`। `openat` dirfd ফাঁক বন্ধ (Audit 8): `dirfd != AT_FDCWD` হলে `readlink("/proc/self/fd/<dirfd>")` দিয়ে বেস পাথ রেজোলিউশন — dirfd ডিরেক্টরি না হলে, `"(deleted)"` থাকলে, বা readlink ব্যর্থ হলে আসল কল যেমন আছে তেমনই চলে (fail-open, errno-সেমান্টিক্স রক্ষা)। `stat`/`access` আগেই ছিল, এখন dirfd-সহ সম্পূর্ণ; `fstat` বদলানো হয়নি (redirect করা open-এর fd এমনিতেই fake ফাইল দেখায়)। ইচ্ছা করে বাদ: `statx` (compileSdk 28-এর NDK হেডারে নেই, API 30+ লাগে), `read`/`pread`/`fread` ফিল্টার (stateful fd-ট্র্যাকিংয়ে deadlock ঝুঁকি), `readdir` (opendir redirect-ই যথেষ্ট), `/proc/self/maps` ফেক (চেষ্টাই করা হয়নি)।
+- **Dobby vendored হয়নি** — রিসার্চে লেখা ছিল "Dobby ইতিমধ্যে vendored", কিন্তু এই working copy-তে `cpp/Dobby/` নেই (যাচাই করা হয়েছে)। তাই `__openat` সম্প্রসারণ GOT-স্তরের, Dobby-ইনলাইন চোক-পয়েন্ট নয় (NOT_DONE.md দেখুন)।
+
+## সীমা (সৎ কথা)
+- **কম্পাইল হয়নি এখানে** — GitHub Actions-ই কম্পাইল চেক; ফোনেও টেস্ট হয়নি।
+- নেটিভ হুক ফোনে প্রমাণ হয়নি — Diagnostics export-এ কোনো নেটিভ রিডার (যেমন Meto-র .so) `__system_property_get("ro.product.model")` ডেকে প্রোফাইল মান পেলে তবেই প্রমাণ হবে।
+- PLT হুকের সীমা: libc-র ভেতরের সরাসরি কল, `dlsym` দিয়ে নেওয়া পয়েন্টার, হুকের আগে ক্যাশ করা পয়েন্টার, আর `prop_info`/property shared memory সরাসরি পড়া — এগুলো ধরা যায় না। `find` আসল `prop_info` ফেরত দেয়, তাই struct সরাসরি পড়া কোড আসল মানই দেখবে।
+- প্রোফাইল লোডের আগে কোনো নেটিভ কোড faked কী পড়লে user-0-এর derived মান পাবে (ভুল ইউজার, তবু fake — আসল নয়)। Pine হুকেরও একই আচরণ।
+- `ro.build.version.release` / `ro.hardware` / `ro.soc.*` নেটিভে এখনো আসল — ওগুলোর কোনো VirtualUserSettings সোর্স নেই, আর শুধু নেটিভে fake করলে Java-র সাথে অমিল হতো (Java-তে আসল "16", নেটিভে নকল "14")। Java + নেটিভ একসাথে fake করা পরের প্যাচের কাজ।
+- `bh_util.c`-তে `android_get_device_api_level()` (API 24 সিম্বল) minSdk 21-এ সরাসরি লিংক হয় — টেস্ট ফোন (Android 15/16)-এ সমস্যা নেই, কিন্তু API 21–23 ডিভাইসে রানটাইমে সিম্বল থাকবে না।
+- Allowlisted কী পড়লে প্রতি কলে JNI round-trip হয় (ক্যাশ নেই — ইচ্ছাকৃত); খুব ঘন ঘন পড়া হলে পারফরম্যান্স নজরে রাখতে হবে।
+
+## Patch 26 টেস্ট করার তালিকা (ফোনে)
+1. GitHub Actions-এ বিল্ড সবুজ হলে Meto চালান — Hook audit / Diagnostics-এ নেটিভ রিডারের লাইন (যেমন `__system_property_get("ro.product.model")` বা fingerprintjs-এর `/proc/cpuinfo` পড়া) প্রোফাইল মান দেখাতে হবে।
+2. `openat` dirfd-সহ পাথ আর `readlink(/proc/self/fd/…)` পথ দুটো fake মান দেয় কিনা দেখুন।
+
 ## Patch 25 — WebView UA audit-এর install-time ভুল মান সারানো (2026-12-03)
 
 ## কেন

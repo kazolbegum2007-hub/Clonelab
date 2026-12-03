@@ -12,6 +12,95 @@ cmake_minimum_required(VERSION 3.4.1)
 include_directories(JniHook)
 include_directories(./)
 
+# --- ByteHook v1.1.2 (vendored) + ShadowHook v2.0.1 (vendored, arm/arm64 only) ---
+# Patch 26. PLAN.md §6 as written, with one correction (see below):
+# bh_task_manager.c includes "shadowhook.h" on arm/arm64
+# (#if defined(__arm__) || defined(__aarch64__)), so the shadowhook
+# public header dir must be on the path for the bytehook sources too.
+# PLAN.md's include list omits it; without this line the arm/arm64
+# build fails in bh_task_manager.c. No vendored source was changed.
+include_directories(third_party/bytehook)
+include_directories(third_party/bytehook/include)
+include_directories(third_party/bytehook/third_party/bsd)
+include_directories(third_party/bytehook/third_party/lss)
+include_directories(third_party/shadowhook/include)
+
+file(GLOB BYTEHOOK_SRC
+        third_party/bytehook/bh_array.c
+        third_party/bytehook/bh_cfi.c
+        third_party/bytehook/bh_dl.c
+        third_party/bytehook/bh_dl_iterate.c
+        third_party/bytehook/bh_dl_monitor.c
+        third_party/bytehook/bh_elf.c
+        third_party/bytehook/bh_elf_manager.c
+        third_party/bytehook/bh_elf_relocator.c
+        third_party/bytehook/bh_hub.c
+        third_party/bytehook/bh_linker.c
+        third_party/bytehook/bh_linker_mutex.c
+        third_party/bytehook/bh_log.c
+        third_party/bytehook/bh_recorder.c
+        third_party/bytehook/bh_safe.c
+        third_party/bytehook/bh_sleb128.c
+        third_party/bytehook/bh_switch.c
+        third_party/bytehook/bh_task.c
+        third_party/bytehook/bh_task_manager.c
+        third_party/bytehook/bh_trampo.c
+        third_party/bytehook/bh_util.c
+        third_party/bytehook/bytehook.c
+        third_party/bytehook/bytesig.c)
+
+set(SHADOWHOOK_SRC "")
+if((${ANDROID_ABI} STREQUAL "arm64-v8a") OR (${ANDROID_ABI} STREQUAL "armeabi-v7a"))
+    include_directories(third_party/shadowhook)
+    include_directories(third_party/shadowhook/include)
+    include_directories(third_party/shadowhook/common)
+    include_directories(third_party/shadowhook/third_party/xdl)
+    include_directories(third_party/shadowhook/third_party/bsd)
+    include_directories(third_party/shadowhook/third_party/lss)
+    if(${ANDROID_ABI} STREQUAL "arm64-v8a")
+        include_directories(third_party/shadowhook/arch/arm64)
+        set(SHADOWHOOK_ARCH_SRC
+                third_party/shadowhook/arch/arm64/sh_a64.c
+                third_party/shadowhook/arch/arm64/sh_inst.c
+                third_party/shadowhook/arch/arm64/sh_glue.S)
+    else()
+        include_directories(third_party/shadowhook/arch/arm)
+        set(SHADOWHOOK_ARCH_SRC
+                third_party/shadowhook/arch/arm/sh_a32.c
+                third_party/shadowhook/arch/arm/sh_inst.c
+                third_party/shadowhook/arch/arm/sh_t16.c
+                third_party/shadowhook/arch/arm/sh_t32.c
+                third_party/shadowhook/arch/arm/sh_txx.c
+                third_party/shadowhook/arch/arm/sh_glue.S)
+    endif()
+    file(GLOB SHADOWHOOK_SRC
+            third_party/shadowhook/sh_elf.c
+            third_party/shadowhook/sh_enter.c
+            third_party/shadowhook/sh_hub.c
+            third_party/shadowhook/sh_island.c
+            third_party/shadowhook/sh_linker.c
+            third_party/shadowhook/sh_recorder.c
+            third_party/shadowhook/sh_safe.c
+            third_party/shadowhook/sh_switch.c
+            third_party/shadowhook/sh_task.c
+            third_party/shadowhook/sh_xdl.c
+            third_party/shadowhook/shadowhook.c
+            third_party/shadowhook/common/bytesig.c
+            third_party/shadowhook/common/sh_errno.c
+            third_party/shadowhook/common/sh_log.c
+            third_party/shadowhook/common/sh_ref.c
+            third_party/shadowhook/common/sh_trampo.c
+            third_party/shadowhook/common/sh_util.c
+            third_party/shadowhook/third_party/xdl/xdl.c
+            third_party/shadowhook/third_party/xdl/xdl_iterate.c
+            third_party/shadowhook/third_party/xdl/xdl_linker.c
+            third_party/shadowhook/third_party/xdl/xdl_lzma.c
+            third_party/shadowhook/third_party/xdl/xdl_util.c
+            ${SHADOWHOOK_ARCH_SRC})
+    # shadowhook-এর নিজের CMakeLists-এ enable_language(ASM) আছে; .S ফাইলের জন্য এখানেও লাগবে
+    enable_language(ASM)
+endif()
+
 aux_source_directory(./ SRC1)
 aux_source_directory(Utils SRC2)
 aux_source_directory(Hook SRC3)
@@ -28,7 +117,16 @@ add_library( # Sets the name of the library.
         ${SRC2}
         ${SRC3}
         ${SRC4}
+        ${BYTEHOOK_SRC}
+        ${SHADOWHOOK_SRC}
         )
+
+# arm64: 16KB page size. target_link_options needs CMake 3.13+,
+# the project builds with CMake 3.10.2, so use the LINK_FLAGS
+# target property instead (PLAN.md §6).
+if(${ANDROID_ABI} STREQUAL "arm64-v8a")
+    set_target_properties(blackbox PROPERTIES LINK_FLAGS "-Wl,-z,max-page-size=16384")
+endif()
 
 # Searches for a specified prebuilt library and stores the path as a
 # variable. Because CMake includes system libraries in the search path by

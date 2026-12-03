@@ -932,6 +932,30 @@ public class BActivityThread extends IBActivityThread.Stub {
     }
 
     /**
+     * Patch 26: the native property hook's value lookup, called from C++
+     * through NativeCore.getFakeSystemProperty. Returns the fake value
+     * for one key, or null to pass through to the real value. This is
+     * the SAME resolver the Pine hook above calls (fakeOperatorProperty
+     * + fakeIdentityProperty), so a key reports the same per-user
+     * VirtualUserSettings effective value whether a reader goes through
+     * Java SystemProperties.get() or native __system_property_get().
+     * Values are resolved lazily at call time: the native hooks are
+     * installed in enableIO, before applyUserProfile populates the
+     * holder, and an early read simply gets user-0's derived values —
+     * exactly like the Pine hook installed before the profile loads.
+     */
+    public static String fakeSystemProperty(String key) {
+        if (key == null) {
+            return null;
+        }
+        String fake = fakeOperatorProperty(key);
+        if (fake != null) {
+            return fake;
+        }
+        return fakeIdentityProperty(key);
+    }
+
+    /**
      * The fake value for one ro.* identity key, or null to pass
      * through to the real value. Values come from
      * VirtualUserSettings' effective* getters (Patch 24 data

@@ -10,6 +10,14 @@
 // 导入表项（JUMP_SLOT / GLOB_DAT）改写为本文件的包装函数。包装函数对路径
 // 参数做 IO::redirectPath 后再调真实函数。libc 内部调用与系统库不受影响。
 //
+// Patch 26：在此基础上补齐 open 路径的汇合点 __openat/__open、creat/
+// creat64、freopen，以及返回路径的 readlink/readlinkat/getcwd/__getcwd；
+// *at 系列支持 dirfd != AT_FDCWD 时的相对路径解析（readlink
+// /proc/self/fd/<dirfd>）。fake 文件（/proc/cpuinfo、/proc/version、
+// /sys 序列号）本身仍是 Patch 24 的 IOCore.addRedirect 规则，不另设机制。
+// 引擎限度：GOT 层只能覆盖经 PLT 的调用；libc 内部调用、系统库、静态
+// 链接代码与手写 syscall 仍绕过。statx 因 compileSdk 28 无声明而未加。
+//
 
 #ifndef BLACKBOX_NATIVEIOHOOK_H
 #define BLACKBOX_NATIVEIOHOOK_H
