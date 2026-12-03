@@ -8,6 +8,7 @@ import android.net.wifi.WifiInfo;
 import android.os.SystemClock;
 import android.util.Log;
 
+import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
 import java.net.InetAddress;
 import java.util.ArrayList;
@@ -151,11 +152,20 @@ public class IWifiManagerProxy extends BinderInvocationStub {
      * Fake nearby Wi-Fi scan results (Patch 22): per-user SSIDs/BSSIDs
      * from VirtualUserSettings, so the clone sees networks instead of
      * the identical-empty fingerprint — and the real routers'
-     * BSSIDs/SSIDs never leak. ScanResult is public API (public
-     * no-arg constructor, public SSID/BSSID/capabilities/level/
-     * frequency/timestamp fields). Any failure falls back to the old
-     * empty slice, never to the real scan results.
+     * BSSIDs/SSIDs never leak. ScanResult's fields (SSID/BSSID/
+     * capabilities/level/frequency/timestamp) are public; its no-arg
+     * constructor is package-private in the SDK 28 stubs, so it is
+     * built by reflection — the same pattern ITelephonyManagerProxy
+     * uses for CellIdentityGsm and IConnectivityManagerProxy for
+     * LinkProperties. Any failure falls back to the old empty slice,
+     * never to the real scan results.
      */
+    private static ScanResult newScanResult() throws Exception {
+        Constructor<ScanResult> ctor = ScanResult.class.getDeclaredConstructor();
+        ctor.setAccessible(true);
+        return ctor.newInstance();
+    }
+
     private static Object buildFakeScanResults() {
         try {
             List<String> ssids = VirtualUserSettings.fakeScanSsids();
@@ -172,7 +182,7 @@ public class IWifiManagerProxy extends BinderInvocationStub {
                 if (ssid == null || ssid.isEmpty()) {
                     continue;
                 }
-                ScanResult result = new ScanResult();
+                ScanResult result = newScanResult();
                 result.SSID = ssid;
                 result.BSSID = VirtualUserSettings.fakeScanBssid(i);
                 result.capabilities = "[WPA2-PSK-CCMP][ESS]";
