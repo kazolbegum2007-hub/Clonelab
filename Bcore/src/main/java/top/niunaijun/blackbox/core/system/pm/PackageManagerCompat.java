@@ -34,6 +34,7 @@ import black.android.content.pm.BRPackageParserSigningDetails;
 import black.android.content.pm.BRSigningInfo;
 import black.android.content.res.BRAssetManager;
 import top.niunaijun.blackbox.BlackBoxCore;
+import top.niunaijun.blackbox.app.HookAudit;
 import top.niunaijun.blackbox.core.env.AppSystemEnv;
 import top.niunaijun.blackbox.core.env.BEnvironment;
 import top.niunaijun.blackbox.entity.pm.InstallOption;
@@ -465,9 +466,22 @@ public class PackageManagerCompat {
     /**
      * 把设备的 base/split APK 里属于当前 ABI 的 so 解压进容器 lib 目录。
      * copyNativeLib 对没有 lib/ 条目的 apk 直接快速跳过，逐个扫不会互相干扰。
+     *
+     * Patch 42 (MMKV torn-.so fix): the old code marked
+     * ".libs_extracted" unconditionally after extractNativeLibs()
+     * returned — but extractNativeLibs() swallowed every per-APK
+     * Throwable, so a failed copy still got a marker and the
+     * sExtractScheduled key was never removed, so the libs were
+     * NEVER re-extracted. Now: extractNativeLibs() THROWS on
+     * failure, the marker is written only after a full
+     * size+CRC verification passes, and a failure logs a HookAudit
+     * ERROR line and removes the key so the next query re-schedules.
      */
     private static final Object sExtractLock = new Object();
     private static final String EXTRACTED_MARKER = ".libs_extracted";
+    /** Bounded launch-gate wait for a pending extraction (Patch 42). */
+    private static final long EXTRACT_WAIT_TIMEOUT_MS = 10000;
+    private static final long EXTRACT_WAIT_POLL_MS = 100;
 
     private static boolean isNativeLibsExtracted(File libDir, String sourceDir) {
         File marker = new File(libDir, EXTRACTED_MARKER);
@@ -479,16 +493,53 @@ public class PackageManagerCompat {
         }
     }
 
-    private static void markNativeLibsExtracted(File libDir, String sourceDir) throws Exception {
-        FileWriter writer = new FileWriter(new File(libDir, EXTRACTED_MARKER));
-        writer.write(sourceDir);
-        writer.close();
+    /** The sourceDir recorded in the marker, or null when there is no usable marker. */
+    public static String readExtractedSourceDir(File libDir) {
+        File marker = new File(libDir, EXTRACTED_MARKER);
+        if (!marker.isFile()) return null;
+        try (BufferedReader reader = new BufferedReader(new FileReader(marker))) {
+            return reader.readLine();
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** Marker write is atomic (temp + rename) so a crash mid-write can never leave a torn marker. */
+    public static void markNativeLibsExtracted(File libDir, String sourceDir) throws Exception {
+        if (!libDir.exists()) {
+            libDir.mkdirs();
+        }
+        File tmp = new File(libDir, EXTRACTED_MARKER + ".tmp");
+        FileWriter writer = new FileWriter(tmp);
+        try {
+            writer.write(sourceDir);
+        } finally {
+            writer.close();
+        }
+        File marker = new File(libDir, EXTRACTED_MARKER);
+        if (!tmp.renameTo(marker)) {
+            tmp.delete();
+            throw new java.io.IOException("rename marker failed for " + libDir.getAbsolutePath());
+        }
     }
 
     private static final java.util.concurrent.ExecutorService sExtractExecutor =
             java.util.concurrent.Executors.newSingleThreadExecutor();
     private static final java.util.Set<String> sExtractScheduled =
             java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    /** Drop every pending-extraction key of one package (Patch 42: called when its lib dir is wiped). */
+    public static void dropScheduledExtract(String packageName) {
+        try {
+            String prefix = packageName + "@";
+            for (String key : sExtractScheduled) {
+                if (key.startsWith(prefix)) {
+                    sExtractScheduled.remove(key);
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+    }
 
     private static void scheduleNativeLibsExtract(String packageName, String sourceDir, File libDir) {
         String key = packageName + "@" + sourceDir;
@@ -498,18 +549,40 @@ public class PackageManagerCompat {
                 synchronized (sExtractLock) {
                     if (!isNativeLibsExtracted(libDir, sourceDir)) {
                         extractNativeLibs(packageName, sourceDir, libDir);
+                        // Patch 42: verify-then-mark. extractNativeLibs()
+                        // throws on any failure, so this line only runs
+                        // when every .so verified (size + CRC).
+                        String bad = NativeUtils.verifyNativeLibs(new File(sourceDir), libDir);
+                        if (bad != null) {
+                            throw new java.io.IOException("post-copy verify failed: " + bad);
+                        }
                         markNativeLibsExtracted(libDir, sourceDir);
                         Slog.e("PackageManagerCompat", "native libs extracted for " + packageName);
                     }
                 }
             } catch (Throwable t) {
+                // Patch 42: no marker, key removed so the next query
+                // re-schedules. The old code swallowed this inside
+                // extractNativeLibs and marked anyway.
                 Slog.e("PackageManagerCompat", "extract native libs failed for " + packageName, t);
+                try {
+                    HookAudit.recordPine("NativeLib.extract", "ERROR",
+                            packageName + ": " + t.getMessage());
+                } catch (Throwable ignored) {
+                }
                 sExtractScheduled.remove(key);
             }
         });
     }
 
-    private static void extractNativeLibs(String packageName, String sourceDir, File libDir) {
+    /**
+     * Patch 42: THROWS on the first failed APK (after trying the
+     * remaining APKs, so a split-APK failure cannot hide a base-APK
+     * failure). The old per-APK {@code catch (Throwable ignored)}
+     * is gone — a swallowed copy error was exactly how a torn
+     * libmmkv.so got a ".libs_extracted" marker in Diagnostics #20.
+     */
+    private static void extractNativeLibs(String packageName, String sourceDir, File libDir) throws Exception {
         List<String> apks = new ArrayList<>();
         apks.add(sourceDir);
         try {
@@ -522,11 +595,82 @@ public class PackageManagerCompat {
             }
         } catch (Throwable ignored) {
         }
+        Exception firstFailure = null;
         for (String apk : apks) {
             try {
                 NativeUtils.copyNativeLib(new File(apk), libDir);
-            } catch (Throwable ignored) {
+            } catch (Exception e) {
+                if (firstFailure == null) {
+                    firstFailure = e;
+                }
+                Slog.e("PackageManagerCompat", "extract native libs failed for apk " + apk, e);
             }
+        }
+        if (firstFailure != null) {
+            throw firstFailure;
+        }
+    }
+
+    /**
+     * Patch 42 launch gate. Call from BActivityThread before
+     * makeApplication runs the clone's Application.onCreate (which
+     * is where System.loadLibrary happens). When the app is about
+     * to load from the CONTAINER lib dir, wait (bounded, ~10s) for
+     * a pending extraction to finish and verify the files; on
+     * timeout or verification failure, fall back to the HOST
+     * nativeLibraryDir (the pre-existing behaviour while the marker
+     * is absent — the host .so is intact, a torn container copy is
+     * never loaded). Never throws, never blocks forever.
+     */
+    public static void waitForNativeLibs(String packageName, ApplicationInfo ai) {
+        try {
+            if (ai == null || ai.nativeLibraryDir == null || ai.sourceDir == null) {
+                return;
+            }
+            File libDir = BEnvironment.getAppLibDir(packageName);
+            if (!ai.nativeLibraryDir.equals(libDir.getAbsolutePath())) {
+                // Loading from the host dir: nothing to gate.
+                return;
+            }
+            long deadline = System.currentTimeMillis() + EXTRACT_WAIT_TIMEOUT_MS;
+            while (System.currentTimeMillis() < deadline) {
+                if (isNativeLibsExtracted(libDir, ai.sourceDir)) {
+                    String bad = NativeUtils.verifyNativeLibs(new File(ai.sourceDir), libDir);
+                    if (bad == null) {
+                        return;
+                    }
+                    // Marker present but files bad (pre-P42 torn copy):
+                    // fall through to the host-dir fallback below.
+                    logGateFallback(packageName, ai, "marker present but verify failed: " + bad);
+                    return;
+                }
+                try {
+                    Thread.sleep(EXTRACT_WAIT_POLL_MS);
+                } catch (InterruptedException ignored) {
+                    return;
+                }
+            }
+            // Timed out with no marker: the extraction is still in
+            // flight. The app's nativeLibraryDir already points at
+            // the container dir only when a marker exists, so this
+            // path means an inconsistent state — fall back to host.
+            logGateFallback(packageName, ai, "extraction not finished in "
+                    + EXTRACT_WAIT_TIMEOUT_MS + "ms");
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void logGateFallback(String packageName, ApplicationInfo ai, String reason) {
+        try {
+            String detail = "NativeLib.gate fallback to host nativeLibraryDir: " + reason;
+            Slog.e("PackageManagerCompat", detail + " pkg=" + packageName);
+            HookAudit.recordPine("NativeLib.gate", "ERROR", packageName + ": " + reason);
+            ApplicationInfo host = BlackBoxCore.getPackageManager()
+                    .getApplicationInfo(packageName, 0);
+            if (host != null && host.nativeLibraryDir != null) {
+                ai.nativeLibraryDir = host.nativeLibraryDir;
+            }
+        } catch (Throwable ignored) {
         }
     }
 

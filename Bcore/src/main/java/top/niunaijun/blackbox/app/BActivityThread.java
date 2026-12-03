@@ -75,6 +75,7 @@ import top.niunaijun.blackbox.core.LibcHookConfig;
 import top.niunaijun.blackbox.core.NativeCore;
 import top.niunaijun.blackbox.core.env.BEnvironment;
 import top.niunaijun.blackbox.core.env.VirtualRuntime;
+import top.niunaijun.blackbox.core.system.pm.PackageManagerCompat;
 import top.niunaijun.blackbox.core.system.user.BUserHandle;
 import top.niunaijun.blackbox.entity.AppConfig;
 import top.niunaijun.blackbox.entity.am.ReceiverData;
@@ -567,6 +568,18 @@ public class BActivityThread extends IBActivityThread.Stub {
             // 业务类尚未加载，把补丁 dex 前插到应用类加载器的 dexElements 头部
             if (packageContext != null) {
                 HotfixManager.inject(packageContext.getClassLoader(), packageName, BActivityThread.getUserId());
+            }
+            // Patch 42 (MMKV torn-.so fix — launch gate): wait, bounded
+            // (~10s), for a pending native-lib extraction when this app
+            // is about to load from the container lib dir, and verify
+            // the .so files before Application.onCreate runs
+            // System.loadLibrary. On timeout or verification failure
+            // the gate falls back to the host nativeLibraryDir (never
+            // blocks forever, never throws — waitForNativeLibs is
+            // fail-open by contract).
+            try {
+                PackageManagerCompat.waitForNativeLibs(packageName, applicationInfo);
+            } catch (Throwable ignored) {
             }
             application = BRLoadedApk.get(loadedApk).makeApplication(false, null);
             mInitialApplication = application;
