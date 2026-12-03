@@ -20,6 +20,7 @@ import black.android.app.BRActivityThread;
 import black.android.app.BRContextImpl;
 import top.niunaijun.blackbox.BlackBoxCore;
 import top.niunaijun.blackbox.app.BActivityThread;
+import top.niunaijun.blackbox.app.HookAudit;
 import top.niunaijun.blackbox.core.env.AppSystemEnv;
 import top.niunaijun.blackbox.fake.hook.BinderInvocationStub;
 import top.niunaijun.blackbox.fake.hook.MethodHook;
@@ -188,6 +189,13 @@ public class IPackageManagerProxy extends BinderInvocationStub {
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             String packageName = (String) args[0];
             int flag = MethodParameterUtils.toIntValue(args[1]);
+            // Patch 41: the audit line for getPackageInfo could not say
+            // WHICH package was queried (value was just
+            // PackageInfo{...}) — attach pkg + flags; the dispatcher
+            // consumes this in HookAudit.record(). flags is the raw
+            // int (GET_SIGNATURES = 64, GET_META_DATA = 128) — the
+            // flag explains PROFILE-vs-REAL flips (see HookAudit).
+            HookAudit.setCallContext("pkg=" + packageName + " flags=" + flag);
 //            if (ClientSystemEnv.isFakePackage(packageName)) {
 //                packageName = BlackBoxCore.getHostPkg();
 //            }

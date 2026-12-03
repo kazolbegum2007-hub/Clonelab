@@ -30,6 +30,13 @@ struct {
     int api_level;
 } VMEnv;
 
+// Patch 41: defined in Hook/NativePropertyHook.cpp. Declared here — NOT in
+// NativePropertyHook.h — so the header stays untouched. Detail string for
+// the last install attempt ("NOT_ATTEMPTED" before any attempt); the
+// mandatory check is stricter than isInstalled() (see enableIO).
+std::string NativePropertyHookStatusDetail();
+bool NativePropertyHookMandatoryHooked();
+
 
 JNIEnv *getEnv() {
     JNIEnv *env;
@@ -241,17 +248,23 @@ void enableIO(JNIEnv *env, jclass clazz) {
         // enableIO is reached only from IOCore.enableRedirect, called
         // only from BActivityThread.handleBindApplication.
         NativePropertyHook::install();
-        // NativePropertyHook::install() is void and exposes no error
-        // code — but isInstalled() is true ONLY after shadowhook_init
-        // + bytehook_init + all three mandatory hook_all stubs
-        // succeeded (any failure returns early without setting it),
-        // so it is an exact aggregate signal for those sub-steps.
-        if (NativePropertyHook::isInstalled()) {
+        // Patch 41: the step-by-step detail string (NOT logcat — the
+        // Diagnostics export keeps only the last 500 logcat lines, and
+        // #19's export contained zero NativeCore lines, so "see logcat"
+        // diagnosed nothing). isInstalled() is UNCHANGED (stub-based):
+        // hook_all returns a non-NULL stub even when the dl-monitor
+        // registration failed (DLMTR) or the symbol was not found, so a
+        // FAILED record ALSO requires every mandatory hook to have
+        // reported OK through its hooked callback. The detail string is
+        // recorded on both outcomes, so #20 shows the failing step even
+        // when the hook is OK.
+        std::string propDetail = NativePropertyHookStatusDetail();
+        if (NativePropertyHook::isInstalled() && NativePropertyHookMandatoryHooked()) {
             recordHookHealth(env, "native.NativePropertyHook.install", "OK",
-                    "isInstalled() true (shadowhook_init + bytehook_init + get/find/read hooks OK)");
+                    propDetail.c_str());
         } else {
             recordHookHealth(env, "native.NativePropertyHook.install", "FAILED",
-                    "isInstalled() false - shadowhook_init, bytehook_init, or a hook_all stub failed (see logcat)");
+                    propDetail.c_str());
         }
     } else {
         recordHookHealth(env, "native.NativeIOHook.install", "SKIPPED",
@@ -371,6 +384,15 @@ void addXposedNativeLibs(JNIEnv *env, jclass clazz, jobjectArray libs) {
     }
 }
 
+// Patch 41: JNI for NativeCore.getNativePropertyHookStatus(). Returns the
+// step-by-step detail string of the last install attempt, or
+// "NOT_ATTEMPTED" if install() never ran in this process. Never null, never
+// throws; safe to call from Diagnostics at any time.
+jstring getNativePropertyHookStatus(JNIEnv *env, jclass clazz) {
+    (void) clazz;
+    return env->NewStringUTF(NativePropertyHookStatusDetail().c_str());
+}
+
 static JNINativeMethod gMethods[] = {
         {"hideXposed", "()V",                                     (void *) hideXposed},
         {"addIORule",  "(Ljava/lang/String;Ljava/lang/String;)V", (void *) addIORule},
@@ -379,6 +401,7 @@ static JNINativeMethod gMethods[] = {
         {"rescanIOHook", "()V",                                   (void *) rescanIOHook},
         {"patchUnityCompat", "(Ljava/lang/String;)Z",             (void *) patchUnityCompat},
         {"addXposedNativeLibs", "([Ljava/lang/String;)V",         (void *) addXposedNativeLibs},
+        {"getNativePropertyHookStatus", "()Ljava/lang/String;",   (void *) getNativePropertyHookStatus},
         {"setBuildField", "(Ljava/lang/String;Ljava/lang/String;)Z", (void *) setBuildField},
         {"setBuildIntField", "(Ljava/lang/String;I)Z",            (void *) setBuildIntField},
         {"init",       "(I)V",                                    (void *) init},

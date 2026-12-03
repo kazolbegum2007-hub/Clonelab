@@ -27,13 +27,27 @@ jobs:
         run: |
           yes | sdkmanager --licenses
           # Bcore compiles against API 28, app against API 29, other modules against API 30.
-          sdkmanager "platforms;android-28" "platforms;android-29" "platforms;android-30" "build-tools;30.0.3" "build-tools;29.0.2" "build-tools;28.0.2" "platform-tools" "ndk;21.4.7075529" "cmake;3.22.1"
+          # Patch 41: xCam (third_party/xcam, nested standalone project) needs platform 37 + build-tools 36.0.0 (AGP 9.3.1).
+          sdkmanager "platforms;android-28" "platforms;android-29" "platforms;android-30" "platforms;android-37" "build-tools;30.0.3" "build-tools;29.0.2" "build-tools;28.0.2" "build-tools;36.0.0" "platform-tools" "ndk;21.4.7075529" "cmake;3.22.1"
+
+      - name: Build xCam from source (Patch 41)
+        run: |
+          cd third_party/xcam
+          chmod +x gradlew
+          ./gradlew assembleDebug -PAPP_VERSION_NAME=1.2 -PAPP_VERSION_CODE=12 --stacktrace
 
       - name: Set up JDK 11 for Gradle
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "11"
+
+      - name: Copy xCam APK into CloneLab assets (Patch 41)
+        run: |
+          test -s third_party/xcam/app/build/outputs/apk/debug/app-debug.apk
+          mkdir -p app/src/main/assets/clab
+          cp third_party/xcam/app/build/outputs/apk/debug/app-debug.apk app/src/main/assets/clab/xCam-v1.2.apk
+          ls -la app/src/main/assets/clab/
 
       - name: Build 64-bit debug APK
         run: |

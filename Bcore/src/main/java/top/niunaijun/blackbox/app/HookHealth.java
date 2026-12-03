@@ -5,6 +5,7 @@ import android.content.Context;
 import java.io.BufferedWriter;
 import java.io.File;
 import java.io.FileWriter;
+import java.lang.reflect.Method;
 import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.LinkedHashMap;
@@ -37,6 +38,16 @@ import top.niunaijun.blackbox.BlackBoxCore;
  * and re-seeds every expected key as SKIPPED "not attempted yet", so
  * a stale file from an older clone start can never survive and two
  * exports are always comparable line by line.
+ *
+ * Patch 41 fix — begin() with a real package PRESERVES the results
+ * buffered during this start (the 50 proxy records from injectAll,
+ * which run before the package is known). Before this fix begin()
+ * cleared them and re-seeded everything as SKIPPED, so Diagnostics
+ * #19 showed all 50 proxy lines "not attempted yet" even though the
+ * same run's Hook audit proved the proxies work. The null-package
+ * begin (HookManager.init, doAttachBaseContext) still clears the
+ * buffer — that is what drops stale results when a process is reused
+ * for a new clone start. See beginLocked().
  *
  * File location: the SAME pattern HookAudit uses — the app's own
  * filesDir/diagnostics/ directory, which every process of this app
@@ -212,6 +223,15 @@ public final class HookHealth {
     private static String sPackageName = null;
     private static String sStartedAt = null;
 
+    /** Key whose FAILED reason is enriched from NativeCore (Patch 41). */
+    private static final String NATIVE_PROPERTY_HOOK_KEY = "native.NativePropertyHook.install";
+    /** Longer cap for the native step detail — its steps must survive on one line. */
+    private static final int NATIVE_REASON_MAX = 300;
+
+    /** Reflection handle for NativeCore.getNativePropertyHookStatus() (Worker B, Patch 41). */
+    private static volatile Method sNativeStatusMethod = null;
+    private static volatile boolean sNativeStatusLookedUp = false;
+
     private HookHealth() {
     }
 
@@ -224,11 +244,16 @@ public final class HookHealth {
      * process) resets the file — a stale file can never survive.
      * A null packageName means "too early to know" (HookManager.init
      * in doAttachBaseContext): seed in memory only, write nothing.
+     * Patch 41: a real packageName PRESERVES results buffered during
+     * this start (beginLocked(..., true)) — the proxy records from
+     * injectAll, which run before the package is known. A null
+     * packageName still clears the buffer, so stale results from a
+     * reused process are dropped at the next start's init.
      */
     public static void begin(int userId, String packageName) {
         try {
             synchronized (sLock) {
-                beginLocked(userId, packageName, false);
+                beginLocked(userId, packageName, packageName != null);
             }
         } catch (Throwable ignored) {
             // Never throw out of the health path.
@@ -403,6 +428,9 @@ public final class HookHealth {
 
     /** Rewrite the whole file in canonical order. Caller holds sLock. */
     private static void writeLocked() {
+        // Patch 41: enrich the native FAILED reason (if any) before
+        // writing, so the step detail lands in the file itself.
+        refreshNativePropertyHookLocked();
         File file = null;
         try {
             file = healthFile(sUserId);
@@ -477,15 +505,65 @@ public final class HookHealth {
         writer.newLine();
     }
 
+    /**
+     * Patch 41: enrich the native.NativePropertyHook.install FAILED
+     * reason with Worker B's step detail
+     * (NativeCore.getNativePropertyHookStatus(), added in parallel —
+     * looked up by reflection so this file still compiles when the
+     * method is absent). Only the FAILED line is touched: the status
+     * itself stays whatever BoxCore.cpp recorded (the isInstalled()
+     * aggregate); the reason just stops saying "see logcat" and names
+     * the step + error code instead. No-op when the method is absent
+     * or returns nothing usable — the old reason survives. Caller
+     * holds sLock; never throws.
+     */
+    private static void refreshNativePropertyHookLocked() {
+        try {
+            Entry e = sResults.get(NATIVE_PROPERTY_HOOK_KEY);
+            if (e == null || !STATUS_FAILED.equals(e.status)) {
+                return;
+            }
+            if (!sNativeStatusLookedUp) {
+                sNativeStatusLookedUp = true;
+                try {
+                    Class<?> clazz = Class.forName("top.niunaijun.blackbox.core.NativeCore");
+                    sNativeStatusMethod = clazz.getMethod("getNativePropertyHookStatus");
+                } catch (Throwable ignored) {
+                    sNativeStatusMethod = null;
+                }
+            }
+            if (sNativeStatusMethod == null) {
+                return;
+            }
+            Object detail = sNativeStatusMethod.invoke(null);
+            if (!(detail instanceof String)) {
+                return;
+            }
+            String s = (String) detail;
+            if (s == null || s.length() == 0) {
+                return;
+            }
+            sResults.put(NATIVE_PROPERTY_HOOK_KEY,
+                    new Entry(e.group, e.status, sanitize(s, NATIVE_REASON_MAX)));
+        } catch (Throwable ignored) {
+            // Never throw out of the health path.
+        }
+    }
+
     /** Single line, truncated — a reason must never break the line format. */
     private static String sanitize(String reason) {
+        return sanitize(reason, REASON_MAX);
+    }
+
+    /** Same as sanitize(String), with an explicit cap. */
+    private static String sanitize(String reason, int max) {
         try {
             if (reason == null || reason.length() == 0) {
                 return "(no reason)";
             }
             String clean = reason.replace('\r', ' ').replace('\n', ' ');
-            if (clean.length() > REASON_MAX) {
-                clean = clean.substring(0, REASON_MAX) + "...";
+            if (clean.length() > max) {
+                clean = clean.substring(0, max) + "...";
             }
             return clean;
         } catch (Throwable ignored) {

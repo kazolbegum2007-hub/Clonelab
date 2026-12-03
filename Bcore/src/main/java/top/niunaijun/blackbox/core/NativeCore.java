@@ -135,6 +135,25 @@ public class NativeCore {
         return BActivityThread.fakeSystemProperty(key);
     }
 
+    /**
+     * Patch 41: last NativePropertyHook install attempt, step by step.
+     * Returns "NOT_ATTEMPTED" if install() never ran in this process,
+     * otherwise e.g. "shadowhook_init=0 bytehook_init=0
+     * hook_all:__system_property_get=0 __system_property_find=0
+     * __system_property_read=0 __system_property_foreach=255 installed=1
+     * mandatory_ok=1". Per-symbol value: 0 = at least one already-loaded
+     * caller hooked; -1 = hook_all returned NULL; 10 = DLMTR (dl-monitor
+     * registration failed — nothing hooked); 13 = NOSYM (symbol absent
+     * from libc); 255 = no already-loaded caller imports it yet (future
+     * loads still covered by the monitor). Diagnostics #19 showed only
+     * "isInstalled() false — see logcat", which diagnosed nothing: the
+     * export keeps only the last 500 logcat lines and contained zero
+     * NativeCore lines. Read this string instead — the same value is
+     * recorded in the HookHealth reason. Never null, never throws.
+     * Registered in BoxCore.cpp gMethods — no new native file.
+     */
+    public static native String getNativePropertyHookStatus();
+
     @Keep
     public static long[] loadEmptyDex() {
         try {

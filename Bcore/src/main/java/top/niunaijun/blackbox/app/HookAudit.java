@@ -223,6 +223,71 @@ public class HookAudit {
     private static final ConcurrentHashMap<String, DedupEntry> sSeen =
             new ConcurrentHashMap<String, DedupEntry>();
 
+    /**
+     * Per-call audit context, set by a hook just before it returns
+     * (Patch 41). The dispatcher calls record() in finally right after
+     * the hook, on the same thread — so a hook can attach the one thing
+     * the classifier cannot see: WHAT was asked (queried package,
+     * network, ...). Consumed (cleared) by the next record() call,
+     * watched or not, so it can never attach to a later call.
+     */
+    private static final ThreadLocal<String> sCallContext = new ThreadLocal<String>();
+
+    /**
+     * Attach short per-call context to the audit line the dispatcher
+     * is about to write for this call, e.g. "pkg=com.metokj.meto
+     * flags=64" or "net=100 iface=wlan0". Call from the hook, just
+     * before returning. Never throws.
+     */
+    public static void setCallContext(String context) {
+        try {
+            if (context == null) {
+                sCallContext.remove();
+            } else {
+                sCallContext.set(context);
+            }
+        } catch (Throwable ignored) {
+            // Never throw out of the audit path.
+        }
+    }
+
+    private static String takeCallContext() {
+        try {
+            String context = sCallContext.get();
+            sCallContext.remove();
+            return context;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    /**
+     * Patch 41 (OsStub diagnostics): one audit line per distinct path
+     * whose stat() failed — first-seen per path per process. Only
+     * failed stats are recorded, never successful ones, so this cannot
+     * flood the log. Source EMPTY (the file is absent); the value is
+     * the path the app asked for, plus " =&gt; redirected" when the IO
+     * redirect rewrote it. Answers Diagnostics #20's question: which
+     * file was Meto measuring (File.length() on a missing file) just
+     * before the k2b email failure in #19. Never throws.
+     */
+    private static final ConcurrentHashMap<String, Boolean> sSeenFailedStats =
+            new ConcurrentHashMap<String, Boolean>();
+
+    public static void recordFailedStat(String path) {
+        try {
+            if (path == null || path.length() == 0) {
+                return;
+            }
+            if (sSeenFailedStats.putIfAbsent(path, Boolean.TRUE) != null) {
+                return;
+            }
+            writeLine(currentUserId(), currentPackage(), "OsStub.stat", "EMPTY", path);
+        } catch (Throwable ignored) {
+            // Never throw out of the audit path.
+        }
+    }
+
     private HookAudit() {
     }
 
@@ -250,12 +315,20 @@ public class HookAudit {
      */
     public static void record(String proxy, String method, boolean matched, Object result, Throwable error) {
         try {
+            // Patch 41: take the hook's per-call context FIRST, so a
+            // context set for an unwatched method can never leak into
+            // a later call on this thread.
+            String context = takeCallContext();
             if (method == null || !isWatched(method)) {
                 return;
             }
             String source = classify(method, matched, result, error);
             String api = (proxy == null ? "?" : proxy) + "." + method;
-            maybeWrite(api, source, preview(result));
+            String value = preview(result);
+            if (context != null && context.length() > 0) {
+                value = context + " | " + value;
+            }
+            maybeWrite(api, source, value);
         } catch (Throwable ignored) {
             // Never throw out of the audit path.
         }
@@ -554,16 +627,23 @@ public class HookAudit {
                 }
                 return true;
             }
-            // Patch 39 — package info: the hook returns the virtual
-            // PM's parsed record (PackageManagerCompat
-            // .generatePackageInfo: versionName / versionCode /
-            // signatures from the clone APK). PROFILE iff the live
-            // virtual record for the same package agrees on version
-            // and signatures. A real-PMS fall-through (host-visible
-            // package) has no virtual record, so expected == null
-            // reads REAL. signingInfo is NOT compared — whether
-            // generatePackageInfo populates it for the caller's flags
-            // was not verified in this round.
+            // Patch 41 — Diagnostics #19: the SAME package
+            // (com.metokj.meto) read PROFILE on one call and REAL on
+            // the next. That is not a fall-through: the hook returns
+            // the virtual record whenever the virtual lookup succeeds,
+            // and it only falls through for host-visible packages
+            // (meto is not one — AppSystemEnv's list has webview, not
+            // meto). The cause is flag-dependent signatures:
+            // PackageManagerCompat populates signatures ONLY when the
+            // caller passed GET_SIGNATURES, while this check fetched
+            // the expected record with flag 0 (signatures null) — so
+            // a GET_SIGNATURES call mismatched on signatures and read
+            // REAL. A null signatures array now means "not requested",
+            // not "different": compare signatures only when BOTH sides
+            // have them (version already matched above). This cannot
+            // mask a real-PMS fall-through — a fall-through implies
+            // the virtual lookup failed, i.e. expected == null above,
+            // which still reads REAL.
             if ("getPackageInfo".equals(method)) {
                 if (!(result instanceof PackageInfo)) {
                     return false;
@@ -579,7 +659,10 @@ public class HookAudit {
                             || info.versionCode != expected.versionCode) {
                         return false;
                     }
-                    return sameSignatures(info.signatures, expected.signatures);
+                    if (info.signatures != null && expected.signatures != null) {
+                        return sameSignatures(info.signatures, expected.signatures);
+                    }
+                    return true;
                 } catch (Throwable ignored) {
                     return false;
                 }

@@ -17,6 +17,7 @@ import java.util.List;
 
 import black.android.net.BRIConnectivityManagerStub;
 import black.android.os.BRServiceManager;
+import top.niunaijun.blackbox.app.HookAudit;
 import top.niunaijun.blackbox.app.VirtualUserSettings;
 import top.niunaijun.blackbox.fake.hook.BinderInvocationStub;
 import top.niunaijun.blackbox.fake.hook.MethodHook;
@@ -129,7 +130,108 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
             return fake;
         } catch (Throwable t) {
             Log.w(TAG, "Failed to fake LinkProperties; returning null so the real link addresses never leak", t);
+            // Patch 41: record the fake failure explicitly — the
+            // hook below fails OPEN with a synthetic object, whose
+            // dispatcher line would otherwise read PROFILE and hide
+            // this failure completely. The ERROR line below (first
+            // seen) and the dispatcher's PROFILE line (source change)
+            // together say: the fake failed AND a synthetic was
+            // served instead. The context carries the cause.
+            try {
+                HookAudit.setCallContext("fakeFailed: " + shortCause(t));
+                HookAudit.record("IConnectivityManagerProxy", "getLinkProperties", true, null, t);
+            } catch (Throwable ignored) {
+                // Never throw out of the audit path.
+            }
             return null;
+        }
+    }
+
+    /**
+     * Patch 41 (A): minimal synthetic LinkProperties from the profile
+     * fake IP — the fail-open when fakeLinkProperties() returned null
+     * (its hidden-API reflection failed) or the real service returned
+     * null. Built with PUBLIC android.net API ONLY — new
+     * LinkProperties(), LinkAddress(InetAddress, int),
+     * RouteInfo(IpPrefix, InetAddress, String), addLinkAddress /
+     * addDnsServer / addRoute / setInterfaceName — deliberately none
+     * of the hidden copy-constructor / set* reflection
+     * fakeLinkProperties uses, so this path still works when THAT
+     * reflection is what failed. Branch analysis (read, not guessed):
+     * fakeLinkProperties can only fail in its reflection calls (copy
+     * constructor, LinkAddress/RouteInfo constructors,
+     * setLinkAddresses/setDnsServers/setRoutes) — parseIp is pure Java
+     * on a valid profile IP, and the real object's public getters
+     * cannot fail. The synthetic therefore reads the real object only
+     * defensively (any failure there falls back to wlan0 / /24 /
+     * 0.0.0.0/0 defaults, never aborts the build). DNS = gateway, one
+     * default route via the gateway. No real address ever enters the
+     * result. Returns null only if even the public-API build fails.
+     */
+    private static LinkProperties syntheticLinkProperties(LinkProperties real) {
+        try {
+            String ip = VirtualUserSettings.effectiveLocalIp(VirtualUserSettings.getLocalIp());
+            String gateway = gatewayOf(ip);
+            InetAddress fakeAddr = parseIp(ip);
+            InetAddress gatewayAddr = parseIp(gateway);
+            String iface = "wlan0";
+            int prefix = 24;
+            IpPrefix dest = null;
+            if (real != null) {
+                try {
+                    String realIface = real.getInterfaceName();
+                    if (realIface != null && !realIface.isEmpty()) {
+                        iface = realIface;
+                    }
+                    List<LinkAddress> addrs = real.getLinkAddresses();
+                    if (addrs != null && !addrs.isEmpty() && addrs.get(0) != null) {
+                        prefix = addrs.get(0).getPrefixLength();
+                    }
+                    List<RouteInfo> routes = real.getRoutes();
+                    if (routes != null) {
+                        for (RouteInfo route : routes) {
+                            if (route != null && route.getDestination() != null) {
+                                dest = route.getDestination();
+                                break;
+                            }
+                        }
+                    }
+                } catch (Throwable ignored) {
+                    // Defaults above stand — the synthetic must not die
+                    // because the real object misbehaved.
+                }
+            }
+            if (dest == null) {
+                dest = new IpPrefix("0.0.0.0/0");
+            }
+            LinkProperties synth = new LinkProperties();
+            synth.setInterfaceName(iface);
+            synth.addLinkAddress(new LinkAddress(fakeAddr, prefix));
+            synth.addDnsServer(gatewayAddr);
+            synth.addRoute(new RouteInfo(dest, gatewayAddr, iface));
+            return synth;
+        } catch (Throwable t) {
+            Log.w(TAG, "Failed to build synthetic LinkProperties", t);
+            return null;
+        }
+    }
+
+    /** Patch 41: "SimpleName: message", truncated — the fake-failure cause for the audit line. */
+    private static String shortCause(Throwable t) {
+        try {
+            if (t == null) {
+                return "unknown";
+            }
+            String message = t.getMessage();
+            String s = t.getClass().getSimpleName()
+                    + (message == null || message.length() == 0 ? "" : ": " + message);
+            s = s.replace('\r', ' ').replace('\n', ' ');
+            if (s.length() > 80) {
+                s = s.substring(0, 80) + "...";
+            }
+            return s;
+        } catch (Throwable ignored) {
+            return "unknown";
         }
     }
 
@@ -202,8 +304,33 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
             // fake IP so this agrees with WifiInfo and
             // NetworkInterface. The attribution rewriting above is
             // unchanged; only this method's result is faked.
-            if ("getLinkProperties".equals(method.getName()) && result instanceof LinkProperties) {
-                return fakeLinkProperties((LinkProperties) result);
+            // Patch 41 (A + audit context): getLinkProperties is the
+            // one network API that came back EMPTY in Diagnostics #19
+            // — and the audit could not say whether the real service
+            // returned null or the fake failed. Both cases now fail
+            // OPEN with a minimal synthetic LinkProperties from the
+            // profile IP (never the real addresses), and the audit
+            // context says which branch ran: "real=null synthetic"
+            // vs "fakeFailed synthetic" vs plain "iface=..." (the
+            // reflection fake worked). A synthetic that itself fails
+            // still returns null — the old behaviour, never a crash.
+            if ("getLinkProperties".equals(method.getName())) {
+                String net = args != null && args.length > 0 ? String.valueOf(args[0]) : "?";
+                if (!(result instanceof LinkProperties)) {
+                    HookAudit.setCallContext("net=" + net + " real=null synthetic");
+                    LinkProperties synth = syntheticLinkProperties(null);
+                    return synth != null ? synth : result;
+                }
+                LinkProperties real = (LinkProperties) result;
+                LinkProperties fake = fakeLinkProperties(real);
+                if (fake != null) {
+                    HookAudit.setCallContext("net=" + net + " iface=" + fake.getInterfaceName());
+                    return fake;
+                }
+                HookAudit.setCallContext("net=" + net + " iface=" + real.getInterfaceName()
+                        + " fakeFailed synthetic");
+                LinkProperties synth = syntheticLinkProperties(real);
+                return synth != null ? synth : null;
             }
             return result;
         }
