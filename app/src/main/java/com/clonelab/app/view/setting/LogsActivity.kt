@@ -183,9 +183,8 @@ class LogsActivity : AppCompatActivity() {
         val out = StringBuilder()
         out.append("=== CLONELAB IDENTITY — what clones see ===\n")
         out.append("Values the hooks report for each virtual user, computed with the same rules the engine uses.\n")
-        out.append("Device model (real, NOT faked): ")
-            .append(android.os.Build.MODEL).append(" / ").append(android.os.Build.BRAND).append("\n")
-        out.append("Also NOT faked: public IP, camera/mic/sensors, native model/CPU reads (model-level only — every phone of this model reports the same).\n\n")
+        out.append("Device identity: per-user fakes from Patch 24 — the lines below are what the ro.* property hook, the serial proxy and the /proc + /sys file redirects report (model, brand, device, manufacturer, product, build id, fingerprint, serial). Direct Build.* field reads still see the real model.\n")
+        out.append("Also NOT faked: public IP, camera/mic/sensors, native model/CPU reads, native ro.* property reads, Firebase ID / advertising ID.\n\n")
         val userIds = try {
             BlackBoxCore.get().getUsers().map { it.id }.sorted()
         } catch (e: Throwable) {
@@ -206,6 +205,7 @@ class LogsActivity : AppCompatActivity() {
             VirtualUserSettings.setCurrentUserId(userId)
             VirtualUserSettings.setHasProfile(s.configured)
             VirtualUserSettings.setCountryCode(s.countryCode)
+            VirtualUserSettings.setLocaleTag(s.languageTag)
             VirtualUserSettings.setImsi(s.imsi)
             VirtualUserSettings.setPhoneNumber(s.phoneNumber)
             VirtualUserSettings.setSsid(s.wifiSsid)
@@ -213,6 +213,19 @@ class LogsActivity : AppCompatActivity() {
             VirtualUserSettings.setMacAddress(s.wifiMac)
             VirtualUserSettings.setOperatorName(s.operatorName)
             VirtualUserSettings.setScanSsids(VirtualProfileStore.parseScanSsids(s.scanSsids))
+            // Patch 24: seed the device-identity overrides so the
+            // no-arg effective* getters below read this user's
+            // values — exactly what BlackBoxLoader does per clone
+            // process. The locale tag is seeded too, so the user
+            // agent line shows this user's language.
+            VirtualUserSettings.setModel(s.model)
+            VirtualUserSettings.setBrand(s.brand)
+            VirtualUserSettings.setDevice(s.device)
+            VirtualUserSettings.setManufacturer(s.manufacturer)
+            VirtualUserSettings.setProductName(s.productName)
+            VirtualUserSettings.setBuildId(s.buildId)
+            VirtualUserSettings.setFingerprint(s.fingerprint)
+            VirtualUserSettings.setSerial(s.serial)
             out.append("--- User ").append(userId)
             if (!s.configured) out.append(" (profile not set up yet)")
             out.append(" ---\n")
@@ -254,6 +267,28 @@ class LogsActivity : AppCompatActivity() {
             out.append("Widevine device ID: ").append(VirtualUserSettings.effectiveWidevineHex(userId, s.widevineId))
             out.append(if (s.widevineId != null) " (from profile)" else " (auto per-user, never the real one)").append("\n")
             out.append("Device name: ").append(VirtualUserSettings.effectiveDeviceName(s.deviceName)).append("\n")
+            // Patch 24: the per-user fake device identity — the values
+            // the Build-field hooks report (stored override when set,
+            // else the per-user derived value from the device table).
+            // The user agent is built from the same fake model +
+            // language/country, so it follows the model field.
+            out.append("Device model: ").append(VirtualUserSettings.effectiveModel())
+                .append(if (s.model != null) " (from profile)" else " (auto per-user)").append("\n")
+            out.append("Device brand: ").append(VirtualUserSettings.effectiveBrand())
+                .append(if (s.brand != null) " (from profile)" else " (auto per-user)").append("\n")
+            out.append("Device codename: ").append(VirtualUserSettings.effectiveDevice())
+                .append(if (s.device != null) " (from profile)" else " (auto per-user)").append("\n")
+            out.append("Device manufacturer: ").append(VirtualUserSettings.effectiveManufacturer())
+                .append(if (s.manufacturer != null) " (from profile)" else " (auto per-user)").append("\n")
+            out.append("Device product: ").append(VirtualUserSettings.effectiveProductName())
+                .append(if (s.productName != null) " (from profile)" else " (auto per-user)").append("\n")
+            out.append("Build ID: ").append(VirtualUserSettings.effectiveBuildId())
+                .append(if (s.buildId != null) " (from profile)" else " (auto per-user)").append("\n")
+            out.append("Build fingerprint: ").append(VirtualUserSettings.effectiveFingerprint())
+                .append(if (s.fingerprint != null) " (from profile)" else " (auto per-user)").append("\n")
+            out.append("Serial: ").append(VirtualUserSettings.effectiveSerial())
+                .append(if (s.serial != null) " (from profile)" else " (auto per-user)").append("\n")
+            out.append("User agent: ").append(VirtualUserSettings.effectiveUserAgent()).append("\n")
             val screen = if (s.screenWidth != null && s.screenHeight != null && s.screenDensityDpi != null) {
                 "${s.screenWidth} x ${s.screenHeight} @ ${s.screenDensityDpi} dpi"
             } else {

@@ -52,9 +52,20 @@ import java.util.TimeZone
  * country change regenerates when they still hold a value an earlier
  * pick generated for the OLD country (see applyCountryDefaults); a
  * hand-typed value is never overwritten — clear it first to have it
- * filled again. Every field stays editable afterwards. The device model
- * is deliberately NOT here — per-clone model is not supported
- * (see NOT_DONE.md).
+ * filled again. Every field stays editable afterwards.
+ *
+ * Patch 24: the device identity (model, brand, device codename,
+ * manufacturer, product, build id, fingerprint, serial) IS here now
+ * — one fake device per user, picked from a small table of plausible
+ * devices (VirtualUserSettings), editable with a Generate button per
+ * field and one Generate button for the whole block, plus a read-only
+ * summary that always shows the current getter values. A model has no
+ * country of its own, so a country pick only fills empty device
+ * fields — and on a country change re-rolls values that still hold a
+ * table entry from an earlier pick (see regenerateStaleDeviceFields).
+ * The WebView user agent has NO field here yet: it is built from the
+ * fake model + language/country, so editing the model changes the UA
+ * with it (Diagnostics shows it).
  *
  * Patch 22: the operator name, the Wi-Fi scan networks and a
  * read-only fake-SIM summary are added programmatically (the profile
@@ -76,6 +87,20 @@ import java.util.TimeZone
  * fields only while they still hold an earlier pick's value for
  * the old country; the other country fields keep the Patch 22
  * fill-only-when-empty rule.
+ *
+ * Patch 24: the device-identity block (model, brand, device
+ * codename, manufacturer, product, build id, fingerprint, serial)
+ * is built programmatically in addPatch24DeviceFields, in the same
+ * style as the Patch 22 fields — an editable field + a Generate
+ * button each, a read-only summary that always shows the current
+ * getter values, and one Generate button for the whole block. The
+ * per-field Generate buttons pick from the device table (and keep
+ * the block consistent where the model field already names a table
+ * device); the block Generate button fills the whole block from one
+ * random table row. A country pick fills empty device fields; a
+ * country change re-rolls values that still hold a table entry.
+ * No user-agent field: the UA is derived from the model, so it
+ * follows the model field (see VirtualUserSettings).
  */
 class UserProfileActivity : LoadingActivity() {
 
@@ -89,6 +114,19 @@ class UserProfileActivity : LoadingActivity() {
     private lateinit var operatorNameEdit: EditText
     private lateinit var scanSsidsEdit: EditText
     private lateinit var fakeSimText: TextView
+
+    // Patch 24 fields, built programmatically in
+    // addPatch24DeviceFields (no layout views exist for them yet).
+    private lateinit var modelEdit: EditText
+    private lateinit var brandEdit: EditText
+    private lateinit var deviceEdit: EditText
+    private lateinit var manufacturerEdit: EditText
+    private lateinit var productNameEdit: EditText
+    private lateinit var buildIdEdit: EditText
+    private lateinit var fingerprintEdit: EditText
+    private lateinit var serialEdit: EditText
+    private lateinit var userAgentEdit: EditText
+    private lateinit var deviceIdentityText: TextView
 
     // Guards the country auto-fill: the spinner fires once when the
     // screen loads, and re-picking the same country must not refill.
@@ -259,6 +297,8 @@ class UserProfileActivity : LoadingActivity() {
         // networks) — built here so they exist before any field is
         // populated or any country pick can fill them.
         addPatch22ProfileFields()
+        // Patch 24 fields (device identity) — same reason.
+        addPatch24DeviceFields()
 
         val settings = VirtualProfileStore.getSettings(this, currentUserID())
         viewBinding.languageSpinner.setSelection(indexOf(languageOptions, settings.languageTag))
@@ -353,6 +393,18 @@ class UserProfileActivity : LoadingActivity() {
         operatorNameEdit.setText(settings.operatorName ?: "")
         scanSsidsEdit.setText(settings.scanSsids ?: "")
         updateFakeSimText()
+        // Patch 24: stored device-identity overrides. An empty field
+        // means "the per-user derived value from the device table".
+        modelEdit.setText(settings.model ?: "")
+        brandEdit.setText(settings.brand ?: "")
+        deviceEdit.setText(settings.device ?: "")
+        manufacturerEdit.setText(settings.manufacturer ?: "")
+        productNameEdit.setText(settings.productName ?: "")
+        buildIdEdit.setText(settings.buildId ?: "")
+        fingerprintEdit.setText(settings.fingerprint ?: "")
+        serialEdit.setText(settings.serial ?: "")
+        userAgentEdit.setText(settings.userAgent ?: "")
+        updateDeviceIdentityText()
         // Patch 23: the fake-SIM summary follows a hand edit at
         // once — typing a phone number, IMSI or operator name
         // refreshes it without waiting for a Generate button or a
@@ -366,6 +418,22 @@ class UserProfileActivity : LoadingActivity() {
         viewBinding.phoneNumberEdit.addTextChangedListener(simRefreshWatcher)
         viewBinding.imsiEdit.addTextChangedListener(simRefreshWatcher)
         operatorNameEdit.addTextChangedListener(simRefreshWatcher)
+        // Patch 24: the device-identity summary follows a hand edit
+        // at once, the same way the fake-SIM summary does.
+        val deviceRefreshWatcher = object : android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+            override fun afterTextChanged(s: android.text.Editable?) { updateDeviceIdentityText() }
+        }
+        modelEdit.addTextChangedListener(deviceRefreshWatcher)
+        brandEdit.addTextChangedListener(deviceRefreshWatcher)
+        deviceEdit.addTextChangedListener(deviceRefreshWatcher)
+        manufacturerEdit.addTextChangedListener(deviceRefreshWatcher)
+        productNameEdit.addTextChangedListener(deviceRefreshWatcher)
+        buildIdEdit.addTextChangedListener(deviceRefreshWatcher)
+        fingerprintEdit.addTextChangedListener(deviceRefreshWatcher)
+        serialEdit.addTextChangedListener(deviceRefreshWatcher)
+        userAgentEdit.addTextChangedListener(deviceRefreshWatcher)
 
         viewBinding.chooseLocationButton.setOnClickListener { openMapPicker() }
         viewBinding.clearLocationButton.setOnClickListener {
@@ -399,6 +467,16 @@ class UserProfileActivity : LoadingActivity() {
             operatorNameEdit.setText("")
             scanSsidsEdit.setText("")
             updateFakeSimText()
+            modelEdit.setText("")
+            brandEdit.setText("")
+            deviceEdit.setText("")
+            manufacturerEdit.setText("")
+            productNameEdit.setText("")
+            buildIdEdit.setText("")
+            fingerprintEdit.setText("")
+            serialEdit.setText("")
+            userAgentEdit.setText("")
+            updateDeviceIdentityText()
         }
     }
 
@@ -482,6 +560,12 @@ class UserProfileActivity : LoadingActivity() {
      * address; a private address has no country of its own, so it is
      * not derived from the country) and the Wi-Fi name.
      *
+     * Patch 24: the device-identity block is filled from one random
+     * device-table row (see fillEmptyDeviceFields), so the model,
+     * brand, device, manufacturer, product and build id agree with
+     * each other; the fingerprint and serial get fresh random
+     * values from that same row.
+     *
      * Patch 23 — the subscription exception: the four stored
      * subscription fields (phone number, IMSI, operator name, scan
      * networks) are the only ones a country change regenerates
@@ -497,6 +581,11 @@ class UserProfileActivity : LoadingActivity() {
      * have it filled for the new country. When there was no old
      * country (first pick from System default), nothing can be
      * proven auto-generated, so only empty fields are filled.
+     * Patch 24 — the device-identity exception: the eight device
+     * fields have no country value (a model belongs to no
+     * country), so a country change re-rolls them only while they
+     * still hold a device-table entry from an earlier pick (see
+     * regenerateStaleDeviceFields); a hand-typed value is kept.
      * Fields already filled stay editable — change anything before
      * saving, including picking another point on the map. Never
      * runs on screen load (see the spinner listener).
@@ -505,6 +594,7 @@ class UserProfileActivity : LoadingActivity() {
         val defaults = countryDefaults[countryCode] ?: return
         if (oldCountry != null && oldCountry != countryCode) {
             regenerateStaleSubscriptionFields(oldCountry, countryCode)
+            regenerateStaleDeviceFields()
         }
         if (viewBinding.languageSpinner.selectedItemPosition == 0) {
             viewBinding.languageSpinner.setSelection(indexOf(languageOptions, defaults.languageTag))
@@ -667,11 +757,15 @@ class UserProfileActivity : LoadingActivity() {
             if (name.isNotEmpty()) operatorNameEdit.setText(name)
         }
         if (scanSsidsEdit.text.isNullOrBlank()) scanSsidsEdit.setText(generateScanSsids())
+        // Patch 24: the device block is filled from one random table
+        // row, so model/brand/device/... agree with each other.
+        fillEmptyDeviceFields()
         if (viewBinding.screenSpinner.selectedItemPosition == 0) {
             val preset = generateScreen()
             viewBinding.screenSpinner.setSelection(screenOptions.indexOfFirst { it.first == preset })
         }
         updateFakeSimText()
+        updateDeviceIdentityText()
     }
 
     /** A random private address in the 192.168.x.x home range. */
@@ -814,6 +908,396 @@ class UserProfileActivity : LoadingActivity() {
         if (!regenerated) {
             toast("Kept values typed by hand — clear a field first to regenerate it.")
         }
+    }
+
+    /**
+     * Patch 24 — the country-change rule for the eight device
+     * fields (model, brand, device, manufacturer, product, build
+     * id, fingerprint, serial). A device has no country value, so
+     * there is no old-country shape to match: "stale" here means
+     * the field still holds a device-table entry (or a fingerprint
+     * / serial in the auto shape) from an earlier pick. Such a
+     * field is re-rolled from one fresh random table row, so the
+     * block stays consistent; a value typed by hand is kept.
+     * Blank fields are not touched here — fillEmptyIdentityFields
+     * fills them afterwards. The known limit is the same as Patch
+     * 23's: a hand-typed value that happens to equal a table entry
+     * (e.g. typing "Pixel 7a" by hand) is indistinguishable from a
+     * generated one and is re-rolled too — the per-field Generate
+     * buttons put a value back.
+     */
+    private fun regenerateStaleDeviceFields() {
+        val entry = randomDeviceEntry()
+        if (modelEdit.text.toString().isNotBlank()
+            && looksLikeAutoDeviceValue(0, modelEdit.text.toString())) {
+            modelEdit.setText(entry[0])
+        }
+        if (brandEdit.text.toString().isNotBlank()
+            && looksLikeAutoDeviceValue(1, brandEdit.text.toString())) {
+            brandEdit.setText(entry[1])
+        }
+        if (deviceEdit.text.toString().isNotBlank()
+            && looksLikeAutoDeviceValue(2, deviceEdit.text.toString())) {
+            deviceEdit.setText(entry[2])
+        }
+        if (manufacturerEdit.text.toString().isNotBlank()
+            && looksLikeAutoDeviceValue(3, manufacturerEdit.text.toString())) {
+            manufacturerEdit.setText(entry[3])
+        }
+        if (productNameEdit.text.toString().isNotBlank()
+            && looksLikeAutoDeviceValue(4, productNameEdit.text.toString())) {
+            productNameEdit.setText(entry[4])
+        }
+        if (buildIdEdit.text.toString().isNotBlank()
+            && looksLikeAutoDeviceValue(6, buildIdEdit.text.toString())) {
+            buildIdEdit.setText(entry[6])
+        }
+        if (fingerprintEdit.text.toString().isNotBlank()
+            && looksLikeAutoFingerprint(fingerprintEdit.text.toString())) {
+            fingerprintEdit.setText(
+                VirtualUserSettings.fingerprintForEntry(entry, randomHexChars(4, true)))
+        }
+        if (serialEdit.text.toString().isNotBlank()
+            && looksLikeAutoSerial(serialEdit.text.toString())) {
+            serialEdit.setText(randomHexChars(12, true))
+        }
+        updateDeviceIdentityText()
+    }
+
+    /** True when the value is one of the device table's values for that column (model 0, brand 1, device 2, manufacturer 3, product 4, build id 6). */
+    private fun looksLikeAutoDeviceValue(column: Int, value: String): Boolean {
+        val trimmed = value.trim()
+        if (trimmed.isEmpty()) return false
+        for (i in 0 until VirtualUserSettings.deviceTableSize()) {
+            if (VirtualUserSettings.deviceTableEntry(i)[column] == trimmed) return true
+        }
+        return false
+    }
+
+    /**
+     * True when the fingerprint is exactly what the table makes:
+     * "<brand>/<product>/<device>:<version>/<buildId>/<buildNumber>"
+     * + ":user/release-keys" for some table row, where the build
+     * number has the row's length (the derived value only swaps its
+     * last 4 chars for per-user hex). A hand-typed fingerprint in
+     * this exact shape is indistinguishable from a generated one.
+     */
+    private fun looksLikeAutoFingerprint(value: String): Boolean {
+        val trimmed = value.trim()
+        if (trimmed.isEmpty()) return false
+        val suffix = ":user/release-keys"
+        for (i in 0 until VirtualUserSettings.deviceTableSize()) {
+            val entry = VirtualUserSettings.deviceTableEntry(i)
+            val prefix = entry[1] + "/" + entry[4] + "/" + entry[2] + ":" +
+                entry[5] + "/" + entry[6] + "/"
+            if (trimmed.startsWith(prefix) && trimmed.endsWith(suffix) &&
+                trimmed.length == prefix.length + entry[7].length + suffix.length) {
+                return true
+            }
+        }
+        return false
+    }
+
+    /** True when the serial is exactly the auto shape: 12 uppercase hex chars. */
+    private fun looksLikeAutoSerial(value: String): Boolean {
+        return value.trim().matches(Regex("[0-9A-F]{12}"))
+    }
+
+    /**
+     * Patch 24 — the device Generate button: regenerates the whole
+     * device block from ONE random table row, so the values agree
+     * with each other. A field that is empty, or still holds a
+     * value an earlier Generate or country pick made up (a table
+     * entry, or the fingerprint/serial auto shape), is
+     * regenerated; a value typed by hand is kept — clear the field
+     * first to regenerate it. Refreshes the summary, and says so
+     * when nothing was regenerated because every field was
+     * hand-typed.
+     */
+    private fun regenerateDeviceFromCountry() {
+        val entry = randomDeviceEntry()
+        var regenerated = false
+        if (modelEdit.text.isNullOrBlank() || looksLikeAutoDeviceValue(0, modelEdit.text.toString())) {
+            modelEdit.setText(entry[0])
+            regenerated = true
+        }
+        if (brandEdit.text.isNullOrBlank() || looksLikeAutoDeviceValue(1, brandEdit.text.toString())) {
+            brandEdit.setText(entry[1])
+            regenerated = true
+        }
+        if (deviceEdit.text.isNullOrBlank() || looksLikeAutoDeviceValue(2, deviceEdit.text.toString())) {
+            deviceEdit.setText(entry[2])
+            regenerated = true
+        }
+        if (manufacturerEdit.text.isNullOrBlank() || looksLikeAutoDeviceValue(3, manufacturerEdit.text.toString())) {
+            manufacturerEdit.setText(entry[3])
+            regenerated = true
+        }
+        if (productNameEdit.text.isNullOrBlank() || looksLikeAutoDeviceValue(4, productNameEdit.text.toString())) {
+            productNameEdit.setText(entry[4])
+            regenerated = true
+        }
+        if (buildIdEdit.text.isNullOrBlank() || looksLikeAutoDeviceValue(6, buildIdEdit.text.toString())) {
+            buildIdEdit.setText(entry[6])
+            regenerated = true
+        }
+        if (fingerprintEdit.text.isNullOrBlank() || looksLikeAutoFingerprint(fingerprintEdit.text.toString())) {
+            fingerprintEdit.setText(
+                VirtualUserSettings.fingerprintForEntry(entry, randomHexChars(4, true)))
+            regenerated = true
+        }
+        if (serialEdit.text.isNullOrBlank() || looksLikeAutoSerial(serialEdit.text.toString())) {
+            serialEdit.setText(randomHexChars(12, true))
+            regenerated = true
+        }
+        // The UA follows the model above: re-roll it when it is
+        // blank or still holds a generated UA (hand-typed free
+        // text is kept). Runs after the model re-roll above, so
+        // the new UA is built from the new model.
+        if (userAgentEdit.text.isNullOrBlank() || looksLikeAutoUserAgent(userAgentEdit.text.toString())) {
+            userAgentEdit.setText(generateUserAgent())
+            regenerated = true
+        }
+        updateDeviceIdentityText()
+        if (!regenerated) {
+            toast("Kept values typed by hand — clear a field first to regenerate it.")
+        }
+    }
+
+    /** One random device-table row (a consistent device: model/brand/device/... agree). */
+    private fun randomDeviceEntry(): Array<String> {
+        val size = VirtualUserSettings.deviceTableSize()
+        return VirtualUserSettings.deviceTableEntry(java.security.SecureRandom().nextInt(size))
+    }
+
+    /**
+     * The table row whose model matches the model field, or null
+     * when the model field is empty or hand-typed. The per-field
+     * Generate buttons use it so a generated brand/device/... comes
+     * from the same device as the model already on screen, instead
+     * of mixing two devices.
+     */
+    private fun deviceEntryForCurrentModel(): Array<String>? {
+        val model = modelEdit.text.toString().trim()
+        if (model.isEmpty()) return null
+        for (i in 0 until VirtualUserSettings.deviceTableSize()) {
+            val entry = VirtualUserSettings.deviceTableEntry(i)
+            if (entry[0] == model) return entry
+        }
+        return null
+    }
+
+    /** Random hex chars, upper-cased when asked (serials and fingerprint suffixes use upper case). */
+    private fun randomHexChars(count: Int, upper: Boolean): String {
+        val bytes = ByteArray((count + 1) / 2)
+        java.security.SecureRandom().nextBytes(bytes)
+        val hex = bytes.joinToString("") { "%02x".format(it) }.substring(0, count)
+        return if (upper) hex.toUpperCase() else hex
+    }
+
+    private fun generateModel(): String = randomDeviceEntry()[0]
+
+    private fun generateBrand(): String =
+        deviceEntryForCurrentModel()?.get(1) ?: randomDeviceEntry()[1]
+
+    private fun generateDevice(): String =
+        deviceEntryForCurrentModel()?.get(2) ?: randomDeviceEntry()[2]
+
+    private fun generateManufacturer(): String =
+        deviceEntryForCurrentModel()?.get(3) ?: randomDeviceEntry()[3]
+
+    private fun generateProductName(): String =
+        deviceEntryForCurrentModel()?.get(4) ?: randomDeviceEntry()[4]
+
+    private fun generateBuildId(): String =
+        deviceEntryForCurrentModel()?.get(6) ?: randomDeviceEntry()[6]
+
+    /** A fingerprint for the model on screen (or a random device): the table row + a fresh random 4-hex suffix. */
+    private fun generateFingerprint(): String {
+        val entry = deviceEntryForCurrentModel() ?: randomDeviceEntry()
+        return VirtualUserSettings.fingerprintForEntry(entry, randomHexChars(4, true))
+    }
+
+    /** 12 random uppercase hex chars, the auto serial shape. */
+    private fun generateSerial(): String = randomHexChars(12, true)
+
+    /** The derived UA for the model/build id on screen (or the table row when empty). */
+    private fun generateUserAgent(): String {
+        val model = modelEdit.text.toString().trim().ifEmpty { null }
+        val buildId = buildIdEdit.text.toString().trim().ifEmpty { null }
+        return VirtualUserSettings.effectiveUserAgent(currentUserID(), model, buildId, selectedLanguage(), selectedCountry())
+    }
+
+    /** True when the text looks like a generated UA (not hand-typed free text). */
+    private fun looksLikeAutoUserAgent(text: String): Boolean =
+        text.startsWith("Mozilla/5.0 (Linux; Android ") && text.contains(" AppleWebKit/537.36")
+
+    /**
+     * Fills every empty device field from ONE random table row, so
+     * the block stays consistent (model/brand/device/... agree).
+     * Never touches a field the user already filled. Called from
+     * fillEmptyIdentityFields on a country pick.
+     */
+    private fun fillEmptyDeviceFields() {
+        val entry = randomDeviceEntry()
+        var filled = false
+        if (modelEdit.text.isNullOrBlank()) { modelEdit.setText(entry[0]); filled = true }
+        if (brandEdit.text.isNullOrBlank()) { brandEdit.setText(entry[1]); filled = true }
+        if (deviceEdit.text.isNullOrBlank()) { deviceEdit.setText(entry[2]); filled = true }
+        if (manufacturerEdit.text.isNullOrBlank()) { manufacturerEdit.setText(entry[3]); filled = true }
+        if (productNameEdit.text.isNullOrBlank()) { productNameEdit.setText(entry[4]); filled = true }
+        if (buildIdEdit.text.isNullOrBlank()) { buildIdEdit.setText(entry[6]); filled = true }
+        if (fingerprintEdit.text.isNullOrBlank()) {
+            fingerprintEdit.setText(
+                VirtualUserSettings.fingerprintForEntry(entry, randomHexChars(4, true)))
+            filled = true
+        }
+        if (serialEdit.text.isNullOrBlank()) { serialEdit.setText(randomHexChars(12, true)); filled = true }
+        if (filled) updateDeviceIdentityText()
+    }
+
+    /**
+     * The read-only device-identity summary: what clones report for
+     * the values currently on this screen — model, brand, device,
+     * manufacturer, product, build id, fingerprint and serial. Every
+     * value comes from VirtualUserSettings' effective* getters (the
+     * (userId, stored) overloads, so an empty field already shows
+     * the per-user derived value — unlike the fake-SIM summary's
+     * phone number, which has no parameterised getter). The summary
+     * follows an edit as soon as a Generate button, a country pick
+     * or a hand edit refreshes it (see the TextWatchers in
+     * onCreate). There is no user-agent line here on purpose: the
+     * UA is derived from the model, so it follows the model field,
+     * and Diagnostics shows it.
+     */
+    private fun updateDeviceIdentityText() {
+        if (!::deviceIdentityText.isInitialized || !::modelEdit.isInitialized) return
+        val userId = currentUserID()
+        fun stored(edit: EditText): String? = edit.text.toString().trim().ifEmpty { null }
+        val model = VirtualUserSettings.effectiveModel(userId, stored(modelEdit))
+        val brand = VirtualUserSettings.effectiveBrand(userId, stored(brandEdit))
+        val device = VirtualUserSettings.effectiveDevice(userId, stored(deviceEdit))
+        val manufacturer = VirtualUserSettings.effectiveManufacturer(userId, stored(manufacturerEdit))
+        val productName = VirtualUserSettings.effectiveProductName(userId, stored(productNameEdit))
+        val buildId = VirtualUserSettings.effectiveBuildId(userId, stored(buildIdEdit))
+        val fingerprint = VirtualUserSettings.effectiveFingerprint(userId, stored(fingerprintEdit))
+        val serial = VirtualUserSettings.effectiveSerial(userId, stored(serialEdit))
+        val userAgent = stored(userAgentEdit)
+            ?: VirtualUserSettings.effectiveUserAgent(userId, stored(modelEdit), stored(buildIdEdit), selectedLanguage(), selectedCountry())
+        deviceIdentityText.text = "Model: " + model + "\n" +
+            "Brand: " + brand + "\n" +
+            "Device: " + device + "\n" +
+            "Manufacturer: " + manufacturer + "\n" +
+            "Product: " + productName + "\n" +
+            "Build ID: " + buildId + "\n" +
+            "Fingerprint: " + fingerprint + "\n" +
+            "Serial: " + serial + "\n" +
+            "User agent: " + userAgent
+    }
+
+    /**
+     * Patch 24 device-identity fields, built in code because the
+     * profile layout has no views for them yet (activity_user_profile.xml
+     * is outside this slice): nine editable fields (model, brand,
+     * device codename, manufacturer, product, build id, fingerprint,
+     * serial, user agent), each with its own Generate button, a read-only summary
+     * that always shows the current getter values, and one Generate
+     * button for the whole block (regenerateDeviceFromCountry — one
+     * consistent random device, hand-typed values kept). The sections
+     * are inserted into the form's LinearLayout just before the
+     * Save/Skip row, after the Patch 22 sections, in the same style
+     * as the XML sections (16sp label, 14sp hint, EditText +
+     * Generate button row). Labels are literal strings here until
+     * the layout/strings move lands — the Generate buttons reuse
+     * R.string.user_profile_generate, and no strings.xml change was
+     * made. Nothing here is saved on its own: the values are read
+     * by saveAndFinish like every other field.
+     */
+    private fun addPatch24DeviceFields() {
+        val container = profileFormContainer() ?: return
+        val saveRow = viewBinding.saveButton.parent as? ViewGroup ?: return
+        var insertAt = container.indexOfChild(saveRow).takeIf { it >= 0 } ?: container.childCount
+
+        container.addView(sectionLabel("Device identity (what clones report)"), insertAt++)
+        container.addView(sectionHint("The fake device clones report instead of this phone. Empty means a per-user value is made up for this user. A hand-typed value is never overwritten by a country pick or Generate."), insertAt++)
+
+        modelEdit = addDeviceField(container, insertAt, "Model", "Build.MODEL — for example SM-A546B.", "e.g. SM-A546B", 64) { generateModel() }
+        insertAt += 3
+        brandEdit = addDeviceField(container, insertAt, "Brand", "Build.BRAND — for example samsung.", "e.g. samsung", 64) { generateBrand() }
+        insertAt += 3
+        deviceEdit = addDeviceField(container, insertAt, "Device", "Build.DEVICE codename — for example a54x.", "e.g. a54x", 64) { generateDevice() }
+        insertAt += 3
+        manufacturerEdit = addDeviceField(container, insertAt, "Manufacturer", "Build.MANUFACTURER — for example samsung.", "e.g. samsung", 64) { generateManufacturer() }
+        insertAt += 3
+        productNameEdit = addDeviceField(container, insertAt, "Product", "Build.PRODUCT — for example a54xnsxx.", "e.g. a54xnsxx", 64) { generateProductName() }
+        insertAt += 3
+        buildIdEdit = addDeviceField(container, insertAt, "Build ID", "Build.ID — for example UP1A.231005.007.", "e.g. UP1A.231005.007", 64) { generateBuildId() }
+        insertAt += 3
+        fingerprintEdit = addDeviceField(container, insertAt, "Fingerprint", "Build.FINGERPRINT — brand/product/device:version/build id/build number.", "e.g. samsung/a54xnsxx/a54x:14/...", 128) { generateFingerprint() }
+        insertAt += 3
+        serialEdit = addDeviceField(container, insertAt, "Serial", "Build.getSerial() — 12 characters.", "e.g. R5CX123ABC45", 32) { generateSerial() }
+        insertAt += 3
+        // Patch 24 (coordinator): whole-UA override. Empty means the
+        // UA is built from the model above, so editing the model
+        // changes it; a stored UA wins outright.
+        userAgentEdit = addDeviceField(container, insertAt, "User agent", "WebView User-Agent — the UA string clones report. Empty means it is built from the model above.", "e.g. Mozilla/5.0 (Linux; Android 14; ...)", 512) { generateUserAgent() }
+        insertAt += 3
+
+        container.addView(sectionLabel("Device identity (current values)"), insertAt++)
+        deviceIdentityText = TextView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) }
+            textSize = 14f
+        }
+        container.addView(deviceIdentityText, insertAt++)
+        container.addView(sectionHint("Generate picks one consistent device for the whole block. Values typed by hand are kept."), insertAt++)
+        val deviceGenerateButton = android.widget.Button(this).apply {
+            layoutParams = LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(4) }
+            text = getString(R.string.user_profile_generate)
+            setOnClickListener { regenerateDeviceFromCountry() }
+        }
+        container.addView(deviceGenerateButton, insertAt++)
+    }
+
+    /**
+     * One device-identity field row: a label, a hint and an EditText
+     * + Generate button row, inserted at [insertAt] (3 views). The
+     * Generate button writes [generate] into the field and refreshes
+     * the device summary at once.
+     */
+    private fun addDeviceField(
+        container: ViewGroup,
+        insertAt: Int,
+        label: String,
+        hintText: String,
+        example: String,
+        maxLength: Int,
+        generate: () -> String
+    ): EditText {
+        container.addView(sectionLabel(label), insertAt)
+        container.addView(sectionHint(hintText), insertAt + 1)
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val edit = EditText(this).apply {
+            layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+            hint = example
+            inputType = InputType.TYPE_CLASS_TEXT
+            filters = arrayOf(InputFilter.LengthFilter(maxLength))
+        }
+        val generateButton = android.widget.Button(this).apply {
+            layoutParams = LinearLayout.LayoutParams(-2, -2).apply {
+                marginStart = dp(8)
+            }
+            text = getString(R.string.user_profile_generate)
+            setOnClickListener {
+                edit.setText(generate())
+                updateDeviceIdentityText()
+            }
+        }
+        row.addView(edit)
+        row.addView(generateButton)
+        container.addView(row.apply {
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) }
+        }, insertAt + 2)
+        return edit
     }
 
     /**
@@ -1087,6 +1571,53 @@ class UserProfileActivity : LoadingActivity() {
             toast("Each scan network name must be 32 characters or fewer.")
             return
         }
+        // Patch 24: device-identity overrides. Lengths match the
+        // EditText filters above; anything longer cannot be typed.
+        val model = modelEdit.text.toString().trim()
+        if (model.length > 64) {
+            toast("Model must be 64 characters or fewer.")
+            return
+        }
+        val brand = brandEdit.text.toString().trim()
+        if (brand.length > 64) {
+            toast("Brand must be 64 characters or fewer.")
+            return
+        }
+        val device = deviceEdit.text.toString().trim()
+        if (device.length > 64) {
+            toast("Device must be 64 characters or fewer.")
+            return
+        }
+        val manufacturer = manufacturerEdit.text.toString().trim()
+        if (manufacturer.length > 64) {
+            toast("Manufacturer must be 64 characters or fewer.")
+            return
+        }
+        val productName = productNameEdit.text.toString().trim()
+        if (productName.length > 64) {
+            toast("Product must be 64 characters or fewer.")
+            return
+        }
+        val buildId = buildIdEdit.text.toString().trim()
+        if (buildId.length > 64) {
+            toast("Build ID must be 64 characters or fewer.")
+            return
+        }
+        val fingerprint = fingerprintEdit.text.toString().trim()
+        if (fingerprint.length > 128) {
+            toast("Fingerprint must be 128 characters or fewer.")
+            return
+        }
+        val serial = serialEdit.text.toString().trim()
+        if (serial.length > 32) {
+            toast("Serial must be 32 characters or fewer.")
+            return
+        }
+        val userAgent = userAgentEdit.text.toString().trim()
+        if (userAgent.length > 512) {
+            toast("User agent must be 512 characters or fewer.")
+            return
+        }
         val localIp = viewBinding.localIpEdit.text.toString().trim()
         if (localIp.isNotEmpty() && !VirtualUserSettings.isValidLocalIp(localIp)) {
             toast(R.string.user_profile_invalid_local_ip)
@@ -1132,7 +1663,16 @@ class UserProfileActivity : LoadingActivity() {
             screenDensityDpi = screen?.third,
             configured = true,
             operatorName = operatorName.ifEmpty { null },
-            scanSsids = if (scanSsidList.isEmpty()) null else scanSsidList.joinToString(", ")
+            scanSsids = if (scanSsidList.isEmpty()) null else scanSsidList.joinToString(", "),
+            model = model.ifEmpty { null },
+            brand = brand.ifEmpty { null },
+            device = device.ifEmpty { null },
+            manufacturer = manufacturer.ifEmpty { null },
+            productName = productName.ifEmpty { null },
+            buildId = buildId.ifEmpty { null },
+            fingerprint = fingerprint.ifEmpty { null },
+            serial = serial.ifEmpty { null },
+            userAgent = userAgent.ifEmpty { null }
         )
         // The old default location, so apps still on it can be moved to
         // the new one below. Read before saving, when it is still old.

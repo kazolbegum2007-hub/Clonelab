@@ -58,7 +58,25 @@ object VirtualProfileStore {
         // scan networks override as one comma-separated string
         // (null/blank = country-coded per-user defaults are derived).
         val operatorName: String? = null,
-        val scanSsids: String? = null
+        val scanSsids: String? = null,
+        // Patch 24: device-identity overrides (null = the per-user
+        // derived value from VirtualUserSettings' device table).
+        // A model has no country of its own, so these are not
+        // country-shaped — a country pick only fills them while
+        // empty (or re-rolls a value that still holds a table
+        // entry), and a hand-typed value is never overwritten.
+        val model: String? = null,
+        val brand: String? = null,
+        val device: String? = null,
+        val manufacturer: String? = null,
+        val productName: String? = null,
+        val buildId: String? = null,
+        val fingerprint: String? = null,
+        val serial: String? = null,
+        // Patch 24 (coordinator): whole-UA override (null = the UA
+        // is built from the device fields above, so editing the
+        // model changes it; a stored UA wins outright).
+        val userAgent: String? = null
     )
 
     /** Read-only: never creates a profile and never writes. Safe to call
@@ -101,7 +119,16 @@ object VirtualProfileStore {
             proxyPort = prefs.getInt("${key}_proxy_port", -1).takeIf { it in 1..65535 },
             configured = prefs.getBoolean("${key}_configured", false),
             operatorName = prefs.getString("${key}_operator_name", null)?.takeIf { it.isNotBlank() },
-            scanSsids = prefs.getString("${key}_scan_ssids", null)?.takeIf { it.isNotBlank() }
+            scanSsids = prefs.getString("${key}_scan_ssids", null)?.takeIf { it.isNotBlank() },
+            model = prefs.getString("${key}_device_model", null)?.takeIf { it.isNotBlank() },
+            brand = prefs.getString("${key}_device_brand", null)?.takeIf { it.isNotBlank() },
+            device = prefs.getString("${key}_device_codename", null)?.takeIf { it.isNotBlank() },
+            manufacturer = prefs.getString("${key}_device_manufacturer", null)?.takeIf { it.isNotBlank() },
+            productName = prefs.getString("${key}_device_product", null)?.takeIf { it.isNotBlank() },
+            buildId = prefs.getString("${key}_device_build_id", null)?.takeIf { it.isNotBlank() },
+            fingerprint = prefs.getString("${key}_device_fingerprint", null)?.takeIf { it.isNotBlank() },
+            serial = prefs.getString("${key}_device_serial", null)?.takeIf { it.isNotBlank() },
+            userAgent = prefs.getString("${key}_device_user_agent", null)?.takeIf { it.isNotBlank() }
         )
     }
 
@@ -171,6 +198,25 @@ object VirtualProfileStore {
         else edit.putString("${key}_operator_name", settings.operatorName)
         if (settings.scanSsids.isNullOrBlank()) edit.remove("${key}_scan_ssids")
         else edit.putString("${key}_scan_ssids", settings.scanSsids)
+        // Patch 24: device-identity overrides, same blank-removes rule.
+        if (settings.model.isNullOrBlank()) edit.remove("${key}_device_model")
+        else edit.putString("${key}_device_model", settings.model)
+        if (settings.brand.isNullOrBlank()) edit.remove("${key}_device_brand")
+        else edit.putString("${key}_device_brand", settings.brand)
+        if (settings.device.isNullOrBlank()) edit.remove("${key}_device_codename")
+        else edit.putString("${key}_device_codename", settings.device)
+        if (settings.manufacturer.isNullOrBlank()) edit.remove("${key}_device_manufacturer")
+        else edit.putString("${key}_device_manufacturer", settings.manufacturer)
+        if (settings.productName.isNullOrBlank()) edit.remove("${key}_device_product")
+        else edit.putString("${key}_device_product", settings.productName)
+        if (settings.buildId.isNullOrBlank()) edit.remove("${key}_device_build_id")
+        else edit.putString("${key}_device_build_id", settings.buildId)
+        if (settings.fingerprint.isNullOrBlank()) edit.remove("${key}_device_fingerprint")
+        else edit.putString("${key}_device_fingerprint", settings.fingerprint)
+        if (settings.serial.isNullOrBlank()) edit.remove("${key}_device_serial")
+        else edit.putString("${key}_device_serial", settings.serial)
+        if (settings.userAgent.isNullOrBlank()) edit.remove("${key}_device_user_agent")
+        else edit.putString("${key}_device_user_agent", settings.userAgent)
         if (settings.screenWidth == null || settings.screenHeight == null || settings.screenDensityDpi == null) {
             edit.remove("${key}_screen_w").remove("${key}_screen_h").remove("${key}_screen_dpi")
         } else {

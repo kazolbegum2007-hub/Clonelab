@@ -108,6 +108,9 @@ public class HookAudit {
         add("getImeiForSubscriber");
         add("getMeidForSubscriber");
 
+        // Device identifiers — IDeviceIdentifiersPolicyProxy (Patch 24).
+        add("getSerialForPackage");
+
         // ISub — ISubProxy (incl. getAvailableSubscriptionInfoList, Patch 19).
         add("getActiveSubscriptionInfoList");
         add("getAllSubInfoList");
@@ -448,6 +451,15 @@ public class HookAudit {
             if ("getSimSerialNumber".equals(method)
                     || "getIccSerialNumberForSubscriber".equals(method)) {
                 String expected = VirtualUserSettings.effectiveSimSerial(VirtualUserSettings.getImsi());
+                return expected != null && expected.equals(s);
+            }
+            // Serial for package — the per-user fake serial
+            // (effectiveSerial): profile override when set, else the
+            // derived 12-hex value. Same value ro.serialno, the
+            // /proc/cpuinfo Serial line and the /sys serial files
+            // report, so the channels agree. A real leak reads REAL.
+            if ("getSerialForPackage".equals(method)) {
+                String expected = VirtualUserSettings.effectiveSerial();
                 return expected != null && expected.equals(s);
             }
             // Operator code (MCC+MNC) — derived from profile country / IMSI.

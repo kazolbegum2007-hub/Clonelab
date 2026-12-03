@@ -58,6 +58,17 @@
   একা একটা ডিভাইস চেনা যায় না। ডিভাইস মডেল/ব্র্যান্ড/
   ফিঙ্গারপ্রিন্ট বদলানোর নিষেধাজ্ঞা এখনো বহাল আছে — শুধু
   ডিভাইসের *নাম* বদলানো যায়, মডেল নয়।
+  আপডেট (Patch 24, 2026-12-03): মডেল/ব্র্যান্ড/ফিঙ্গারপ্রিন্ট/
+  সিরিয়ালের নিষেধাজ্ঞা তুলে নেওয়া হয়েছে — এখন প্রতি ইউজারের
+  প্রোফাইল থেকে ডিভাইস পরিচয় (মডেল, ব্র্যান্ড, ডিভাইস,
+  ম্যানুফ্যাকচারার, প্রোডাক্ট, বিল্ড আইডি, ফিঙ্গারপ্রিন্ট,
+  সিরিয়াল) কাস্টমাইজ করা যায়; খালি রাখলে প্রতি ইউজারে আলাদা
+  derived মান যায় (৬টা ডিভাইসের টেবিল থেকে, userId দিয়ে বাছা)।
+  WebView User-Agent-ও এখন একই ভুয়া মডেল থেকে derived হয়
+  (getter আছে, প্রোফাইলে আলাদা ফিল্ড নেই)। তবে ইঞ্জিনের
+  Build-ফিল্ড হুক এখনো অন্য স্লাইসের কাজ — হুক না বসা পর্যন্ত
+  ক্লোন আসল Build ফিল্ডই দেখবে। নেটিভ মডেল/CPU পড়া আর
+  নেটিভ ro.* property পড়া এখনো ফেক করা যায় না।
 
 ## ৪. VirtualProfile কে ইঞ্জিনে জোর করে পাঠানো — করা হয়নি
 `VirtualProfileStore`-এর profileId শুধু অ্যাপের SharedPreferences-এ
@@ -182,8 +193,22 @@ Hook audit-এ ইচ্ছা করে নেওয়া হয়নি:
 - Same-UID ছিদ্র, deny-by-default, WebView User-Agent, সেন্সর, Play Integrity, `getNetworkInterfaces()` fabrication — আগের মতোই বাকি (Patch 21-এর তালিকা দেখুন)।
 - Meto-র অ্যাকাউন্ট লিংক খালি মান ছিল কিনা — এই প্যাচ সেটা প্রমাণ করে না; শেয়ারড স্টোরেজের টোকেন / IP এখনো সন্দেহভাজন, ফোনে টেস্টে যাচাই করতে হবে।
 
+## Patch 24-এ নেই (2026-12-03)
+- **Build.* static ফিল্ড সরাসরি পড়া (MODEL/BRAND/DEVICE/FINGERPRINT)** — Pine মেথড হুক করে, static-ফিল্ড পড়া হুক করতে পারে না। এই প্যাচের ro.* হুক SystemProperties দিয়ে পড়া অ্যাপকে ভুয়া মান দেয়, কিন্তু `Build.MODEL` সরাসরি পড়া অ্যাপ এখনো আসল মডেল দেখে। Static-final ফিল্ড reflection দিয়ে বদলানোর চেষ্টা করা হয়নি — Android ভার্সন ভেদে অনির্ভরযোগ্য, ক্র্যাশের ঝুঁকি।
+- **Firebase Installation ID** — বানানো হয়নি, কারণ: FirebaseInstallations ক্লাস অ্যাপের dex-এ থাকে (অনেক অ্যাপে থাকেই না), আর হুক বসানোর সময়ে অ্যাপের classloader এখনো আসেনি (BActivityThread:179-190 হোস্ট loader-এ ফলব্যাক করে)। দরকারও নেই: FID প্রতি-installation মান, আর per-user ডেটা-ডিরেক্টরি রিডাইরেক্টে প্রতি ইউজারের FID এমনিতেই আলাদা হয়। ভুয়া FID-এর সার্ভারে valid টোকেন থাকতো না — Firebase ফিচার ভেঙে যেতো।
+- **GAID (Advertising ID)** — বানানো হয়নি, কারণ: AdvertisingIdClient অ্যাপ-dex-এর Play Services ক্লাস, কোনো নির্ভরযোগ্য generic হুক পয়েন্ট নেই, আর হুক বসানোর সময়ে অ্যাপের classloader নেই। GMS ক্লোনে ইনস্টল নেই, তাই GAID কল সব ক্লোনে একইভাবে ফেইল করে (identical-empty — কোনো পরিচয় বহন করে না)। workaround আগের মতোই: ফোনের Settings → Google → Ads থেকে GAID রিসেট করুন।
+- **পাবলিক IP / প্রতি-ক্লোন প্রক্সি** — কোনো হুকে ফোনের egress IP বদলায় না। প্রোফাইলের proxyHost/proxyPort আগের মতোই শুধু JVM প্রপার্টি (HttpURLConnection/OkHttp মানে; WebView আর raw socket উপেক্ষা করে)। পুরো per-clone রাউটিং OS-লেভেল per-clone VPN চায় — একসাথে একটাই VpnService সক্রিয় থাকে, আর সব ক্লোন হোস্ট UID শেয়ার করে বলে UID-ভিত্তিক রাউটিং ক্লোন আলাদা করতে পারে না। এই প্যাচে শুধু একটা বাগ সারানো হয়েছে: proxy ছাড়া ইউজারে পুরনো ইউজারের proxy আর আটকে থাকে না (BlackBoxLoader-এ clear)।
+- **নেটিভ `__system_property_get` / `property_get` / ioctl হুক** — শুধু মূল্যায়ন করা হয়েছে, বসানো হয়নি: এগুলো framework startup-এও চলে, তাই global ফেক ক্লোন ভেঙে দিতে পারে। নিরাপদে scope করা (শুধু নির্দিষ্ট key, শুধু ক্লোন-প্রসেস) যায়নি।
+- **`ro.boot.serialno`, `ro.build.version.*`, `ro.hardware`, `ro.product.board`, `ro.product.cpu.abi`** — ইচ্ছা করে হুক করা হয়নি (boot/framework-এর জন্য সত্য মান দরকার, আর এগুলোতে per-device পরিচয় থাকে না)।
+- **MediaTek ccmni0 ইন্টারফেস** — rmnet হুকে শুধু rmnet0–9 + rmnet_data* আছে; vivo MediaTek হলে তার মোবাইল-ডেটা ইন্টারফেস (ccmni0) আসল local IP দিতে পারে। Patch 25-এর প্রশ্ন।
+- **Client Hints (Sec-CH-UA-Model)** — নেটিভ থেকে আসে, আসল Build ফিল্ড ব্যবহার করে; UA হুক ঢাকে না। UA-র মডেল আর আসল `Build.MODEL` না মিললে সার্ভার ধরতে পারে।
+- **`setUserAgentString(null)` / `("")` রিসেট** — abstract মেথড বলে intercept করা যায় না; অ্যাপ UA রিসেট করলে আসল default UA ফিরে আসে। অ্যাপ নিজে custom UA সেট করলেও ভুয়া UA overwrite হয়ে যায়।
+- **ডিভাইস টেবিলে ৬টা ডিভাইস** — userId ৬ ব্যবধানে দুই ইউজার একই মডেল পায়; ফিঙ্গারপ্রিন্ট আর সিরিয়াল তখনো আলাদা। বৈচিত্র্য বাড়াতে টেবিলে সারি যোগ করতে হবে।
+- `isActiveSubId` (Patch 23 থেকে বাকি) — ফলাফল শুধু true/false, classifier জানে না কোন sub id জিজ্ঞেস করা হয়েছে; true এখনো REAL দেখাবে।
+- ক্যামেরা/মাইক ফেক (xCam), same-UID ছিদ্র, deny-by-default, Play Integrity, `getNetworkInterfaces()` fabrication (rmnet যোগ ছাড়া), public IP ফেক — আগের মতোই বাকি (Patch 21/22/23-এর তালিকা দেখুন)।
+
 ## Patch 23-এ নেই (2026-12-03)
 - `isActiveSubId`-র classifier case — ফলাফল শুধু true/false, কোন sub id জিজ্ঞেস করা হয়েছে classifier জানে না (`record()`-এ args যায় না)। true এখনো REAL দেখাবে। ঠিক করতে `record()`-এর signature বদলে মেথডের args পাঠাতে হবে।
 - Fake SIM বিবরণে ফোন খালি থাকলে "(none)" — derived নম্বর দেখায় না, কারণ derived line-1 নম্বরের parameterised getter নেই আর UI-তে derivation ডুপ্লিকেট করা হয়নি। ICCID-তে derived মান ঠিকই দেখায়।
 - হাতে লেখা মান পুরনো দেশের auto আকৃতির সাথে হুবহু মিলে গেলে দেশ বদলে regenerate হয়ে যায় — auto-বানানো না হাতে লেখা, চেনা যায় না। per-field Generate বাটন দিয়ে ফিরিয়ে আনা যায়।
-- বিজ্ঞাপন ID (GAID), ক্যামেরা/মাইক ফেক (xCam), same-UID ছিদ্র, deny-by-default, WebView User-Agent, সেন্সর, Play Integrity, `getNetworkInterfaces()` fabrication — আগের মতোই বাকি (Patch 21/22-এর তালিকা দেখুন)।
+- বিজ্ঞাপন ID (GAID), ক্যামেরা/মাইক ফেক (xCam), same-UID ছিদ্র, deny-by-default, সেন্সর, Play Integrity, `getNetworkInterfaces()` fabrication — আগের মতোই বাকি (Patch 21/22-এর তালিকা দেখুন)। WebView User-Agent Patch 24-এ বানানো হয়েছে।

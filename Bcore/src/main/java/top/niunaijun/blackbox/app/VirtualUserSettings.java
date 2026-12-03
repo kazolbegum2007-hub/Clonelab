@@ -25,7 +25,10 @@ import top.niunaijun.blackbox.utils.Md5Utils;
  * sees in Diagnostics is exactly what a clone reports. When a profile
  * value is set it wins; otherwise the helper derives a stable per-user
  * fake from the userId and the host package (Patch 21) — never a value
- * shared by all users, and never the phone's real value.
+ * shared by all users, and never the phone's real value. Patch 24 adds
+ * the same pattern for the device identity (Build model/brand/device/
+ * manufacturer/product/build id/fingerprint/serial) and the WebView
+ * user agent, picked per user from a small table of plausible devices.
  *
  * The holder must know which virtual user it serves: applyUserProfile
  * calls {@link #setCurrentUserId(int)} right after {@link #clear()} and
@@ -49,6 +52,15 @@ public class VirtualUserSettings {
     private static volatile String sLocalIp;
     private static volatile String sOperatorName;
     private static volatile List<String> sScanSsids;
+    private static volatile String sModel;
+    private static volatile String sBrand;
+    private static volatile String sDevice;
+    private static volatile String sManufacturer;
+    private static volatile String sProductName;
+    private static volatile String sBuildId;
+    private static volatile String sFingerprint;
+    private static volatile String sSerial;
+    private static volatile String sUserAgent;
     private static volatile Integer sScreenWidth;
     private static volatile Integer sScreenHeight;
     private static volatile Integer sScreenDensityDpi;
@@ -588,6 +600,15 @@ public class VirtualUserSettings {
         sLocalIp = null;
         sOperatorName = null;
         sScanSsids = null;
+        sModel = null;
+        sBrand = null;
+        sDevice = null;
+        sManufacturer = null;
+        sProductName = null;
+        sBuildId = null;
+        sFingerprint = null;
+        sSerial = null;
+        sUserAgent = null;
         sScreenWidth = null;
         sScreenHeight = null;
         sScreenDensityDpi = null;
@@ -1151,5 +1172,357 @@ public class VirtualUserSettings {
             out[i] = (byte) ((hi << 4) + lo);
         }
         return out;
+    }
+
+    // ------------------------------------------------------------------
+    // Patch 24: per-user fake device identity (Build fields) + WebView
+    // user agent.
+    //
+    // Why: Audit 8 cause #1 — Meto still restores the old account
+    // with 0 REAL in the Hook audit, because Build.MODEL/BRAND/etc.,
+    // getSerialForPackage(), the WebView UA, the Firebase ID and the
+    // GAID reach clones unhooked. This slice is the data side: the
+    // stored manual overrides (set by the profile screen, wired into
+    // the holder by applyUserProfile) plus the per-user derived
+    // fallbacks the engine hooks call. The hook wiring itself lives
+    // in the engine slice — until it lands, clones still report the
+    // real Build fields; the Diagnostics Identity view already shows
+    // the values below, because it reads these same getters.
+    //
+    // Country rule: a device model has no country of its own, so
+    // there is no per-country model table. The derived value is
+    // picked by userId from the table below, so two users get
+    // different devices; a country pick in the profile screen only
+    // fills empty device fields (and re-rolls values that still
+    // hold a table entry from an earlier pick — see
+    // UserProfileActivity.regenerateStaleDeviceFields). A value
+    // typed by hand is never overwritten. The user agent is built
+    // from the same fake model + the profile language/country +
+    // a plausible Chrome/Android version.
+    //
+    // Table columns: 0 model, 1 brand, 2 device, 3 manufacturer,
+    // 4 product, 5 Android version, 6 build id, 7 build number
+    // (the fingerprint's incremental part). Every row is one
+    // real, plausible device, so model/brand/device/manufacturer/
+    // product always agree with each other — a mix (e.g. a Pixel
+    // model with a Samsung brand) would itself be a fingerprint.
+    // ------------------------------------------------------------------
+
+    private static final String[][] DEVICE_TABLE = {
+        {"SM-A546B", "samsung", "a54x", "samsung", "a54xnsxx", "14", "UP1A.231005.007", "A546BXXU8DXA1"},
+        {"Pixel 7a", "google", "lynx", "Google", "lynx", "14", "UP1A.231005.007", "TQ3A.230901.001"},
+        {"Redmi Note 12", "Xiaomi", "topaz", "Xiaomi", "topaz_global", "13", "TKQ1.221013.002", "V14.0.5.0.TMGMIXM"},
+        {"SM-S911B", "samsung", "dm1q", "samsung", "dm1qxxx", "14", "UP1A.231005.007", "S911BXXU3BWKC"},
+        {"V2310", "vivo", "V2310", "vivo", "V2310", "14", "UP1A.231005.007", "V2310_13.1.8.1"},
+        {"CPH2487", "OPPO", "CPH2487", "OPPO", "CPH2487", "13", "TP1A.220905.001", "CPH2487_13.1.0.581"}
+    };
+
+    /** Number of device rows the profile screen can pick from. */
+    public static int deviceTableSize() {
+        return DEVICE_TABLE.length;
+    }
+
+    /**
+     * One defensive copy of a device-table row (columns as above).
+     * The index wraps, so any int is safe to pass. The profile
+     * screen uses this for its Generate buttons and for recognising
+     * auto-generated values on a country change.
+     */
+    public static String[] deviceTableEntry(int index) {
+        String[] row = DEVICE_TABLE[((index % DEVICE_TABLE.length)
+                + DEVICE_TABLE.length) % DEVICE_TABLE.length];
+        return row.clone();
+    }
+
+    /** The table row a user derives from: picked by userId only, so users differ. */
+    private static String[] derivedDeviceEntry(int userId) {
+        return deviceTableEntry(userId);
+    }
+
+    public static void setModel(String model) {
+        sModel = model;
+    }
+
+    public static String getModel() {
+        return sModel;
+    }
+
+    /**
+     * The device model a clone reports (Build.MODEL): the profile
+     * value when set, otherwise the table model picked by userId.
+     * Never the phone's real model, and different for most users
+     * (two users whose ids are 6 apart share a model — the table
+     * has 6 rows — but their fingerprint/serial still differ).
+     */
+    public static String effectiveModel() {
+        return effectiveModel(sUserId, sModel);
+    }
+
+    public static String effectiveModel(int userId, String model) {
+        if (model != null && !model.isEmpty()) {
+            return model;
+        }
+        return derivedDeviceEntry(userId)[0];
+    }
+
+    public static void setBrand(String brand) {
+        sBrand = brand;
+    }
+
+    public static String getBrand() {
+        return sBrand;
+    }
+
+    /** The brand a clone reports (Build.BRAND): profile value, else the table brand for the user's row. */
+    public static String effectiveBrand() {
+        return effectiveBrand(sUserId, sBrand);
+    }
+
+    public static String effectiveBrand(int userId, String brand) {
+        if (brand != null && !brand.isEmpty()) {
+            return brand;
+        }
+        return derivedDeviceEntry(userId)[1];
+    }
+
+    public static void setDevice(String device) {
+        sDevice = device;
+    }
+
+    public static String getDevice() {
+        return sDevice;
+    }
+
+    /** The device codename a clone reports (Build.DEVICE): profile value, else the table device for the user's row. */
+    public static String effectiveDevice() {
+        return effectiveDevice(sUserId, sDevice);
+    }
+
+    public static String effectiveDevice(int userId, String device) {
+        if (device != null && !device.isEmpty()) {
+            return device;
+        }
+        return derivedDeviceEntry(userId)[2];
+    }
+
+    public static void setManufacturer(String manufacturer) {
+        sManufacturer = manufacturer;
+    }
+
+    public static String getManufacturer() {
+        return sManufacturer;
+    }
+
+    /** The manufacturer a clone reports (Build.MANUFACTURER): profile value, else the table manufacturer for the user's row. */
+    public static String effectiveManufacturer() {
+        return effectiveManufacturer(sUserId, sManufacturer);
+    }
+
+    public static String effectiveManufacturer(int userId, String manufacturer) {
+        if (manufacturer != null && !manufacturer.isEmpty()) {
+            return manufacturer;
+        }
+        return derivedDeviceEntry(userId)[3];
+    }
+
+    public static void setProductName(String productName) {
+        sProductName = productName;
+    }
+
+    public static String getProductName() {
+        return sProductName;
+    }
+
+    /** The product name a clone reports (Build.PRODUCT): profile value, else the table product for the user's row. */
+    public static String effectiveProductName() {
+        return effectiveProductName(sUserId, sProductName);
+    }
+
+    public static String effectiveProductName(int userId, String productName) {
+        if (productName != null && !productName.isEmpty()) {
+            return productName;
+        }
+        return derivedDeviceEntry(userId)[4];
+    }
+
+    public static void setBuildId(String buildId) {
+        sBuildId = buildId;
+    }
+
+    public static String getBuildId() {
+        return sBuildId;
+    }
+
+    /** The build id a clone reports (Build.ID): profile value, else the table build id for the user's row. */
+    public static String effectiveBuildId() {
+        return effectiveBuildId(sUserId, sBuildId);
+    }
+
+    public static String effectiveBuildId(int userId, String buildId) {
+        if (buildId != null && !buildId.isEmpty()) {
+            return buildId;
+        }
+        return derivedDeviceEntry(userId)[6];
+    }
+
+    /**
+     * Builds a fingerprint string from a table row plus a 4-hex
+     * suffix: "brand/product/device:version/buildId/buildNumber"
+     * + ":user/release-keys", where the build number's last 4
+     * chars are the suffix. The profile screen passes a fresh
+     * random suffix for its Generate button; effectiveFingerprint
+     * passes the per-user derived suffix below, so two users on
+     * the same table row still get different fingerprints.
+     */
+    public static String fingerprintForEntry(String[] entry, String suffix4) {
+        String buildNumber = entry[7];
+        String derivedNumber;
+        if (buildNumber != null && buildNumber.length() > 4
+                && suffix4 != null && suffix4.length() == 4) {
+            derivedNumber = buildNumber.substring(0, buildNumber.length() - 4) + suffix4;
+        } else {
+            derivedNumber = buildNumber;
+        }
+        return entry[1] + "/" + entry[4] + "/" + entry[2] + ":"
+                + entry[5] + "/" + entry[6] + "/" + derivedNumber
+                + ":user/release-keys";
+    }
+
+    public static void setFingerprint(String fingerprint) {
+        sFingerprint = fingerprint;
+    }
+
+    public static String getFingerprint() {
+        return sFingerprint;
+    }
+
+    /**
+     * The build fingerprint a clone reports (Build.FINGERPRINT):
+     * the profile value when set, otherwise the table row's
+     * fingerprint for the user, with the build number's last 4
+     * chars replaced by 4 hex chars from MD5("fingerprint:" +
+     * userId + ":" + hostPkg) — so the fingerprint is plausible
+     * in shape and different for every user, even two users on
+     * the same table row. Never the phone's real fingerprint.
+     */
+    public static String effectiveFingerprint() {
+        return effectiveFingerprint(sUserId, sFingerprint);
+    }
+
+    public static String effectiveFingerprint(int userId, String fingerprint) {
+        if (fingerprint != null && !fingerprint.isEmpty()) {
+            return fingerprint;
+        }
+        String[] entry = derivedDeviceEntry(userId);
+        String suffix = "0000";
+        String md5 = Md5Utils.md5("fingerprint:" + userId + ":"
+                + BlackBoxCore.getHostPkg());
+        if (md5 != null && md5.length() >= 4) {
+            suffix = md5.substring(0, 4).toUpperCase(Locale.US);
+        }
+        return fingerprintForEntry(entry, suffix);
+    }
+
+    public static void setSerial(String serial) {
+        sSerial = serial;
+    }
+
+    public static String getSerial() {
+        return sSerial;
+    }
+
+    /**
+     * The serial a clone reports (Build.getSerial() /
+     * getSerialForPackage()): the profile value when set,
+     * otherwise 12 uppercase hex chars from MD5("serial:" +
+     * userId + ":" + hostPkg). Alphanumeric, plausible in shape,
+     * and different for every user — so the value that is
+     * identical across users today (MD5(hostPkg)) stops being a
+     * cross-user correlator. Never the phone's real serial.
+     */
+    public static String effectiveSerial() {
+        return effectiveSerial(sUserId, sSerial);
+    }
+
+    public static String effectiveSerial(int userId, String serial) {
+        if (serial != null && !serial.isEmpty()) {
+            return serial;
+        }
+        String md5 = Md5Utils.md5("serial:" + userId + ":"
+                + BlackBoxCore.getHostPkg());
+        if (md5 == null || md5.length() < 12) {
+            return "000000000000";
+        }
+        return md5.substring(0, 12).toUpperCase(Locale.US);
+    }
+
+    /**
+     * The WebView user agent a clone reports: the stored profile
+     * override when set (hand-typed in the profile screen), else
+     * "Mozilla/5.0 (Linux; Android &lt;version&gt;; &lt;fake
+     * model&gt; Build/ &lt;fake build id&gt;; &lt;language&gt;)
+     * AppleWebKit/537.36 (KHTML, like Gecko) Chrome/&lt;version&gt;
+     * Mobile Safari/537.36". The model/build id/version are the fake
+     * values above (profile override wins, else the user's table
+     * row); the language is the profile language + country
+     * ("bn-BD", "de-DE") or "en-US" when neither is set; the
+     * Chrome version is derived per user from MD5("ua:" + userId
+     * + ":" + hostPkg) — major 120-135, so two users' UAs differ
+     * in the Chrome build too. The "; language" token follows the
+     * older Android UA shape (newer Chrome UAs omit it). The
+     * WebViewUserAgentHook (Patch 24) returns this same value, so
+     * Diagnostics and the wire agree.
+     */
+    public static String effectiveUserAgent() {
+        if (sUserAgent != null && !sUserAgent.isEmpty()) {
+            return sUserAgent;
+        }
+        return effectiveUserAgent(sUserId, sModel, sBuildId, sLocaleTag, sCountryCode);
+    }
+
+    public static void setUserAgent(String userAgent) {
+        sUserAgent = userAgent;
+    }
+
+    public static String getUserAgent() {
+        return sUserAgent;
+    }
+
+    public static String effectiveUserAgent(int userId, String model, String buildId,
+            String languageTag, String countryCode) {
+        String[] entry = derivedDeviceEntry(userId);
+        String fakeModel = (model != null && !model.isEmpty()) ? model : entry[0];
+        String fakeBuildId = (buildId != null && !buildId.isEmpty()) ? buildId : entry[6];
+        String version = entry[5];
+        String lang = "en-US";
+        if (languageTag != null && !languageTag.isEmpty()) {
+            if (languageTag.contains("-")) {
+                lang = languageTag;
+            } else if (countryCode != null && !countryCode.isEmpty()) {
+                lang = languageTag + "-" + countryCode.toUpperCase(Locale.US);
+            } else {
+                lang = languageTag;
+            }
+        } else if (countryCode != null && !countryCode.isEmpty()) {
+            lang = "en-" + countryCode.toUpperCase(Locale.US);
+        }
+        String md5 = Md5Utils.md5("ua:" + userId + ":"
+                + BlackBoxCore.getHostPkg());
+        int major = 120;
+        int build = 6000;
+        int patch = 10;
+        if (md5 != null && md5.length() >= 6) {
+            try {
+                major = 120 + (Character.digit(md5.charAt(0), 16) % 16);
+                build = 6000 + (Integer.parseInt(md5.substring(1, 4), 16) % 1000);
+                patch = 10 + (Integer.parseInt(md5.substring(4, 6), 16) % 90);
+            } catch (Throwable ignored) {
+                // Keep the 120 / 6000 / 10 fallback above.
+            }
+        }
+        return "Mozilla/5.0 (Linux; Android " + version + "; " + fakeModel
+                + " Build/" + fakeBuildId + "; " + lang + ") AppleWebKit/537.36"
+                + " (KHTML, like Gecko) Chrome/" + major + ".0." + build + "." + patch
+                + " Mobile Safari/537.36";
     }
 }

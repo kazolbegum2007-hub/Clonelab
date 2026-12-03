@@ -30,7 +30,11 @@ import android.os.StrictMode;
 import android.text.TextUtils;
 import android.webkit.WebView;
 
+import java.io.BufferedReader;
 import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileWriter;
+import java.io.InputStreamReader;
 import java.lang.reflect.Method;
 import java.security.Security;
 import java.util.ArrayList;
@@ -79,6 +83,7 @@ import top.niunaijun.blackbox.fake.delegate.AppInstrumentation;
 import top.niunaijun.blackbox.fake.delegate.ContentProviderDelegate;
 import top.niunaijun.blackbox.fake.frameworks.BXposedManager;
 import top.niunaijun.blackbox.fake.hook.HookManager;
+import top.niunaijun.blackbox.fake.hook.WebViewUserAgentHook;
 import top.niunaijun.blackbox.fake.service.HCallbackProxy;
 import top.niunaijun.blackbox.hotfix.HotfixManager;
 import top.niunaijun.blackbox.xposed.LibXposedLoader;
@@ -376,7 +381,12 @@ public class BActivityThread extends IBActivityThread.Stub {
         fakeStorageManagerStatus();
         fakeWidevineDeviceId();
         fakeWlanMac();
-        fakeOperatorProperties();
+        fakeSystemProperties();
+        // Patch 24 (Audit 8 §1): fake WebView User-Agent per user.
+        // Must run after WebView.setDataDirectorySuffix above
+        // (reading the real default UA initialises the provider)
+        // and before any app code creates a WebView.
+        WebViewUserAgentHook.install();
 
         AppBindData bindData = new AppBindData();
         bindData.appInfo = applicationInfo;
@@ -401,6 +411,13 @@ public class BActivityThread extends IBActivityThread.Stub {
         Application application;
         try {
             onBeforeCreateApplication(packageName, processName, packageContext);
+            // Patch 24: fake /proc + /sys identity files — must run
+            // here, after applyUserProfile has populated
+            // VirtualUserSettings (it runs inside
+            // onBeforeCreateApplication) and before makeApplication
+            // loads the clone's code (including native libs whose
+            // JNI_OnLoad could read /proc/cpuinfo first).
+            fakeProcIdentityFiles();
             // 业务类尚未加载，把补丁 dex 前插到应用类加载器的 dexElements 头部
             if (packageContext != null) {
                 HotfixManager.inject(packageContext.getClassLoader(), packageName, BActivityThread.getUserId());
@@ -676,7 +693,14 @@ public class BActivityThread extends IBActivityThread.Stub {
                         Object target = callFrame.thisObject;
                         if (target instanceof java.net.NetworkInterface) {
                             name = ((java.net.NetworkInterface) target).getName();
-                            if (VirtualUserSettings.effectiveMacAddressBytesForInterface(name) != null) {
+                            // Patch 24 (Audit 8 §4): rmnet (mobile
+                            // data) answers with the profile local IP
+                            // too — previously only the four MAC
+                            // interfaces below were faked, so a clone
+                            // on mobile data leaked its real local IP
+                            // through rmnet0 / rmnet_data*.
+                            if (VirtualUserSettings.effectiveMacAddressBytesForInterface(name) != null
+                                    || isRmnetInterface(name)) {
                                 callFrame.setResult(fakeInetAddresses());
                                 HookAudit.recordPine("NetworkInterface.getInetAddresses(" + name + ")",
                                         "PROFILE", VirtualUserSettings.effectiveLocalIp(
@@ -687,7 +711,7 @@ public class BActivityThread extends IBActivityThread.Stub {
                         // S4-D5: log, and for a faked interface return
                         // the safe constant instead of the real IP.
                         Slog.e(TAG, "fakeWlanInetAddresses failed for " + name, e);
-                        if (name != null && isMacFakedInterface(name)) {
+                        if (name != null && (isMacFakedInterface(name) || isRmnetInterface(name))) {
                             try {
                                 callFrame.setResult(fakeInetAddresses());
                             } catch (Throwable ignored) {
@@ -730,6 +754,34 @@ public class BActivityThread extends IBActivityThread.Stub {
                 || "p2p0".equals(name) || "eth0".equals(name);
     }
 
+    /**
+     * Mobile-data interfaces (Patch 24, Audit 8 §4): rmnet0 and
+     * the rmnet_data* family (rmnet_data0..7 on Qualcomm phones).
+     * They carry no hardware address — getHardwareAddress()
+     * returns null for them on a real phone — so they are
+     * deliberately NOT added to
+     * VirtualUserSettings.effectiveMacAddressBytesForInterface()
+     * or to isMacFakedInterface(): the MAC hook gates on that
+     * helper, and extending it would wrongly give rmnet a fake
+     * MAC where a real phone reports none. Only
+     * getInetAddresses() fakes them, with the same profile local
+     * IP as the Wi-Fi interfaces (one profile IP for the whole
+     * clone, so wlan0 and rmnet0 report the same address).
+     */
+    private static boolean isRmnetInterface(String name) {
+        if (name == null) {
+            return false;
+        }
+        if (name.startsWith("rmnet_data")) {
+            return true;
+        }
+        if (name.length() == 6 && name.startsWith("rmnet")) {
+            char c = name.charAt(5);
+            return c >= '0' && c <= '9';
+        }
+        return false;
+    }
+
     // Preview of the MAC bytes actually returned (profile MAC, or the
     // fixed fake when the profile has none / the profile value is bad).
     private static String macPreview(byte[] bytes) {
@@ -766,8 +818,26 @@ public class BActivityThread extends IBActivityThread.Stub {
      * matching key rather than handing back the real value. If
      * operator/country ever look wrong in a clone, this hook is the
      * first suspect.
+     *
+     * Patch 24 (Audit 8 §1): the same hook now also answers the
+     * eight ro.* identity keys (model, brand, device, manufacturer,
+     * fingerprint, serial, build id, product name) from
+     * VirtualUserSettings' effective* getters — profile value when
+     * set, else the per-user derived table value, never the real
+     * phone value and never null. The getters are read lazily at
+     * call time, so the hook is installed before the profile is
+     * applied and still reports the right values. persist.* keys
+     * are deliberately NOT hooked: persist.sys.timezone / locale /
+     * language / country are read truthfully by the framework for
+     * boot and resources (CloneLab already sets the clone's
+     * locale/timezone through the Java APIs), persist.sys.usb.config
+     * and persist.service.adb.enable are debug state, not identity,
+     * and no standard persist.* key carries a per-device identifier.
+     * SystemProperties.getInt/getLong/getBoolean overloads are not
+     * hooked either — the identity keys are strings, and only the
+     * two get() overloads can return them.
      */
-    private void fakeOperatorProperties() {
+    private void fakeSystemProperties() {
         try {
             Class<?> systemProperties = Class.forName("android.os.SystemProperties");
             Method get = systemProperties.getMethod("get", String.class);
@@ -782,28 +852,34 @@ public class BActivityThread extends IBActivityThread.Stub {
                                 || !(args[0] instanceof String)) {
                             return;
                         }
-                        String fake = fakeOperatorProperty((String) args[0]);
+                        String key = (String) args[0];
+                        String fake = fakeOperatorProperty(key);
+                        String api = "SystemProperties.get(gsm.*)";
+                        if (fake == null) {
+                            fake = fakeIdentityProperty(key);
+                            api = "SystemProperties.get(ro.*)";
+                        }
                         if (fake != null) {
                             callFrame.setResult(fake);
-                            HookAudit.recordPine("SystemProperties.get(gsm.*)", "PROFILE",
+                            HookAudit.recordPine(api, "PROFILE",
                                     fake.length() > 48 ? fake.substring(0, 48) : fake);
-                        } else if (isOperatorPropertyKey((String) args[0])) {
+                        } else if (isOperatorPropertyKey(key)) {
                             // Matching gsm.* key, but there is no profile:
                             // the real value is returned.
                             HookAudit.recordPine("SystemProperties.get(gsm.*)",
                                     "PASSTHROUGH", "-");
                         }
-                        // Non-operator keys: no recording (hot path).
+                        // Non-faked keys: no recording (hot path).
                     } catch (Throwable e) {
                         // Hot path — never break a system-property read.
-                        // But never hand back the real operator/country
+                        // But never hand back a real identity value
                         // either (Patch 22: also with no profile):
-                        // answer "" for a matching key instead.
+                        // answer "" for a faked key instead.
                         try {
                             Object[] args = callFrame.args;
                             if (args != null && args.length > 0
                                     && args[0] instanceof String
-                                    && isOperatorPropertyKey((String) args[0])) {
+                                    && isFakedPropertyKey((String) args[0])) {
                                 callFrame.setResult("");
                             }
                         } catch (Throwable ignored) {
@@ -814,19 +890,81 @@ public class BActivityThread extends IBActivityThread.Stub {
             try {
                 Pine.hook(get, hook);
             } catch (Throwable e) {
-                Slog.e(TAG, "fake operator properties failed (get)", e);
+                Slog.e(TAG, "fake system properties failed (get)", e);
                 HookAudit.recordPine("Pine.SystemProperties.get", "ERROR", "install failed: " + e);
             }
             try {
                 Pine.hook(getWithDefault, hook);
             } catch (Throwable e) {
-                Slog.e(TAG, "fake operator properties failed (get with default)", e);
+                Slog.e(TAG, "fake system properties failed (get with default)", e);
                 HookAudit.recordPine("Pine.SystemProperties.get-with-default", "ERROR", "install failed: " + e);
             }
         } catch (Throwable e) {
-            Slog.e(TAG, "fake operator properties failed", e);
+            Slog.e(TAG, "fake system properties failed", e);
             HookAudit.recordPine("Pine.SystemProperties", "ERROR", "install failed: " + e);
         }
+    }
+
+    /**
+     * One of the eight ro.* identity keys this hook answers, or false
+     * for every other system-property key (which must never record).
+     * Deliberately NOT included: ro.boot.serialno (the same serial
+     * under another key — not in the Patch 24 list, needs a
+     * follow-up decision), ro.build.version.* / ro.hardware /
+     * ro.product.board / ro.product.cpu.abi (version/hardware data
+     * the framework and native code rely on, and not per-phone
+     * identifiers on their own).
+     */
+    private static boolean isIdentityPropertyKey(String key) {
+        return "ro.product.model".equals(key)
+                || "ro.product.brand".equals(key)
+                || "ro.product.device".equals(key)
+                || "ro.product.manufacturer".equals(key)
+                || "ro.build.fingerprint".equals(key)
+                || "ro.serialno".equals(key)
+                || "ro.build.id".equals(key)
+                || "ro.product.name".equals(key);
+    }
+
+    /** True for any key this hook fakes (gsm.* operator keys or ro.* identity keys). */
+    private static boolean isFakedPropertyKey(String key) {
+        return isOperatorPropertyKey(key) || isIdentityPropertyKey(key);
+    }
+
+    /**
+     * The fake value for one ro.* identity key, or null to pass
+     * through to the real value. Values come from
+     * VirtualUserSettings' effective* getters (Patch 24 data
+     * slice): the profile value when set, otherwise the per-user
+     * derived table value — never the phone's real value, never
+     * null. The null guard below is defensive only (the getters
+     * never return null); if one ever did, "" is returned instead
+     * of the real value. Cheap string-equals on the key first:
+     * SystemProperties.get() is called often, and only these
+     * eight keys are ever faked here.
+     */
+    private static String fakeIdentityProperty(String key) {
+        String fake;
+        if ("ro.product.model".equals(key)) {
+            fake = VirtualUserSettings.effectiveModel();
+        } else if ("ro.product.brand".equals(key)) {
+            fake = VirtualUserSettings.effectiveBrand();
+        } else if ("ro.product.device".equals(key)) {
+            fake = VirtualUserSettings.effectiveDevice();
+        } else if ("ro.product.manufacturer".equals(key)) {
+            fake = VirtualUserSettings.effectiveManufacturer();
+        } else if ("ro.build.fingerprint".equals(key)) {
+            fake = VirtualUserSettings.effectiveFingerprint();
+        } else if ("ro.serialno".equals(key)) {
+            fake = VirtualUserSettings.effectiveSerial();
+        } else if ("ro.build.id".equals(key)) {
+            fake = VirtualUserSettings.effectiveBuildId();
+        } else if ("ro.product.name".equals(key)) {
+            fake = VirtualUserSettings.effectiveProductName();
+        } else {
+            return null;
+        }
+        return fake == null ? "" : fake;
     }
 
     /**
@@ -846,7 +984,9 @@ public class BActivityThread extends IBActivityThread.Stub {
      * The fake value for one system-property key, or null to pass
      * through to the real value. Cheap string-equals on the key
      * first: SystemProperties.get() is called often, and only
-     * these six keys are ever faked.
+     * these six keys are ever faked here (the eight ro.* identity
+     * keys are answered by fakeIdentityProperty, called next by
+     * the hook when this returns null).
      *
      * Operator rule (Patch 22): a key NEVER passes through to the
      * real value — numeric keys get the effective operator code
@@ -888,6 +1028,221 @@ public class BActivityThread extends IBActivityThread.Stub {
         String operatorCode = VirtualUserSettings.effectiveOperatorCode(
                 countryCode, VirtualUserSettings.getImsi());
         return operatorCode == null ? "" : operatorCode;
+    }
+
+    /**
+     * /sys paths that expose the hardware serial (Audit 8 §1:
+     * "/sys/devices/.../serial"). The usb iSerial node and the
+     * two soc serial_number nodes are the standard ones apps and
+     * fingerprint libraries read; the devicetree serial-number
+     * node exists on some devices. Each path is only redirected
+     * when it actually exists on this phone (see
+     * redirectSysSerial) — a redirect would otherwise conjure a
+     * file the real phone does not have, which is itself a
+     * fingerprint.
+     */
+    private static final String[] SYS_SERIAL_PATHS = {
+            "/sys/class/android_usb/android0/iSerial",
+            "/sys/devices/soc0/serial_number",
+            "/sys/devices/system/soc/soc0/serial_number",
+            "/sys/firmware/devicetree/base/serial-number"
+    };
+
+    /**
+     * Fake files for the identity /proc and /sys paths Audit 8 §1
+     * named (Patch 24): /proc/cpuinfo, /proc/version and the /sys
+     * serial files. Same mechanism as BlackBoxLoader's /proc/net
+     * tables (Patch 21): write a fake file under the virtual
+     * user's own dir (BEnvironment.getUserDir) and point the real
+     * path at it with IOCore.addRedirect, so a native open/read
+     * of the path (through the GOT-hooked libc calls) sees the
+     * fake. Contents are per-user fakes from VirtualUserSettings'
+     * effective* getters, never real values.
+     *
+     * MUST run after applyUserProfile (i.e. after
+     * onBeforeCreateApplication, where it is called from): the
+     * contents are read from the effective* getters, which are
+     * only populated once the profile is applied — read any
+     * earlier and every user would get user-0's derived values.
+     * It runs before makeApplication, so no clone code (including
+     * native libs loaded from static initialisers) can read the
+     * real files first. Best effort: any failure leaves that path
+     * unredirected (real) and records an ERROR line; the clone
+     * still starts. The .kt side (BlackBoxLoader) must NOT also
+     * redirect these paths: IOCore.addRedirect is first-wins, so
+     * a second redirect for the same path would silently no-op.
+     */
+    private void fakeProcIdentityFiles() {
+        int userId = getUserId();
+        try {
+            redirectProcCpuinfo(userId);
+        } catch (Throwable e) {
+            Slog.e(TAG, "fake /proc/cpuinfo failed", e);
+            HookAudit.recordPine("IOCore.addRedirect(/proc/cpuinfo)", "ERROR", "install failed: " + e);
+        }
+        try {
+            redirectProcVersion(userId);
+        } catch (Throwable e) {
+            Slog.e(TAG, "fake /proc/version failed", e);
+            HookAudit.recordPine("IOCore.addRedirect(/proc/version)", "ERROR", "install failed: " + e);
+        }
+        for (String sysPath : SYS_SERIAL_PATHS) {
+            try {
+                redirectSysSerial(userId, sysPath);
+            } catch (Throwable e) {
+                Slog.e(TAG, "fake " + sysPath + " failed", e);
+                HookAudit.recordPine("IOCore.addRedirect(" + sysPath + ")", "ERROR", "install failed: " + e);
+            }
+        }
+    }
+
+    /**
+     * /proc/cpuinfo: read the real file and rewrite only the
+     * identity lines — Hardware (fake manufacturer + model),
+     * Serial (the per-user fake serial) and Revision (4 hex chars
+     * from the fake serial) — keeping every other line verbatim,
+     * above all Features / CPU implementer / part / architecture:
+     * native code uses those to pick NEON/crypto paths, so a
+     * fully synthetic cpuinfo could misdetect the CPU and crash
+     * or slow the app. If the real file cannot be read, no
+     * redirect is installed (a wrong cpuinfo is worse than the
+     * real one). Java IO bypasses the native GOT hooks, so the
+     * read below always sees the real file.
+     */
+    private void redirectProcCpuinfo(int userId) throws Throwable {
+        String real = readSmallFile(new File("/proc/cpuinfo"));
+        if (real == null || real.isEmpty()) {
+            return;
+        }
+        String hardware = VirtualUserSettings.effectiveManufacturer()
+                + " " + VirtualUserSettings.effectiveModel();
+        String serial = VirtualUserSettings.effectiveSerial();
+        if (serial == null) {
+            serial = "";
+        }
+        String revision = serial.length() >= 4 ? serial.substring(0, 4) : "0000";
+        StringBuilder out = new StringBuilder(real.length() + 64);
+        for (String line : real.split("\n", -1)) {
+            if (line.startsWith("Hardware")) {
+                out.append("Hardware\t: ").append(hardware);
+            } else if (line.startsWith("Serial")) {
+                out.append("Serial\t\t: ").append(serial);
+            } else if (line.startsWith("Revision")) {
+                out.append("Revision\t: ").append(revision);
+            } else {
+                out.append(line);
+            }
+            out.append('\n');
+        }
+        File fakeFile = new File(BEnvironment.getUserDir(userId), "fake_proc_cpuinfo");
+        writeFakeFile(fakeFile, out.toString());
+        IOCore.get().addRedirect("/proc/cpuinfo", fakeFile.getAbsolutePath());
+        HookAudit.recordPine("IOCore.addRedirect(/proc/cpuinfo)", "PROFILE",
+                "Hardware=" + hardware);
+    }
+
+    /**
+     * /proc/version: keep the real kernel version token (it is the
+     * same for every phone of the same model/build, and native code
+     * checks it for feature support), but replace the builder
+     * identity after it — the "(user@host)" build string and the
+     * build date — with neutral constants. If the real file cannot
+     * be read or parsed, no redirect is installed.
+     */
+    private void redirectProcVersion(int userId) throws Throwable {
+        String real = readSmallFile(new File("/proc/version"));
+        if (real == null || real.isEmpty()) {
+            return;
+        }
+        String version = real.trim();
+        if (!version.startsWith("Linux version ")) {
+            return;
+        }
+        String rest = version.substring("Linux version ".length());
+        int space = rest.indexOf(' ');
+        String kernel = space < 0 ? rest : rest.substring(0, space);
+        String fake = "Linux version " + kernel
+                + " (builder@buildhost) #1 SMP PREEMPT\n";
+        File fakeFile = new File(BEnvironment.getUserDir(userId), "fake_proc_version");
+        writeFakeFile(fakeFile, fake);
+        IOCore.get().addRedirect("/proc/version", fakeFile.getAbsolutePath());
+        HookAudit.recordPine("IOCore.addRedirect(/proc/version)", "PROFILE",
+                "Linux version " + kernel);
+    }
+
+    /**
+     * One /sys serial path: only redirected when the real path
+     * exists on this phone (a redirect would otherwise conjure a
+     * file the real phone does not have). Content is the per-user
+     * fake serial — the same value ro.serialno reports — plus a
+     * newline, like sysfs.
+     */
+    private void redirectSysSerial(int userId, String sysPath) throws Throwable {
+        File real = new File(sysPath);
+        if (!real.exists()) {
+            return;
+        }
+        String serial = VirtualUserSettings.effectiveSerial();
+        if (serial == null) {
+            serial = "";
+        }
+        String name = "fake_sys_" + sysPath.replace('/', '_');
+        File fakeFile = new File(BEnvironment.getUserDir(userId), name);
+        writeFakeFile(fakeFile, serial + "\n");
+        IOCore.get().addRedirect(sysPath, fakeFile.getAbsolutePath());
+        HookAudit.recordPine("IOCore.addRedirect(" + sysPath + ")", "PROFILE", serial);
+    }
+
+    /**
+     * Reads a small proc/sys file as text, or null when it cannot
+     * be read. Java IO bypasses the native GOT hooks, so this
+     * always sees the real file. Bounded at 64 KB: /proc files are
+     * a few KB; anything larger is not a file this method should
+     * be rewriting.
+     */
+    private static String readSmallFile(File file) {
+        BufferedReader reader = null;
+        try {
+            StringBuilder sb = new StringBuilder();
+            reader = new BufferedReader(new InputStreamReader(
+                    new FileInputStream(file), "UTF-8"));
+            char[] buf = new char[4096];
+            int n;
+            while ((n = reader.read(buf)) != -1) {
+                sb.append(buf, 0, n);
+                if (sb.length() > 65536) {
+                    return null;
+                }
+            }
+            return sb.toString();
+        } catch (Throwable ignored) {
+            return null;
+        } finally {
+            if (reader != null) {
+                try {
+                    reader.close();
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+    }
+
+    /**
+     * Writes a fake file under the user's dir (same pattern as
+     * BlackBoxLoader's fake /proc/net files: parent mkdirs, then
+     * plain write).
+     */
+    private static void writeFakeFile(File fakeFile, String content) throws Throwable {
+        File parent = fakeFile.getParentFile();
+        if (parent != null) {
+            parent.mkdirs();
+        }
+        FileWriter writer = new FileWriter(fakeFile, false);
+        try {
+            writer.write(content);
+        } finally {
+            writer.close();
+        }
     }
 
     public void loadXposed(Context context) {

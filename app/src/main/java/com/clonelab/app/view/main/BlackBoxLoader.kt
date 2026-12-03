@@ -182,6 +182,29 @@ class BlackBoxLoader {
             } ?: VirtualUserSettings.setOperatorName(null)
             VirtualUserSettings.setScanSsids(
                 VirtualProfileStore.parseScanSsids(settings.scanSsids))
+            // Patch 24: device-identity overrides (null = the
+            // per-user derived value from the device table).
+            // Same pattern as the operator name above — without
+            // these, a hand-typed override would never reach the
+            // clone process (the derived value would still apply).
+            settings.model?.let { VirtualUserSettings.setModel(it) }
+                ?: VirtualUserSettings.setModel(null)
+            settings.brand?.let { VirtualUserSettings.setBrand(it) }
+                ?: VirtualUserSettings.setBrand(null)
+            settings.device?.let { VirtualUserSettings.setDevice(it) }
+                ?: VirtualUserSettings.setDevice(null)
+            settings.manufacturer?.let { VirtualUserSettings.setManufacturer(it) }
+                ?: VirtualUserSettings.setManufacturer(null)
+            settings.productName?.let { VirtualUserSettings.setProductName(it) }
+                ?: VirtualUserSettings.setProductName(null)
+            settings.buildId?.let { VirtualUserSettings.setBuildId(it) }
+                ?: VirtualUserSettings.setBuildId(null)
+            settings.fingerprint?.let { VirtualUserSettings.setFingerprint(it) }
+                ?: VirtualUserSettings.setFingerprint(null)
+            settings.serial?.let { VirtualUserSettings.setSerial(it) }
+                ?: VirtualUserSettings.setSerial(null)
+            settings.userAgent?.let { VirtualUserSettings.setUserAgent(it) }
+                ?: VirtualUserSettings.setUserAgent(null)
             settings.widevineId?.let { id ->
                 VirtualUserSettings.setWidevineId(id)
             } ?: VirtualUserSettings.setWidevineId(null)
@@ -205,13 +228,22 @@ class BlackBoxLoader {
             // honour the JVM proxy properties use it (HttpURLConnection,
             // OkHttp); WebView and raw sockets ignore it, and it needs a
             // proxy server of the user's own — nothing is proxied to a
-            // built-in server.
-            settings.proxyHost?.takeIf { it.isNotBlank() }?.let { host ->
+            // built-in server. The else branch matters: a recycled
+            // process must never keep the previous user's proxy
+            // (Patch 24 — without the clear, a no-proxy user could
+            // inherit the last user's proxy server).
+            if (settings.proxyHost?.isNotBlank() == true) {
+                val host = settings.proxyHost!!
                 val port = settings.proxyPort ?: 8080
                 System.setProperty("http.proxyHost", host)
                 System.setProperty("http.proxyPort", port.toString())
                 System.setProperty("https.proxyHost", host)
                 System.setProperty("https.proxyPort", port.toString())
+            } else {
+                System.clearProperty("http.proxyHost")
+                System.clearProperty("http.proxyPort")
+                System.clearProperty("https.proxyHost")
+                System.clearProperty("https.proxyPort")
             }
         } catch (e: Throwable) {
             Log.w(TAG, "Failed to apply user profile for user $userId", e)
