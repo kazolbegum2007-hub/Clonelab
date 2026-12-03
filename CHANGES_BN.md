@@ -5,6 +5,31 @@
 একটাই জিপ। রেপো রুটে আনজিপ করলেই Replace / Add হয়ে যাবে। ভেতরে
 `Clonelab-main/Clonelab-main/` নেস্টেড ফোল্ডার নেই।
 
+## Patch 48 — LinkProperties-এর বাকি ২টি এরর: setRoutes নেই + RouteInfo family mismatch (2026-12-03)
+
+## কেন
+Diagnostics #23 (P47 বিল্ড, 1912 লাইন): native hook FIXED (`shadowhook_init=0 bytehook_init=0`, installed=1), HookHealth-এ 0 FAILED, Live Trace চলছে — কিন্তু getLinkProperties এখনো ফেল: audit-এ 142 LP লাইনের মধ্যে ERROR 71, EMPTY 42, PROFILE 29 (শুধু tun0 synthetic)। `setLinkAddresses` এরর গেছে (0), বাকি ২টি — P46-র cause-chain লগিংয়ের কল্যাণে আসল কারণ এখন দেখা যাচ্ছে:
+1. `NoSuchMethodException: android.net.LinkProperties.setRoutes [interface java.util.Collection]` ×23 — এই ফোনের Android-এ `setRoutes(Collection)` মেথড নেই (P46-তে `List` → `Collection` ঠিক করা হয়েছিল, কিন্তু মেথডটাই নেই)।
+2. `InvocationTargetException <- IllegalArgumentException: address family mismatch in RouteInfo constructor` ×34 — RouteInfo বানানোর সময় destination IpPrefix আর gateway-এর family মিলছে না (IPv6 destination + IPv4 gateway)। এটাই ব্যাখ্যা করে কেন synthetic শুধু tun0-তে চলত (tun0-র route IPv4-only) আর wlan0/ccmni0-তে EMPTY হতো।
+
+## কী বদলানো হয়েছে (file:line)
+- **`IConnectivityManagerProxy.java` — setRoutes তুলে addRoute লুপ (`fakeLinkProperties()`, `:144–198`):** `setRoutes(fake, routes)` আর নেই (হেল্পারটাই মোছা হয়েছে — `:403`-এর পুরোনো হেল্পার এখন `sameFamily` + `removeRoute`)। fake copy-র আসল route আগে `removeRoute` দিয়ে মুছে ফেলা হয় — না মুছলে আসল gateway লিক করত আর faked route ডুপ্লিকেট হতো — তারপর একটা একটা করে `addRoute` দিয়ে যোগ হয় (tun0 synthetic-ই প্রমাণ করে `addRoute(RouteInfo)` এই ফোনে কাজ করে)। gateway থাকা route শুধু family মিললে rebuild হয় (`sameFamily`, নিচে); gateway ছাড়া directly-connected route আগের মতোই as-is রাখা হয়; একটাও route না যোগ হলে `0.0.0.0/0` default route যোগ হয় (synthetic-এর মতোই)।
+- **`IConnectivityManagerProxy.java` — same-family গার্ড (`:465–486`):** নতুন হেল্পার `sameFamily(IpPrefix, InetAddress)` — destination আর gateway দুটোই IPv4 বা দুটোই IPv6 হলে তবেই RouteInfo বানানো হয়; না মিললে ওই route বাদ যায় (fail-open per-route, পুরো LinkProperties null হয় না)। Route পথে prefix clamp লাগেনি — IpPrefix construction-এই validate হয় (IPv4 destination-এর prefix সবসময় ≤ 32); P46-র clamp LinkAddress prefix-এ আগেই আছে।
+- **`IConnectivityManagerProxy.java` — synthetic পথ (`:293–296`):** destination এখন প্রথম route-রটা নয়, প্রথম **family-মেলা** route-রটা — IPv6 destination আর নেওয়া হয় না; কোনো মিল না থাকলে আগের `0.0.0.0/0` default-ই থাকে।
+- **`IConnectivityManagerProxy.java` — `removeRoute` হেল্পার (`:474–486`):** `getDeclaredMethod("removeRoute", RouteInfo.class)` reflection-এ (public API since 21, কিন্তু setRoutes-এর অভিজ্ঞতার পর এখানে কিছুই direct ডাকা হয় না — সন্দেহ হলে reflection-ই নিরাপদ)। না থাকলে পুরো fake fail-open হয়ে null ফেরে, synthetic সার্ভ করে।
+- **কমেন্ট আপডেট:** `:107–109` (hidden-সেটের তালিকায় এখন addRoute/removeRoute), `:238` (branch analysis), `:432` (setRoutes মোছার নোট)। আচরণ অপরিবর্তিত: profile fake IP, DNS=gateway, একটা default route।
+- **ছোঁয়া হয়নি:** build.yml, xCam / C Lab, অন্য কোনো ফাইল নয়।
+
+## যাচাই (এখানে — কম্পাইল নয়)
+- মার্কার: `setRoutes` কল 0 (শুধু ৩টি ব্যাখ্যামূলক কমেন্টে); `sameFamily` `:465`, `removeRoute` `:474`, fake-এ addRoute লুপ `:162/173/186/195`, synthetic-এ family গার্ড `:294`।
+- বন্ধনী-ব্যালান্স (string/comment বাদ দিয়ে): `{}` 90/90, `()` 231/231, `[]` 7/7 — OK।
+- Hidden android.net স্ক্যান (SDK 28 stubs-এর আলোকে): direct hidden কল 0 — `new LinkAddress`/`new RouteInfo`/`new IpPrefix`/`new LinkProperties`/set*/add*/remove* direct নেই; শুধু public getter (`getRoutes()`, `getLinkAddresses()`, `getInterfaceName()`, `getDestination()`, `getGateway()`, `IpPrefix.getAddress()`) direct ডাকা হয়। VM-এ javap নেই, তাই stub-যাচাই কোড-পড়া — কম্পাইল-প্রমাণ নয়।
+- এখানে কম্পাইল করা হয়নি — প্রমাণ শুধু পরের সবুজ **extract-triggered** GitHub Actions বিল্ড + Diagnostics #24।
+
+## Patch 48 টেস্ট করার তালিকা (ফোনে — Diagnostics #24)
+1. **সঠিক রানের APK ইনস্টল করতে হবে:** extract-triggered রান সবুজ হলে তার Artifact `CloneLab-debug-apk` ডাউনলোড করে ইনস্টল করবেন (upload-triggered রান পুরোনো কোড বানায় — P46-র শিক্ষা)।
+2. getLinkProperties ERROR 0, wlan0/ccmni0-তেও synthetic PROFILE (আগে শুধু tun0), EMPTY কমে যাওয়া; Live Trace-এ `getLinkProperties` PROFILE লাইন।
+
 ## Patch 47 — P46 বিল্ডের একমাত্র এরর: missing `HookHealth` import (2026-12-03)
 
 ## কেন

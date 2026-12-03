@@ -446,6 +446,12 @@ Hook audit-এ ইচ্ছা করে নেওয়া হয়নি:
 - **ফোন-টেস্টে যাচাই বাকি** — বিল্ড সবুজ; #21-তে getLinkProperties synthetic লাইন, প্রথম ক্লিকে Meto LoginActivity/Home, `NativeLib.extract.*` PROFILE লাইন, 50 proxy OK, native-hook ধাপ-লাইন, `pkg=` লাইন।
 - সেন্সর, Play Integrity, পাবলিক IP, MediaStore/SAF, same-UID ছিদ্র, deny-by-default, `isActiveSubId` classifier — আগের মতোই বাকি (Patch 21–44-এর তালিকা দেখুন)।
 
+## Patch 48-এ নেই (2026-12-03)
+- **এখানে কম্পাইল করা হয়নি; প্রমাণ শুধু পরের সবুজ extract-triggered GitHub Actions বিল্ড + Diagnostics #24।** `setRoutes` → `addRoute` লুপ + `sameFamily` গার্ড — মার্কার, brace balance, hidden-API স্ক্যান সব পাস — কিন্তু এটা কোড-পড়া যাচাই, কম্পাইল-প্রমাণ নয়। Upload-triggered রানের সবুজ বিল্ড প্রমাণ নয় (ওটা পুরোনো কোড বানায়)।
+- **`removeRoute` ফোনে আছে বলে ধরা হয়েছে — ফোন-প্রমাণ বাকি।** `removeRoute(RouteInfo)` public API since 21, তাই থাকার কথা; কিন্তু `setRoutes`-ও "থাকার কথা" ছিল আর এই ফোনে নেই — তাই reflection-এ ডাকা হয়েছে (না থাকলে fake fail-open হয়ে synthetic সার্ভ করবে)। #24-তে fakeFailed-এর কারণে `NoSuchMethodException: ...removeRoute` দেখা গেলে fake পথে field-clear fallback লাগবে (এই প্যাচে নেই)।
+- **IPv6 route ইচ্ছাকৃতভাবে বাদ যায়।** fake ও synthetic — দুই পথেই IPv4 gateway-এর সঙ্গে শুধু IPv4 destination-এর route থাকে; IPv6 destination-এর gateway-route skip হয়। IPv6 route পড়া অ্যাপ (যেমন IPv6 DNS/route চেক) খালি দেখবে — এটা ডিজাইন-সীমা, বাগ নয়; per-clone IPv6 gateway দেওয়া এই প্যাচের বাইরে।
+- সেন্সর, Play Integrity, পাবলিক IP, MediaStore/SAF, same-UID ছিদ্র, deny-by-default, `isActiveSubId` classifier — আগের মতোই বাকি (Patch 21–47-এর তালিকা দেখুন)।
+
 ## Patch 47-এ নেই (2026-12-03)
 - **এখানে কম্পাইল করা হয়নি; প্রমাণ শুধু পরের সবুজ extract-triggered GitHub Actions বিল্ড + Diagnostics #23।** এক লাইনের import ফিক্স — লগে ঠিক ১টি এররই ছিল, মার্কার ও brace balance OK — কিন্তু এটা কোড-পড়া যাচাই, কম্পাইল-প্রমাণ নয়। Upload-triggered রানের সবুজ বিল্ড প্রমাণ নয় (ওটা পুরোনো কোড বানায় — P46-র প্রথম রান P45 বানিয়েছিল); extract-triggered রান সবুজ হতে হবে।
 - **P46-র বাকি যাচাই এখনো বাকি** — Live Trace, native-hook ফিক্স, LinkProperties — সবই #23-র ওপর নির্ভরশীল (Patch 46 সেকশন দেখুন)।

@@ -105,11 +105,11 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
             InetAddress gatewayAddr = parseIp(gateway);
             // Patch 21 hotfix: the copy constructor, the LinkAddress
             // (InetAddress, int) constructor, setLinkAddresses /
-            // setDnsServers / setRoutes and the RouteInfo (IpPrefix,
-            // InetAddress, String) constructor are all hidden from the
-            // SDK 28 stubs Bcore compiles against, so they are reached
-            // by reflection below. The real object is copied first and
-            // never mutated.
+            // setDnsServers, addRoute / removeRoute and the RouteInfo
+            // (IpPrefix, InetAddress, String) constructor are all
+            // hidden from the SDK 28 stubs Bcore compiles against,
+            // so they are reached by reflection below. The real
+            // object is copied first and never mutated.
             LinkProperties fake = copyLinkProperties(real);
             List<LinkAddress> addresses = new ArrayList<>();
             for (LinkAddress linkAddress : real.getLinkAddresses()) {
@@ -142,18 +142,59 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
             }
             setLinkAddresses(fake, addresses);
             setDnsServers(fake, Collections.singletonList(gatewayAddr));
-            List<RouteInfo> routes = new ArrayList<>();
-            for (RouteInfo route : real.getRoutes()) {
-                if (route.getGateway() != null && route.getDestination() != null) {
-                    routes.add(newRouteInfo(route.getDestination(), gatewayAddr, route.getInterface()));
-                } else {
-                    // Directly-connected route (no gateway) or a
-                    // route with no destination: it carries no real
-                    // gateway address, so it is kept as-is.
-                    routes.add(route);
+            // Patch 48: setRoutes(Collection) does not exist on this
+            // phone's Android (Diagnostics #23, 23x
+            // NoSuchMethodException), so the faked routes are added
+            // one by one with addRoute — the path the tun0 synthetic
+            // already proves works. The fake is a copy of the real
+            // object, so its real routes are removed first, or the
+            // real gateways would leak and the faked routes would
+            // duplicate them. Each gateway route is rebuilt only
+            // when its destination family matches the IPv4 profile
+            // gateway (sameFamily below); a mismatched route is
+            // skipped, never the whole object.
+            List<RouteInfo> realRoutes = real.getRoutes();
+            if (realRoutes != null) {
+                List<RouteInfo> existingRoutes = fake.getRoutes();
+                if (existingRoutes != null) {
+                    for (RouteInfo existing : new ArrayList<>(existingRoutes)) {
+                        if (existing != null) {
+                            removeRoute(fake, existing);
+                        }
+                    }
+                }
+                int added = 0;
+                for (RouteInfo route : realRoutes) {
+                    if (route == null) {
+                        continue;
+                    }
+                    if (route.getGateway() != null && route.getDestination() != null) {
+                        if (sameFamily(route.getDestination(), gatewayAddr)) {
+                            addRoute(fake, newRouteInfo(route.getDestination(), gatewayAddr, route.getInterface()));
+                            added++;
+                        }
+                        // Else: destination family and gateway
+                        // family differ (e.g. IPv6 destination
+                        // with the IPv4 gateway) — RouteInfo would
+                        // throw, so the route is skipped. The
+                        // default route below still covers the
+                        // interface.
+                    } else {
+                        // Directly-connected route (no gateway) or a
+                        // route with no destination: it carries no
+                        // real gateway address, so it is kept as-is.
+                        addRoute(fake, route);
+                        added++;
+                    }
+                }
+                if (added == 0) {
+                    // Every gateway route was skipped (e.g. an
+                    // IPv6-only link): keep one IPv4 default route
+                    // via the profile gateway, the same default
+                    // the synthetic path serves.
+                    addRoute(fake, newRouteInfo(newIpPrefix("0.0.0.0/0"), gatewayAddr, fake.getInterfaceName()));
                 }
             }
-            setRoutes(fake, routes);
             return fake;
         } catch (Throwable t) {
             Log.w(TAG, "Failed to fake LinkProperties; returning null so the real link addresses never leak", t);
@@ -194,7 +235,7 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
      * Branch analysis (read, not guessed): fakeLinkProperties can
      * only fail in its reflection calls (copy constructor,
      * LinkAddress/RouteInfo constructors,
-     * setLinkAddresses/setDnsServers/setRoutes) — parseIp is pure
+     * setLinkAddresses/setDnsServers/addRoute/removeRoute) — parseIp is pure
      * Java on a valid profile IP, and the real object's public
      * getters cannot fail. The synthetic therefore reads the real
      * object only defensively (any failure there falls back to
@@ -240,8 +281,17 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
                     }
                     List<RouteInfo> routes = real.getRoutes();
                     if (routes != null) {
+                        // Patch 48: take the first destination whose
+                        // family matches the IPv4 gateway — an IPv6
+                        // destination with the IPv4 gateway makes the
+                        // RouteInfo constructor throw (Diagnostics
+                        // #23, 34x family mismatch); that is why the
+                        // synthetic only ever worked on tun0. No
+                        // match falls through to the 0.0.0.0/0
+                        // default below.
                         for (RouteInfo route : routes) {
-                            if (route != null && route.getDestination() != null) {
+                            if (route != null && route.getDestination() != null
+                                    && sameFamily(route.getDestination(), gatewayAddr)) {
                                 dest = route.getDestination();
                                 break;
                             }
@@ -379,7 +429,8 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
         // Collection<LinkAddress>) — reflection needs the exact erased
         // parameter type, so List.class threw NoSuchMethodException
         // (Diagnostics #21, 35 ERROR lines). Same fix in setDnsServers
-        // and setRoutes below.
+        // below; setRoutes was removed in Patch 48 — it does not exist
+        // on this phone's Android (Diagnostics #23).
         Method m = LinkProperties.class.getDeclaredMethod("setLinkAddresses", Collection.class);
         m.setAccessible(true);
         m.invoke(fake, addresses);
@@ -400,12 +451,38 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
         return ctor.newInstance(destination, gateway, iface);
     }
 
-    private static void setRoutes(LinkProperties fake, List<RouteInfo> routes) throws Throwable {
-        // Patch 46: AOSP signature is setRoutes(Collection<RouteInfo>)
-        // — see setLinkAddresses above; List.class threw NoSuchMethodException.
-        Method m = LinkProperties.class.getDeclaredMethod("setRoutes", Collection.class);
+    // Patch 48: the RouteInfo(IpPrefix, InetAddress, String)
+    // constructor requires the destination prefix and the gateway
+    // to be the SAME address family — an IPv6 destination with the
+    // IPv4 profile gateway throws IllegalArgumentException
+    // ("address family mismatch", Diagnostics #23, 34x
+    // InvocationTargetException). Only build a RouteInfo when the
+    // families match; a mismatched route is skipped, never the
+    // whole object. (No prefix clamp is needed here: an IpPrefix
+    // is validated at construction, so an IPv4 destination always
+    // has prefix <= 32; the P46 clamp already covers the
+    // LinkAddress prefixes.)
+    private static boolean sameFamily(IpPrefix destination, InetAddress gateway) {
+        if (destination == null || destination.getAddress() == null || gateway == null) {
+            return false;
+        }
+        boolean destV4 = destination.getAddress() instanceof Inet4Address;
+        boolean gwV4 = gateway instanceof Inet4Address;
+        return destV4 == gwV4;
+    }
+
+    private static void removeRoute(LinkProperties fake, RouteInfo route) throws Throwable {
+        // Patch 48: symmetric to addRoute below — the fake is a
+        // copy of the real object, so its real routes must be
+        // removed before the faked ones are added. Reached by
+        // reflection like the other members (public API since 21,
+        // but after the setRoutes surprise — a method that "must"
+        // exist on this phone does not — nothing here is called
+        // directly). If it is absent the whole fake fails open to
+        // null and the synthetic serves instead.
+        Method m = LinkProperties.class.getDeclaredMethod("removeRoute", RouteInfo.class);
         m.setAccessible(true);
-        m.invoke(fake, routes);
+        m.invoke(fake, route);
     }
 
     // Patch 45: the synthetic path's own reflection set — the no-arg
