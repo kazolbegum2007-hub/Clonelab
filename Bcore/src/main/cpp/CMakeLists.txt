@@ -25,6 +25,15 @@ include_directories(third_party/bytehook/third_party/bsd)
 include_directories(third_party/bytehook/third_party/lss)
 include_directories(third_party/shadowhook/include)
 
+# Patch 37: bytehook-এর bytesig.c বিল্ড লিস্টে নেই — bhook আর shadowhook
+# দুজনেই bytesig.c ভেন্ডর করে, আর দুটো ফাইল functionally identical
+# (diff শুধু copyright year: bytehook 2021-2024, shadowhook 2021-2025;
+# bytesig.h-ও একই — শুধু year আলাদা)। দুটোই একই blackbox টার্গেটে
+# কম্পাইল হলে ld-তে bytesig_init/protect/unprotect multiple definition
+# হয় (Patch 36 বিল্ড লগ 2026-12-03 09:23 UTC, :Bcore:externalNativeBuildDebug)।
+# ভেন্ডর করা ফাইল ডিলিট করা হয়নি — শুধু বিল্ড লিস্ট থেকে বাদ দেওয়া হয়েছে;
+# shadowhook-এর নতুন (2025) কপিটাই কম্পাইল হয়, আর bytehook.c / shadowhook.c
+# দুজনেই bytesig.h থেকে একই declaration পায় বলে লিংক ঠিক থাকে।
 file(GLOB BYTEHOOK_SRC
         third_party/bytehook/bh_array.c
         third_party/bytehook/bh_cfi.c
@@ -46,8 +55,7 @@ file(GLOB BYTEHOOK_SRC
         third_party/bytehook/bh_task_manager.c
         third_party/bytehook/bh_trampo.c
         third_party/bytehook/bh_util.c
-        third_party/bytehook/bytehook.c
-        third_party/bytehook/bytesig.c)
+        third_party/bytehook/bytehook.c)
 
 set(SHADOWHOOK_SRC "")
 if((${ANDROID_ABI} STREQUAL "arm64-v8a") OR (${ANDROID_ABI} STREQUAL "armeabi-v7a"))

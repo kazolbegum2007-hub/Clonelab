@@ -5,6 +5,49 @@
 একটাই জিপ। রেপো রুটে আনজিপ করলেই Replace / Add হয়ে যাবে। ভেতরে
 `Clonelab-main/Clonelab-main/` নেস্টেড ফোল্ডার নেই।
 
+## Patch 37 — নেটিভ লিংক-ফিক্স (bytesig.c duplicate) (2026-12-03)
+
+## কেন
+Patch 36-র Java ফিক্স কাজ করেছে — বিল্ড লগ (run 2026-12-03 09:23 UTC) দেখাচ্ছে
+`:Bcore:compileDebugJavaWithJavac` পাস করেছে, বিল্ড নেটিভ লিংক পর্যন্ত পৌঁছেছে।
+সেখানে ফেইল করেছে:
+`ld: error: .../shadowhook/common/bytesig.c.o: multiple definition of 'bytesig_init'`
+(আর `bytesig_protect`, `bytesig_unprotect` — একই দুটো অবজেক্ট) —
+`:Bcore:externalNativeBuildDebug FAILED`, `libblackbox.so` লিংক হয়নি।
+
+## কী বদলেছে
+- **`Bcore/src/main/cpp/CMakeLists.txt` (একটাই আসল বদল)** — `BYTEHOOK_SRC`
+  লিস্ট থেকে `third_party/bytehook/bytesig.c` বাদ দেওয়া হয়েছে; shadowhook-এর
+  `third_party/shadowhook/common/bytesig.c`-ই শুধু কম্পাইল হয়। কারণ: bhook আর
+  shadowhook দুজনেই নিজের `bytesig.c` ভেন্ডর করে, আর দুটো ফাইল functionally
+  identical — `diff` দেখিয়েছে একমাত্র পার্থক্য copyright year
+  (bytehook 2021-2024, shadowhook 2021-2025); `bytesig.h`-ও একই (শুধু year
+  আলাদা)। দুটোই একই `blackbox` টার্গেটে কম্পাইল হচ্ছিল বলে ld-তে তিনটি
+  সিম্বলের multiple definition হচ্ছিল। এই বাগ Patch 26 থেকে লুকিয়ে ছিল —
+  তার আগে নেটিভ লিংক পর্যন্ত বিল্ড পৌঁছায়নি (Java কম্পাইলেই ফেইল করত)।
+  ভেন্ডর করা কোনো ফাইল ডিলিট করা হয়নি, একটাও বদলানো হয়নি (Patch 26-র নিয়ম) —
+  শুধু বিল্ড লিস্ট থেকে একটা বাদ; `bytehook.c` আর `shadowhook.c` দুজনেই নিজের
+  `bytesig.h` থেকে একই declaration পায়, আর shadowhook-এর কম্পাইল করা কপিটাই
+  দুজনের `bytesig_init` কল মেটায়।
+- **Scan 6 (নতুন)** — CMakeLists-এর সোর্স লিস্টে প্রতিটি `.c`/`.cpp`/`.S`
+  ফাইল ঠিক একবার করে আছে কি না যাচাই করা হয়েছে। `bh_task_manager.c` তিনবার
+  দেখা গিয়েছিল — দুটোই কমেন্ট (লাইন 17, 21), আসল লিস্টে একবারই। `sh_inst.c` /
+  `sh_glue.S` দুবার — arm64 বনাম arm শাখা, প্রতি ABI-তে একটাই চলে। একমাত্র আসল
+  duplicate ছিল `bytesig.c`। `.c` ফাইল সরাসরি `#include` করা হয়নি কোথাও।
+
+## সৎ সীমা
+- **এখানে কম্পাইল হয়নি — এই প্যাচের একমাত্র প্রমাণ পরের GitHub Actions বিল্ড।**
+  বিল্ড প্রথম ফেইল করা ABI-তেই থামে, তাই arm64-v8a এখনো চেষ্টাই হয়নি —
+  একই CMakeLists ফিক্স দুই ABI-তেই প্রযোজ্য, তবে পরের ধাপে (arm64 লিংক, প্যাকেজিং)
+  নতুন এরর আসতেই পারে।
+- Patch 36-র Java ফিক্স নিশ্চিতভাবে কাজ করেছে — লগে `:Bcore:compileDebugJavaWithJavac`
+  09:21:07-এ চলেছে, কোনো এরর ছাড়াই, তারপর বিল্ড নেটিভ ধাপে গেছে।
+
+## Patch 37 টেস্ট করার তালিকা (ফোনে)
+1. Patch 37 বিল্ড সবুজ হয় কি না (এটাই এই প্যাচের প্রমাণ) — `:Bcore:externalNativeBuildDebug`-এ আর bytesig multiple definition নেই, আর arm64-v8a ধাপটাও পাস করে কি না।
+2. বিল্ড হওয়া অ্যাপ ইনস্টল হয় কি না, CloneLab খোলে কি না (নেটিভ লাইব্রেরি লোড হয়)।
+3. Meto ক্লোন চলে কি না — Patch 26-র নেটিভ হুক (property + __openat) এখনো কাজ করে কি না (libblackbox.so-তে bytehook + shadowhook দুটোই লিংক হয়েছে)।
+
 ## Patch 36 — বিল্ড-ফিক্স (Camera.Size + duplicate variable) + DEVICE_TABLE পরিচয়-সংশোধন (2026-12-03)
 
 ## কেন

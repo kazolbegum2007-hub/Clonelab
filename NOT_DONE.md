@@ -356,6 +356,13 @@ Hook audit-এ ইচ্ছা করে নেওয়া হয়নি:
 - **ফোন-টেস্টে যাচাই বাকি** — (1) ক্লোনে sensor-info অ্যাপে প্রোফাইল মডেলের সেন্সর (A54-তে barometer নেই, 7a-তে আছে; Y17s gyro virtual); (2) Hook audit-এ `Pine.SensorManager.getSensorList` / `getDefaultSensor` PROFILE বনাম FAKE (fabrication ব্যর্থ হলে কোন টাইপে); (3) দুই ইউজারে accel/gyro/light-এর মান আলাদা (seeded per-user) + একই ইউজারে |accel| ~9.8; (4) barometer-মডেলের ক্লোনে আসল ফোনে barometer থাকলে মান আসে কি না; (5) সেন্সর-অ্যাপে ক্র্যাশ না হওয়া + unregister-এর পর পুনরায় register; (6) Diagnostics Identity "Sensors:" লাইন + Persona check Sensors MATCH; (7) আসল ফোনের dumpsys ডাম্প দিয়ে SENSOR_TABLE-এর সংখ্যা মেলানো।
 - Play Integrity, পাবলিক IP, MediaStore/SAF, same-UID ছিদ্র, deny-by-default, `isActiveSubId` classifier — আগের মতোই বাকি (Patch 21/22/23/24/25/26/27/28/29/30/31/32/33/34-এর তালিকা দেখুন)।
 
+## Patch 37-এ নেই (2026-12-03)
+- **arm64-v8a লিংক এখনো চেষ্টা হয়নি।** বিল্ড প্রথম ফেইল করা ABI (armeabi-v7a)-তেই থামে; একই CMakeLists ফিক্স দুই ABI-তেই প্রযোজ্য, তবে arm64 ধাপে নতুন এরর আসতে পারে (যেমন arch-নির্দিষ্ট সোর্স)।
+- **Dobby inline __openat choke-point — আগের মতোই বাকি (Patch 26)।** এই প্যাচ শুধু bytesig duplicate সরিয়েছে; GOT-স্তরের হুকের সীমা (libc-ভেতরের কল, /apex লাইব্রেরি, স্ট্যাটিক লিংক, dlsym পয়েন্টার, হাতে-লেখা syscall) অপরিবর্তিত।
+- **Java কোড ছোঁয়া হয়নি (ইচ্ছা করে)।** Patch 36-র ফিক্স যেমন আছে তেমনই আছে; DEVICE_TABLE, সেন্সর, Play Integrity, পাবলিক IP, xCam/C Lab — আগের মতোই বাকি।
+- **ফোন-টেস্টে যাচাই বাকি** — বিল্ড সবুজ + arm64 পাস; অ্যাপ খোলে কি না; Meto ক্লোনে নেটিভ হুক কাজ করে কি না।
+- সেন্সর, Play Integrity, পাবলিক IP, MediaStore/SAF, same-UID ছিদ্র, deny-by-default, `isActiveSubId` classifier — আগের মতোই বাকি (Patch 21–36-এর তালিকা দেখুন)।
+
 ## Patch 36-এ নেই (2026-12-03)
 - **V2310 build id TP1A.220905.001 — V2310-ডাম্পে সরাসরি দেখা যায়নি।** AOSP Android 13-এর standard build ID (T = 13); vivo-র Funtouch 13 fingerprint-এ এই ID-ই ব্যবহৃত হয় (অন্য vivo Android 13 ডিভাইসের প্যাটার্ন)। UP1A.231005.007 রাখা হয়নি — ওটা Android 14-এর ID, version "13"-র সঙ্গে অসামঞ্জস্য (নিজেই tell)। নিশ্চিত করতে আসল V2310 Android 13 build.prop/ফিঙ্গারপ্রিন্ট ডাম্প দরকার।
 - **V2310 product (V2310T / V2204 / V2310_TR / V2310i) — PD2317F build-এর সঙ্গে কোনটি মেলে অজানা।** "V2310" রাখা হয়েছে।
