@@ -9,6 +9,7 @@ import java.util.HashMap;
 import java.util.Map;
 
 import top.niunaijun.blackbox.app.HookAudit;
+import top.niunaijun.blackbox.app.HookHealth;
 import top.niunaijun.blackbox.utils.MethodParameterUtils;
 import top.niunaijun.blackbox.utils.Slog;
 

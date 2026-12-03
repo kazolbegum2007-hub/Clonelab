@@ -5,6 +5,26 @@
 একটাই জিপ। রেপো রুটে আনজিপ করলেই Replace / Add হয়ে যাবে। ভেতরে
 `Clonelab-main/Clonelab-main/` নেস্টেড ফোল্ডার নেই।
 
+## Patch 47 — P46 বিল্ডের একমাত্র এরর: missing `HookHealth` import (2026-12-03)
+
+## কেন
+P46-র extract-triggered বিল্ড (লগ `logs_127478221169.zip`, checkout 32260ce0 — আসল P46 tree) `BUILD FAILED in 2m 11s`, ঠিক ১টা এরর: `:Bcore:compileDebugJavaWithJavac` — `ClassInvocationStub.java:77: error: cannot find symbol`, `HookHealth.recordSkipped("proxy." + getClass().getSimpleName(),` — `symbol: variable HookHealth`। কারণ: ClassInvocationStub.java (`package top.niunaijun.blackbox.fake.hook`) `top.niunaijun.blackbox.app.HookAudit` import করে, কিন্তু `top.niunaijun.blackbox.app.HookHealth` import করে না; `recordSkipped` HookHealth-এ ঠিকই আছে (HookHealth.java:304)। P46-র এই null-guard লাইনটাই একমাত্র জায়গা যেখানে HookHealth ডাকা হয়, তাই আগের প্যাচগুলোতে ধরা পড়েনি।
+
+## কী বদলানো হয়েছে (file:line)
+- **`ClassInvocationStub.java` — ১ লাইন:** `:12`-এ `import top.niunaijun.blackbox.app.HookHealth;` যোগ (HookAudit import-এর ঠিক পাশে, বর্ণানুক্রমে)। আর কিছু বদলানো হয়নি — null-guard লজিক, কমেন্ট, HookManager সব আগের মতোই।
+- **HookManager যাচাই (ছোঁয়া হয়নি):** SKIPPED half আগেই আছে — `skippedByInjectHook` HookManager.java:277-এ defined, ব্যবহৃত :221 (`checkEnv`), :239 (`checkAll`), :304 (`injectAll`) — তাই `recordSkipped` মুছে `recordOk` দিয়ে লেখা হবে না। HookManager.java ছোঁয়া হয়নি।
+- **ছোঁয়া হয়নি:** build.yml, xCam / C Lab, অন্য কোনো ফাইল নয়।
+
+## যাচাই (এখানে — কম্পাইল নয়)
+- বিল্ড লগে ঠিক ১টি `: error:` লাইনই ছিল (আর কোনো এরর নেই) — এই import-ই সেটা সারায়।
+- মার্কার: `import top.niunaijun.blackbox.app.HookHealth;` ClassInvocationStub.java:12-এ আছে; HookHealth.recordSkipped HookHealth.java:304-এ আছে।
+- বন্ধনী-ব্যালান্স (string/comment বাদ দিয়ে): ClassInvocationStub.java `{}`/`()`/`[]` সমান — OK।
+- এখানে কম্পাইল করা হয়নি — প্রমাণ শুধু পরের সবুজ **extract-triggered** GitHub Actions বিল্ড + Diagnostics #23।
+
+## Patch 47 টেস্ট করার তালিকা (ফোনে — Diagnostics #23)
+1. **সঠিক রানের APK ইনস্টল করতে হবে:** প্রতিবার আপলোডে দুটো রান হয় — upload-triggered রান পুরোনো কোড দিয়ে বানায়, extract-triggered রানই আসল প্যাচ দিয়ে বানায় (P46-র প্রথম রান এভাবেই P45 বানিয়েছিল — checkout লগে SHA দেখে ধরা পড়েছে)। GitHub → Actions-এ P47 আপলোডের extract-triggered রানটা সবুজ হলে তার Artifact `CloneLab-debug-apk` ডাউনলোড করে ইনস্টল করবেন।
+2. তারপর Patch 46-র তালিকা (Live Trace চালু করে Meto → #23) — CHANGES_BN.md-এ Patch 46 সেকশন দেখুন।
+
 ## Patch 46 — LinkProperties এক-শব্দের ভুল + proxy NPE গার্ড + native-hook-এর দুটো নিশ্চিত কারণের ফিক্স + Live Trace (2026-12-03)
 
 ## কেন

@@ -446,6 +446,11 @@ Hook audit-এ ইচ্ছা করে নেওয়া হয়নি:
 - **ফোন-টেস্টে যাচাই বাকি** — বিল্ড সবুজ; #21-তে getLinkProperties synthetic লাইন, প্রথম ক্লিকে Meto LoginActivity/Home, `NativeLib.extract.*` PROFILE লাইন, 50 proxy OK, native-hook ধাপ-লাইন, `pkg=` লাইন।
 - সেন্সর, Play Integrity, পাবলিক IP, MediaStore/SAF, same-UID ছিদ্র, deny-by-default, `isActiveSubId` classifier — আগের মতোই বাকি (Patch 21–44-এর তালিকা দেখুন)।
 
+## Patch 47-এ নেই (2026-12-03)
+- **এখানে কম্পাইল করা হয়নি; প্রমাণ শুধু পরের সবুজ extract-triggered GitHub Actions বিল্ড + Diagnostics #23।** এক লাইনের import ফিক্স — লগে ঠিক ১টি এররই ছিল, মার্কার ও brace balance OK — কিন্তু এটা কোড-পড়া যাচাই, কম্পাইল-প্রমাণ নয়। Upload-triggered রানের সবুজ বিল্ড প্রমাণ নয় (ওটা পুরোনো কোড বানায় — P46-র প্রথম রান P45 বানিয়েছিল); extract-triggered রান সবুজ হতে হবে।
+- **P46-র বাকি যাচাই এখনো বাকি** — Live Trace, native-hook ফিক্স, LinkProperties — সবই #23-র ওপর নির্ভরশীল (Patch 46 সেকশন দেখুন)।
+- সেন্সর, Play Integrity, পাবলিক IP, MediaStore/SAF, same-UID ছিদ্র, deny-by-default, `isActiveSubId` classifier — আগের মতোই বাকি (Patch 21–46-এর তালিকা দেখুন)।
+
 ## Patch 46-এ নেই (2026-12-03)
 - **এখানে কম্পাইল করা হয়নি; প্রমাণ শুধু পরের সবুজ GitHub Actions বিল্ড + Diagnostics #22।** ৬টি worker-এর কাজ + কোঅর্ডিনেটরের integration — মার্কার, brace balance, apostrophe/Kotlin/hidden-API স্ক্যান সব পাস — কিন্তু এটা কোড-পড়া যাচাই, কম্পাইল-প্রমাণ নয়। বিশেষ করে নতুন জিনিসগুলো (LiveTrace.java, dummy `libshadowhook_nothing.so` target, HookAudit→LiveTrace forward, LogsActivity viewMode 6) বিল্ডেই প্রথমবার প্রমাণ হবে।
 - **Native hook ফিক্স — দুটোই ফোন-প্রমাণ বাকি।** bytesig one-liner + nothing.so target — দুটোর কারণ ভেন্ডর সোর্স থেকে নিশ্চিত, কিন্তু `shadowhook_init=0 bytehook_init=0 hook_all=0` না দেখা পর্যন্ত ফিক্স প্রমাণিত নয়। আংশিক ফল পড়ার নিয়ম: `shadowhook_init=0, bytehook_init=9` থাকলে bytesig ফিক্স কাজ করেনি; `shadowhook_init=12` থাকলে nothing.so প্যাকেজ হয়নি / dlopen এখনো ফেল (`nothing_so` probe দেখুন — `ctors:1/dtors:1 nothing_so=0` মানে symbol আছে, dlopen ধাপে ফেল; `nothing_so=1` + এখনো 12 মানে hook/soinfo-scan ধাপে ফেল — তখন আরও গভীর native debugging লাগবে); `hook_all=10` (DLMTR) বা `-1` থাকলে init OK কিন্তু dl-monitor/hook_all ধাপে আলাদা সমস্যা — এই প্যাচের বাইরে। APK-তে `libshadowhook_nothing.so` আছে কিনা APK খুলে দেখা — বিল্ড-পরের যাচাই।
