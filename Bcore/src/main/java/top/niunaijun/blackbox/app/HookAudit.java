@@ -556,6 +556,68 @@ public class HookAudit {
                 String expected = VirtualUserSettings.operatorAlphaName();
                 return expected != null && !expected.isEmpty() && expected.equals(s);
             }
+            // Patch 23 — fake subscription id (Diagnostics #14): the
+            // ISub hooks return VirtualUserSettings.fakeSubscriptionId()
+            // and never call the real service, but these methods had no
+            // matchesProfile case, so 1 fell through to REAL. Compare
+            // against the live fake (per-user derived in Patch 23 —
+            // never hard-code 1): any other id is a real leak and
+            // must still read REAL. The result arrives boxed as a
+            // Number; the string form is the fallback.
+            if ("getDefaultSubId".equals(method)
+                    || "getDefaultDataSubId".equals(method)
+                    || "getDefaultSmsSubId".equals(method)
+                    || "getDefaultVoiceSubId".equals(method)
+                    || "getDefaultSubIdAsUser".equals(method)
+                    || "getDefaultDataSubIdAsUser".equals(method)
+                    || "getDefaultSmsSubIdAsUser".equals(method)
+                    || "getDefaultVoiceSubIdAsUser".equals(method)
+                    || "getActiveDataSubscriptionId".equals(method)
+                    || "getSubscriptionId".equals(method)) {
+                int fake = VirtualUserSettings.fakeSubscriptionId();
+                if (result instanceof Number) {
+                    return ((Number) result).intValue() == fake;
+                }
+                return String.valueOf(fake).equals(s);
+            }
+            // Patch 23 — fake subscription id list: getActiveSubIdList
+            // and getSubId return int[]{fakeSubscriptionId()}. A plain
+            // string compare cannot work — safeString on an int array
+            // renders as an opaque object reference, not its contents
+            // — so read the array with reflection (Array is already
+            // imported for isEmptyFake). Length 1 with the fake id
+            // inside is PROFILE; anything else is REAL.
+            if ("getActiveSubIdList".equals(method)
+                    || "getSubId".equals(method)) {
+                if (result != null && result.getClass().isArray()
+                        && Array.getLength(result) == 1) {
+                    Object elem = Array.get(result, 0);
+                    return elem instanceof Number
+                            && ((Number) elem).intValue()
+                                    == VirtualUserSettings.fakeSubscriptionId();
+                }
+                return false;
+            }
+            // Patch 23 — fake SIM count: getActiveSubInfoCount returns
+            // 1 (one fake SIM) and getActiveSubInfoCountMax returns 1
+            // unconditionally (ISubProxy: a real device reports its SIM
+            // capacity even with no SIM, so 1 is the fixed fake, a
+            // hardware capacity, not an identifier). Either returning
+            // 1 is the fake; any other count is not.
+            if ("getActiveSubInfoCount".equals(method)
+                    || "getActiveSubInfoCountMax".equals(method)) {
+                return result instanceof Number
+                        && ((Number) result).intValue() == 1;
+            }
+            // Patch 23 — isActiveSubId is deliberately NOT classified
+            // here: the result is a bare Boolean and the queried sub
+            // id is not available to the classifier — record() /
+            // classify() receive (proxy, method, matched, result,
+            // error) only (ClassInvocationStub passes no args), and
+            // the isFakeSubId helper lives in ISubProxy, not here.
+            // Blanket-matching true as PROFILE would mask a real
+            // service answering true for a real sub id, so true keeps
+            // reading REAL and false keeps reading FAKE (step 5).
             return false;
         } catch (Throwable ignored) {
             return false;

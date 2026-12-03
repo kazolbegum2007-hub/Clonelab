@@ -830,9 +830,24 @@ public class VirtualUserSettings {
         }
     }
 
-    /** The fake subscription id a clone reports: one fake SIM, id 1. */
+    /**
+     * The fake subscription id a clone reports: one fake SIM, id
+     * 1 + userId (user 0 → 1, user 1 → 2, ...). Per-user, never one
+     * shared constant — the same rule as every Patch 21/22 fake, so
+     * two users' clones report different subscription ids. The
+     * no-arg form reads the current virtual user set by
+     * applyUserProfile via setCurrentUserId() (the same static
+     * current-user mechanism every other no-arg effective*()
+     * helper uses); the int form is for callers that already know
+     * the userId. The no-arg signature is kept: ISubProxy and
+     * HookAudit call it with no arguments.
+     */
     public static int fakeSubscriptionId() {
-        return 1;
+        return fakeSubscriptionId(sUserId);
+    }
+
+    public static int fakeSubscriptionId(int userId) {
+        return 1 + userId;
     }
 
     /** The fake SIM slot index a clone reports: slot 0. */

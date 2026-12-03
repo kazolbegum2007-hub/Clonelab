@@ -72,6 +72,33 @@ System logcat শুধু CloneLab-এর UID-র লগ দেখায় —
 আসবে না; তবে এর পরের ধাপে আরও এরর আসতে পারে, কারণ এখানেই
 বিল্ড থেমে গিয়েছিল।
 
+## Patch 23 — ভুল REAL লেবেল ঠিক + সাবস্ক্রিপশন এখন দেশ অনুযায়ী, প্রতি ইউজারে আলাদা (2026-12-03)
+
+## কেন
+Diagnostics #14 (iQOO, user 0, KR) দেখিয়েছিল ৩টা REAL — `getDefaultSubIdAsUser=1`, `getDefaultDataSubId=1`, `getActiveDataSubscriptionId=1`। আসলে লিক ছিল না: হুকগুলো `fakeSubscriptionId()` = 1 দেয়, আসল সার্ভিস ডাকেই না — কিন্তু HookAudit-এর classifier-এ ওই মেথডগুলোর case ছিল না, আর 1 খালি মানও নয় (0/-1-ই খালি), তাই PROFILE না লিখে REAL লিখেছিল। একই ভুল আগের getDhcpInfo-তেও ছিল। আর সাবস্ক্রিপশন id সব ইউজারে একই 1 ছিল — Patch 21/22-এর নিয়ম (প্রতি ইউজারে আলাদা মান) ভাঙছিল। এই প্যাচে classifier ঠিক করা হয়েছে, sub id প্রতি ইউজারে আলাদা করা হয়েছে, আর দেশ বদলালে সাবস্ক্রিপশনসহ সবকিছু নতুন দেশের হবে — হাতে লেখা মান কখনো মুছবে না।
+
+## কী বদলানো হয়েছে
+- **Classifier (HookAudit)** — `getDefaultSubId` / `getDefaultDataSubId` / `getDefaultSmsSubId` / `getDefaultVoiceSubId` / চারটা `*AsUser` ভ্যারিয়েন্ট / `getActiveDataSubscriptionId` / `getSubscriptionId` এখন PROFILE দেখায় শুধু যখন মান `fakeSubscriptionId()`-এর সমান — অন্য id এলে এখনো REAL দেখাবে (লিক ঢাকা পড়বে না)। `getActiveSubIdList` / `getSubId` PROFILE দেখায় `int[]{fakeSubscriptionId()}` হলে; `getActiveSubInfoCount` / `getActiveSubInfoCountMax` PROFILE দেখায় 1 হলে। `getSimStateForSubscriber`-এর 5 → PROFILE case আগের মতোই আছে।
+- **Per-user sub id (VirtualUserSettings + ISubProxy)** — `fakeSubscriptionId()` এখন `1 + userId` (user 0 → 1, user 1 → 2)। no-arg signature আগের মতোই আছে, নতুন `fakeSubscriptionId(int userId)` overload যোগ হয়েছে। `createFakeSubscriptionInfo`-র তিনটা constructor (12/13/18-arg) এখন shared 1-এর বদলে এই id ব্যবহার করে — SubscriptionInfo-র id আর scalar হুকগুলোর id সবসময় মিলবে। `getActiveSubInfoCount`-এর 1 আগের মতোই আছে — ওটা একটা ভুয়া SIM-এর COUNT, id নয়।
+- **প্রোফাইল UI (UserProfileActivity)** — Fake SIM অংশে নতুন Generate বাটন: বাছা দেশ থেকে ফোন নম্বর, IMSI (তাই ICCID-ও) আর অপারেটরের নাম আবার বানায়। হাতে লেখা মান থাকলে ছোঁয় না — আগে ফিল্ড খালি করতে হয়। বিবরণ (summary) এখন সবসময় ইঞ্জিনের getter থেকে বর্তমান মান দেখায় — per-user sub id, SIM state, ICCID, নম্বর, অপারেটর (নাম + কোড), দেশের ISO (ছোট হাতের, যেমন clones দেখে)। দেশ বদলালে, Generate চাপলে, আর হাতে এডিট করলেও বিবরণ সাথে সাথে বদলায়।
+- **দেশ বদলের নিয়ম (সিদ্ধান্ত)** — দেশ OLD → NEW বদলালে চারটা stored ফিল্ড (ফোন নম্বর, IMSI, অপারেটরের নাম, স্ক্যান SSID) শুধু তখনই নতুন দেশ থেকে আবার বানানো হয়, যখন ওই ফিল্ডে এখনো OLD দেশের জন্য auto-বানানো মান আছে। হাতে লেখা মান কখনো overwrite হয় না। কেন shape test: ফোন/IMSI/স্ক্যান generator প্রতিবার নতুন random digit তোলে, তাই OLD দেশের exact মান আবার হিসাব করা যায় না — বদলে OLD দেশের auto *আকৃতি* চেনা হয় (ফোন = "+" + OLD dial code + ঠিক OLD digit সংখ্যা; IMSI = OLD MCC + "01" + 10 digit; অপারেটরের নাম = OLD দেশের টেবিলের নাম হুবহু; স্ক্যান = `<OLD>-<নাম>-<4 digit>`)। ভাষা, টাইমজোন আর লোকেশন আগের নিয়মেই আছে (শুধু খালি থাকলে ভরে)। প্রথমবার System default থেকে দেশ বাছলে শুধু খালি ফিল্ড ভরে — তখন কিছুই auto-বানানো প্রমাণ করা যায় না।
+- **Diagnostics Identity (LogsActivity)** — "subscription id 1" লেখা এখন per-user id দেখায় (`fakeSubscriptionId(userId)`)।
+
+## সীমা (সৎ কথা)
+- **কম্পাইল হয়নি এখানে** — GitHub Actions-ই কম্পাইল চেক; ফোনেও টেস্ট হয়নি।
+- **`isActiveSubId` এখনো ঠিক হয়নি** — ফলাফল শুধু true/false, কোন sub id জিজ্ঞেস করা হয়েছে classifier জানে না (`record()`-এ args যায় না)। তাই true এখনো REAL দেখাবে, false FAKE। ঠিক করতে `record()`-এর signature বদলে args পাঠাতে হবে — পরের প্যাচের কাজ (NOT_DONE.md দেখুন)।
+- **হাতে লেখা মান পুরনো auto আকৃতির সাথে হুবহু মিলে গেলে দেশ বদলে regenerate হয়ে যায়** — চেনা যায় না বলে। মানগুলো এডিট করা যায় আর per-field Generate বাটন আছে, তাই ফিরিয়ে আনা যায়।
+- **বিবরণে ফোন খালি থাকলে "(none)" দেখায়** — derived নম্বরের parameterised getter নেই, আর UI-তে derivation ডুপ্লিকেট করা হয়নি। ICCID-তে derived মান ঠিকই দেখায়।
+- **sub id-র সংখ্যা আসল sub id-র সাথে মিলে যেতে পারে** (যেমন user 1 → 2, আসল ফোনেও sub id 2 থাকতে পারে) — কিন্তু এতে লিক ঢাকা পড়ে না: মানটা হুকই দেয় (আসল সার্ভিস ডাকা হয় না), আর হুক ফেল করলে -1 ফেরে (FAKE), আসল মান নয়।
+- **অপারেটরের নাম বনাম numeric কোডের অমিল (১৪টা দেশ)** আগের মতোই আছে (Patch 22 দেখুন)।
+
+## Patch 23 টেস্ট করার তালিকা (ফোনে)
+1. GitHub Actions-এ বিল্ড সবুজ হয় কিনা দেখুন (Bcore + app দুটোই)।
+2. Diagnostics-এ Meto চালিয়ে দেখুন: `getDefaultSubIdAsUser` / `getDefaultDataSubId` / `getActiveDataSubscriptionId` এখন PROFILE দেখায় কিনা (আগে REAL ছিল)।
+3. নতুন ইউজার (user 1) বানিয়ে দেখুন: Identity-তে Fake SIM-এর subscription id 2 আসে কিনা, আর audit-এ sub id মেথডগুলো PROFILE থাকে কিনা।
+4. প্রোফাইলে দেশ JP থেকে DE বদলে দেখুন: ফোন (+81 থেকে +49), IMSI (440 থেকে 262), অপারেটরের নাম (SoftBank থেকে Telekom), স্ক্যান SSID (JP- থেকে DE-) নতুন দেশের হয় কিনা; আর হাতে লেখা কোনো মান থাকলে সেটা অপরিবর্তিত থাকে কিনা।
+5. Fake SIM-এর Generate বাটন চাপলে ফোন/IMSI/অপারেটরের নাম বাছা দেশ থেকে আবার বানায় কিনা, আর হাতে লেখা মান থাকলে "Kept values typed by hand" টোস্ট আসে কিনা।
+
 ## Patch 22 — খালি মানগুলো দেশ অনুযায়ী ভরে দেওয়া (2026-12-02)
 
 **হটফিক্স (2026-12-03):** প্রথম GitHub Actions বিল্ডে ১টাই এরর — `ScanResult()`-র no-arg constructor SDK 28-এ public নয় (`IWifiManagerProxy.java:175`), তাই `new ScanResult()` কম্পাইল হয়নি। এখন `ScanResult.class.getDeclaredConstructor()` + `setAccessible(true)` দিয়ে বানানো হয় — কোডবেসে CellIdentityGsm / LinkProperties-এ একই প্যাটার্ন আগেই আছে। ফোনে reflection না খুললে স্ক্যান আগের মতো খালি আসবে (ক্র্যাশ নয়, আসল স্ক্যান নয়)। বাকি Patch 22-এর সবকিছু প্রথম বিল্ডেই কম্পাইল হয়েছিল।

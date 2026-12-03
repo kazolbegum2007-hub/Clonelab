@@ -181,3 +181,9 @@ Hook audit-এ ইচ্ছা করে নেওয়া হয়নি:
 - `getSingleScanResults` হুক — IWifiScanner-এ এই মেথডই নেই (রেপোর AIDL অনুযায়ী), তাই হুক বসানোর জায়গা নেই; HookAudit-এ watch করা আছে, কেউ ডাকলে REAL দেখাবে (ডাকার পথ নেই)।
 - Same-UID ছিদ্র, deny-by-default, WebView User-Agent, সেন্সর, Play Integrity, `getNetworkInterfaces()` fabrication — আগের মতোই বাকি (Patch 21-এর তালিকা দেখুন)।
 - Meto-র অ্যাকাউন্ট লিংক খালি মান ছিল কিনা — এই প্যাচ সেটা প্রমাণ করে না; শেয়ারড স্টোরেজের টোকেন / IP এখনো সন্দেহভাজন, ফোনে টেস্টে যাচাই করতে হবে।
+
+## Patch 23-এ নেই (2026-12-03)
+- `isActiveSubId`-র classifier case — ফলাফল শুধু true/false, কোন sub id জিজ্ঞেস করা হয়েছে classifier জানে না (`record()`-এ args যায় না)। true এখনো REAL দেখাবে। ঠিক করতে `record()`-এর signature বদলে মেথডের args পাঠাতে হবে।
+- Fake SIM বিবরণে ফোন খালি থাকলে "(none)" — derived নম্বর দেখায় না, কারণ derived line-1 নম্বরের parameterised getter নেই আর UI-তে derivation ডুপ্লিকেট করা হয়নি। ICCID-তে derived মান ঠিকই দেখায়।
+- হাতে লেখা মান পুরনো দেশের auto আকৃতির সাথে হুবহু মিলে গেলে দেশ বদলে regenerate হয়ে যায় — auto-বানানো না হাতে লেখা, চেনা যায় না। per-field Generate বাটন দিয়ে ফিরিয়ে আনা যায়।
+- বিজ্ঞাপন ID (GAID), ক্যামেরা/মাইক ফেক (xCam), same-UID ছিদ্র, deny-by-default, WebView User-Agent, সেন্সর, Play Integrity, `getNetworkInterfaces()` fabrication — আগের মতোই বাকি (Patch 21/22-এর তালিকা দেখুন)।

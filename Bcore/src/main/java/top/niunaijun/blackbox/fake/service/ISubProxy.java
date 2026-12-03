@@ -20,8 +20,8 @@ import top.niunaijun.blackbox.utils.Slog;
 /**
  * SubscriptionManager (Patch 17, Patch 22): the "isub" service.
  *
- * Patch 22: the clone now HAS one fake SIM (subscription id 1, slot
- * 0, SIM_STATE_READY), built from the profile / per-user derived
+ * Patch 22: the clone now HAS one fake SIM (per-user subscription
+ * id 1 + userId, slot 0, SIM_STATE_READY), built from the profile /
  * values — ICCID from effectiveSimSerial(), number from
  * effectiveLine1Number(), carrier name from operatorAlphaName(),
  * MCC/MNC from effectiveOperatorCode(), country from
@@ -104,7 +104,8 @@ public class ISubProxy extends BinderInvocationStub {
      * behaviour (empty list / null) and a warning is logged. Never
      * throws, never returns a real SubscriptionInfo.
      *
-     * Values: subscriptionId 1, ICCID = effectiveSimSerial(),
+     * Values: subscriptionId = fakeSubscriptionId() (1 + userId),
+     * ICCID = effectiveSimSerial(),
      * number = effectiveLine1Number(), display/carrier name =
      * operatorAlphaName(), MCC/MNC parsed from
      * effectiveOperatorCode() (falling back to 1/1, i.e. 00101,
@@ -136,6 +137,12 @@ public class ISubProxy extends BinderInvocationStub {
             if (iso == null) {
                 iso = "";
             }
+            // Patch 23: the subscription id is per-user (1 + userId),
+            // never the old shared constant 1 — the id in the built
+            // SubscriptionInfo must agree with what the scalar hooks
+            // (getActiveSubIdList / getDefaultSubId / isActiveSubId)
+            // report, or an app comparing the two sees a mismatch.
+            int subId = VirtualUserSettings.fakeSubscriptionId();
             Class<?> clazz = SubscriptionInfo.class;
             try {
                 Constructor<?> ctor = clazz.getDeclaredConstructor(
@@ -144,7 +151,7 @@ public class ISubProxy extends BinderInvocationStub {
                         int.class, int.class, String.class,
                         int.class, int.class, int.class, String.class);
                 ctor.setAccessible(true);
-                return ctor.newInstance(1, iccId, 0, carrier, carrier,
+                return ctor.newInstance(subId, iccId, 0, carrier, carrier,
                         0, 0, number, 0, mcc, mnc, iso);
             } catch (NoSuchMethodException e) {
                 // Fall through to the 13-arg form below.
@@ -157,7 +164,7 @@ public class ISubProxy extends BinderInvocationStub {
                         int.class, Bitmap.class,
                         int.class, int.class, String.class);
                 ctor.setAccessible(true);
-                return ctor.newInstance(1, iccId, 0, carrier, carrier,
+                return ctor.newInstance(subId, iccId, 0, carrier, carrier,
                         0, 0, number, 0, null, mcc, mnc, iso);
             } catch (NoSuchMethodException e) {
                 // Fall through to the 18-arg form below.
@@ -172,7 +179,7 @@ public class ISubProxy extends BinderInvocationStub {
                         boolean.class, int.class, boolean.class,
                         UUID.class, boolean.class);
                 ctor.setAccessible(true);
-                return ctor.newInstance(1, iccId, 0, carrier, carrier,
+                return ctor.newInstance(subId, iccId, 0, carrier, carrier,
                         0, 0, number, 0, null, mcc, mnc, iso,
                         false, 0, false, null, false);
             } catch (NoSuchMethodException e) {
@@ -197,7 +204,7 @@ public class ISubProxy extends BinderInvocationStub {
         return list;
     }
 
-    /** True when args[0] is the fake subscription id (1). */
+    /** True when args[0] is the fake subscription id (1 + userId). */
     private static boolean isFakeSubId(Object[] args) {
         return args != null && args.length > 0
                 && args[0] instanceof Integer
@@ -300,6 +307,9 @@ public class ISubProxy extends BinderInvocationStub {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             try {
+                // Patch 23: 1 is a COUNT (one fake SIM), not the
+                // subscription id — it stays 1 while the id itself
+                // is now per-user (1 + userId).
                 return 1;
             } catch (Throwable t) {
                 Slog.w(TAG, "getActiveSubInfoCount failed; returning 0", t);
@@ -322,7 +332,7 @@ public class ISubProxy extends BinderInvocationStub {
     // Patch 21: SubscriptionManager.getSubscriptionId(int slotIndex)
     // (public API since API 34, replacing deprecated
     // getSubscriptionIds) routes here. Patch 22: the clone has one
-    // fake SIM, so the fake subscription id (1). Name verified
+    // fake SIM, so the fake subscription id (1 + userId). Name verified
     // against the Android API reference / AOSP ISub; a wrong name
     // simply never matches and cannot crash, same caveat as Patch 19.
     @ProxyMethod("getSubscriptionId")
