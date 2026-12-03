@@ -443,8 +443,8 @@ public class BActivityThread extends IBActivityThread.Stub {
         }
         // Patch 32 (research Group 10): camera/mic CHARACTERISTICS
         // per user — what the camera/mic IS, not the content (that
-        // is C Lab, Patch 30). Hooks only; no value is read at
-        // install time (the profile loads later, in
+        // was C Lab, Patch 30, removed in Patch 44). Hooks only; no
+        // value is read at install time (the profile loads later, in
         // onBeforeCreateApplication) — values resolve at call time.
         // Patch 39 (HookHealth phase-2 wiring): install() is void and
         // its inner Pine hooks each try/catch internally, so OK here
@@ -1530,9 +1530,9 @@ public class BActivityThread extends IBActivityThread.Stub {
                 // is never touched, so it hooks nothing), and the
                 // skip is audit-logged as BY_DESIGN. Scope is empty
                 // for every module on old configs, so unscoped
-                // modules keep the old behaviour (load everywhere)
-                // — except C Lab, which is default-deny until the
-                // user scopes it to at least one clone.
+                // modules keep the old behaviour (load everywhere).
+                // (Patch 44 removed the old C Lab default-deny
+                // exception along with C Lab itself.)
                 if (!BXposedManager.get().isModuleScoped(installedModule.packageName, getUserId(), vPackageName)) {
                     try {
                         HookAudit.recordPine("Xposed.Scope.skip", "BY_DESIGN",

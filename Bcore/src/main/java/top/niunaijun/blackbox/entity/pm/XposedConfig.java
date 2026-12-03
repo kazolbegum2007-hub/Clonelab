@@ -17,15 +17,6 @@ import java.util.Set;
  * 此处无Bug
  */
 public class XposedConfig implements Parcelable {
-    /**
-     * Patch 30: the C Lab camera/mic module (xCam fork, package
-     * unchanged). Only this module is default-deny: with no scope
-     * entry it loads in NO clone until the user scopes it to at
-     * least one clone in the profile screen. Every other module
-     * keeps the old behaviour (no entry = loads in all clones).
-     */
-    public static final String CLAB_PACKAGE = "com.hazbu.xcam";
-
     public boolean enable;
     public Map<String, Boolean> moduleState = new HashMap<>();
 
@@ -34,9 +25,10 @@ public class XposedConfig implements Parcelable {
      * -&gt; the set of clone packages the module may load in.
      * A null set means ALL clones of that user; an empty set means
      * NO clone; a missing (userId, modulePkg) entry means "not
-     * scoped yet" — the effective rule then depends on the module
-     * (C Lab: deny, everything else: allow — see
-     * BXposedManagerService.isModuleScoped). The map is empty on
+     * scoped yet" — the effective rule is allow (loads in all
+     * clones), the old behaviour for every module (see
+     * BXposedManagerService.isModuleScoped). Patch 44 removed the
+     * old C Lab default-deny exception along with C Lab itself.
      * old parcels (written before Patch 30): the constructor reads
      * it tolerantly, so an old config keeps its moduleState.
      */

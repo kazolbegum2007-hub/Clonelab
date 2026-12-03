@@ -25,6 +25,17 @@ jobs:
             unzip -o "$file" -d.
             rm "$file"
           done
+          # Patch 44: xCam / C Lab was removed — delete its stale
+          # paths, which a zip cannot express (unzip -o only
+          # overwrites files the archive contains; it never removes
+          # files that are absent from it). These paths were
+          # committed by earlier extracts (P39–P42). rm -rf / rm -f
+          # succeed silently when a path is already gone. This runs
+          # on the NEXT upload's extract (this upload runs the old
+          # workflow); until then the paths sit inert in the repo —
+          # the build does not reference them, so the APK is clean.
+          rm -rf third_party/xcam app/src/main/assets/clab
+          rm -f app/src/main/java/com/clonelab/app/data/profile/CLabInstaller.kt app/src/main/java/com/clonelab/app/data/profile/CLabSettingsWriter.kt
 
       - name: Commit
         run: |

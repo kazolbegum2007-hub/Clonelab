@@ -11,7 +11,6 @@ import cbfg.rvadapter.RVAdapter
 import com.afollestad.materialdialogs.MaterialDialog
 import top.niunaijun.blackbox.BlackBoxCore
 import com.clonelab.app.R
-import com.clonelab.app.data.profile.CLabInstaller
 import com.clonelab.app.bean.XpModuleInfo
 import com.clonelab.app.databinding.ActivityXpBinding
 import com.clonelab.app.util.InjectionUtil
@@ -97,32 +96,10 @@ class XpActivity : LoadingActivity() {
 
     override fun onStart() {
         super.onStart()
-        // Patch 40: auto-install the bundled C Lab (xCam v1.2)
-        // BOTH ways the first time the Xposed page opens in this
-        // process — as the module (P39 path, kept) and as a
-        // launchable app in every existing virtual user, so it
-        // appears inside the clones. The profile screen is the
-        // primary trigger (it knows its user); this page is the
-        // backup for users never opened in a profile. Fail-open:
-        // a failed install only toasts once — the page still
-        // loads, and installing a module by hand (FAB) works as
-        // before. On success the list refreshes so the new module
-        // appears at once.
-        if (!CLabInstaller.autoAttemptDone) {
-            CLabInstaller.autoAttemptDone = true
-            CLabInstaller.ensureDualInstalledForAllUsers(this) { ok, msg ->
-                runOnUiThread {
-                    if (ok) {
-                        viewModel.getInstalledModule()
-                        if (msg != null) {
-                            toast(msg)
-                        }
-                    } else if (msg != null) {
-                        toast("C Lab auto-install failed: $msg")
-                    }
-                }
-            }
-        }
+        // Patch 44: the C Lab (xCam) auto-install backup that ran
+        // here on first open is removed with xCam. The Xposed
+        // module list page itself is unchanged — installing a
+        // module by hand (FAB) works as before.
         observeLiveData()
     }
 

@@ -5,6 +5,38 @@
 একটাই জিপ। রেপো রুটে আনজিপ করলেই Replace / Add হয়ে যাবে। ভেতরে
 `Clonelab-main/Clonelab-main/` নেস্টেড ফোল্ডার নেই।
 
+## Patch 44 — xCam / C Lab সম্পূর্ণ অপসারণ (ব্যবহারকারীর নির্দেশ) + বাকি সব কাজ রাখা (2026-12-03)
+
+## কেন
+P42 বিল্ড step 5-এ ফেল করেছে (`platforms;android-37` পাওয়া যায়নি — API 37 পাবলিক SDK রেপোতে এখনো নেই)। Patch 43 (ফিক্স: xCam-এর compileSdk 37→36 + JDK 21) halted — আর এগোনো যাবে না। ব্যবহারকারী বলেছেন: "xCam বাদে বাকি যে সকল কাজ সে গুলো করো"। তাই xCam-এর বিল্ড ঠিক করার বদলে xCam-ই পুরো সরিয়ে দেওয়া হলো — Patch 43-এর নম্বর স্কিপ করা হয়েছে, এটা Patch 44।
+
+## কী সরানো হয়েছে (file:line)
+- **`third_party/xcam/` — পুরো vendored xCam সোর্স ট্রি (৭৬ ফাইল) মুছে ফেলা হয়েছে।** `app/src/main/assets/clab/LICENSE-xCam-GPL-3.0.txt` + খালি `clab/` ডিরেক্টরিও মুছে ফেলা হয়েছে। prebuilt APK P41 থেকেই নেই।
+- **`.github/workflows/build.yml` — xCam স্টেপ দুটো মোছা:** "Build xCam from source (Patch 41)" ও "Copy xCam APK into CloneLab assets (Patch 41)"। Step 5-এর sdkmanager তালিকা থেকে `"platforms;android-37"` ও `"build-tools;36.0.0"` বাদ — তালিকা এখন pre-P41-এর মতোই (platforms 28/29/30, build-tools 30.0.3/29.0.2/28.0.2, platform-tools, ndk;21.4.7075529, cmake;3.22.1); বেসের build.yml-এর সঙ্গে হুবহু মিলে গেছে বলে build.yml এই zip-এ নেই (বদল নেই)। xCam-এর compileSdk ছোঁয়া হয়নি, JDK 21 স্টেপ যোগ করা হয়নি।
+- **C Lab UI — পুরো সেকশন মোছা (`UserProfileActivity.kt` 2461 → 1986 লাইন):** `addPatch30CLabFields()` সম্পূর্ণ, `updateClabFieldsVisibility()` ও `updateClabMicHint()`, C Lab ফিল্ড ডিক্লারেশন, মিডিয়া পিকার, প্রোফাইল-খোলা অটো-ইনস্টল ট্রিগার (`markProfileAutoAttempt` / `runDualInstall`), "INSTALL C LAB NOW" ও "Open C Lab app" বোতাম, C Lab scope চেকবক্স। "Open Xposed page" বোতামটিও শুধু C Lab-এর জন্যই ছিল বলে সেকশনের সঙ্গে গেছে — Xposed পেজে যেতে আগের মতো XpActivity-র নিজের এন্ট্রি পয়েন্ট ব্যবহার করতে হবে।
+- **`XpActivity.kt` (178 → 154 লাইন):** `onStart()`-এর C Lab অটো-ইনস্টল ব্যাকআপ (`ensureDualInstalledForAllUsers`) মোছা; Xposed মডিউল লিস্ট পেজ অপরিবর্তিত।
+- **`CLabInstaller.kt` ও `CLabSettingsWriter.kt` — ডিলিট।** এডিটের পর কোডে আর কোনো রেফারেন্স ছিল না।
+- **`LogsActivity.kt` (972 → 907 লাইন):** C Lab আউটপুট ব্লক ("C Lab: Xposed…", "C Lab camera:…", "C Lab mic:…") ও দুটি C Lab seed ব্লক মোছা; বাক্যটি এখন "camera/mic content is no longer faked (removed in Patch 44)"।
+- **Bcore C Lab default-deny লজিক মোছা:** `XposedConfig.CLAB_PACKAGE` কনস্ট্যান্ট + `BXposedManagerService` isModuleScoped / isModuleScopedForUser / setModuleScope-এর C Lab বিশেষ-নিয়ম — এখন কোনো মডিউলই বিশেষ নয়: scope এন্ট্রি না থাকলে সব মডিউল সব ক্লোনে লোড হয় (আগের আচরণ)। per-clone scope মেকানিজম নিজে অক্ষত আছে (যেকোনো মডিউলের জন্য কাজ করে)। `BActivityThread` ও `CameraCharacteristicsHook`-এর C Lab-সংক্রান্ত কমেন্ট আপডেট করা হয়েছে।
+- **Orphaned strings:** C Lab / xCam স্ট্রিং `app/src/main/res/values/*.xml`-এ ছিল না (0 হিট) — মোছার কিছু ছিল না।
+
+## কী রাখা হয়েছে (সব যাচাই করা)
+- **Patch 42 MMKV ফিক্স (পুরো):** `CrashHandler` (`NativeLib.crash.*`), `CopyExecutor` (FLAG_SYSTEM sync extract + verify), `CreatePackageExecutor` (lib preserve + `dropScheduledExtract`), `NativeUtils` (unique temp + fsync + size/CRC verify + rename), launch gate `waitForNativeLibs` (`PackageManagerCompat:625` + `BActivityThread` কল)।
+- **Patch 41-র non-xCam সবকিছু:** NativePropertyHook ধাপভিত্তিক error capture (`NativeCore.getNativePropertyHookStatus` + BoxCore.cpp JNI), HookHealth proxy flush ফিক্স (`preserveBuffered`), `getPackageInfo` audit-এ `pkg=`/`flags=` context, synthetic LinkProperties fail-open (`IConnectivityManagerProxy.fakeLinkProperties`), OsStub ব্যর্থ-stat পাথ-লগ।
+- **Patch 40 ক্র্যাশ ফিক্স** (`ContentProviderStub`/`SystemProviderStub` fixProviderArgs + safeDefault, `throw e.getCause()` 0) ও তার আগের সব প্যাচ।
+- **Dormant ডেটা-মডেল (ইচ্ছাকৃতভাবে রাখা, কিছু ফেক করে না):** `VirtualUserSettings`-এর camera/mic ফিল্ড + getter/setter, `VirtualProfileStore`-এর `_clab_*` স্টোর কী, `BlackBoxLoader`-এর camera/mic seed — মডিউল নেই বলে এগুলো পড়ার কেউ নেই; শুধু স্টোরড মান বসে থাকে। সরানো হয়নি, কারণ স্টোরড প্রোফাইল/ডেটা-মডেল বদলানো ঝুঁকিপূর্ণ (NOT_DONE দেখুন)।
+
+## GitHub-এ পুরোনো ফাইল প্রসঙ্গ (সৎ সীমা)
+zip দিয়ে মুছে-ফেলা ফাইল ওঠে না — `unzip -o` শুধু zip-এ থাকা ফাইল overwrite করে; `git add -A` শুধু worktree-তে আসলে মুছে-যাওয়া ফাইল stage করে। তাই P44 আপলোডের পরেও GitHub-এ `third_party/xcam/` (৭৬ ফাইল, P42-র extract থেকে), `app/src/main/assets/clab/LICENSE-xCam-GPL-3.0.txt`, `CLabInstaller.kt`, `CLabSettingsWriter.kt` থেকে যাবে। এগুলো বিল্ডে কোনো প্রভাব ফেলে না (xCam বিল্ড স্টেপ নেই, root `settings.gradle`-এ xCam নেই, CLab ফাইল দুটো dead code — রেফারেন্স নেই বলে ডাকা হয় না, কম্পাইল হয়)। P44-এ `.github/workflows/unzip.yml`-এ rm লাইন যোগ করা হয়েছে — **পরের আপলোডের** extract-এ ওই পাথগুলো মুছে যাবে (এই আপলোড পুরোনো workflow-তেই চলে, তাই এবার নয়)। এখনই মুছতে চাইলে GitHub web UI থেকে ওই ৪ পাথ মুছে ফেলতে হবে।
+
+## Patch 44 টেস্ট করার তালিকা (ফোনে — Diagnostics #21)
+1. বিল্ড: step 5 pre-P41 প্যাকেজ তালিকায় পাস করে, xCam স্টেপ নেই, CloneLab APK আপলোড হয়।
+2. Meto প্রথম ক্লিকে LoginActivity/Home-এ পৌঁছায় কিনা — প্রথম লঞ্চে `UnsatisfiedLinkError` / "device info is not reported" আসে কিনা (P42 ফিক্সের প্রমাণ)।
+3. Hook audit-এ `NativeLib.extract.libmmkv.so` PROFILE লাইন (verified size+crc)।
+4. Hook Health-এ 50 proxy লাইন OK (SKIPPED নয়); native-hook লাইন এখনো FAILED হলে ফেল করা ধাপের নাম থাকে কিনা; `pkg=` লাইন; synthetic LinkProperties লাইন।
+5. প্রোফাইল স্ক্রিনে C Lab সেকশন নেই, কোনো missing-asset টোস্ট নেই; Xposed Setting পেজে কোনো C Lab মডিউল নেই।
+6. পুরোনো অ্যাকাউন্ট এখনো ফেরে কিনা — সেটা এই প্যাচের বাইরে (NOT_DONE দেখুন)।
+
 ## Patch 42 — MMKV torn-.so ক্র্যাশ ফিক্স: atomic .so কপি + verify-then-mark + ইনস্টলে synchronous extraction + launch gate (2026-12-03)
 
 ## কেন

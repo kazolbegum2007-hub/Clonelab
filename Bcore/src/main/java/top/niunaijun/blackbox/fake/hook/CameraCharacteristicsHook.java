@@ -23,9 +23,9 @@ import top.niunaijun.blackbox.utils.Slog;
 /**
  * Fake camera CHARACTERISTICS per virtual user (Patch 32, research
  * Group 10) — what the camera IS, not what it shows. The content
- * (frames) is C Lab's job (Patch 30); this hook is the identity:
- * a camera-info app in a clone must see the profile model's
- * camera, not the real phone's.
+ * (frames) was C Lab's job (Patch 30, removed in Patch 44); this
+ * hook is the identity: a camera-info app in a clone must see the
+ * profile model's camera, not the real phone's.
  *
  * Why this shape — hook get(), never construct a fake object:
  * <ul>

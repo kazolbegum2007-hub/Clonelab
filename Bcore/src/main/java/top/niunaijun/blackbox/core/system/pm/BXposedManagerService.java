@@ -129,24 +129,20 @@ public class BXposedManagerService extends IBXposedManagerService.Stub implement
     // clone packages the module may load in. A null set means ALL
     // clones; an empty set means NO clone; a missing (userId,
     // modulePkg) entry means "never scoped" — the effective rule
-    // then depends on the module: C Lab (com.hazbu.xcam) is
-    // default-deny (it must be scoped to at least one clone before
-    // it loads anywhere, so a fresh C Lab install cannot suddenly
-    // fake the camera in every clone); every other module keeps
-    // the old behaviour (loads in all clones). This is the
+    // is allow (loads in all clones), the old behaviour. Patch 44
+    // removed the old C Lab default-deny exception along with
+    // C Lab itself: no module is special any more. This is the
     // LSPosed scope gate's equivalent: the check runs in
     // BActivityThread.loadXposed before the module class is even
     // loaded — a skipped module hooks nothing.
     //
     // First-scope rule: the first setModuleScope call for a
     // (userId, modulePkg) materialises the CURRENT effective state
-    // (all installed clones for a normal module, empty for C Lab)
-    // and then adds/removes the one clone — so toggling one clone
-    // off a normal module does not silently restrict it to a
-    // single clone, and toggling one clone on for C Lab does not
-    // open every clone. If the installed-clone list cannot be
-    // read, the set materialises empty (fail-closed: scope is a
-    // restriction, never an opening).
+    // (all installed clones) and then adds/removes the one clone —
+    // so toggling one clone off a module does not silently
+    // restrict it to a single clone. If the installed-clone list
+    // cannot be read, the set materialises empty (fail-closed:
+    // scope is a restriction, never an opening).
     //
     // Every scope write kills only the affected clone's process
     // (setModuleScope) or all processes (setModuleScopeAllClones):
@@ -163,11 +159,13 @@ public class BXposedManagerService extends IBXposedManagerService.Stub implement
             Set<String> clones = scopeSetLr(modulePkg, userId);
             if (clones == null) {
                 // No entry, or an explicit all-clones entry.
-                // Missing entry: C Lab denies, others allow.
+                // Missing entry: allow (loads in all clones) —
+                // the old behaviour for every module. (Patch 44
+                // removed the old C Lab default-deny exception.)
                 Map<String, Set<String>> modules = mXposedConfig.scopeState.get(userId);
                 boolean hasEntry = modules != null && modules.containsKey(modulePkg);
                 if (!hasEntry) {
-                    return !XposedConfig.CLAB_PACKAGE.equals(modulePkg);
+                    return true;
                 }
                 return true;
             }
@@ -186,7 +184,7 @@ public class BXposedManagerService extends IBXposedManagerService.Stub implement
                 Map<String, Set<String>> modules = mXposedConfig.scopeState.get(userId);
                 boolean hasEntry = modules != null && modules.containsKey(modulePkg);
                 if (!hasEntry) {
-                    return !XposedConfig.CLAB_PACKAGE.equals(modulePkg);
+                    return true;
                 }
                 return true;
             }
@@ -209,19 +207,14 @@ public class BXposedManagerService extends IBXposedManagerService.Stub implement
             if (clones == null) {
                 if (modules.containsKey(modulePkg)) {
                     // Explicit all-clones entry: narrowing it starts
-                    // from every installed clone, for ANY module —
-                    // C Lab included (it was explicitly opened).
+                    // from every installed clone, for ANY module.
                     clones = installedClonesLr(userId);
                 } else {
                     // First scope for this (user, module):
                     // materialise the CURRENT effective state —
-                    // all installed clones for a normal module
-                    // (its effective state is "all clones"),
-                    // empty for C Lab (its effective state is
-                    // "no clone").
-                    clones = XposedConfig.CLAB_PACKAGE.equals(modulePkg)
-                            ? new HashSet<String>()
-                            : installedClonesLr(userId);
+                    // all installed clones (its effective state
+                    // is "all clones").
+                    clones = installedClonesLr(userId);
                 }
                 modules.put(modulePkg, clones);
             }
@@ -346,8 +339,10 @@ public class BXposedManagerService extends IBXposedManagerService.Stub implement
             mXposedConfig.moduleState.remove(packageName);
             // Patch 30: an uninstalled module keeps no scope behind
             // — otherwise reinstalling it would inherit a stale
-            // per-clone scope (C Lab especially must start
-            // default-deny again, not re-open old clones).
+            // per-clone scope (it must start unscoped again, not
+            // re-open old clones). (Patch 44 removed the old C Lab
+            // default-deny exception; the rule is the same for
+            // every module now.)
             for (Map<String, Set<String>> modules : mXposedConfig.scopeState.values()) {
                 if (modules != null) {
                     modules.remove(packageName);
