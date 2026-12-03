@@ -83,6 +83,8 @@ import top.niunaijun.blackbox.fake.delegate.AppInstrumentation;
 import top.niunaijun.blackbox.fake.delegate.ContentProviderDelegate;
 import top.niunaijun.blackbox.fake.frameworks.BXposedManager;
 import top.niunaijun.blackbox.fake.hook.HookManager;
+import top.niunaijun.blackbox.fake.hook.CameraCharacteristicsHook;
+import top.niunaijun.blackbox.fake.hook.MicrophoneCharacteristicsHook;
 import top.niunaijun.blackbox.fake.hook.WebViewUserAgentHook;
 import top.niunaijun.blackbox.fake.service.HCallbackProxy;
 import top.niunaijun.blackbox.hotfix.HotfixManager;
@@ -387,6 +389,13 @@ public class BActivityThread extends IBActivityThread.Stub {
         // (reading the real default UA initialises the provider)
         // and before any app code creates a WebView.
         WebViewUserAgentHook.install();
+        // Patch 32 (research Group 10): camera/mic CHARACTERISTICS
+        // per user — what the camera/mic IS, not the content (that
+        // is C Lab, Patch 30). Hooks only; no value is read at
+        // install time (the profile loads later, in
+        // onBeforeCreateApplication) — values resolve at call time.
+        CameraCharacteristicsHook.install();
+        MicrophoneCharacteristicsHook.install();
 
         AppBindData bindData = new AppBindData();
         bindData.appInfo = applicationInfo;
@@ -1341,6 +1350,23 @@ public class BActivityThread extends IBActivityThread.Stub {
             List<InstalledModule> installedModules = BXposedManager.get().getInstalledModules();
             for (InstalledModule installedModule : installedModules) {
                 if (!installedModule.enable) {
+                    continue;
+                }
+                // Patch 30: per-clone Xposed scope — the LSPosed
+                // scope gate's equivalent. A module not scoped to
+                // this user + clone is not loaded at all (its class
+                // is never touched, so it hooks nothing), and the
+                // skip is audit-logged as BY_DESIGN. Scope is empty
+                // for every module on old configs, so unscoped
+                // modules keep the old behaviour (load everywhere)
+                // — except C Lab, which is default-deny until the
+                // user scopes it to at least one clone.
+                if (!BXposedManager.get().isModuleScoped(installedModule.packageName, getUserId(), vPackageName)) {
+                    try {
+                        HookAudit.recordPine("Xposed.Scope.skip", "BY_DESIGN",
+                                installedModule.packageName + " user=" + getUserId() + " pkg=" + vPackageName);
+                    } catch (Throwable ignored) {
+                    }
                     continue;
                 }
                 try {

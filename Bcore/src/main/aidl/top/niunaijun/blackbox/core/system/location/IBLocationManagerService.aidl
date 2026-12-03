@@ -35,6 +35,13 @@ interface IBLocationManagerService {
 
     BLocation getLocation(int userId, String pkg);
 
+    // Patch 32: the stored per-app location IGNORING the pattern —
+    // getLocation() returns null in CLOSE_MODE even when a location
+    // was stored earlier, so the clone-start seed needs this to
+    // tell "never seeded" (null) from "seeded, then turned off"
+    // (non-null: never re-enable — the user's OFF choice stands).
+    BLocation getStoredLocation(int userId, String pkg);
+
     void setGlobalLocation(in BLocation location);
 
     BLocation getGlobalLocation();

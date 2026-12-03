@@ -73,6 +73,49 @@ public class BXposedManager extends BlackManager<IBXposedManagerService> {
     }
 
     /**
+     * Patch 30: per-clone Xposed scope — the load-time gate
+     * (BActivityThread.loadXposed calls this before loading a
+     * module class). Fail-open on a binder error: a broken
+     * service call must not silently disable every module.
+     */
+    public boolean isModuleScoped(String modulePkg, int userId, String clonePkg) {
+        try {
+            return getService().isModuleScoped(modulePkg, userId, clonePkg);
+        } catch (RemoteException e) {
+            e.printStackTrace();
+        }
+        return true;
+    }
+
+    /** Patch 30: true when the module is scoped to at least one clone of this user. Fail-open on a binder error. */
+    public boolean isModuleScopedForUser(String modulePkg, int userId) {
+        try {
+            return getService().isModuleScopedForUser(modulePkg, userId);
+        } catch (RemoteException e) {
+            e.printStackTrace();
+        }
+        return true;
+    }
+
+    /** Patch 30: scope one module to (or away from) one clone of one user. Kills only that clone's process. */
+    public void setModuleScope(String modulePkg, int userId, String clonePkg, boolean scoped) {
+        try {
+            getService().setModuleScope(modulePkg, userId, clonePkg, scoped);
+        } catch (RemoteException e) {
+            e.printStackTrace();
+        }
+    }
+
+    /** Patch 30: scope one module to all clones of one user (scoped = true) or to none (false). Kills all processes. */
+    public void setModuleScopeAllClones(String modulePkg, int userId, boolean scoped) {
+        try {
+            getService().setModuleScopeAllClones(modulePkg, userId, scoped);
+        } catch (RemoteException e) {
+            e.printStackTrace();
+        }
+    }
+
+    /**
      * 杀掉全部容器应用进程，下次拉起重新 bind、加载最新配置
      */
     public void killAllProcesses() {

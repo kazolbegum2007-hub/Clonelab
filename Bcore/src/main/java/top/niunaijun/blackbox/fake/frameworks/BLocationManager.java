@@ -157,6 +157,21 @@ public class BLocationManager extends BlackManager<IBLocationManagerService> {
         return null;
     }
 
+    /**
+     * Patch 32: the stored per-app location IGNORING the pattern
+     * (getLocation() returns null in CLOSE_MODE even when a
+     * location was stored). The clone-start seed uses this to
+     * tell "never seeded" (null) from "seeded, then turned off".
+     */
+    public BLocation getStoredLocation(int userId, String pkg) {
+        try {
+            return getService().getStoredLocation(userId, pkg);
+        } catch (RemoteException e) {
+            e.printStackTrace();
+        }
+        return null;
+    }
+
     public void setGlobalLocation(BLocation location) {
         try {
             getService().setGlobalLocation(location);

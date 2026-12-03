@@ -41,6 +41,19 @@ object VirtualProfileStore {
         val wifiMac: String?,
         val proxyHost: String?,
         val proxyPort: Int?,
+        // Patch 31: the rest of the per-user proxy — username,
+        // password, type ("HTTP"/"SOCKS") and country. Stored
+        // exactly as typed (the password is never trimmed — it
+        // may contain spaces); null/blank = not set. The password
+        // lives only in this prefs file and in the clone process
+        // memory — it is never logged, audited or shown in
+        // Diagnostics. Type/country are suggestions/defaults only
+        // when the host is empty (no proxy); they are stored
+        // anyway so the choice survives.
+        val proxyUser: String? = null,
+        val proxyPass: String? = null,
+        val proxyType: String? = null,
+        val proxyCountry: String? = null,
         val imei: String?,
         val meid: String?,
         val imsi: String?,
@@ -88,7 +101,27 @@ object VirtualProfileStore {
         val systemId: String? = null,
         val provisioningId: String? = null,
         val serviceCertificate: String? = null,
-        val securityLevel: String? = null
+        val securityLevel: String? = null,
+        // Patch 30: C Lab (xCam fork) camera/mic settings, per
+        // virtual user. cameraEnabled null = off (never fake by
+        // surprise); cameraSourceType "video"/"image"/"off" (null =
+        // video); cameraMediaPath = host-side file path (never a
+        // SAF URI — the clone process could not open it;
+        // CLabSettingsWriter copies a picked file into the host
+        // xposed_remote dir); cameraRotation 0/90/180/270 (null =
+        // 0); cameraMirror null = on; micSource "mic"/"file"
+        // (null = real mic); micAudioPath = host-side audio file;
+        // micLoop null = on. Country NEVER picks a media file —
+        // only the mic audio language suggestion in the profile
+        // screen follows the profile language.
+        val cameraEnabled: Boolean? = null,
+        val cameraSourceType: String? = null,
+        val cameraMediaPath: String? = null,
+        val cameraRotation: Int? = null,
+        val cameraMirror: Boolean? = null,
+        val micSource: String? = null,
+        val micAudioPath: String? = null,
+        val micLoop: Boolean? = null
     )
 
     /** Read-only: never creates a profile and never writes. Safe to call
@@ -129,6 +162,10 @@ object VirtualProfileStore {
             screenDensityDpi = prefs.getInt("${key}_screen_dpi", -1).takeIf { it > 0 },
             proxyHost = prefs.getString("${key}_proxy_host", null)?.takeIf { it.isNotBlank() },
             proxyPort = prefs.getInt("${key}_proxy_port", -1).takeIf { it in 1..65535 },
+            proxyUser = prefs.getString("${key}_proxy_user", null)?.takeIf { it.isNotBlank() },
+            proxyPass = prefs.getString("${key}_proxy_pass", null)?.takeIf { it.isNotEmpty() },
+            proxyType = prefs.getString("${key}_proxy_type", null)?.takeIf { it.isNotBlank() },
+            proxyCountry = prefs.getString("${key}_proxy_country", null)?.takeIf { it.isNotBlank() },
             configured = prefs.getBoolean("${key}_configured", false),
             operatorName = prefs.getString("${key}_operator_name", null)?.takeIf { it.isNotBlank() },
             scanSsids = prefs.getString("${key}_scan_ssids", null)?.takeIf { it.isNotBlank() },
@@ -144,7 +181,18 @@ object VirtualProfileStore {
             systemId = prefs.getString("${key}_widevine_system_id", null)?.takeIf { it.isNotBlank() },
             provisioningId = prefs.getString("${key}_widevine_provisioning_id", null)?.takeIf { it.isNotBlank() },
             serviceCertificate = prefs.getString("${key}_widevine_service_cert", null)?.takeIf { it.isNotBlank() },
-            securityLevel = prefs.getString("${key}_widevine_security_level", null)?.takeIf { it.isNotBlank() }
+            securityLevel = prefs.getString("${key}_widevine_security_level", null)?.takeIf { it.isNotBlank() },
+            // Patch 30: C Lab camera/mic settings. Booleans are
+            // stored only when set (absent = the documented
+            // default); rotation only when it is a valid value.
+            cameraEnabled = if (prefs.contains("${key}_clab_camera_enabled")) prefs.getBoolean("${key}_clab_camera_enabled", false) else null,
+            cameraSourceType = prefs.getString("${key}_clab_camera_source", null)?.takeIf { it.isNotBlank() },
+            cameraMediaPath = prefs.getString("${key}_clab_camera_media", null)?.takeIf { it.isNotBlank() },
+            cameraRotation = prefs.getInt("${key}_clab_camera_rotation", -1).takeIf { it == 0 || it == 90 || it == 180 || it == 270 },
+            cameraMirror = if (prefs.contains("${key}_clab_camera_mirror")) prefs.getBoolean("${key}_clab_camera_mirror", true) else null,
+            micSource = prefs.getString("${key}_clab_mic_source", null)?.takeIf { it.isNotBlank() },
+            micAudioPath = prefs.getString("${key}_clab_mic_audio", null)?.takeIf { it.isNotBlank() },
+            micLoop = if (prefs.contains("${key}_clab_mic_loop")) prefs.getBoolean("${key}_clab_mic_loop", true) else null
         )
     }
 
@@ -194,6 +242,20 @@ object VirtualProfileStore {
         // pretend a proxy port was saved.
         if (settings.proxyPort == null || settings.proxyPort !in 1..65535) edit.remove("${key}_proxy_port")
         else edit.putInt("${key}_proxy_port", settings.proxyPort)
+        // Patch 31: proxy credentials / type / country, same
+        // blank-removes rule — except the password, which is
+        // stored exactly as typed (not trimmed, not blank-checked
+        // the same way: a password of only spaces is still a
+        // password, so only a truly empty value removes the key).
+        // The password is stored in this prefs file only.
+        if (settings.proxyUser.isNullOrBlank()) edit.remove("${key}_proxy_user")
+        else edit.putString("${key}_proxy_user", settings.proxyUser)
+        if (settings.proxyPass.isNullOrEmpty()) edit.remove("${key}_proxy_pass")
+        else edit.putString("${key}_proxy_pass", settings.proxyPass)
+        if (settings.proxyType.isNullOrBlank()) edit.remove("${key}_proxy_type")
+        else edit.putString("${key}_proxy_type", settings.proxyType)
+        if (settings.proxyCountry.isNullOrBlank()) edit.remove("${key}_proxy_country")
+        else edit.putString("${key}_proxy_country", settings.proxyCountry)
         if (settings.imei.isNullOrBlank()) edit.remove("${key}_imei")
         else edit.putString("${key}_imei", settings.imei)
         if (settings.meid.isNullOrBlank()) edit.remove("${key}_meid")
@@ -243,6 +305,25 @@ object VirtualProfileStore {
         else edit.putString("${key}_widevine_service_cert", settings.serviceCertificate)
         if (settings.securityLevel.isNullOrBlank()) edit.remove("${key}_widevine_security_level")
         else edit.putString("${key}_widevine_security_level", settings.securityLevel)
+        // Patch 30: C Lab camera/mic settings. Null removes the
+        // key (the documented default applies); rotation is only
+        // stored when it is a valid value.
+        if (settings.cameraEnabled == null) edit.remove("${key}_clab_camera_enabled")
+        else edit.putBoolean("${key}_clab_camera_enabled", settings.cameraEnabled)
+        if (settings.cameraSourceType.isNullOrBlank()) edit.remove("${key}_clab_camera_source")
+        else edit.putString("${key}_clab_camera_source", settings.cameraSourceType)
+        if (settings.cameraMediaPath.isNullOrBlank()) edit.remove("${key}_clab_camera_media")
+        else edit.putString("${key}_clab_camera_media", settings.cameraMediaPath)
+        if (settings.cameraRotation == null || (settings.cameraRotation != 0 && settings.cameraRotation != 90 && settings.cameraRotation != 180 && settings.cameraRotation != 270)) edit.remove("${key}_clab_camera_rotation")
+        else edit.putInt("${key}_clab_camera_rotation", settings.cameraRotation)
+        if (settings.cameraMirror == null) edit.remove("${key}_clab_camera_mirror")
+        else edit.putBoolean("${key}_clab_camera_mirror", settings.cameraMirror)
+        if (settings.micSource.isNullOrBlank()) edit.remove("${key}_clab_mic_source")
+        else edit.putString("${key}_clab_mic_source", settings.micSource)
+        if (settings.micAudioPath.isNullOrBlank()) edit.remove("${key}_clab_mic_audio")
+        else edit.putString("${key}_clab_mic_audio", settings.micAudioPath)
+        if (settings.micLoop == null) edit.remove("${key}_clab_mic_loop")
+        else edit.putBoolean("${key}_clab_mic_loop", settings.micLoop)
         if (settings.screenWidth == null || settings.screenHeight == null || settings.screenDensityDpi == null) {
             edit.remove("${key}_screen_w").remove("${key}_screen_h").remove("${key}_screen_dpi")
         } else {

@@ -138,9 +138,15 @@
     <string name="user_profile_wifi_mac_hint">Empty means the built-in fake MAC.</string>
     <string name="user_profile_wifi_mac_hint_short">e.g. aa:bb:cc:dd:ee:ff</string>
     <string name="user_profile_proxy">Proxy (optional)</string>
-    <string name="user_profile_proxy_hint">Only HTTP(S) traffic uses it. WebView and direct connections ignore it. Needs a proxy server of your own.</string>
+    <string name="user_profile_proxy_hint">Routes clone traffic through your own proxy server: HttpURLConnection, OkHttp and WebView. Needs a proxy server of your own. Empty means no proxy.</string>
     <string name="user_profile_proxy_host_hint">Proxy host, e.g. 192.168.1.10</string>
     <string name="user_profile_proxy_port_hint">Port — leave empty for the default 8080</string>
+    <string name="user_profile_proxy_user_hint">Proxy username (optional)</string>
+    <string name="user_profile_proxy_pass_hint">Proxy password (optional)</string>
+    <string name="user_profile_proxy_type">Proxy type:</string>
+    <string name="user_profile_proxy_country_hint">Proxy country, e.g. DE</string>
+    <string name="user_profile_invalid_proxy_auth">Proxy username and password need a proxy host, and a password needs a username.</string>
+    <string name="user_profile_invalid_proxy_country">Proxy country must be a 2-letter code, e.g. DE.</string>
     <string name="user_profile_invalid_android_id">Android ID must be 16 hex characters (0-9, a-f).</string>
     <string name="user_profile_invalid_mac">MAC must look like aa:bb:cc:dd:ee:ff.</string>
     <string name="user_profile_invalid_proxy">Proxy port must be 1-65535, and a port needs a host.</string>

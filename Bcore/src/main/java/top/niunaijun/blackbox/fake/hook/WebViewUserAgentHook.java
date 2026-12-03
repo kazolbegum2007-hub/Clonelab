@@ -5,8 +5,14 @@ import android.webkit.WebSettings;
 import android.webkit.WebView;
 
 import java.lang.reflect.Constructor;
+import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.concurrent.Executor;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import top.canyie.pine.Pine;
 import top.canyie.pine.callback.MethodHook;
@@ -84,6 +90,17 @@ import top.niunaijun.blackbox.utils.Slog;
  * the app's own string, not a device fingerprint.</li>
  * <li>User-Agent Client Hints ({@code Sec-CH-UA-Model} etc.) are
  * derived natively from the real Build fields and are not covered.</li>
+ * <li>Patch 29: Client Hints ARE now covered — every constructed
+ * WebView also gets {@code setUserAgentMetadataFromMap} via the
+ * Chromium support-lib boundary (reflection only, no dependency),
+ * with the profile model + the fake UA's Android and Chrome
+ * versions. Residual limits: the delegate class name and the
+ * {@code USER_AGENT_METADATA} feature presence are only proven by
+ * a phone run (logged with Slog); the brand-list contents are only
+ * proven by the round-trip read on the phone; a hand-typed custom
+ * UA override that does not parse skips metadata silently
+ * (UA-only, fail-open); the reduced-UA question ("Android 10; K")
+ * is NOT changed — it needs a phone test first.</li>
  * <li>The Chrome version in the fake UA is per-user derived
  * (120-135), not the phone's real WebView version — the real
  * default UA is captured at install time only so the provider
@@ -147,6 +164,10 @@ public final class WebViewUserAgentHook {
                     Object target = callFrame.thisObject;
                     if (target instanceof WebView) {
                         applyFakeUserAgent((WebView) target);
+                        applyFakeUserAgentMetadata((WebView) target);
+                        // Patch 31: per-user WebView proxy override
+                        // (process-wide — applied once, below).
+                        applyProxyOverride((WebView) target);
                     }
                 } catch (Throwable ignored) {
                     // Never break WebView construction.
@@ -298,6 +319,442 @@ public final class WebViewUserAgentHook {
             HookAudit.recordPine("WebView.UserAgent", "PROFILE", preview(fake));
         } catch (Throwable e) {
             Slog.e(TAG, "apply fake UA failed", e);
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Patch 29, step 1 — User-Agent Client Hints (reflection only).
+    //
+    // Why reflection, why no dependency: WebSettingsCompat
+    // .setUserAgentMetadata() calls NO hidden framework method. It
+    // calls the Chromium provider boundary interface
+    // org.chromium.support_lib_boundary.WebSettingsBoundaryInterface
+    // .setUserAgentMetadataFromMap(Map) — the final argument is only
+    // a java.util.Map (9 keys), so a reflection-only implementation
+    // works WITHOUT adding any androidx.webkit dependency. The
+    // dependency path was assessed and deliberately NOT taken
+    // (webkit 1.9.0's AAR declares minCompileSdk=34; AGP 4.0.1's
+    // behaviour there is unverified — reflection-only has zero AAR
+    // risk). Default Client Hints come from Chromium native metadata
+    // (Build fields), NOT from the UA string, so Patch 24's fake UA
+    // alone left a UA <-> hints mismatch (low-entropy Sec-CH-UA
+    // still carried the REAL WebView version).
+    //
+    // Reflection chain (all string names, from the Patch 29 research
+    // file — webkit 1.9.0 sources JAR):
+    //   WebView.getWebViewClassLoader() (public API 28+, direct call)
+    //   -> SupportLibReflectionUtil.createWebViewProviderFactory()
+    //   -> WebViewProviderFactoryBoundaryInterface
+    //        .getWebkitToCompatConverter()
+    //   -> WebkitToCompatConverterBoundaryInterface
+    //        .convertSettings(WebSettings)
+    //   -> delegate unwrap (getDelegate()) -> AwSettings
+    //        .setUserAgentMetadataFromMap(Map); fallback: the same
+    //        method via the settings InvocationHandler itself.
+    // Feature gate on the factory handler: getSupportedFeatures()
+    // must contain "USER_AGENT_METADATA" (old System WebView).
+    //
+    // Values come from ONE persona row — never from country: MODEL
+    // from effectiveModel(), Android version + Chrome major/full
+    // parsed from effectiveUserAgent(). If parsing fails (e.g. the
+    // user hand-typed a custom UA override), metadata is skipped
+    // silently — UA-only, fail-open, nothing misleading recorded.
+    // Audit is recorded at CALL time, after a round-trip read via
+    // getUserAgentMetadataMap() on the same handler (Patch 25
+    // lesson: record what was actually sent, never an
+    // install-time default). Any failure -> only metadata is not
+    // set; WebView construction must never break.
+    // ------------------------------------------------------------------
+
+    /** "Android 13" / "Android 14" inside the fake UA. */
+    private static final Pattern UA_ANDROID_VERSION =
+            Pattern.compile("Android ([0-9]+(?:\\.[0-9]+)*);");
+
+    /** "Chrome/124.0.6099.144" inside the fake UA. */
+    private static final Pattern UA_CHROME_VERSION =
+            Pattern.compile("Chrome/([0-9]+)\\.0\\.([0-9]+)\\.([0-9]+)");
+
+    /** Parsed fake-UA values, or null when the UA does not parse. */
+    private static final class ParsedUa {
+        final String androidVersion;
+        final String chromeMajor;
+        final String chromeFull;
+
+        ParsedUa(String androidVersion, String chromeMajor, String chromeFull) {
+            this.androidVersion = androidVersion;
+            this.chromeMajor = chromeMajor;
+            this.chromeFull = chromeFull;
+        }
+    }
+
+    /** Parse Android version + Chrome major/full out of the fake UA. */
+    private static ParsedUa parseFakeUserAgent(String ua) {
+        if (ua == null || ua.isEmpty()) {
+            return null;
+        }
+        Matcher android = UA_ANDROID_VERSION.matcher(ua);
+        Matcher chrome = UA_CHROME_VERSION.matcher(ua);
+        if (!android.find() || !chrome.find()) {
+            return null;
+        }
+        String major = chrome.group(1);
+        String full = major + ".0." + chrome.group(2) + "." + chrome.group(3);
+        return new ParsedUa(android.group(1), major, full);
+    }
+
+    /** Set the fake Client Hints metadata on one freshly constructed WebView. */
+    private static void applyFakeUserAgentMetadata(WebView webView) {
+        try {
+            WebSettings settings = webView.getSettings();
+            if (settings == null) {
+                return;
+            }
+            ParsedUa parsed = parseFakeUserAgent(effectiveUserAgent());
+            if (parsed == null) {
+                // Hand-typed custom UA override (or a broken profile
+                // value) that does not parse: UA-only, fail-open.
+                return;
+            }
+            String model = VirtualUserSettings.effectiveModel();
+            if (model == null || model.isEmpty()) {
+                return;
+            }
+
+            // The 9 keys of UserAgentMetadataInternal
+            // .convertUserAgentMetadataToMap() (webkit 1.9.0 sources).
+            Map<String, Object> metadata = new HashMap<String, Object>();
+            metadata.put("MODEL", model);
+            metadata.put("PLATFORM", "Android");
+            metadata.put("PLATFORM_VERSION", parsed.androidVersion);
+            String[][] brandList = new String[][]{
+                    {"Chromium", parsed.chromeMajor, parsed.chromeFull},
+                    {"Google Chrome", parsed.chromeMajor, parsed.chromeFull},
+                    {"Not-A.Brand", "99", "99.0.0.0"}
+            };
+            metadata.put("BRAND_VERSION_LIST", brandList);
+            metadata.put("MOBILE", Boolean.TRUE);
+            metadata.put("ARCHITECTURE", "");
+            metadata.put("BITNESS", Integer.valueOf(0));
+            metadata.put("WOW64", Boolean.FALSE);
+            metadata.put("FULL_VERSION", parsed.chromeFull);
+
+            ClassLoader wvLoader = webView.getWebViewClassLoader();
+            if (wvLoader == null) {
+                return;
+            }
+
+            // 1. Glue entry -> factory InvocationHandler.
+            Class<?> reflectionUtil = Class.forName(
+                    "org.chromium.support_lib_glue.SupportLibReflectionUtil",
+                    false, wvLoader);
+            Method createFactory = reflectionUtil.getDeclaredMethod(
+                    "createWebViewProviderFactory");
+            Object factoryHandlerObj = createFactory.invoke(null);
+            if (!(factoryHandlerObj instanceof InvocationHandler)) {
+                return;
+            }
+            InvocationHandler factoryHandler = (InvocationHandler) factoryHandlerObj;
+
+            // 2. Feature gate: USER_AGENT_METADATA must be supported.
+            Class<?> factoryIface = Class.forName(
+                    "org.chromium.support_lib_boundary"
+                            + ".WebViewProviderFactoryBoundaryInterface",
+                    false, wvLoader);
+            Method getFeatures = factoryIface.getMethod("getSupportedFeatures");
+            Object featuresObj = factoryHandler.invoke(null, getFeatures, null);
+            if (!(featuresObj instanceof String[])) {
+                return;
+            }
+            boolean supported = false;
+            for (String feature : (String[]) featuresObj) {
+                if ("USER_AGENT_METADATA".equals(feature)) {
+                    supported = true;
+                    break;
+                }
+            }
+            if (!supported) {
+                return;
+            }
+
+            // 3. Factory -> converter -> settings handler.
+            Method getConverter = factoryIface.getMethod("getWebkitToCompatConverter");
+            Object converterHandlerObj = factoryHandler.invoke(null, getConverter, null);
+            if (!(converterHandlerObj instanceof InvocationHandler)) {
+                return;
+            }
+            InvocationHandler converterHandler = (InvocationHandler) converterHandlerObj;
+            Class<?> converterIface = Class.forName(
+                    "org.chromium.support_lib_boundary"
+                            + ".WebkitToCompatConverterBoundaryInterface",
+                    false, wvLoader);
+            Method convertSettings = converterIface.getMethod(
+                    "convertSettings", WebSettings.class);
+            Object settingsHandlerObj = converterHandler.invoke(
+                    null, convertSettings, new Object[]{settings});
+            if (!(settingsHandlerObj instanceof InvocationHandler)) {
+                return;
+            }
+            InvocationHandler settingsHandler = (InvocationHandler) settingsHandlerObj;
+
+            // 4. Primary: unwrap the delegate (AwSettings) and call
+            // setUserAgentMetadataFromMap on it directly. Fallback:
+            // the same method via the settings handler itself.
+            Class<?> settingsIface = Class.forName(
+                    "org.chromium.support_lib_boundary.WebSettingsBoundaryInterface",
+                    false, wvLoader);
+            Method setMetadata = settingsIface.getMethod(
+                    "setUserAgentMetadataFromMap", Map.class);
+            boolean set = false;
+            try {
+                Method getDelegate = settingsHandler.getClass().getMethod("getDelegate");
+                getDelegate.setAccessible(true);
+                Object delegate = getDelegate.invoke(settingsHandler);
+                if (delegate != null) {
+                    // Phone verification needs the real class name:
+                    // the research only proves it is PROBABLY
+                    // AwSettings, from code reading.
+                    Slog.i(TAG, "UserAgentMetadata delegate class: "
+                            + delegate.getClass().getName());
+                    Method setOnDelegate = delegate.getClass().getMethod(
+                            "setUserAgentMetadataFromMap", Map.class);
+                    setOnDelegate.invoke(delegate, metadata);
+                    set = true;
+                }
+            } catch (Throwable e) {
+                Slog.d(TAG, "delegate unwrap failed, trying handler fallback", e);
+            }
+            if (!set) {
+                settingsHandler.invoke(null, setMetadata, new Object[]{metadata});
+            }
+
+            // 5. Round-trip: read back what was actually set and
+            // record THAT at call time (Patch 25 lesson).
+            String auditValue = model + " / Android " + parsed.androidVersion
+                    + " / Chrome " + parsed.chromeMajor;
+            try {
+                Method getMetadataMap = settingsIface.getMethod("getUserAgentMetadataMap");
+                Object roundTrip = settingsHandler.invoke(null, getMetadataMap, null);
+                if (roundTrip instanceof Map) {
+                    Map<?, ?> roundTripMap = (Map<?, ?>) roundTrip;
+                    Object rtModel = roundTripMap.get("MODEL");
+                    Object rtPlatform = roundTripMap.get("PLATFORM_VERSION");
+                    Object rtFull = roundTripMap.get("FULL_VERSION");
+                    if (rtModel != null && rtPlatform != null && rtFull != null) {
+                        String rtFullStr = String.valueOf(rtFull);
+                        String rtMajor = rtFullStr.contains(".")
+                                ? rtFullStr.substring(0, rtFullStr.indexOf('.'))
+                                : rtFullStr;
+                        auditValue = String.valueOf(rtModel) + " / Android "
+                                + String.valueOf(rtPlatform) + " / Chrome " + rtMajor;
+                    }
+                }
+            } catch (Throwable e) {
+                Slog.d(TAG, "UserAgentMetadata round-trip read failed", e);
+            }
+            HookAudit.recordPine("WebView.UserAgentMetadata", "PROFILE", auditValue);
+        } catch (Throwable e) {
+            // Fail-open: only the metadata is not set. WebView
+            // construction must never break because of Client Hints.
+            Slog.e(TAG, "apply fake UserAgentMetadata failed", e);
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Patch 31, step 2 — WebView proxy override (reflection only).
+    //
+    // Why reflection, why no dependency: ProxyController
+    // .setProxyOverride() calls NO hidden framework method. Like
+    // Patch 29's Client Hints, it goes through the Chromium
+    // provider boundary interface
+    // org.chromium.support_lib_boundary
+    // .ProxyControllerBoundaryInterface.setProxyOverride(String[][],
+    // String[], Runnable, Executor) — the same factory/handler
+    // chain as applyFakeUserAgentMetadata above, so a
+    // reflection-only implementation works WITHOUT adding any
+    // androidx.webkit dependency (same AAR-risk argument as Patch
+    // 29). Feature gate on the factory handler:
+    // getSupportedFeatures() must contain "PROXY_OVERRIDE".
+    //
+    // Reflection chain (all string names):
+    //   WebView.getWebViewClassLoader() (public API 28+, direct)
+    //   -> SupportLibReflectionUtil.createWebViewProviderFactory()
+    //   -> WebViewProviderFactoryBoundaryInterface
+    //        .getProxyController()
+    //   -> ProxyControllerBoundaryInterface
+    //        .setProxyOverride(String[][], String[], Runnable,
+    //          Executor) / .clearProxyOverride(Runnable, Executor)
+    // Boundary signatures verified against the Android developer
+    // reference for ProxyControllerBoundaryInterface (setProxyOverride
+    // (String[][], String[], Runnable, Executor)) and
+    // WebViewProviderFactoryBoundaryInterface (getProxyController()
+    // -> InvocationHandler), and the ProxyConfig reference for the
+    // rule format: each rule is {schemeFilter, proxyUrl} where
+    // schemeFilter is "http" / "https" / "*" (MATCH_HTTP /
+    // MATCH_HTTPS / MATCH_ALL_SCHEMES) and proxyUrl is
+    // "[scheme://]host[:port]" with scheme HTTP, HTTPS or SOCKS.
+    // The {schemeFilter, url} pair order follows webkit's
+    // ProxyControllerImpl conversion (code-reading only — NOT
+    // phone-proven; there is no boundary getter to read the rules
+    // back, so the phone egress-IP test is the only proof).
+    //
+    // Rules built here: HTTP type -> {"http","http://host:port"}
+    // + {"https","http://host:port"} (the URL scheme is the scheme
+    // spoken TO the proxy — plain HTTP, with https targets going
+    // through CONNECT); SOCKS type -> the same two filters with
+    // "socks://host:port". Bypass rules: none in profile v1
+    // (empty array). Listener: no-op; executor: runs inline.
+    //
+    // Process-wide, once: ProxyController is "a process-specific
+    // override for ... all WebViews in the app", so the first
+    // constructed WebView applies it and later ones skip it
+    // (sProxyOverrideAttempted). A no-proxy user CLEARS any
+    // override instead of leaving it unset — a recycled process
+    // must never keep the previous user's proxy (Patch 24 lesson,
+    // same as the ProxySelector). The profile is loaded by the
+    // time any WebView is constructed (applyUserProfile runs in
+    // onBeforeCreateApplication), so the values here are the live
+    // ones — unlike the Patch 25 install-time audit bug, nothing
+    // is recorded at install() time.
+    //
+    // Auth NOT covered: setProxyOverride takes no credentials,
+    // and a proxy 407 in WebView is answered through the app's
+    // own WebViewClient.onReceivedHttpAuthRequest — which cannot
+    // be injected (Patch 29's WebViewClient-wrapper analysis:
+    // no precedent, UNVERIFIED). A WebView through an
+    // authenticated proxy therefore fails auth; see NOT_DONE.md.
+    // Audit is recorded at CALL time: PROFILE + "host:port
+    // (TYPE)" on success, EMPTY on clear, ERROR on failure —
+    // never credentials.
+    // ------------------------------------------------------------------
+
+    /** True once the process-wide proxy override was attempted. */
+    private static volatile boolean sProxyOverrideAttempted;
+
+    /**
+     * The factory InvocationHandler when the named feature is
+     * supported, else null. Same glue entry as
+     * applyFakeUserAgentMetadata step 1–2, factored out so the
+     * proxy path does not duplicate the feature gate (the Client
+     * Hints method above is left untouched).
+     */
+    private static InvocationHandler getFactoryHandlerForFeature(
+            ClassLoader wvLoader, String feature) {
+        try {
+            Class<?> reflectionUtil = Class.forName(
+                    "org.chromium.support_lib_glue.SupportLibReflectionUtil",
+                    false, wvLoader);
+            Method createFactory = reflectionUtil.getDeclaredMethod(
+                    "createWebViewProviderFactory");
+            Object factoryHandlerObj = createFactory.invoke(null);
+            if (!(factoryHandlerObj instanceof InvocationHandler)) {
+                return null;
+            }
+            InvocationHandler factoryHandler =
+                    (InvocationHandler) factoryHandlerObj;
+            Class<?> factoryIface = Class.forName(
+                    "org.chromium.support_lib_boundary"
+                            + ".WebViewProviderFactoryBoundaryInterface",
+                    false, wvLoader);
+            Method getFeatures = factoryIface.getMethod("getSupportedFeatures");
+            Object featuresObj = factoryHandler.invoke(null, getFeatures, null);
+            if (!(featuresObj instanceof String[])) {
+                return null;
+            }
+            for (String f : (String[]) featuresObj) {
+                if (feature.equals(f)) {
+                    return factoryHandler;
+                }
+            }
+            return null;
+        } catch (Throwable e) {
+            Slog.d(TAG, "factory handler for " + feature + " unavailable", e);
+            return null;
+        }
+    }
+
+    /** Apply (or clear) the process-wide WebView proxy override, once. */
+    private static void applyProxyOverride(WebView webView) {
+        if (sProxyOverrideAttempted) {
+            return;
+        }
+        sProxyOverrideAttempted = true;
+        try {
+            ClassLoader wvLoader = webView.getWebViewClassLoader();
+            if (wvLoader == null) {
+                return;
+            }
+            InvocationHandler factoryHandler =
+                    getFactoryHandlerForFeature(wvLoader, "PROXY_OVERRIDE");
+            if (factoryHandler == null) {
+                Slog.d(TAG, "PROXY_OVERRIDE not supported by this WebView");
+                return;
+            }
+            Class<?> factoryIface = Class.forName(
+                    "org.chromium.support_lib_boundary"
+                            + ".WebViewProviderFactoryBoundaryInterface",
+                    false, wvLoader);
+            Method getProxyController = factoryIface.getMethod(
+                    "getProxyController");
+            Object proxyHandlerObj = factoryHandler.invoke(
+                    null, getProxyController, null);
+            if (!(proxyHandlerObj instanceof InvocationHandler)) {
+                return;
+            }
+            InvocationHandler proxyHandler =
+                    (InvocationHandler) proxyHandlerObj;
+            Class<?> proxyIface = Class.forName(
+                    "org.chromium.support_lib_boundary"
+                            + ".ProxyControllerBoundaryInterface",
+                    false, wvLoader);
+            // No-op listener + inline executor: the caller does
+            // not need to wait for the override to apply, and
+            // WebView construction must never block on it.
+            Runnable listener = new Runnable() {
+                @Override
+                public void run() {
+                }
+            };
+            Executor executor = new Executor() {
+                @Override
+                public void execute(Runnable command) {
+                    command.run();
+                }
+            };
+            if (VirtualUserSettings.hasProxy()) {
+                String host = VirtualUserSettings.getProxyHost().trim();
+                int port = VirtualUserSettings.effectiveProxyPort();
+                String proxyUrl;
+                if (VirtualUserSettings.proxyTypeIsSocks()) {
+                    proxyUrl = "socks://" + host + ":" + port;
+                } else {
+                    proxyUrl = "http://" + host + ":" + port;
+                }
+                String[][] proxyRules = new String[][]{
+                        {"http", proxyUrl},
+                        {"https", proxyUrl}
+                };
+                String[] bypassRules = new String[0];
+                Method setProxyOverride = proxyIface.getMethod(
+                        "setProxyOverride", String[][].class,
+                        String[].class, Runnable.class, Executor.class);
+                proxyHandler.invoke(null, setProxyOverride, new Object[]{
+                        proxyRules, bypassRules, listener, executor});
+                HookAudit.recordPine("WebView.ProxyOverride", "PROFILE",
+                        VirtualUserSettings.proxySummary());
+            } else {
+                Method clearProxyOverride = proxyIface.getMethod(
+                        "clearProxyOverride", Runnable.class, Executor.class);
+                proxyHandler.invoke(null, clearProxyOverride, new Object[]{
+                        listener, executor});
+                HookAudit.recordPine("WebView.ProxyOverride", "EMPTY",
+                        "(no proxy)");
+            }
+        } catch (Throwable e) {
+            // Fail-open: only the WebView proxy is not set.
+            // WebView construction must never break because of it.
+            Slog.e(TAG, "apply WebView proxy override failed", e);
+            HookAudit.recordPine("WebView.ProxyOverride", "ERROR",
+                    "override failed: " + e);
         }
     }
 

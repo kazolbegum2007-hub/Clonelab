@@ -8,6 +8,9 @@ import top.niunaijun.blackbox.BlackBoxCore
 import top.niunaijun.blackbox.app.BActivityThread
 import top.niunaijun.blackbox.app.VirtualUserSettings
 import top.niunaijun.blackbox.app.configuration.AppLifecycleCallback
+import top.niunaijun.blackbox.fake.hook.ProxyHook
+import top.niunaijun.blackbox.fake.frameworks.BLocationManager
+import top.niunaijun.blackbox.entity.location.BLocation
 import top.niunaijun.blackbox.app.configuration.ClientConfiguration
 import top.niunaijun.blackbox.core.IOCore
 import top.niunaijun.blackbox.core.env.BEnvironment
@@ -151,6 +154,14 @@ class BlackBoxLoader {
             settings.countryCode?.let { code ->
                 VirtualUserSettings.setCountryCode(code)
             } ?: VirtualUserSettings.setCountryCode(null)
+            // Patch 32: per-user fake-location coordinates into the
+            // holder (null = the profile has no point — the
+            // effective location then falls back to the profile
+            // country's capital, or null when there is no country).
+            // Without these, the clone-start seed below and the GPS
+            // consistency helpers would never see the profile point.
+            VirtualUserSettings.setLocationLatitude(settings.locationLatitude)
+            VirtualUserSettings.setLocationLongitude(settings.locationLongitude)
             settings.androidId?.let { id ->
                 VirtualUserSettings.setAndroidId(id)
             } ?: VirtualUserSettings.setAndroidId(null)
@@ -224,6 +235,23 @@ class BlackBoxLoader {
             settings.securityLevel?.let { level ->
                 VirtualUserSettings.setSecurityLevel(level)
             } ?: VirtualUserSettings.setSecurityLevel(null)
+            // Patch 30: C Lab camera/mic settings (null = the
+            // documented defaults in VirtualUserSettings). The
+            // fork's settings adapter reads these inside the clone
+            // process — without these lines a saved camera choice
+            // would never reach the clone.
+            VirtualUserSettings.setCameraEnabled(settings.cameraEnabled)
+            settings.cameraSourceType?.let { VirtualUserSettings.setCameraSourceType(it) }
+                ?: VirtualUserSettings.setCameraSourceType(null)
+            settings.cameraMediaPath?.let { VirtualUserSettings.setCameraMediaPath(it) }
+                ?: VirtualUserSettings.setCameraMediaPath(null)
+            VirtualUserSettings.setCameraRotation(settings.cameraRotation)
+            VirtualUserSettings.setCameraMirror(settings.cameraMirror)
+            settings.micSource?.let { VirtualUserSettings.setMicSource(it) }
+                ?: VirtualUserSettings.setMicSource(null)
+            settings.micAudioPath?.let { VirtualUserSettings.setMicAudioPath(it) }
+                ?: VirtualUserSettings.setMicAudioPath(null)
+            VirtualUserSettings.setMicLoop(settings.micLoop)
             settings.deviceName?.let { name ->
                 VirtualUserSettings.setDeviceName(name)
             } ?: VirtualUserSettings.setDeviceName(null)
@@ -240,29 +268,124 @@ class BlackBoxLoader {
             // the phone's real addresses.
             redirectSysNetMacs(userId)
             redirectProcNetTables(userId, settings)
-            // Optional HTTP(S) proxy for this user. Only stacks that
-            // honour the JVM proxy properties use it (HttpURLConnection,
-            // OkHttp); WebView and raw sockets ignore it, and it needs a
-            // proxy server of the user's own — nothing is proxied to a
-            // built-in server. The else branch matters: a recycled
-            // process must never keep the previous user's proxy
-            // (Patch 24 — without the clear, a no-proxy user could
-            // inherit the last user's proxy server).
+            // Patch 31: per-user proxy (host/port/user/pass/type/
+            // country) into the holder FIRST — ProxyHook.install()
+            // below reads it from there. Same pattern as the
+            // device fields above: without these, a saved proxy
+            // would never reach the clone process. The password is
+            // passed only in memory, to the holder and the
+            // authenticator — it is never logged anywhere.
+            settings.proxyHost?.let { VirtualUserSettings.setProxyHost(it) }
+                ?: VirtualUserSettings.setProxyHost(null)
+            VirtualUserSettings.setProxyPort(settings.proxyPort)
+            settings.proxyUser?.let { VirtualUserSettings.setProxyUser(it) }
+                ?: VirtualUserSettings.setProxyUser(null)
+            settings.proxyPass?.let { VirtualUserSettings.setProxyPass(it) }
+                ?: VirtualUserSettings.setProxyPass(null)
+            settings.proxyType?.let { VirtualUserSettings.setProxyType(it) }
+                ?: VirtualUserSettings.setProxyType(null)
+            settings.proxyCountry?.let { VirtualUserSettings.setProxyCountry(it) }
+                ?: VirtualUserSettings.setProxyCountry(null)
+            // Patch 31: per-process ProxySelector + Authenticator
+            // (ProxyHook) — routes this clone's HttpURLConnection
+            // and default-OkHttp traffic through the user's proxy,
+            // with credentials for proxy challenges. Installs in
+            // the clone process only (this runs in
+            // beforeCreateApplication); a no-proxy user gets a
+            // DIRECT selector, never the previous user's proxy.
+            ProxyHook.install()
+            // Optional HTTP(S)/SOCKS proxy for this user. The JVM
+            // proxy system properties are belt-and-braces for
+            // stacks that read them directly instead of asking the
+            // ProxySelector (the selector above is the real
+            // mechanism for HttpURLConnection/OkHttp; WebView has
+            // its own override in WebViewUserAgentHook). HTTP type
+            // sets http/https props, SOCKS type sets socks props —
+            // never both at once. The else branch matters: a
+            // recycled process must never keep the previous user's
+            // proxy (Patch 24 — without the clear, a no-proxy user
+            // could inherit the last user's proxy server).
             if (settings.proxyHost?.isNotBlank() == true) {
                 val host = settings.proxyHost!!
                 val port = settings.proxyPort ?: 8080
-                System.setProperty("http.proxyHost", host)
-                System.setProperty("http.proxyPort", port.toString())
-                System.setProperty("https.proxyHost", host)
-                System.setProperty("https.proxyPort", port.toString())
+                if (VirtualUserSettings.proxyTypeIsSocks()) {
+                    System.clearProperty("http.proxyHost")
+                    System.clearProperty("http.proxyPort")
+                    System.clearProperty("https.proxyHost")
+                    System.clearProperty("https.proxyPort")
+                    System.setProperty("socksProxyHost", host)
+                    System.setProperty("socksProxyPort", port.toString())
+                } else {
+                    System.clearProperty("socksProxyHost")
+                    System.clearProperty("socksProxyPort")
+                    System.setProperty("http.proxyHost", host)
+                    System.setProperty("http.proxyPort", port.toString())
+                    System.setProperty("https.proxyHost", host)
+                    System.setProperty("https.proxyPort", port.toString())
+                }
             } else {
                 System.clearProperty("http.proxyHost")
                 System.clearProperty("http.proxyPort")
                 System.clearProperty("https.proxyHost")
                 System.clearProperty("https.proxyPort")
+                System.clearProperty("socksProxyHost")
+                System.clearProperty("socksProxyPort")
             }
+            // Patch 32: seed the profile location into the fake
+            // location service at clone start (see
+            // seedProfileLocation below).
+            seedProfileLocation(userId)
         } catch (e: Throwable) {
             Log.w(TAG, "Failed to apply user profile for user $userId", e)
+        }
+    }
+
+    /**
+     * Patch 32 — GPS consistency: seed the profile location at
+     * clone start.
+     *
+     * Gap it closes: the profile location (capital of the profile
+     * country, or a map-picked point) was only applied at INSTALL
+     * time (AppsRepository.applyUserDefaultLocation). An app
+     * installed BEFORE the profile got a location, or a profile
+     * whose country changed later, kept reporting the REAL GPS
+     * from the ILocationManagerProxy (its pattern stayed
+     * CLOSE_MODE with no stored location). Now every clone start
+     * applies the effective profile location — stored point, else
+     * the profile country's capital — through the SAME fake
+     * location service the proxy already reads, so getLastKnown /
+     * getCurrent / requestLocationUpdates all return it without
+     * any change to the proxy itself.
+     *
+     * Guards (all load-bearing):
+     * - No effective location (no country, no stored point) ->
+     *   nothing to seed; the clone keeps real GPS unless the user
+     *   set a per-app fake location (unchanged behaviour).
+     * - Pattern is not CLOSE_MODE -> the user already chose
+     *   (OWN/GLOBAL fake, or a per-app setting): never overwrite.
+     * - A stored location already exists (getStoredLocation,
+     *   ignoring the pattern) -> never re-enable. This is how a
+     *   user's explicit OFF survives: disabling fake location
+     *   sets CLOSE_MODE but LEAVES the stored point, so the next
+     *   launch sees a stored location and does not re-seed.
+     * Runs in the clone process (applyUserProfile); a recycled
+     * process re-runs it, but the guards make it idempotent.
+     * Best effort: any failure is logged, never thrown — a
+     * seeding failure must never break clone startup.
+     */
+    private fun seedProfileLocation(userId: Int) {
+        try {
+            val latitude = VirtualUserSettings.effectiveLocationLatitude() ?: return
+            val longitude = VirtualUserSettings.effectiveLocationLongitude() ?: return
+            val pkg = BActivityThread.getAppPackageName() ?: return
+            val locationManager = BLocationManager.get()
+            if (locationManager.getPattern(userId, pkg) != BLocationManager.CLOSE_MODE) return
+            if (locationManager.getStoredLocation(userId, pkg) != null) return
+            locationManager.setLocation(userId, pkg, BLocation(latitude, longitude))
+            locationManager.setPattern(userId, pkg, BLocationManager.OWN_MODE)
+            AppLogger.success("FAKE_LOCATION", "Applied user $userId profile location to $pkg at clone start")
+        } catch (e: Exception) {
+            Log.w(TAG, "Could not seed profile location for user $userId", e)
         }
     }
 

@@ -8,20 +8,28 @@ import android.text.InputFilter
 import android.text.InputType
 import android.view.ViewGroup
 import android.widget.ArrayAdapter
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.Spinner
+import android.widget.Switch
 import android.widget.TextView
 import androidx.activity.result.contract.ActivityResultContracts
 import top.niunaijun.blackbox.entity.location.BLocation
 import com.clonelab.app.R
 import com.clonelab.app.data.FakeLocationRepository
+import com.clonelab.app.data.profile.CLabSettingsWriter
 import com.clonelab.app.data.profile.VirtualProfileStore
 import com.clonelab.app.databinding.ActivityUserProfileBinding
 import com.clonelab.app.util.inflate
 import com.clonelab.app.util.toast
 import com.clonelab.app.view.base.LoadingActivity
 import com.clonelab.app.view.fake.FollowMyLocationOverlay
+import com.clonelab.app.view.xp.XpActivity
+import top.niunaijun.blackbox.BlackBoxCore
 import top.niunaijun.blackbox.app.VirtualUserSettings
+import top.niunaijun.blackbox.entity.pm.XposedConfig
+import top.niunaijun.blackbox.fake.frameworks.BXposedManager
 import java.util.TimeZone
 
 /**
@@ -144,6 +152,24 @@ class UserProfileActivity : LoadingActivity() {
     private lateinit var serialEdit: EditText
     private lateinit var userAgentEdit: EditText
     private lateinit var deviceIdentityText: TextView
+
+    // Patch 30 fields, built programmatically in
+    // addPatch30CLabFields (no layout views exist for them yet).
+    // Nullable, not lateinit: the section is only built when
+    // Xposed is enabled AND the C Lab module is installed and
+    // enabled — when it is not built, saveAndFinish keeps the
+    // stored C Lab values instead of wiping them.
+    private var cameraEnabledSwitch: Switch? = null
+    private var cameraSourceSpinner: Spinner? = null
+    private var cameraMediaEdit: EditText? = null
+    private var cameraRotationSpinner: Spinner? = null
+    private var cameraMirrorSwitch: Switch? = null
+    private var micSourceSpinner: Spinner? = null
+    private var micAudioEdit: EditText? = null
+    private var micLoopSwitch: Switch? = null
+    private var clabFieldsContainer: LinearLayout? = null
+    private var clabScopeHint: TextView? = null
+    private var clabMicHint: TextView? = null
 
     // Guards the country auto-fill: the spinner fires once when the
     // screen loads, and re-picking the same country must not refill.
@@ -299,6 +325,48 @@ class UserProfileActivity : LoadingActivity() {
             }
         }
 
+    // Patch 30: C Lab (xCam fork) camera/mic options. The camera
+    // source and mic source are stored as the first element; the
+    // rotation as the Int first element. Country never picks a
+    // media file — only the mic audio language suggestion follows
+    // the profile language (see updateClabMicHint).
+    private val cameraSourceOptions = listOf(
+        "video" to "Video file",
+        "image" to "Still image",
+        "off" to "Off"
+    )
+    private val cameraRotationOptions = listOf(
+        0 to "0°",
+        90 to "90°",
+        180 to "180°",
+        270 to "270°"
+    )
+    private val micSourceOptions = listOf(
+        "mic" to "Real microphone",
+        "file" to "Audio file"
+    )
+
+    // Patch 30: media pickers. A picked file is copied at once
+    // into the host xposed_remote dir (CLabSettingsWriter) — the
+    // clone process cannot open the SAF URI itself — and the
+    // EditText holds the host path afterwards.
+    private val cameraMediaPicker =
+        registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+            if (uri != null) {
+                val copied = CLabSettingsWriter.copyUriToHostDir(this, currentUserID(), uri, "camera")
+                if (copied != null) cameraMediaEdit?.setText(copied)
+                else toast("Could not copy the media file.")
+            }
+        }
+    private val micAudioPicker =
+        registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+            if (uri != null) {
+                val copied = CLabSettingsWriter.copyUriToHostDir(this, currentUserID(), uri, "mic")
+                if (copied != null) micAudioEdit?.setText(copied)
+                else toast("Could not copy the audio file.")
+            }
+        }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(viewBinding.root)
@@ -310,12 +378,21 @@ class UserProfileActivity : LoadingActivity() {
         setupSpinner(viewBinding.timezoneSpinner, timezoneOptions.map { it.second })
         setupSpinner(viewBinding.countrySpinner, countryOptions.map { it.second })
         setupSpinner(viewBinding.screenSpinner, screenOptions.map { it.second })
+        // Patch 31: proxy type — HTTP or SOCKS. Protocol names,
+        // not translated strings. Selection is read in
+        // saveAndFinish by position (0 = HTTP, 1 = SOCKS).
+        setupSpinner(viewBinding.proxyTypeSpinner, listOf("HTTP", "SOCKS"))
         // Patch 22 fields (operator name, fake-SIM summary, scan
         // networks) — built here so they exist before any field is
         // populated or any country pick can fill them.
         addPatch22ProfileFields()
         // Patch 24 fields (device identity) — same reason.
         addPatch24DeviceFields()
+        // Patch 30 fields (C Lab camera/mic) — same reason. The
+        // section only builds when Xposed is enabled and the C Lab
+        // module is installed and enabled; otherwise a hint +
+        // button to the Xposed page is shown instead.
+        addPatch30CLabFields()
 
         val settings = VirtualProfileStore.getSettings(this, currentUserID())
         viewBinding.languageSpinner.setSelection(indexOf(languageOptions, settings.languageTag))
@@ -334,6 +411,10 @@ class UserProfileActivity : LoadingActivity() {
                     fillEmptyIdentityFields()
                     val label = countryOptions.firstOrNull { it.first == code }?.second ?: code
                     toast(getString(R.string.user_profile_country_filled, label))
+                    // Patch 30: the mic audio language suggestion
+                    // follows the profile language — refresh it
+                    // even when the country did not change.
+                    updateClabMicHint()
                     return
                 }
                 // Patch 23: capture the old country first — a
@@ -342,6 +423,11 @@ class UserProfileActivity : LoadingActivity() {
                 val oldCountry = lastAppliedCountry
                 lastAppliedCountry = code
                 applyCountryDefaults(oldCountry, code)
+                // Patch 30: a country pick never regenerates the
+                // camera/mic media fields (a media file has no
+                // country) — only the mic audio language suggestion
+                // follows the new profile language.
+                updateClabMicHint()
             }
 
             override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {}
@@ -354,6 +440,14 @@ class UserProfileActivity : LoadingActivity() {
         viewBinding.wifiMacEdit.setText(settings.wifiMac ?: "")
         viewBinding.proxyHostEdit.setText(settings.proxyHost ?: "")
         viewBinding.proxyPortEdit.setText(settings.proxyPort?.toString() ?: "")
+        // Patch 31: no Generate button for any of these — proxy
+        // values are user-supplied, never derived. The password
+        // is shown as typed (textPassword masks it on screen).
+        viewBinding.proxyUserEdit.setText(settings.proxyUser ?: "")
+        viewBinding.proxyPassEdit.setText(settings.proxyPass ?: "")
+        viewBinding.proxyTypeSpinner.setSelection(
+            if (settings.proxyType == "SOCKS" || settings.proxyType == "SOCKS5") 1 else 0)
+        viewBinding.proxyCountryEdit.setText(settings.proxyCountry ?: "")
         viewBinding.generateAndroidIdButton.setOnClickListener {
             viewBinding.androidIdEdit.setText(generateAndroidId())
         }
@@ -441,6 +535,23 @@ class UserProfileActivity : LoadingActivity() {
         serialEdit.setText(settings.serial ?: "")
         userAgentEdit.setText(settings.userAgent ?: "")
         updateDeviceIdentityText()
+        // Patch 30: stored C Lab settings — only when the section
+        // was built (Xposed on + C Lab installed/enabled). The
+        // guards matter: when the section is absent the stored
+        // values stay untouched (saveAndFinish reuses them).
+        cameraEnabledSwitch?.isChecked = settings.cameraEnabled == true
+        cameraSourceSpinner?.setSelection(
+            cameraSourceOptions.indexOfFirst { it.first == settings.cameraSourceType }.takeIf { it >= 0 } ?: 0)
+        cameraMediaEdit?.setText(settings.cameraMediaPath ?: "")
+        cameraRotationSpinner?.setSelection(
+            cameraRotationOptions.indexOfFirst { it.first == settings.cameraRotation }.takeIf { it >= 0 } ?: 0)
+        cameraMirrorSwitch?.isChecked = settings.cameraMirror != false
+        micSourceSpinner?.setSelection(
+            micSourceOptions.indexOfFirst { it.first == settings.micSource }.takeIf { it >= 0 } ?: 0)
+        micAudioEdit?.setText(settings.micAudioPath ?: "")
+        micLoopSwitch?.isChecked = settings.micLoop != false
+        updateClabMicHint()
+        updateClabFieldsVisibility()
         // Patch 23: the fake-SIM summary follows a hand edit at
         // once — typing a phone number, IMSI or operator name
         // refreshes it without waiting for a Generate button or a
@@ -491,6 +602,10 @@ class UserProfileActivity : LoadingActivity() {
             viewBinding.wifiMacEdit.setText("")
             viewBinding.proxyHostEdit.setText("")
             viewBinding.proxyPortEdit.setText("")
+            viewBinding.proxyUserEdit.setText("")
+            viewBinding.proxyPassEdit.setText("")
+            viewBinding.proxyTypeSpinner.setSelection(0)
+            viewBinding.proxyCountryEdit.setText("")
             viewBinding.imeiEdit.setText("")
             viewBinding.meidEdit.setText("")
             viewBinding.imsiEdit.setText("")
@@ -517,6 +632,21 @@ class UserProfileActivity : LoadingActivity() {
             serialEdit.setText("")
             userAgentEdit.setText("")
             updateDeviceIdentityText()
+            // Patch 30: reset the C Lab fields to their defaults
+            // (camera off, video source, no media, 0 rotation,
+            // mirror on, real mic, no audio, loop on). The scope
+            // checkboxes are NOT reset here — scope is per-clone
+            // and lives in the Xposed config, not in this profile.
+            cameraEnabledSwitch?.isChecked = false
+            cameraSourceSpinner?.setSelection(0)
+            cameraMediaEdit?.setText("")
+            cameraRotationSpinner?.setSelection(0)
+            cameraMirrorSwitch?.isChecked = true
+            micSourceSpinner?.setSelection(0)
+            micAudioEdit?.setText("")
+            micLoopSwitch?.isChecked = true
+            updateClabMicHint()
+            updateClabFieldsVisibility()
         }
     }
 
@@ -648,6 +778,15 @@ class UserProfileActivity : LoadingActivity() {
         if (viewBinding.imsiEdit.text.isNullOrBlank()) {
             viewBinding.imsiEdit.setText(generateImsi(countryCode))
         }
+        // Patch 31: the proxy country follows the profile country
+        // as a DEFAULT SUGGESTION only (research Group 7 mismatch
+        // rule: IP country = GPS country = timezone = locale =
+        // MCC). It fills only while the field is empty — a
+        // hand-typed proxy country is never overwritten, and the
+        // user can change it to any country afterwards.
+        if (viewBinding.proxyCountryEdit.text.isNullOrBlank()) {
+            viewBinding.proxyCountryEdit.setText(countryCode)
+        }
         if (pendingLatitude == null || pendingLongitude == null) {
             pendingLatitude = defaults.latitude
             pendingLongitude = defaults.longitude
@@ -775,7 +914,11 @@ class UserProfileActivity : LoadingActivity() {
      * already filled — so it is safe to run on a same-country
      * re-pick as well as on a real country change. The proxy has
      * no generated value: it needs a server of the user's own, so
-     * it is left alone (empty means no proxy). Patch 22: the
+     * it is left alone (empty means no proxy) — host, port,
+     * username, password and type are never filled here, and the
+     * proxy country is only suggested (when empty) by
+     * applyCountryDefaults on a country pick, never generated.
+     * Patch 22: the
      * operator name comes from the selected country's operator
      * table (never a generic placeholder — a country the table does
      * not know leaves the field empty), and the Wi-Fi scan networks
@@ -1325,6 +1468,209 @@ class UserProfileActivity : LoadingActivity() {
     }
 
     /**
+     * Patch 30: the "Camera & Mic (C Lab)" section, built in code
+     * because the profile layout has no views for it yet (same
+     * style as the Patch 22/24 sections).
+     *
+     * Visibility gate (research section d): the section builds
+     * only when (i) Xposed is enabled globally and (ii) the C Lab
+     * module is installed and enabled. When either is missing, a
+     * hint line + a button to the Xposed page is shown instead —
+     * the camera/mic fields and the scope switches cannot work
+     * without them. (iii) The camera/mic FIELDS show only when
+     * C Lab is scoped to at least one clone of this user
+     * (updateClabFieldsVisibility); until then only the per-clone
+     * scope switches show, so the user can turn scope on in the
+     * first place. C Lab is default-deny: a fresh install is
+     * scoped to no clone.
+     *
+     * Scope switches: one CheckBox per clone installed in this
+     * user, writing BXposedManager.setModuleScope (which kills
+     * only that clone's process, so the new scope applies on the
+     * next launch). The camera/mic fields write into the profile
+     * store (saveAndFinish) — country never touches them; only
+     * the mic audio language suggestion follows the language.
+     */
+    private fun addPatch30CLabFields() {
+        val container = profileFormContainer() ?: return
+        val saveRow = viewBinding.saveButton.parent as? ViewGroup ?: return
+        var insertAt = container.indexOfChild(saveRow).takeIf { it >= 0 } ?: container.childCount
+        val userId = currentUserID()
+        val xpOn = try { BXposedManager.get().isXPEnable() } catch (e: Throwable) { false }
+        val clabOn = try { BXposedManager.get().isModuleEnable(XposedConfig.CLAB_PACKAGE) } catch (e: Throwable) { false }
+        if (!xpOn || !clabOn) {
+            container.addView(sectionHint("Camera & Mic (C Lab) is off: enable Xposed and the C Lab module on the Xposed page first, then come back here to pick which clones it runs in. C Lab is a separate Xposed module (xCam fork, GPL-3.0)."), insertAt++)
+            val openXpButton = android.widget.Button(this).apply {
+                layoutParams = LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(4) }
+                text = "Open Xposed page"
+                setOnClickListener { XpActivity.start(this@UserProfileActivity) }
+            }
+            container.addView(openXpButton, insertAt++)
+            return
+        }
+
+        container.addView(sectionLabel("Camera & Mic (C Lab)"), insertAt++)
+        container.addView(sectionHint("C Lab — xCam (hazbu) based, GPL-3.0. It replaces the camera feed with a video or image and the mic input with an audio file, per clone. Default is the real camera and mic — nothing is faked until you switch it on and scope it to a clone below."), insertAt++)
+        container.addView(sectionLabel("C Lab scope — which clones it runs in"), insertAt++)
+        clabScopeHint = TextView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) }
+            textSize = 14f
+        }
+        container.addView(clabScopeHint, insertAt++)
+        val clones = try {
+            BlackBoxCore.get().getInstalledApplications(0, userId)
+        } catch (e: Throwable) {
+            emptyList<android.content.pm.ApplicationInfo>()
+        }.filter { it.packageName != XposedConfig.CLAB_PACKAGE }
+            .sortedBy { info ->
+                try { info.loadLabel(packageManager).toString() } catch (e: Throwable) { info.packageName }
+            }
+        if (clones.isEmpty()) {
+            container.addView(sectionHint("No clones installed in this user yet — install a clone first, then scope C Lab to it."), insertAt++)
+        }
+        for (info in clones) {
+            val label = try { info.loadLabel(packageManager).toString() } catch (e: Throwable) { info.packageName }
+            val checkBox = CheckBox(this).apply {
+                layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) }
+                text = "$label (${info.packageName})"
+                isChecked = try { BXposedManager.get().isModuleScoped(XposedConfig.CLAB_PACKAGE, userId, info.packageName) } catch (e: Throwable) { false }
+            }
+            checkBox.setOnCheckedChangeListener { _, checked ->
+                try { BXposedManager.get().setModuleScope(XposedConfig.CLAB_PACKAGE, userId, info.packageName, checked) } catch (e: Throwable) { }
+                updateClabFieldsVisibility()
+            }
+            container.addView(checkBox, insertAt++)
+        }
+
+        // The camera/mic fields live in their own container so
+        // they can hide as one block until at least one clone is
+        // scoped (gate (iii) above).
+        val fields = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        clabFieldsContainer = fields
+        container.addView(fields, insertAt++)
+
+        fields.addView(sectionLabel("Camera source"))
+        cameraEnabledSwitch = Switch(this).apply {
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) }
+            text = "Fake camera source on"
+        }
+        fields.addView(cameraEnabledSwitch)
+        fields.addView(sectionHint("Off means the real camera. On means clones scoped above show the file below instead of the real camera."))
+        val sourceSpinner = Spinner(this).apply {
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) }
+            adapter = ArrayAdapter(this@UserProfileActivity, android.R.layout.simple_spinner_dropdown_item, cameraSourceOptions.map { it.second })
+        }
+        cameraSourceSpinner = sourceSpinner
+        fields.addView(sourceSpinner)
+        fields.addView(sectionLabel("Camera media file"))
+        fields.addView(sectionHint("Video file (.mp4) or still image. Picking copies the file into CloneLab's own folder — the clone reads the copy, not the original."))
+        val mediaRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        cameraMediaEdit = EditText(this).apply {
+            layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+            hint = "e.g. /storage/emulated/0/DCIM/fake.mp4"
+            inputType = InputType.TYPE_CLASS_TEXT
+            filters = arrayOf(InputFilter.LengthFilter(512))
+        }
+        mediaRow.addView(cameraMediaEdit)
+        val mediaPickButton = android.widget.Button(this).apply {
+            layoutParams = LinearLayout.LayoutParams(-2, -2).apply {
+                marginStart = dp(8)
+            }
+            text = "Pick file"
+            setOnClickListener { cameraMediaPicker.launch("*/*") }
+        }
+        mediaRow.addView(mediaPickButton)
+        fields.addView(mediaRow.apply {
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) }
+        })
+        fields.addView(sectionLabel("Rotation"))
+        val rotationSpinner = Spinner(this).apply {
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) }
+            adapter = ArrayAdapter(this@UserProfileActivity, android.R.layout.simple_spinner_dropdown_item, cameraRotationOptions.map { it.second })
+        }
+        cameraRotationSpinner = rotationSpinner
+        fields.addView(rotationSpinner)
+        cameraMirrorSwitch = Switch(this).apply {
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) }
+            text = "Mirror (front camera)"
+        }
+        fields.addView(cameraMirrorSwitch)
+        fields.addView(sectionHint("On mirrors the fake feed like a selfie preview."))
+        fields.addView(sectionLabel("Mic source"))
+        val micSpinner = Spinner(this).apply {
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) }
+            adapter = ArrayAdapter(this@UserProfileActivity, android.R.layout.simple_spinner_dropdown_item, micSourceOptions.map { it.second })
+        }
+        micSourceSpinner = micSpinner
+        fields.addView(micSpinner)
+        fields.addView(sectionLabel("Mic audio file"))
+        val micRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        micAudioEdit = EditText(this).apply {
+            layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+            hint = "e.g. /storage/emulated/0/Music/fake.mp3"
+            inputType = InputType.TYPE_CLASS_TEXT
+            filters = arrayOf(InputFilter.LengthFilter(512))
+        }
+        micRow.addView(micAudioEdit)
+        val micPickButton = android.widget.Button(this).apply {
+            layoutParams = LinearLayout.LayoutParams(-2, -2).apply {
+                marginStart = dp(8)
+            }
+            text = "Pick file"
+            setOnClickListener { micAudioPicker.launch("audio/*") }
+        }
+        micRow.addView(micPickButton)
+        fields.addView(micRow.apply {
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) }
+        })
+        micLoopSwitch = Switch(this).apply {
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) }
+            text = "Loop audio file"
+        }
+        fields.addView(micLoopSwitch)
+        clabMicHint = TextView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) }
+            textSize = 14f
+        }
+        fields.addView(clabMicHint)
+        fields.addView(sectionHint("C Lab — xCam by hazbu, GPL-3.0. Camera characteristics (lens, sensor size) are NOT faked by C Lab — an app reading them still sees the real camera."))
+    }
+
+    /**
+     * Patch 30: gate (iii) — the camera/mic fields show only
+     * when C Lab is scoped to at least one clone of this user.
+     * The scope hint always shows the current scope state, so the
+     * user can see why the fields are hidden.
+     */
+    private fun updateClabFieldsVisibility() {
+        val container = clabFieldsContainer ?: return
+        val scoped = try {
+            BXposedManager.get().isModuleScopedForUser(XposedConfig.CLAB_PACKAGE, currentUserID())
+        } catch (e: Throwable) {
+            false
+        }
+        container.visibility = if (scoped) android.view.View.VISIBLE else android.view.View.GONE
+        clabScopeHint?.text = if (scoped) {
+            "C Lab is scoped to at least one clone above — the camera/mic fields below apply to those clones."
+        } else {
+            "C Lab is not scoped to any clone of this user yet — turn on at least one clone above to show the camera/mic fields."
+        }
+    }
+
+    /**
+     * Patch 30: the mic audio language suggestion — the ONLY thing
+     * the profile language decides for C Lab. Country never picks
+     * a media file (a video file has no country).
+     */
+    private fun updateClabMicHint() {
+        val hint = clabMicHint ?: return
+        val lang = selectedLanguage()
+        val langName = languageOptions.firstOrNull { it.first == lang }?.second
+            ?: "the profile language"
+        hint.text = "Country does not pick a media file. When the mic source is an audio file, pick one in $langName to match this profile."
+    }
+
+    /**
      * One device-identity field row: a label, a hint and an EditText
      * + Generate button row, inserted at [insertAt] (3 views). The
      * Generate button writes [generate] into the field and refreshes
@@ -1772,6 +2118,68 @@ class UserProfileActivity : LoadingActivity() {
             toast("User agent must be 512 characters or fewer.")
             return
         }
+        // Patch 30: C Lab camera/mic settings. When the section
+        // was not built (Xposed off or C Lab not installed /
+        // enabled), the stored values are reused untouched — the
+        // user never loses a saved camera choice because the
+        // section hid. When it was built, an emptied field saves
+        // as empty (not restored from storage).
+        val storedClab = VirtualProfileStore.getSettings(this, currentUserID())
+        val cameraEnabled = cameraEnabledSwitch?.isChecked ?: storedClab.cameraEnabled
+        val cameraSourceType = cameraSourceSpinner?.let { cameraSourceOptions[it.selectedItemPosition].first }
+            ?: storedClab.cameraSourceType
+        var cameraMediaPath: String? = if (cameraMediaEdit != null) {
+            cameraMediaEdit!!.text.toString().trim().ifEmpty { null }
+        } else {
+            storedClab.cameraMediaPath
+        }
+        val cameraRotation = cameraRotationSpinner?.let { cameraRotationOptions[it.selectedItemPosition].first }
+            ?: storedClab.cameraRotation
+        val cameraMirror = cameraMirrorSwitch?.isChecked ?: storedClab.cameraMirror
+        val micSource = micSourceSpinner?.let { micSourceOptions[it.selectedItemPosition].first }
+            ?: storedClab.micSource
+        var micAudioPath: String? = if (micAudioEdit != null) {
+            micAudioEdit!!.text.toString().trim().ifEmpty { null }
+        } else {
+            storedClab.micAudioPath
+        }
+        val micLoop = micLoopSwitch?.isChecked ?: storedClab.micLoop
+        if ((cameraMediaPath?.length ?: 0) > 512) {
+            toast("Camera media path must be 512 characters or fewer.")
+            return
+        }
+        if ((micAudioPath?.length ?: 0) > 512) {
+            toast("Mic audio path must be 512 characters or fewer.")
+            return
+        }
+        // A pasted content:// URI is copied into the host
+        // xposed_remote dir now (the clone process cannot open a
+        // SAF URI); a plain file path is copied there too when it
+        // exists, so the clone reads the copy instead of a path
+        // the IO redirect would remap (e.g. /sdcard). A failed
+        // content copy aborts the save — a saved dead URI would
+        // only pretend the camera is faked. A failed plain-file
+        // copy keeps the typed path (best effort).
+        if (cameraMediaPath != null && cameraMediaPath.startsWith("content://")) {
+            val copied = CLabSettingsWriter.ensureHostCopy(this, currentUserID(), cameraMediaPath, "camera")
+            if (copied == null) {
+                toast("Could not copy the camera media file.")
+                return
+            }
+            cameraMediaPath = copied
+        } else if (cameraMediaPath != null) {
+            cameraMediaPath = CLabSettingsWriter.copyFileToHostDir(this, currentUserID(), cameraMediaPath, "camera")
+        }
+        if (micAudioPath != null && micAudioPath.startsWith("content://")) {
+            val copied = CLabSettingsWriter.ensureHostCopy(this, currentUserID(), micAudioPath, "mic")
+            if (copied == null) {
+                toast("Could not copy the mic audio file.")
+                return
+            }
+            micAudioPath = copied
+        } else if (micAudioPath != null) {
+            micAudioPath = CLabSettingsWriter.copyFileToHostDir(this, currentUserID(), micAudioPath, "mic")
+        }
         val localIp = viewBinding.localIpEdit.text.toString().trim()
         if (localIp.isNotEmpty() && !VirtualUserSettings.isValidLocalIp(localIp)) {
             toast(R.string.user_profile_invalid_local_ip)
@@ -1793,6 +2201,30 @@ class UserProfileActivity : LoadingActivity() {
             toast(R.string.user_profile_invalid_proxy)
             return
         }
+        // Patch 31: proxy credentials / country. The password is
+        // NOT trimmed (it may contain spaces); the username and
+        // the country are. Credentials without a host are a
+        // mistake, and a password without a username is
+        // meaningless — both are rejected, never silently dropped.
+        // The type always has a value (spinner, HTTP default).
+        // The country is only a 2-letter code when set; an empty
+        // country is fine (the proxy simply has no country tag).
+        val proxyUser = viewBinding.proxyUserEdit.text.toString().trim()
+        val proxyPass = viewBinding.proxyPassEdit.text.toString()
+        val proxyType = if (viewBinding.proxyTypeSpinner.selectedItemPosition == 1) "SOCKS" else "HTTP"
+        val proxyCountry = viewBinding.proxyCountryEdit.text.toString().trim().toUpperCase()
+        if (proxyHost.isEmpty() && (proxyUser.isNotEmpty() || proxyPass.isNotEmpty())) {
+            toast(R.string.user_profile_invalid_proxy_auth)
+            return
+        }
+        if (proxyUser.isEmpty() && proxyPass.isNotEmpty()) {
+            toast(R.string.user_profile_invalid_proxy_auth)
+            return
+        }
+        if (proxyCountry.isNotEmpty() && !VirtualUserSettings.isValidProxyCountry(proxyCountry)) {
+            toast(R.string.user_profile_invalid_proxy_country)
+            return
+        }
         val settings = VirtualProfileStore.Settings(
             userId = currentUserID(),
             languageTag = selectedLanguage(),
@@ -1804,6 +2236,15 @@ class UserProfileActivity : LoadingActivity() {
             wifiMac = wifiMac.ifEmpty { null },
             proxyHost = proxyHost.ifEmpty { null },
             proxyPort = if (proxyHost.isEmpty()) null else (proxyPort ?: 8080),
+            // Patch 31: credentials / type / country. The type and
+            // the country are stored even without a host, so the
+            // choice survives until the user adds a host; the
+            // credentials are stored only with a host (the
+            // validation above rejects them without one).
+            proxyUser = proxyUser.ifEmpty { null },
+            proxyPass = if (proxyPass.isEmpty()) null else proxyPass,
+            proxyType = proxyType,
+            proxyCountry = proxyCountry.ifEmpty { null },
             imei = imei.ifEmpty { null },
             meid = meid.ifEmpty { null },
             imsi = imsi.ifEmpty { null },
@@ -1830,7 +2271,15 @@ class UserProfileActivity : LoadingActivity() {
             buildId = buildId.ifEmpty { null },
             fingerprint = fingerprint.ifEmpty { null },
             serial = serial.ifEmpty { null },
-            userAgent = userAgent.ifEmpty { null }
+            userAgent = userAgent.ifEmpty { null },
+            cameraEnabled = cameraEnabled,
+            cameraSourceType = cameraSourceType,
+            cameraMediaPath = cameraMediaPath,
+            cameraRotation = cameraRotation,
+            cameraMirror = cameraMirror,
+            micSource = micSource,
+            micAudioPath = micAudioPath,
+            micLoop = micLoop
         )
         // The old default location, so apps still on it can be moved to
         // the new one below. Read before saving, when it is still old.
@@ -1843,6 +2292,17 @@ class UserProfileActivity : LoadingActivity() {
                 currentUserID(),
                 oldSettings.locationLatitude, oldSettings.locationLongitude,
                 settings.locationLatitude, settings.locationLongitude
+            )
+            // Patch 30: write the fork's fallback settings before
+            // any clone launches (the fork reads them at first
+            // Context attach). Best effort — the in-process
+            // VirtualUserSettings path carries the same values.
+            CLabSettingsWriter.writeRemotePrefs(
+                this, currentUserID(),
+                cameraEnabled == true,
+                cameraMediaPath,
+                cameraMirror != false,
+                cameraRotation ?: 0
             )
             toast(R.string.user_profile_saved)
             val result = Intent().putExtra(EXTRA_USER_ID, currentUserID())

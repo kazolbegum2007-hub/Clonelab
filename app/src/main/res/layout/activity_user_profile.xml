@@ -723,6 +723,52 @@
                     android:hint="@string/user_profile_proxy_port_hint"
                     android:inputType="number" />
 
+            <EditText
+                    android:id="@+id/proxy_user_edit"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:hint="@string/user_profile_proxy_user_hint"
+                    android:inputType="text" />
+
+            <EditText
+                    android:id="@+id/proxy_pass_edit"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:hint="@string/user_profile_proxy_pass_hint"
+                    android:inputType="textPassword" />
+
+            <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:orientation="horizontal">
+
+                <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_gravity="center_vertical"
+                        android:text="@string/user_profile_proxy_type"
+                        android:textSize="14sp" />
+
+                <Spinner
+                        android:id="@+id/proxy_type_spinner"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="8dp" />
+
+                <EditText
+                        android:id="@+id/proxy_country_edit"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="16dp"
+                        android:layout_weight="1"
+                        android:hint="@string/user_profile_proxy_country_hint"
+                        android:inputType="textCapCharacters"
+                        android:maxLength="2" />
+            </LinearLayout>
+
             <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"

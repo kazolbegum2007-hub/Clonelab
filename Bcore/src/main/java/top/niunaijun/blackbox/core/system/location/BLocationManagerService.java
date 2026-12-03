@@ -195,6 +195,13 @@ public class BLocationManagerService extends IBLocationManagerService.Stub imple
         }
     }
 
+    // Patch 32: stored location ignoring the pattern — see the
+    // AIDL comment. Never creates a location, only reports one.
+    @Override
+    public BLocation getStoredLocation(int userId, String pkg) {
+        return getOrCreateConfig(userId, pkg).location;
+    }
+
     @Override
     public void setGlobalLocation(BLocation location) {
         synchronized (mGlobalConfig) {

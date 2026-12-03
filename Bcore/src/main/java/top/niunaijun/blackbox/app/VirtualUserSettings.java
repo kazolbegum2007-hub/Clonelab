@@ -1,5 +1,7 @@
 package top.niunaijun.blackbox.app;
 
+import java.net.InetSocketAddress;
+import java.net.Proxy;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -54,6 +56,15 @@ public class VirtualUserSettings {
     private static volatile String sSecurityLevel;
     private static volatile String sDeviceName;
     private static volatile String sLocalIp;
+    // Patch 32: per-user fake-location coordinates (profile value).
+    // Stored profile lat/lon (the capital of the profile country,
+    // or a map-picked point) — null when the profile has none.
+    // The clone-start seed (BlackBoxLoader) and the GPS
+    // consistency helpers below read these; the effective
+    // location falls back to the profile country's capital when
+    // no stored point exists.
+    private static volatile Double sLocationLatitude;
+    private static volatile Double sLocationLongitude;
     private static volatile String sOperatorName;
     private static volatile List<String> sScanSsids;
     private static volatile String sModel;
@@ -65,6 +76,42 @@ public class VirtualUserSettings {
     private static volatile String sFingerprint;
     private static volatile String sSerial;
     private static volatile String sUserAgent;
+    // Patch 31: per-user proxy (network) for this virtual user.
+    // Stored profile values only — the proxy is user-supplied
+    // (host, port, credentials, type, country), never derived and
+    // never generated. Empty host = no proxy (current behaviour).
+    // The ProxyHook (per-process ProxySelector + Authenticator)
+    // and the WebView proxy override read these; the profile
+    // screen writes them. The password lives ONLY here (in
+    // memory, per clone process) and in the profile store — it is
+    // never logged, never audited, never shown in Diagnostics.
+    private static volatile String sProxyHost;
+    private static volatile Integer sProxyPort;
+    private static volatile String sProxyUser;
+    private static volatile String sProxyPass;
+    private static volatile String sProxyType;
+    private static volatile String sProxyCountry;
+    // Patch 30: C Lab (xCam fork) camera/mic settings for this
+    // virtual user. Read by the C Lab fork's settings adapter
+    // (CLabSettings — reflection, no Bcore dependency at fork
+    // build time) inside the clone process, so the fork needs no
+    // IPC and the values are per-user by construction. A media
+    // path is a host-side file path (CLabSettingsWriter copies a
+    // picked file into the host xposed_remote dir) — never a SAF
+    // URI, which the clone process could not open. Country never
+    // picks a media file (no natural relation); only the mic
+    // audio LANGUAGE suggestion in the profile screen follows the
+    // profile language. Defaults: camera off (never fake by
+    // surprise), source video, rotation 0, mirror on (selfie
+    // preview is mirrored by nature), mic real, mic loop on.
+    private static volatile Boolean sCameraEnabled;
+    private static volatile String sCameraSourceType;
+    private static volatile String sCameraMediaPath;
+    private static volatile Integer sCameraRotation;
+    private static volatile Boolean sCameraMirror;
+    private static volatile String sMicSource;
+    private static volatile String sMicAudioPath;
+    private static volatile Boolean sMicLoop;
     private static volatile Integer sScreenWidth;
     private static volatile Integer sScreenHeight;
     private static volatile Integer sScreenDensityDpi;
@@ -606,6 +653,9 @@ public class VirtualUserSettings {
         sSecurityLevel = null;
         sDeviceName = null;
         sLocalIp = null;
+        // Patch 32: per-user fake-location coordinates.
+        sLocationLatitude = null;
+        sLocationLongitude = null;
         sOperatorName = null;
         sScanSsids = null;
         sModel = null;
@@ -617,6 +667,22 @@ public class VirtualUserSettings {
         sFingerprint = null;
         sSerial = null;
         sUserAgent = null;
+        // Patch 31: per-user proxy.
+        sProxyHost = null;
+        sProxyPort = null;
+        sProxyUser = null;
+        sProxyPass = null;
+        sProxyType = null;
+        sProxyCountry = null;
+        // Patch 30: C Lab camera/mic settings.
+        sCameraEnabled = null;
+        sCameraSourceType = null;
+        sCameraMediaPath = null;
+        sCameraRotation = null;
+        sCameraMirror = null;
+        sMicSource = null;
+        sMicAudioPath = null;
+        sMicLoop = null;
         sScreenWidth = null;
         sScreenHeight = null;
         sScreenDensityDpi = null;
@@ -1825,6 +1891,116 @@ public class VirtualUserSettings {
         return sUserAgent;
     }
 
+    // Patch 30: C Lab camera/mic settings (see the field comment
+    // above). Null means "not set": camera disabled, source video,
+    // no media file, rotation 0, mirror on, mic real, no audio
+    // file, mic loop on. The fork reads these through the
+    // reflection adapter (CLabSettings), never directly.
+    public static void setCameraEnabled(Boolean enabled) {
+        sCameraEnabled = enabled;
+    }
+
+    public static Boolean getCameraEnabled() {
+        return sCameraEnabled;
+    }
+
+    /** True only when the user switched the camera source on. */
+    public static boolean isCameraEnabled() {
+        return sCameraEnabled != null && sCameraEnabled;
+    }
+
+    public static void setCameraSourceType(String sourceType) {
+        sCameraSourceType = sourceType;
+    }
+
+    public static String getCameraSourceType() {
+        return sCameraSourceType;
+    }
+
+    /** "video", "image" or "off" — "video" when nothing is set. */
+    public static String effectiveCameraSourceType() {
+        if (sCameraSourceType != null && !sCameraSourceType.isEmpty()) {
+            return sCameraSourceType;
+        }
+        return "video";
+    }
+
+    public static void setCameraMediaPath(String mediaPath) {
+        sCameraMediaPath = mediaPath;
+    }
+
+    public static String getCameraMediaPath() {
+        return sCameraMediaPath;
+    }
+
+    public static void setCameraRotation(Integer rotation) {
+        sCameraRotation = rotation;
+    }
+
+    public static Integer getCameraRotation() {
+        return sCameraRotation;
+    }
+
+    /** 0, 90, 180 or 270 — 0 when nothing is set. */
+    public static int effectiveCameraRotation() {
+        if (sCameraRotation != null
+                && (sCameraRotation == 0 || sCameraRotation == 90
+                || sCameraRotation == 180 || sCameraRotation == 270)) {
+            return sCameraRotation;
+        }
+        return 0;
+    }
+
+    public static void setCameraMirror(Boolean mirror) {
+        sCameraMirror = mirror;
+    }
+
+    public static Boolean getCameraMirror() {
+        return sCameraMirror;
+    }
+
+    /** Mirror on when nothing is set (selfie-style preview). */
+    public static boolean isCameraMirror() {
+        return sCameraMirror == null || sCameraMirror;
+    }
+
+    public static void setMicSource(String micSource) {
+        sMicSource = micSource;
+    }
+
+    public static String getMicSource() {
+        return sMicSource;
+    }
+
+    /** "mic" or "file" — "mic" (the real microphone) when nothing is set. */
+    public static String effectiveMicSource() {
+        if (sMicSource != null && !sMicSource.isEmpty()) {
+            return sMicSource;
+        }
+        return "mic";
+    }
+
+    public static void setMicAudioPath(String audioPath) {
+        sMicAudioPath = audioPath;
+    }
+
+    public static String getMicAudioPath() {
+        return sMicAudioPath;
+    }
+
+    public static void setMicLoop(Boolean loop) {
+        sMicLoop = loop;
+    }
+
+    public static Boolean getMicLoop() {
+        return sMicLoop;
+    }
+
+    /** Loop on when nothing is set. */
+    public static boolean isMicLoop() {
+        return sMicLoop == null || sMicLoop;
+    }
+
     public static String effectiveUserAgent(int userId, String model, String buildId,
             String languageTag, String countryCode) {
         String[] entry = derivedDeviceEntry(userId);
@@ -1861,5 +2037,630 @@ public class VirtualUserSettings {
                 + " Build/" + fakeBuildId + "; " + lang + ") AppleWebKit/537.36"
                 + " (KHTML, like Gecko) Chrome/" + major + ".0." + build + "." + patch
                 + " Mobile Safari/537.36";
+    }
+
+    // ------------------------------------------------------------------
+    // Patch 32: camera characteristics + GPS consistency (research
+    // Group 10).
+    //
+    // (a) CAMERA_TABLE — one row per DEVICE_TABLE row, same order,
+    // keyed by the model name (column 0). Only the MAIN (wide)
+    // rear camera and the single front camera are modelled: those
+    // are the cameras a video-chat / camera-info app opens
+    // (camera ids "0" rear, "1" front). Ultrawide / telephoto /
+    // macro lenses have no row — an app that enumerates them sees
+    // the real phone's values for THOSE ids only (NOT_DONE.md).
+    //
+    // Columns (all strings, parsed by cameraSpec()):
+    //   0 model (must equal DEVICE_TABLE column 0)
+    //   1 rear MP, full resolution (VERIFIED — published spec)
+    //   2 rear aperture f-number (VERIFIED — published spec)
+    //   3 rear sensor size, 1/x inch-type denominator (VERIFIED —
+    //     published spec; 1.56 means a 1/1.56" sensor)
+    //   4 rear pixel-array width (DERIVED — full-res 4:3 pixels
+    //     for the MP count, e.g. 50 MP -> 8160x6120)
+    //   5 rear pixel-array height (DERIVED, as column 4)
+    //   6 rear focal length in mm, ACTUAL lens focal length —
+    //     NOT the 35 mm-equivalent printed in spec sheets
+    //     (DERIVED — f_actual = f_equiv * sensorDiag / 43.27,
+    //     sensorDiag = 16 / denom mm; per-model inputs in
+    //     CHANGES_BN.md)
+    //   7 rear OIS "1"/"0" (VERIFIED — OIS listed in the spec or not)
+    //   8 rear 4K video "1"/"0" (VERIFIED — max video resolution)
+    //   9 front MP (VERIFIED)
+    //  10 front aperture f-number (VERIFIED)
+    //  11 front sensor size denominator (VERIFIED where published;
+    //     DERIVED from MP x pixel pitch where the spec sheet does
+    //     not print it — Pixel 7a and Galaxy S23 fronts)
+    //  12 front pixel-array width (DERIVED, as column 4)
+    //  13 front pixel-array height (DERIVED, as column 4)
+    //  14 front focal length in mm (DERIVED, as column 6)
+    //  15 front autofocus "1"/"0" (VERIFIED — AF listed, else
+    //     fixed focus)
+    //  16 front 4K video "1"/"0" (VERIFIED)
+    //
+    // NOT in this table (computed, so the Camera2 and Camera1
+    // hooks can never disagree): physical sensor size in mm
+    // (diag = 16 / denom mm, 4:3 -> w = diag*0.8, h = diag*0.6)
+    // and view angles (2*atan(size / (2*focal))). Sensitivity /
+    // exposure ranges are generic DERIVED values, not per-model
+    // (no spec sheet publishes them): rear ISO 50-3200, front
+    // ISO 50-1600; exposure 125000 ns - 30 s rear, 125000 ns -
+    // 10 s front; max frame duration 1 s; colour filter RGGB (0).
+    // Flash: rear LED flash true on all six models (VERIFIED),
+    // front false on all six (no front LED flash on any of them —
+    // "screen flash" on the Redmi Note 12 / Reno10 is not a flash
+    // unit, so it does not count). All derived values are labelled
+    // DERIVED in CHANGES_BN.md, never presented as real specs.
+    //
+    // (b) CAPITAL_TABLE — the profile countries' capitals: the
+    // SAME lat/lon/timezone triples as the profile screen's
+    // countryDefaults (UserProfileActivity.kt), copied verbatim
+    // so the Java side and the UI can never disagree about what
+    // "the capital of XX" means. A stored profile location wins
+    // over the capital; the capital is the fallback when the
+    // profile has a country but no stored point.
+    // ------------------------------------------------------------------
+
+    /** One camera (rear or front) of one device-table model. */
+    public static final class CameraSpec {
+        public final String model;
+        public final boolean rear;
+        public final int mp;
+        public final float aperture;
+        public final double sensorDenom;
+        public final int pixelW;
+        public final int pixelH;
+        public final float focalMm;
+        public final boolean ois;
+        public final boolean video4K;
+        public final float minFocus;
+
+        CameraSpec(String model, boolean rear, int mp, float aperture,
+                double sensorDenom, int pixelW, int pixelH,
+                float focalMm, boolean ois, boolean video4K,
+                float minFocus) {
+            this.model = model;
+            this.rear = rear;
+            this.mp = mp;
+            this.aperture = aperture;
+            this.sensorDenom = sensorDenom;
+            this.pixelW = pixelW;
+            this.pixelH = pixelH;
+            this.focalMm = focalMm;
+            this.ois = ois;
+            this.video4K = video4K;
+            this.minFocus = minFocus;
+        }
+
+        /** Physical sensor size in mm, from the 1/x" type: diag = 16/x. */
+        public float[] physicalSizeMm() {
+            float diag = (float) (16.0 / sensorDenom);
+            return new float[]{diag * 0.8f, diag * 0.6f};
+        }
+
+        /** Horizontal view angle in degrees, from sensor width + focal. */
+        public float horizontalViewAngle() {
+            float[] size = physicalSizeMm();
+            return (float) Math.toDegrees(2.0
+                    * Math.atan(size[0] / (2.0f * focalMm)));
+        }
+
+        /** Vertical view angle in degrees, from sensor height + focal. */
+        public float verticalViewAngle() {
+            float[] size = physicalSizeMm();
+            return (float) Math.toDegrees(2.0
+                    * Math.atan(size[1] / (2.0f * focalMm)));
+        }
+    }
+
+    private static final String[][] CAMERA_TABLE = {
+        // SM-A546B Galaxy A54: rear 50 MP f/1.8 1/1.56" 8160x6120
+        // 5.5 mm OIS 4K; front 32 MP f/2.2 1/2.74" 6528x4896
+        // 3.4 mm fixed-focus 4K.
+        {"SM-A546B", "50", "1.8", "1.56", "8160", "6120", "5.5", "1", "1",
+            "32", "2.2", "2.74", "6528", "4896", "3.4", "0", "1"},
+        // Pixel 7a: rear 64 MP f/1.89 1/1.73" 9248x6936 5.6 mm OIS
+        // 4K; front 13 MP f/2.2 1/2.73" (derived) 4208x3120
+        // 2.7 mm fixed-focus 4K.
+        {"Pixel 7a", "64", "1.89", "1.73", "9248", "6936", "5.6", "1", "1",
+            "13", "2.2", "2.73", "4208", "3120", "2.7", "0", "1"},
+        // Redmi Note 12: rear 48 MP f/1.8 1/2.0" 8000x6000 4.8 mm
+        // no OIS 1080p; front 13 MP f/2.45 1/3.0" 4208x3120
+        // 3.2 mm fixed-focus 1080p.
+        {"Redmi Note 12", "48", "1.8", "2.0", "8000", "6000", "4.8", "0", "0",
+            "13", "2.45", "3.0", "4208", "3120", "3.2", "0", "0"},
+        // SM-S911B Galaxy S23: rear 50 MP f/1.8 1/1.56" 8160x6120
+        // 5.7 mm OIS 4K; front 12 MP f/2.2 1/2.86" (derived)
+        // 4000x3000 3.4 mm Dual Pixel AF 4K.
+        {"SM-S911B", "50", "1.8", "1.56", "8160", "6120", "5.7", "1", "1",
+            "12", "2.2", "2.86", "4000", "3000", "3.4", "1", "1"},
+        // V2310 vivo V29: rear 50 MP f/1.88 1/1.56" 8160x6120
+        // 5.5 mm OIS 4K; front 50 MP f/2.0 1/2.76" 8160x6120
+        // 2.9 mm AF 1080p.
+        {"V2310", "50", "1.88", "1.56", "8160", "6120", "5.5", "1", "1",
+            "50", "2.0", "2.76", "8160", "6120", "2.9", "1", "0"},
+        // CPH2487 OPPO Reno10: rear 64 MP f/1.7 1/2" 9248x6936
+        // 4.6 mm no OIS 4K; front 32 MP f/2.4 1/2.74" 6528x4896
+        // 3.0 mm AF 1080p.
+        {"CPH2487", "64", "1.7", "2.0", "9248", "6936", "4.6", "0", "1",
+            "32", "2.4", "2.74", "6528", "4896", "3.0", "1", "0"}
+    };
+
+    /**
+     * The camera spec for one side of the model a clone reports
+     * (effectiveModel), or null when that model has no camera row
+     * (e.g. a hand-typed model override that matches no table
+     * row). Null means "do not fake": the hooks pass the real
+     * characteristics through rather than presenting values for
+     * a different model. All six device-table models have rows.
+     */
+    public static CameraSpec cameraSpec(boolean rear) {
+        return cameraSpecForModel(effectiveModel(), rear);
+    }
+
+    /** The camera spec for one side of the given model, or null. */
+    public static CameraSpec cameraSpecForModel(String model, boolean rear) {
+        if (model == null || model.isEmpty()) {
+            return null;
+        }
+        for (int i = 0; i < CAMERA_TABLE.length; i++) {
+            String[] row = CAMERA_TABLE[i];
+            if (!model.equals(row[0])) {
+                continue;
+            }
+            try {
+                if (rear) {
+                    // All six rear cameras have PDAF/AF: minimum
+                    // focus distance 0.1 dioptres (10 cm).
+                    return new CameraSpec(model, true,
+                            Integer.parseInt(row[1]),
+                            Float.parseFloat(row[2]),
+                            Double.parseDouble(row[3]),
+                            Integer.parseInt(row[4]),
+                            Integer.parseInt(row[5]),
+                            Float.parseFloat(row[6]),
+                            "1".equals(row[7]),
+                            "1".equals(row[8]),
+                            0.1f);
+                } else {
+                    // Fixed-focus front: 0.0 dioptres; AF front:
+                    // 0.1 dioptres, as the rear.
+                    float minFocus = "1".equals(row[15]) ? 0.1f : 0.0f;
+                    return new CameraSpec(model, false,
+                            Integer.parseInt(row[9]),
+                            Float.parseFloat(row[10]),
+                            Double.parseDouble(row[11]),
+                            Integer.parseInt(row[12]),
+                            Integer.parseInt(row[13]),
+                            Float.parseFloat(row[14]),
+                            false,
+                            "1".equals(row[16]),
+                            minFocus);
+                }
+            } catch (Throwable ignored) {
+                return null;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * One Diagnostics line for the camera characteristics a clone
+     * reports: model + both cameras (MP + aperture + sensor type),
+     * or the honest pass-through note when the model has no row.
+     */
+    public static String cameraSummary() {
+        String model = effectiveModel();
+        CameraSpec rear = cameraSpecForModel(model, true);
+        CameraSpec front = cameraSpecForModel(model, false);
+        if (rear == null || front == null) {
+            return model + " — no camera row (unknown model: "
+                    + "characteristics pass through real)";
+        }
+        return model + " — rear " + rear.mp + " MP f/" + rear.aperture
+                + " (1/" + rear.sensorDenom + "\", "
+                + rear.pixelW + "x" + rear.pixelH + ", " + rear.focalMm
+                + " mm, flash yes, " + (rear.ois ? "OIS" : "no OIS") + ")"
+                + ", front " + front.mp + " MP f/" + front.aperture
+                + " (1/" + front.sensorDenom + "\", "
+                + front.pixelW + "x" + front.pixelH + ", " + front.focalMm
+                + " mm) — characteristics faked";
+    }
+
+    // ------------------------------------------------------------------
+    // Patch 32 (b): per-user fake-location coordinates + GPS
+    // consistency (research Groups 7 + 10: one persona — location
+    // country == profile country == timezone country == operator
+    // country).
+    // ------------------------------------------------------------------
+
+    public static void setLocationLatitude(Double latitude) {
+        sLocationLatitude = latitude;
+    }
+
+    public static Double getLocationLatitude() {
+        return sLocationLatitude;
+    }
+
+    public static void setLocationLongitude(Double longitude) {
+        sLocationLongitude = longitude;
+    }
+
+    public static Double getLocationLongitude() {
+        return sLocationLongitude;
+    }
+
+    /**
+     * The latitude a clone's fake location uses: the stored
+     * profile point when set, else the capital of the profile
+     * country, else null (no location to fake — the clone keeps
+     * real GPS unless the user set a per-app fake location).
+     */
+    public static Double effectiveLocationLatitude() {
+        if (sLocationLatitude != null) {
+            return sLocationLatitude;
+        }
+        double[] capital = capitalForCountry(sCountryCode);
+        return capital == null ? null : Double.valueOf(capital[0]);
+    }
+
+    /** As {@link #effectiveLocationLatitude()}, for longitude. */
+    public static Double effectiveLocationLongitude() {
+        if (sLocationLongitude != null) {
+            return sLocationLongitude;
+        }
+        double[] capital = capitalForCountry(sCountryCode);
+        return capital == null ? null : Double.valueOf(capital[1]);
+    }
+
+    /**
+     * Capital coordinates + timezone per profile country — the
+     * SAME triples as the profile screen's countryDefaults,
+     * copied verbatim. Columns: country, latitude, longitude,
+     * IANA timezone id. Where the screen uses a same-offset zone
+     * (ES/IT -> Europe/Paris, NL/SE/NO/DK -> Europe/Berlin,
+     * SA -> Asia/Istanbul, MY/PH -> Asia/Singapore, CA ->
+     * America/New_York, VN -> Asia/Bangkok), this table does the
+     * same — the timezone check compares against THIS table, so
+     * a screen-chosen timezone always matches its own country.
+     */
+    private static final String[][] CAPITAL_TABLE = {
+        {"BD", "23.8103", "90.4125", "Asia/Dhaka"},
+        {"IN", "28.6139", "77.2090", "Asia/Kolkata"},
+        {"PK", "33.6844", "73.0479", "Asia/Karachi"},
+        {"FI", "60.1699", "24.9384", "Europe/Helsinki"},
+        {"GB", "51.5074", "-0.1278", "Europe/London"},
+        {"US", "38.9072", "-77.0369", "America/New_York"},
+        {"DE", "52.5200", "13.4050", "Europe/Berlin"},
+        {"FR", "48.8566", "2.3522", "Europe/Paris"},
+        {"ES", "40.4168", "-3.7038", "Europe/Paris"},
+        {"IT", "41.9028", "12.4964", "Europe/Paris"},
+        {"NL", "52.3676", "4.9041", "Europe/Berlin"},
+        {"SE", "59.3293", "18.0686", "Europe/Berlin"},
+        {"NO", "59.9139", "10.7522", "Europe/Berlin"},
+        {"DK", "55.6761", "12.5683", "Europe/Berlin"},
+        {"RU", "55.7558", "37.6173", "Europe/Moscow"},
+        {"UA", "50.4501", "30.5234", "Europe/Kyiv"},
+        {"TR", "39.9334", "32.8597", "Asia/Istanbul"},
+        {"SA", "24.7136", "46.6753", "Asia/Istanbul"},
+        {"AE", "24.4539", "54.3773", "Asia/Dubai"},
+        {"EG", "30.0444", "31.2357", "Africa/Cairo"},
+        {"NG", "9.0579", "7.4951", "Africa/Lagos"},
+        {"BR", "-15.8267", "-47.9218", "America/Sao_Paulo"},
+        {"MX", "19.4326", "-99.1332", "America/Mexico_City"},
+        {"CA", "45.4215", "-75.6972", "America/New_York"},
+        {"AU", "-35.2809", "149.1300", "Australia/Sydney"},
+        {"JP", "35.6762", "139.6503", "Asia/Tokyo"},
+        {"KR", "37.5665", "126.9780", "Asia/Seoul"},
+        {"CN", "39.9042", "116.4074", "Asia/Shanghai"},
+        {"ID", "-6.2088", "106.8456", "Asia/Jakarta"},
+        {"MY", "3.1390", "101.6869", "Asia/Singapore"},
+        {"TH", "13.7563", "100.5018", "Asia/Bangkok"},
+        {"VN", "21.0278", "105.8342", "Asia/Bangkok"},
+        {"PH", "14.5995", "120.9842", "Asia/Singapore"}
+    };
+
+    /** Capital {latitude, longitude} for a country, or null. */
+    public static double[] capitalForCountry(String countryCode) {
+        if (countryCode == null || countryCode.isEmpty()) {
+            return null;
+        }
+        for (int i = 0; i < CAPITAL_TABLE.length; i++) {
+            if (countryCode.equalsIgnoreCase(CAPITAL_TABLE[i][0])) {
+                try {
+                    return new double[]{
+                        Double.parseDouble(CAPITAL_TABLE[i][1]),
+                        Double.parseDouble(CAPITAL_TABLE[i][2])};
+                } catch (Throwable ignored) {
+                    return null;
+                }
+            }
+        }
+        return null;
+    }
+
+    /** The timezone id the profile screen assigns to a country, or null. */
+    public static String timezoneForCountry(String countryCode) {
+        if (countryCode == null || countryCode.isEmpty()) {
+            return null;
+        }
+        for (int i = 0; i < CAPITAL_TABLE.length; i++) {
+            if (countryCode.equalsIgnoreCase(CAPITAL_TABLE[i][0])) {
+                return CAPITAL_TABLE[i][3];
+            }
+        }
+        return null;
+    }
+
+    /**
+     * True when the given timezone id is the one the profile
+     * screen assigns to the given country. A hand-changed
+     * timezone that differs from the country's table zone is a
+     * MISMATCH (location/timezone/operator no longer agree).
+     */
+    public static boolean timezoneMatchesCountry(String timezoneId,
+            String countryCode) {
+        if (timezoneId == null || countryCode == null) {
+            return false;
+        }
+        String expected = timezoneForCountry(countryCode);
+        return expected != null && expected.equals(timezoneId);
+    }
+
+    /**
+     * The country a lat/lon belongs to, by capital match: the
+     * country whose capital is within 0.05 degrees (about 5 km)
+     * on both axes. Null when the point is no capital — a
+     * user-picked map point, whose country cannot be known
+     * offline. Null is CUSTOM/unknown, never a mismatch: only a
+     * capital of a DIFFERENT country is a mismatch.
+     */
+    public static String countryForLocation(double latitude,
+            double longitude) {
+        for (int i = 0; i < CAPITAL_TABLE.length; i++) {
+            try {
+                double capLat = Double.parseDouble(CAPITAL_TABLE[i][1]);
+                double capLon = Double.parseDouble(CAPITAL_TABLE[i][2]);
+                if (Math.abs(latitude - capLat) <= 0.05
+                        && Math.abs(longitude - capLon) <= 0.05) {
+                    return CAPITAL_TABLE[i][0];
+                }
+            } catch (Throwable ignored) {
+                // Skip a malformed row, never break the lookup.
+            }
+        }
+        return null;
+    }
+
+    /**
+     * The country the effective fake location belongs to (capital
+     * match), or null when there is no effective location or it
+     * is a custom map point. Diagnostics uses this for the
+     * MATCH/MISMATCH/CUSTOM line.
+     */
+    public static String effectiveLocationCountry() {
+        Double lat = effectiveLocationLatitude();
+        Double lon = effectiveLocationLongitude();
+        if (lat == null || lon == null) {
+            return null;
+        }
+        return countryForLocation(lat.doubleValue(), lon.doubleValue());
+    }
+
+    // ------------------------------------------------------------------
+    // Patch 31: per-user proxy (network).
+    //
+    // The proxy is entirely user-supplied: host, port, username,
+    // password, type (HTTP/SOCKS) and country. NOTHING here is
+    // derived or generated — an empty host means no proxy, exactly
+    // as before this patch. The profile screen owns the values
+    // (VirtualProfileStore persists them); applyUserProfile pushes
+    // them into this holder; the ProxyHook (per-process
+    // ProxySelector + Authenticator) and the WebView proxy
+    // override (WebViewUserAgentHook) read them from here.
+    //
+    // SECURITY: the username and password are returned by
+    // getProxyUser()/getProxyPass() ONLY to the Authenticator,
+    // which hands them to the configured proxy server and nowhere
+    // else. No method in this file logs them; proxySummary() —
+    // the one string Diagnostics and HookAudit ever see — carries
+    // host:port + type only, never credentials. Any caller that
+    // prints a proxy value must use proxySummary(), never the
+    // raw getters.
+    //
+    // Country rule (research Group 7, mismatch §c): the proxy
+    // country should equal the profile country — IP country =
+    // GPS country = timezone = locale = MCC — so the profile
+    // screen suggests the profile country when the proxy country
+    // is empty. The suggestion is a default only: a hand-typed
+    // proxy country is never overwritten, and nothing here
+    // enforces equality (a mismatch is the user's choice, and
+    // the Diagnostics line shows both countries side by side so
+    // a mismatch is visible).
+    // ------------------------------------------------------------------
+
+    public static void setProxyHost(String proxyHost) {
+        sProxyHost = proxyHost;
+    }
+
+    public static String getProxyHost() {
+        return sProxyHost;
+    }
+
+    public static void setProxyPort(Integer proxyPort) {
+        sProxyPort = proxyPort;
+    }
+
+    public static Integer getProxyPort() {
+        return sProxyPort;
+    }
+
+    public static void setProxyUser(String proxyUser) {
+        sProxyUser = proxyUser;
+    }
+
+    public static String getProxyUser() {
+        return sProxyUser;
+    }
+
+    public static void setProxyPass(String proxyPass) {
+        sProxyPass = proxyPass;
+    }
+
+    public static String getProxyPass() {
+        return sProxyPass;
+    }
+
+    public static void setProxyType(String proxyType) {
+        sProxyType = proxyType;
+    }
+
+    public static String getProxyType() {
+        return sProxyType;
+    }
+
+    public static void setProxyCountry(String proxyCountry) {
+        sProxyCountry = proxyCountry;
+    }
+
+    public static String getProxyCountry() {
+        return sProxyCountry;
+    }
+
+    /**
+     * The proxy port a clone uses: the stored port when it is in
+     * 1..65535, else 8080 — the same default the profile screen
+     * stores when the user leaves the port empty.
+     */
+    public static int effectiveProxyPort() {
+        return effectiveProxyPort(sProxyPort);
+    }
+
+    public static int effectiveProxyPort(Integer storedPort) {
+        if (storedPort != null && storedPort >= 1 && storedPort <= 65535) {
+            return storedPort;
+        }
+        return 8080;
+    }
+
+    /**
+     * The proxy type a clone uses: "SOCKS" when the stored type
+     * is "SOCKS" or "SOCKS5" (case-insensitive, trimmed), "HTTP"
+     * for anything else (blank, "HTTP", a typo). There is no
+     * third type: an unknown value degrades to HTTP rather than
+     * breaking the connection.
+     */
+    public static String effectiveProxyType() {
+        return effectiveProxyType(sProxyType);
+    }
+
+    public static String effectiveProxyType(String storedType) {
+        if (storedType != null) {
+            String trimmed = storedType.trim();
+            if ("SOCKS".equalsIgnoreCase(trimmed)
+                    || "SOCKS5".equalsIgnoreCase(trimmed)) {
+                return "SOCKS";
+            }
+        }
+        return "HTTP";
+    }
+
+    /** True when the stored proxy type means SOCKS. */
+    public static boolean proxyTypeIsSocks() {
+        return "SOCKS".equals(effectiveProxyType());
+    }
+
+    /**
+     * True when this user has a proxy: a non-blank host. The port
+     * cannot make it false — an unset port means 8080. An empty
+     * host means no proxy, exactly as before this patch.
+     */
+    public static boolean hasProxy() {
+        return sProxyHost != null && !sProxyHost.trim().isEmpty();
+    }
+
+    /**
+     * True when proxy credentials are set: a non-blank username
+     * AND a non-empty password. A username without a password (or
+     * the reverse) is not credentials — the profile screen rejects
+     * that combination, so this is belt-and-braces only.
+     */
+    public static boolean hasProxyCredentials() {
+        return sProxyUser != null && !sProxyUser.trim().isEmpty()
+                && sProxyPass != null && !sProxyPass.isEmpty();
+    }
+
+    /**
+     * The java.net.Proxy a clone routes through, or null when no
+     * proxy is configured. HTTP type → Proxy.Type.HTTP (plain
+     * HTTP to the proxy; https targets go through CONNECT, TLS
+     * end to end inside the tunnel); SOCKS type →
+     * Proxy.Type.SOCKS. Never throws: a bad host still builds an
+     * (unresolved) InetSocketAddress, and any failure returns
+     * null (direct) instead of breaking the caller.
+     */
+    public static Proxy effectiveProxy() {
+        if (!hasProxy()) {
+            return null;
+        }
+        try {
+            Proxy.Type type = proxyTypeIsSocks()
+                    ? Proxy.Type.SOCKS : Proxy.Type.HTTP;
+            return new Proxy(type, new InetSocketAddress(
+                    sProxyHost.trim(), effectiveProxyPort()));
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    /**
+     * The proxy country a clone's proxy is in: the stored 2-letter
+     * code, upper-cased, or null when blank. Diagnostics shows it
+     * next to the profile country so a mismatch is visible.
+     */
+    public static String effectiveProxyCountry() {
+        if (sProxyCountry == null) {
+            return null;
+        }
+        String trimmed = sProxyCountry.trim();
+        if (trimmed.isEmpty()) {
+            return null;
+        }
+        return trimmed.toUpperCase(Locale.US);
+    }
+
+    /** True when the value is exactly 2 ASCII letters (a country code). */
+    public static boolean isValidProxyCountry(String code) {
+        if (code == null) {
+            return false;
+        }
+        String trimmed = code.trim();
+        if (trimmed.length() != 2) {
+            return false;
+        }
+        for (int i = 0; i < 2; i++) {
+            char c = trimmed.charAt(i);
+            boolean letter = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
+            if (!letter) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * The one proxy string Diagnostics and HookAudit may print:
+     * "host:port (TYPE)" — or "(none)" when no proxy is set.
+     * NEVER carries the username or password. Any log/audit/
+     * Diagnostics line about the proxy must use this, never the
+     * raw getters.
+     */
+    public static String proxySummary() {
+        if (!hasProxy()) {
+            return "(none)";
+        }
+        return sProxyHost.trim() + ":" + effectiveProxyPort()
+                + " (" + effectiveProxyType() + ")";
     }
 }

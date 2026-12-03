@@ -18,6 +18,8 @@ import java.io.File
 import top.niunaijun.blackbox.BlackBoxCore
 import top.niunaijun.blackbox.core.system.accounts.BAccountManagerService
 import top.niunaijun.blackbox.app.VirtualUserSettings
+import top.niunaijun.blackbox.entity.pm.XposedConfig
+import top.niunaijun.blackbox.fake.frameworks.BXposedManager
 
 class LogsActivity : AppCompatActivity() {
     private lateinit var logText: TextView
@@ -185,7 +187,7 @@ class LogsActivity : AppCompatActivity() {
         out.append("=== CLONELAB IDENTITY — what clones see ===\n")
         out.append("Values the hooks report for each virtual user, computed with the same rules the engine uses.\n")
         out.append("Device identity: per-user fakes from Patch 24 — the lines below are what the ro.* property hook, the serial proxy and the /proc + /sys file redirects report (model, brand, device, manufacturer, product, build id, fingerprint, serial). Direct Build.* field reads still see the real model.\n")
-        out.append("Also NOT faked: public IP, camera/mic/sensors, native model/CPU reads, native ro.* property reads, Firebase ID / advertising ID.\n\n")
+        out.append("Also NOT faked: public IP, camera/mic/sensors, native model/CPU reads, native ro.* property reads, Firebase ID / advertising ID. Patch 30: camera/mic CONTENT is faked only where C Lab is scoped and switched on (see the C Lab lines per user) — camera characteristics stay real.\n\n")
         val userIds = try {
             BlackBoxCore.get().getUsers().map { it.id }.sorted()
         } catch (e: Throwable) {
@@ -227,6 +229,24 @@ class LogsActivity : AppCompatActivity() {
             VirtualUserSettings.setBuildId(s.buildId)
             VirtualUserSettings.setFingerprint(s.fingerprint)
             VirtualUserSettings.setSerial(s.serial)
+            // Patch 30: seed the C Lab camera/mic settings so the
+            // no-arg effective* getters below read this user's
+            // values — exactly what BlackBoxLoader does per clone
+            // process.
+            VirtualUserSettings.setCameraEnabled(s.cameraEnabled)
+            VirtualUserSettings.setCameraSourceType(s.cameraSourceType)
+            VirtualUserSettings.setCameraMediaPath(s.cameraMediaPath)
+            VirtualUserSettings.setCameraRotation(s.cameraRotation)
+            VirtualUserSettings.setCameraMirror(s.cameraMirror)
+            VirtualUserSettings.setMicSource(s.micSource)
+            VirtualUserSettings.setMicAudioPath(s.micAudioPath)
+            VirtualUserSettings.setMicLoop(s.micLoop)
+            // Patch 32: seed the profile location so the no-arg
+            // effectiveLocation* getters below read this user's
+            // values — exactly what BlackBoxLoader does per clone
+            // process.
+            VirtualUserSettings.setLocationLatitude(s.locationLatitude)
+            VirtualUserSettings.setLocationLongitude(s.locationLongitude)
             out.append("--- User ").append(userId)
             if (!s.configured) out.append(" (profile not set up yet)")
             out.append(" ---\n")
@@ -361,14 +381,97 @@ class LogsActivity : AppCompatActivity() {
             out.append("Local IP: ").append(VirtualUserSettings.effectiveLocalIp(userId, s.localIp))
             out.append(if (s.localIp != null) " (from profile)" else " (auto per-user)").append("\n")
             out.append("/sys wlan MAC: ").append(VirtualUserSettings.effectiveMacAddress(userId, s.wifiMac)).append("\n")
-            val proxy = if (s.proxyHost != null) "${s.proxyHost}:${s.proxyPort ?: 8080}" else "(none)"
+            // Patch 31: proxy host:port + type + country — never
+            // the username or password (they are not printed
+            // anywhere in Diagnostics). The type is read from the
+            // STORED value (effectiveProxyType(String)) because
+            // this screen runs in the host process, where the
+            // holder statics are not populated.
+            val proxy = if (s.proxyHost != null) {
+                val proxyCountry = s.proxyCountry?.let { ", $it" } ?: ""
+                "${s.proxyHost}:${s.proxyPort ?: 8080} (${VirtualUserSettings.effectiveProxyType(s.proxyType)}$proxyCountry)"
+            } else "(none)"
             out.append("Proxy: ").append(proxy).append("\n")
+            out.append("Proxy covers: HttpURLConnection + OkHttp (default client) + WebView; OkHttp HTTP-auth, WebView-auth, Cronet NOT covered (NOT_DONE.md).\n")
+            // Patch 30: C Lab (xCam fork) scope + camera/mic
+            // settings for this user. Scope is read live from the
+            // Xposed service (the profile screen writes it); the
+            // camera/mic values come from the seeded holder above.
+            // "Scoped clones" lists the clones C Lab actually loads
+            // in — an empty list means the module is installed but
+            // loads nowhere for this user (default-deny). The
+            // camera lines describe what the fork reports WHEN it
+            // loads; camera characteristics are still the real
+            // phone's (C Lab fakes content, not identity).
+            try {
+                val xpOn = BXposedManager.get().isXPEnable()
+                val clabOn = BXposedManager.get().isModuleEnable(XposedConfig.CLAB_PACKAGE)
+                val scopedClones = try {
+                    BlackBoxCore.get().getInstalledApplications(0, userId)
+                        .map { it.packageName }
+                        .filter { BXposedManager.get().isModuleScoped(XposedConfig.CLAB_PACKAGE, userId, it) }
+                        .sorted()
+                } catch (e: Throwable) {
+                    emptyList<String>()
+                }
+                out.append("C Lab: Xposed ").append(if (xpOn) "on" else "off")
+                    .append(", module ").append(if (clabOn) "enabled" else "disabled/not installed")
+                    .append(", scoped clones: ")
+                    .append(if (scopedClones.isEmpty()) "(none — loads nowhere for this user)" else scopedClones.joinToString(", "))
+                    .append("\n")
+            } catch (e: Throwable) {
+                out.append("C Lab: (unavailable)\n")
+            }
+            out.append("C Lab camera: ")
+                .append(if (VirtualUserSettings.isCameraEnabled()) "on" else "off")
+                .append(", source ").append(VirtualUserSettings.effectiveCameraSourceType())
+                .append(", media ").append(VirtualUserSettings.getCameraMediaPath() ?: "(none)")
+                .append(", rotation ").append(VirtualUserSettings.effectiveCameraRotation().toString()).append("°")
+                .append(", mirror ").append(if (VirtualUserSettings.isCameraMirror()) "on" else "off")
+                .append(" (content only — characteristics are faked per profile model, Patch 32)").append("\n")
+            out.append("C Lab mic: source ").append(VirtualUserSettings.effectiveMicSource())
+                .append(", audio ").append(VirtualUserSettings.getMicAudioPath() ?: "(none)")
+                .append(", loop ").append(if (VirtualUserSettings.isMicLoop()) "on" else "off").append("\n")
+            // Patch 32: camera characteristics — the profile
+            // model's camera (rear + front), as the Camera2 /
+            // Camera1 hooks report it. "No camera row" means the
+            // model override matches no table row and the hooks
+            // pass the real characteristics through.
+            out.append("Camera characteristics: ").append(VirtualUserSettings.cameraSummary()).append("\n")
             val location = if (s.locationLatitude != null && s.locationLongitude != null) {
                 "${s.locationLatitude}, ${s.locationLongitude}"
             } else {
                 "(not set)"
             }
             out.append("Default location: ").append(location).append("\n")
+            // Patch 32: GPS consistency — location country ==
+            // profile country == timezone country == operator
+            // country (research Groups 7 + 10: one persona). The
+            // effective location is the stored point, else the
+            // profile country's capital; its country is found by
+            // capital match. A map-picked point matches no capital:
+            // CUSTOM (country unverifiable offline — not a
+            // mismatch, not a match). A capital of a DIFFERENT
+            // country is a MISMATCH.
+            val effLat = VirtualUserSettings.effectiveLocationLatitude()
+            val effLon = VirtualUserSettings.effectiveLocationLongitude()
+            val locCountry = if (effLat != null && effLon != null) VirtualUserSettings.effectiveLocationCountry() else null
+            val tzMatches = if (s.timezoneId != null && s.countryCode != null) VirtualUserSettings.timezoneMatchesCountry(s.timezoneId, s.countryCode) else false
+            val gpsVerdict = when {
+                s.countryCode == null -> "NO PROFILE COUNTRY (nothing to match)"
+                effLat == null || effLon == null -> "NO LOCATION (clone reports real GPS)"
+                locCountry == null -> "CUSTOM (map-picked point — country unverifiable offline)"
+                locCountry == s.countryCode && tzMatches -> "MATCH"
+                else -> "MISMATCH"
+            }
+            out.append("GPS consistency: location ")
+                .append(if (effLat != null && effLon != null) "$effLat, $effLon" else "(none)")
+                .append(" (country ").append(locCountry ?: "unknown/custom").append(")")
+                .append(" | profile ").append(s.countryCode ?: "(none)")
+                .append(" | timezone ").append(s.timezoneId ?: "(none)")
+                .append(if (s.timezoneId != null && s.countryCode != null) (if (tzMatches) " (matches country)" else " (DIFFERS from country)") else "")
+                .append(" | operator ").append(s.countryCode ?: "(none)")
+                .append(" → ").append(gpsVerdict).append("\n")
             // Patch 28: per-user accounts (accounts-<userId>.conf) — names
             // never shown, only count + types.
             try {
@@ -381,7 +484,7 @@ class LogsActivity : AppCompatActivity() {
             } catch (e: Throwable) {
                 out.append("Accounts: (unavailable)\n")
             }
-            out.append("Fake location: turns ON for this user's apps when a default location is saved (pattern OWN_MODE)\n")
+            out.append("Fake location: turns ON for this user's apps when a default location is saved (pattern OWN_MODE); since Patch 32 the profile location is also seeded at clone start for apps installed before the profile was set — a per-app OFF choice is never re-enabled\n")
             // Patch 28: per-user install times (stored at install, never "now").
             try {
                 val installed = BlackBoxCore.getBPackageManager().getInstalledPackagesAsUser(userId)
