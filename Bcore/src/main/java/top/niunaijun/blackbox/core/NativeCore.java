@@ -52,6 +52,25 @@ public class NativeCore {
     public static native void rescanIOHook();
 
     /**
+     * Patch 34: JNI fallback for BuildFields — writes one
+     * {@code android.os.Build} static String field with
+     * SetStaticObjectField, which bypasses the Java final-field
+     * check ART applies to Field.set. Called only for a field
+     * whose reflection write already failed. Returns true iff the
+     * field was written. Never throws into Java (any JNI failure
+     * returns false); the caller records REAL for the field.
+     * Registered in BoxCore.cpp gMethods — no new native file.
+     */
+    public static native boolean setBuildField(String field, String value);
+
+    /**
+     * Patch 34: JNI fallback for Build.VERSION.SDK_INT (the one int
+     * Build field) — SetStaticIntField. Same contract as
+     * {@link #setBuildField(String, String)}.
+     */
+    public static native boolean setBuildIntField(String field, int value);
+
+    /**
      * 对容器内解压的 libunity.so 打“安装位置校验”补丁（见 UnityCompatPatch）。
      * 纯文件改写，不注入也不 hook，所以不受 libc hook 开关影响。
      * 返回 true 表示本次真的改写了文件。

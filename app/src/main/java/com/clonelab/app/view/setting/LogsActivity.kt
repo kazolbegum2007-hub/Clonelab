@@ -195,6 +195,57 @@ class LogsActivity : AppCompatActivity() {
     }
 
     /**
+     * Patch 34: one "Build fields:" line per user — per-field PROFILE /
+     * REAL straight from BuildFields.getFieldResults(), plus the
+     * summary count ("N PROFILE / M REAL"). Reached by reflection:
+     * the BuildFields module may be absent in a build predating
+     * Patch 34, and Diagnostics must not crash then. This screen runs
+     * in the host process, where BuildFields.apply() never runs, so
+     * the line normally reports NOT APPLIED — that is the expected
+     * outcome (the host still sees the real Build fields); per-field
+     * PROFILE / REAL is proven only by a clone-side read (Hook audit
+     * Build.* lines at clone runtime). No getString() calls: the
+     * export thread calls buildIdentityText too.
+     */
+    private fun buildFieldsLine(): String {
+        val out = StringBuilder()
+        out.append("Build fields: ")
+        try {
+            val cls = Class.forName("top.niunaijun.blackbox.app.BuildFields")
+            val applied = cls.getMethod("isApplied").invoke(null) as? Boolean ?: false
+            if (!applied) {
+                out.append("NOT APPLIED in this process (BuildFields.apply() runs only in clone processes — this host Diagnostics process still sees the real Build fields; per-field PROFILE/REAL is proven only by a clone-side read / Hook audit at clone runtime)")
+                return out.toString()
+            }
+            val results = cls.getMethod("getFieldResults").invoke(null) as? Map<*, *>
+            if (results == null || results.isEmpty()) {
+                out.append("(no results — apply() ran but recorded nothing)")
+                return out.toString()
+            }
+            var profile = 0
+            var real = 0
+            var first = true
+            for ((key, value) in results) {
+                if (!first) out.append(", ")
+                first = false
+                val name = key.toString()
+                val status = value.toString()
+                out.append(name).append(" ").append(status)
+                if (status == "REAL") {
+                    out.append(" (write failed)")
+                    real++
+                } else {
+                    profile++
+                }
+            }
+            out.append(" (").append(profile).append(" PROFILE / ").append(real).append(" REAL)")
+        } catch (e: Throwable) {
+            out.append("(BuildFields module not present — Patch 34 not installed)")
+        }
+        return out.toString()
+    }
+
+    /**
      * What a clone in each virtual user actually reports, computed with
      * the same rules the engine hooks use — so if a value here is wrong,
      * the clone reports the wrong value too, and if it is right here,
@@ -207,8 +258,8 @@ class LogsActivity : AppCompatActivity() {
         val out = StringBuilder()
         out.append("=== CLONELAB IDENTITY — what clones see ===\n")
         out.append("Values the hooks report for each virtual user, computed with the same rules the engine uses.\n")
-        out.append("Device identity: per-user fakes from Patch 24 — the lines below are what the ro.* property hook, the serial proxy and the /proc + /sys file redirects report (model, brand, device, manufacturer, product, build id, fingerprint, serial). Direct Build.* field reads still see the real model.\n")
-        out.append("Also NOT faked: public IP, Build.* static fields, Firebase ID / advertising ID, sensors. Native ro.* property reads ARE faked (Patch 26 native hook + Pine hook). Camera characteristics are faked per profile model (Patch 32); camera/mic CONTENT is faked only where C Lab is scoped and switched on (Patch 30, see the C Lab lines per user). Tap \"Persona check\" to cross-check every channel against the one persona — MATCH proves the channels agree, not that a server accepts them.\n\n")
+        out.append("Device identity: per-user fakes from Patch 24 — the lines below are what the ro.* property hook, the serial proxy and the /proc + /sys file redirects report (model, brand, device, manufacturer, product, build id, fingerprint, serial). Direct Build.* field reads now see the profile values inside each clone process (Patch 34 reflection write — BuildFields.apply() at clone start); this Diagnostics screen runs in the host process, so IT still sees the real phone's Build fields (see the \"Build fields\" line per user).\n")
+        out.append("Also NOT faked: public IP, Firebase ID / advertising ID. Native ro.* property reads ARE faked (Patch 26 native hook + Pine hook). Camera characteristics are faked per profile model (Patch 32); sensor inventory and values are faked per profile model (Patch 35 — native sensor reads and calibration fingerprints are not); camera/mic CONTENT is faked only where C Lab is scoped and switched on (Patch 30, see the C Lab lines per user). Tap \"Persona check\" to cross-check every channel against the one persona — MATCH proves the channels agree, not that a server accepts them.\n\n")
         val userIds = try {
             BlackBoxCore.get().getUsers().map { it.id }.sorted()
         } catch (e: Throwable) {
@@ -374,6 +425,10 @@ class LogsActivity : AppCompatActivity() {
                 .append(if (s.fingerprint != null) " (from profile)" else " (auto per-user)").append("\n")
             out.append("Serial: ").append(VirtualUserSettings.effectiveSerial())
                 .append(if (s.serial != null) " (from profile)" else " (auto per-user)").append("\n")
+            // Patch 34: per-field PROFILE/REAL for the Build.* static
+            // fields, from BuildFields.getFieldResults() — normally
+            // NOT APPLIED in this host process (see buildFieldsLine).
+            out.append(buildFieldsLine()).append("\n")
             out.append("User agent: ").append(VirtualUserSettings.effectiveUserAgent()).append("\n")
             val screen = if (s.screenWidth != null && s.screenHeight != null && s.screenDensityDpi != null) {
                 "${s.screenWidth} x ${s.screenHeight} @ ${s.screenDensityDpi} dpi"
@@ -487,6 +542,12 @@ class LogsActivity : AppCompatActivity() {
             // model override matches no table row and the hooks
             // pass the real characteristics through.
             out.append("Camera characteristics: ").append(VirtualUserSettings.cameraSummary()).append("\n")
+            // Patch 35: sensors — the profile model's roster
+            // (inventory + seeded values), as the SensorManager
+            // hooks report it. "No sensor row" means the model
+            // override matches no table row and the hooks pass
+            // the real sensors through.
+            out.append("Sensors: ").append(VirtualUserSettings.sensorSummary()).append("\n")
             val location = if (s.locationLatitude != null && s.locationLongitude != null) {
                 "${s.locationLatitude}, ${s.locationLongitude}"
             } else {

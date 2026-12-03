@@ -2,17 +2,22 @@ package top.niunaijun.blackbox.app;
 
 import android.accounts.Account;
 import android.content.pm.PackageInfo;
+import android.hardware.Sensor;
 import android.os.Build;
 
 import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.InputStreamReader;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -24,7 +29,8 @@ import top.niunaijun.blackbox.entity.pm.InstalledPackage;
 
 /**
  * Persona-consistency check (Patch 33 — Diagnostics + persona check,
- * last patch of the 26-33 plan).
+ * last patch of the 26-33 plan; Patch 34 — Build.* static-field block
+ * below).
  *
  * The research's core principle: "fake in ALL channels or in none — one
  * channel fake + another real is worse than both real (cross-check
@@ -58,9 +64,14 @@ import top.niunaijun.blackbox.entity.pm.InstalledPackage;
  * a redirect / override is actually installed in a clone process is
  * proven only by the Hook audit lines at clone runtime — those
  * channels are marked UNVERIFIED here, never MATCH.</li>
- * <li>Build.* static fields, the Firebase Installation ID, the GAID and
- * the public IP are still REAL. They are reported as REAL with reasons,
- * never as passes.</li>
+ * <li>Build.* static fields are written per clone process by
+ * BuildFields (Patch 34) and are measured field by field below
+ * against the same effective* getters BuildFields writes — but
+ * only in a process where BuildFields.apply() has run. Diagnostics
+ * runs in the host process, where apply() never runs, so the block
+ * reports NOT APPLIED there (expected, not a failure). The Firebase
+ * Installation ID, the GAID and the public IP are still REAL. They
+ * are reported as REAL with reasons, never as passes.</li>
  * </ul>
  *
  * No hidden framework APIs: only public SDK (android.os.Build fields,
@@ -265,6 +276,150 @@ public final class PersonaConsistency {
     }
 
     /**
+     * Roster-rule problem of one model's SENSOR_TABLE rows, or null
+     * when every rule holds: barometer only on Pixel 7a / SM-S911B;
+     * V2310 gyroscope virtual, no barometer, no game rotation
+     * vector, no step counter/detector; CPH2487 no step
+     * counter/detector; no duplicate types; every row maxRange
+     * &gt; 0, resolution &gt; 0, power &gt;= 0, minDelay &gt;= 0.
+     * Table-internal consistency only — NOT a read-back of what a
+     * clone's SensorManager returns.
+     */
+    private static String sensorRosterProblem(
+            List<VirtualUserSettings.SensorSpec> specs, String model) {
+        boolean hasBarometer = false;
+        boolean hasGameRv = false;
+        boolean hasStep = false;
+        Set<Integer> seen = new HashSet<Integer>();
+        for (int i = 0; i < specs.size(); i++) {
+            VirtualUserSettings.SensorSpec spec = specs.get(i);
+            if (!seen.add(Integer.valueOf(spec.type))) {
+                return "duplicate type " + spec.type;
+            }
+            if (spec.maxRange <= 0.0f) {
+                return VirtualUserSettings.sensorTypeShortName(spec.type)
+                        + " maxRange <= 0";
+            }
+            if (spec.resolution <= 0.0f) {
+                return VirtualUserSettings.sensorTypeShortName(spec.type)
+                        + " resolution <= 0";
+            }
+            if (spec.power < 0.0f) {
+                return VirtualUserSettings.sensorTypeShortName(spec.type)
+                        + " power < 0";
+            }
+            if (spec.minDelay < 0) {
+                return VirtualUserSettings.sensorTypeShortName(spec.type)
+                        + " minDelay < 0";
+            }
+            if (spec.type == Sensor.TYPE_PRESSURE) {
+                hasBarometer = true;
+            }
+            if (spec.type == Sensor.TYPE_GAME_ROTATION_VECTOR) {
+                hasGameRv = true;
+            }
+            if (spec.type == Sensor.TYPE_STEP_COUNTER
+                    || spec.type == Sensor.TYPE_STEP_DETECTOR) {
+                hasStep = true;
+            }
+            if ("V2310".equals(model)
+                    && spec.type == Sensor.TYPE_GYROSCOPE
+                    && !spec.isVirtual) {
+                return "V2310 gyroscope must be virtual";
+            }
+        }
+        boolean barometerAllowed = "Pixel 7a".equals(model)
+                || "SM-S911B".equals(model);
+        if (hasBarometer && !barometerAllowed) {
+            return "barometer on " + model
+                    + " (only Pixel 7a / S23 have one)";
+        }
+        if ("V2310".equals(model)) {
+            if (hasGameRv) {
+                return "Y17s game rotation vector is doubtful "
+                        + "without a real gyro";
+            }
+            if (hasStep) {
+                return "Y17s step counter/detector is unknown, "
+                        + "must not be claimed";
+            }
+        }
+        if ("CPH2487".equals(model) && hasStep) {
+            return "11R step counter/detector is unknown, "
+                    + "must not be claimed";
+        }
+        return null;
+    }
+
+    /**
+     * Seeded motion-model plausibility at one fixed timestamp
+     * (60000 ms): the same (user, type, time) twice gives
+     * identical values (deterministic per user); |accel| within
+     * 9.8 +- 0.1; |gyro| under 0.5 rad/s; rotation-vector
+     * quaternion norm within 1 +- 0.01; light inside the indoor
+     * band; step-counter values are null by design (pass
+     * through). Returns null when every check holds, else the
+     * first problem. Proves the model is deterministic and
+     * plausible — NOT that a clone's SensorManager returns these
+     * values (no read-back path from this process).
+     */
+    private static String sensorValuesProblem() {
+        long nowMs = 60000L;
+        float[] accel1 = VirtualUserSettings.fakeSensorValues(
+                Sensor.TYPE_ACCELEROMETER, nowMs);
+        float[] accel2 = VirtualUserSettings.fakeSensorValues(
+                Sensor.TYPE_ACCELEROMETER, nowMs);
+        if (accel1 == null || accel2 == null || accel1.length != 3
+                || accel2.length != 3) {
+            return "no accelerometer values for this model";
+        }
+        for (int i = 0; i < 3; i++) {
+            if (accel1[i] != accel2[i]) {
+                return "accelerometer values not deterministic";
+            }
+        }
+        double accelMag = Math.sqrt(accel1[0] * accel1[0]
+                + accel1[1] * accel1[1] + accel1[2] * accel1[2]);
+        if (Math.abs(accelMag - 9.80665) > 0.1) {
+            return "|accel| = " + accelMag + " (expected ~9.8)";
+        }
+        float[] gyro = VirtualUserSettings.fakeSensorValues(
+                Sensor.TYPE_GYROSCOPE, nowMs);
+        if (gyro == null || gyro.length != 3) {
+            return "no gyroscope values for this model";
+        }
+        double gyroMag = Math.sqrt(gyro[0] * gyro[0]
+                + gyro[1] * gyro[1] + gyro[2] * gyro[2]);
+        if (gyroMag >= 0.5) {
+            return "|gyro| = " + gyroMag + " (expected < 0.5)";
+        }
+        float[] rv = VirtualUserSettings.fakeSensorValues(
+                Sensor.TYPE_ROTATION_VECTOR, nowMs);
+        if (rv == null || rv.length != 4) {
+            return "no rotation-vector values for this model";
+        }
+        double rvNorm = Math.sqrt(rv[0] * rv[0] + rv[1] * rv[1]
+                + rv[2] * rv[2] + rv[3] * rv[3]);
+        if (Math.abs(rvNorm - 1.0) > 0.01) {
+            return "|rotation-vector quaternion| = " + rvNorm
+                    + " (expected ~1)";
+        }
+        float[] light = VirtualUserSettings.fakeSensorValues(
+                Sensor.TYPE_LIGHT, nowMs);
+        if (light == null || light.length != 1) {
+            return "no light values for this model";
+        }
+        if (light[0] < 1.0f || light[0] > 40000.0f) {
+            return "light = " + light[0] + " lx (expected indoor band)";
+        }
+        if (VirtualUserSettings.fakeSensorValues(
+                Sensor.TYPE_STEP_COUNTER, nowMs) != null) {
+            return "step counter values must pass through (null)";
+        }
+        return null;
+    }
+
+    /**
      * SIM serial recomputed from the IMSI with the same rule
      * effectiveSimSerial(int, String, String) uses: "89" + the first
      * 15 IMSI digits + "01"; a short/missing IMSI falls back to the
@@ -353,6 +508,175 @@ public final class PersonaConsistency {
             return null;
         }
         return lang.substring(dash + 1);
+    }
+
+    // ---- Patch 34: Build.* static-field block helpers. ----
+    //
+    // BuildFields is reached by reflection (Class.forName), not by a
+    // direct reference: this class must keep compiling and loading
+    // even in a build where the Patch 34 module file is absent — then
+    // the block reports NOT APPLIED instead of breaking Diagnostics.
+    // The SOC_* fields do not exist in the SDK 28 stubs, so they are
+    // read by name only, inside try/catch, like BuildFields does.
+
+    /** The BuildFields class, or null when the Patch 34 module is absent. */
+    private static Class<?> buildFieldsClass() {
+        try {
+            return Class.forName("top.niunaijun.blackbox.app.BuildFields");
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    /** BuildFields.isApplied() in this process, false on any failure. */
+    private static boolean buildFieldsIsApplied(Class<?> buildFields) {
+        try {
+            Method isApplied = buildFields.getMethod("isApplied");
+            Object result = isApplied.invoke(null);
+            return result instanceof Boolean && ((Boolean) result).booleanValue();
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    /** BuildFields.getFieldResults() in this process, or null on any failure. */
+    @SuppressWarnings("unchecked")
+    private static Map<String, String> buildFieldsResults(Class<?> buildFields) {
+        try {
+            Method getResults = buildFields.getMethod("getFieldResults");
+            Object result = getResults.invoke(null);
+            if (result instanceof Map) {
+                return (Map<String, String>) result;
+            }
+        } catch (Throwable ignored) {
+            // No results — treated as not applied by the caller.
+        }
+        return null;
+    }
+
+    /**
+     * One Build.* String field read by name (SOC_MODEL /
+     * SOC_MANUFACTURER only — the fields the SDK 28 stubs do not
+     * have). Null when the field does not exist on this runtime or
+     * cannot be read.
+     */
+    private static String readBuildStringFieldByName(String name) {
+        try {
+            Field field = Build.class.getDeclaredField(name);
+            field.setAccessible(true);
+            Object value = field.get(null);
+            return value == null ? null : String.valueOf(value);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    /**
+     * The profile value BuildFields writes for every Build.* field it
+     * covers, in BuildFields.specs() order — the SAME effective*
+     * getters BuildFields resolves in specs(), so the two can never
+     * drift apart. A null value means the persona table has no value
+     * for that field (unknown model: BOARD / HARDWARE / SOC_* /
+     * USER / HOST; unknown version: RELEASE / INCREMENTAL / SDK_INT)
+     * — BuildFields leaves such a field unwritten (REAL) and this
+     * block reports it as no-source INFO, never as a MATCH and never
+     * as a failed write.
+     */
+    private static LinkedHashMap<String, String> expectedBuildFields() {
+        LinkedHashMap<String, String> expected =
+                new LinkedHashMap<String, String>();
+        expected.put("BRAND", VirtualUserSettings.effectiveBrand());
+        expected.put("MANUFACTURER", VirtualUserSettings.effectiveManufacturer());
+        expected.put("DEVICE", VirtualUserSettings.effectiveDevice());
+        expected.put("PRODUCT", VirtualUserSettings.effectiveProductName());
+        expected.put("MODEL", VirtualUserSettings.effectiveModel());
+        expected.put("FINGERPRINT", VirtualUserSettings.effectiveFingerprint());
+        expected.put("BOARD", VirtualUserSettings.effectiveBoard());
+        expected.put("HARDWARE", VirtualUserSettings.effectiveHardware());
+        expected.put("DISPLAY", VirtualUserSettings.effectiveDisplay());
+        expected.put("ID", VirtualUserSettings.effectiveBuildId());
+        expected.put("TAGS", VirtualUserSettings.effectiveBuildTags());
+        expected.put("TYPE", VirtualUserSettings.effectiveBuildType());
+        expected.put("USER", VirtualUserSettings.effectiveBuildUser());
+        expected.put("HOST", VirtualUserSettings.effectiveBuildHost());
+        expected.put("RELEASE", VirtualUserSettings.effectiveAndroidVersion());
+        expected.put("INCREMENTAL", VirtualUserSettings.effectiveIncremental());
+        Integer sdk = VirtualUserSettings.effectiveSdkInt();
+        expected.put("SDK_INT", sdk == null ? null : String.valueOf(sdk.intValue()));
+        expected.put("CODENAME", "REL");
+        expected.put("SOC_MODEL", VirtualUserSettings.effectiveSocModel());
+        expected.put("SOC_MANUFACTURER", VirtualUserSettings.effectiveSocManufacturer());
+        return expected;
+    }
+
+    /**
+     * The live value of one Build.* field in THIS process, by name.
+     * Direct reads for the public SDK fields; reflection by name for
+     * SOC_MODEL / SOC_MANUFACTURER (not in the SDK 28 stubs).
+     * "(unreadable on this runtime)" when the field cannot be read
+     * at all — the caller then reports it as no-source INFO, never
+     * as a MATCH and never as a failed write.
+     */
+    private static String liveBuildField(String name) {
+        if ("BRAND".equals(name)) {
+            return Build.BRAND;
+        }
+        if ("MANUFACTURER".equals(name)) {
+            return Build.MANUFACTURER;
+        }
+        if ("DEVICE".equals(name)) {
+            return Build.DEVICE;
+        }
+        if ("PRODUCT".equals(name)) {
+            return Build.PRODUCT;
+        }
+        if ("MODEL".equals(name)) {
+            return Build.MODEL;
+        }
+        if ("FINGERPRINT".equals(name)) {
+            return Build.FINGERPRINT;
+        }
+        if ("BOARD".equals(name)) {
+            return Build.BOARD;
+        }
+        if ("HARDWARE".equals(name)) {
+            return Build.HARDWARE;
+        }
+        if ("DISPLAY".equals(name)) {
+            return Build.DISPLAY;
+        }
+        if ("ID".equals(name)) {
+            return Build.ID;
+        }
+        if ("TAGS".equals(name)) {
+            return Build.TAGS;
+        }
+        if ("TYPE".equals(name)) {
+            return Build.TYPE;
+        }
+        if ("USER".equals(name)) {
+            return Build.USER;
+        }
+        if ("HOST".equals(name)) {
+            return Build.HOST;
+        }
+        if ("RELEASE".equals(name)) {
+            return Build.VERSION.RELEASE;
+        }
+        if ("INCREMENTAL".equals(name)) {
+            return Build.VERSION.INCREMENTAL;
+        }
+        if ("SDK_INT".equals(name)) {
+            return String.valueOf(Build.VERSION.SDK_INT);
+        }
+        if ("CODENAME".equals(name)) {
+            return Build.VERSION.CODENAME;
+        }
+        if ("SOC_MODEL".equals(name) || "SOC_MANUFACTURER".equals(name)) {
+            String value = readBuildStringFieldByName(name);
+            return value == null ? "(unreadable on this runtime)" : value;
+        }
+        return "(unknown field)";
     }
 
     /**
@@ -1037,6 +1361,56 @@ public final class PersonaConsistency {
         out.append("REAL — Camera unfaked keys: SCALER_STREAM_CONFIGURATION_MAP, SENSOR_ORIENTATION, ultrawide/telephoto stay real (Patch 32 NOT_DONE — no constructor / no published per-model values / not in table). Never MATCH.\n");
         appendName(realNames, "Camera unfaked keys");
 
+        // ---- Sensors: roster rules vs the profile model (Patch 35
+        // table) + seeded motion-model plausibility. No table row
+        // means the hooks pass the real sensors through — REAL, not
+        // a pass. This is table-internal consistency + a check that
+        // the seeded model outputs physically plausible values at
+        // one fixed timestamp — NOT a read-back of what a clone's
+        // SensorManager returns (no read-back path exists from the
+        // host Diagnostics process). Install proof is the Hook
+        // audit's Pine.SensorManager.* PROFILE lines at clone
+        // runtime. ----
+        List<VirtualUserSettings.SensorSpec> sensorSpecs =
+                VirtualUserSettings.sensorSpecsForModel(model);
+        out.append("Sensors: ");
+        if (sensorSpecs == null) {
+            out.append("REAL — no sensor row for model ").append(model)
+                    .append(": sensors pass through real (see NOT_DONE)\n");
+            appendName(realNames, "Sensors");
+        } else {
+            String sensorProblem =
+                    sensorRosterProblem(sensorSpecs, model);
+            String sensorValueProblem = sensorValuesProblem();
+            if (sensorProblem == null && sensorValueProblem == null) {
+                out.append("MATCH — roster model=").append(model)
+                        .append(" (").append(sensorSpecs.size())
+                        .append(" sensors; barometer only on Pixel 7a / S23, "
+                                + "Y17s gyro virtual, no duplicate types, "
+                                + "all maxRange/resolution > 0; seeded values "
+                                + "deterministic per user, |accel| ~ 9.8, "
+                                + "|gyro| < 0.5, |RV quaternion| ~ 1, "
+                                + "light in indoor band — SENSOR_TABLE internal "
+                                + "consistency + motion-model plausibility, not "
+                                + "a SensorManager read-back)\n");
+                matchCount++;
+                totalCount++;
+            } else {
+                out.append("MISMATCH — roster model=").append(model)
+                        .append(" (roster: ")
+                        .append(sensorProblem == null ? "ok" : sensorProblem)
+                        .append("; values: ")
+                        .append(sensorValueProblem == null
+                                ? "ok" : sensorValueProblem)
+                        .append(")\n");
+                appendName(mismatchNames, "Sensors");
+                totalCount++;
+            }
+        }
+        // Sensor paths this patch never fakes — always the real phone's.
+        out.append("REAL — Sensor unfaked paths: NDK ASensorManager / SensorDirectChannel and HAL reads, calibration-fingerprint synthesis (gain/offset/bias), step-counter values (cumulative counts pass through real), synthetic events for hardware the host phone lacks. Never MATCH.\n");
+        appendName(realNames, "Sensor unfaked paths");
+
         // ---- SIM/sub: sub ids vs profile (1 + userId rule), SIM serial
         // recomputed from the IMSI ("89" + imsi[0:15] + "01", same rule
         // as effectiveSimSerial), and the slot/phone/state constants
@@ -1183,37 +1557,121 @@ public final class PersonaConsistency {
         out.append("UNVERIFIED — Installer: expected com.android.vending (clone PMS proxy constant; no clean Diagnostics read-back — proven only by Hook audit / clone runtime).\n");
         appendName(unverifiedNames, "Installer");
 
-        // ---- Still REAL (never passes). Build.* is measured: the
-        // Diagnostics host process reads the real phone's fields and
-        // compares them with the profile values. Firebase ID, GAID and
-        // the public IP cannot be measured from Diagnostics — no hook
-        // exists for them — so they are reported as REAL with the
-        // reason, not as measured values. ----
-        String[] realBuild = new String[]{
-                Build.MODEL, Build.BRAND, Build.DEVICE, Build.MANUFACTURER,
-                Build.PRODUCT, Build.ID, Build.FINGERPRINT};
-        String[] profileBuild = new String[]{
-                VirtualUserSettings.effectiveModel(),
-                VirtualUserSettings.effectiveBrand(),
-                VirtualUserSettings.effectiveDevice(),
-                VirtualUserSettings.effectiveManufacturer(),
-                VirtualUserSettings.effectiveProductName(),
-                VirtualUserSettings.effectiveBuildId(),
-                VirtualUserSettings.effectiveFingerprint()};
-        int buildDiff = 0;
-        for (int i = 0; i < realBuild.length; i++) {
-            if (!eq(realBuild[i], profileBuild[i])) {
-                buildDiff++;
+        // ---- Build.* static fields (Patch 34): MEASURED, field by
+        // field, against the same effective* getters BuildFields
+        // writes — but only in a process where BuildFields.apply()
+        // has run. apply() runs only in clone processes
+        // (BActivityThread.handleBindApplication, after
+        // applyUserProfile, before makeApplication); Diagnostics
+        // runs in the host process, where apply() never runs — so
+        // this block reports NOT APPLIED there. That is the expected
+        // outcome, not a failure of the patch: the host process
+        // still holds the real phone's Build fields, and no
+        // Diagnostics read can reach into a clone process to see
+        // its overwritten copy. Proof of the write is the Hook
+        // audit Build.* PROFILE/REAL lines at clone runtime, and an
+        // app inside a clone reading Build.MODEL directly. ----
+        Class<?> buildFields = buildFieldsClass();
+        if (buildFields == null) {
+            out.append("NOT APPLIED — Build.* static fields: the BuildFields module is not present in this build (Patch 34 not installed); the fields hold the real phone values (live MODEL=")
+                    .append(Build.MODEL).append(" vs profile ").append(model).append(")\n");
+            appendName(realNames, "Build.* fields");
+        } else if (!buildFieldsIsApplied(buildFields)) {
+            out.append("NOT APPLIED — Build.* static fields: BuildFields.apply() has not run in this process. Diagnostics runs in the host process; apply() runs only in clone processes (after applyUserProfile, before makeApplication), so the live MODEL shown here is the REAL phone's, for reference only — not a pass, not a failure of the patch (live MODEL=")
+                    .append(Build.MODEL).append(" vs profile ").append(model)
+                    .append("; the profile values a clone would get are on the Identity lines). Proof needs a clone-side read: Hook audit Build.* PROFILE/REAL lines, or an app inside a clone reading Build.MODEL directly.\n");
+            appendName(realNames, "Build.* fields");
+        } else {
+            LinkedHashMap<String, String> expected = expectedBuildFields();
+            Map<String, String> results = buildFieldsResults(buildFields);
+            int buildMatch = 0;
+            int buildComparable = 0;
+            StringBuilder buildRealNames = new StringBuilder();
+            StringBuilder buildInfo = new StringBuilder();
+            for (Map.Entry<String, String> entry : expected.entrySet()) {
+                String fieldName = entry.getKey();
+                String profileValue = entry.getValue();
+                String liveValue = liveBuildField(fieldName);
+                String status = results == null ? null : results.get(fieldName);
+                if (profileValue == null || liveValue == null
+                        || liveValue.startsWith("(unreadable")) {
+                    // No persona-table value (unknown model / version:
+                    // BuildFields leaves the field unwritten), or the
+                    // field cannot be read back on this runtime (SOC_*
+                    // below Android 12). INFO only — never a MATCH,
+                    // never counted as a failed write.
+                    if (buildInfo.length() > 0) {
+                        buildInfo.append("; ");
+                    }
+                    buildInfo.append(fieldName);
+                    if (profileValue == null) {
+                        buildInfo.append(" NO SOURCE (live=").append(liveValue)
+                                .append(", BuildFields=")
+                                .append(status == null ? "?" : status).append(")");
+                    } else {
+                        buildInfo.append(" UNREADABLE (profile=").append(profileValue)
+                                .append(", BuildFields=")
+                                .append(status == null ? "?" : status).append(")");
+                    }
+                    continue;
+                }
+                buildComparable++;
+                if (eq(liveValue, profileValue)) {
+                    buildMatch++;
+                    if (status != null && "REAL".equals(status)) {
+                        // Same value by coincidence: the write failed
+                        // but the real phone happens to hold the
+                        // profile value. Still a MATCH by the value
+                        // rule — the coincidence is noted, not hidden.
+                        if (buildInfo.length() > 0) {
+                            buildInfo.append("; ");
+                        }
+                        buildInfo.append(fieldName)
+                                .append(" MATCH by coincidence (BuildFields reports REAL)");
+                    }
+                } else {
+                    if (buildRealNames.length() > 0) {
+                        buildRealNames.append(", ");
+                    }
+                    buildRealNames.append(fieldName);
+                    if (buildInfo.length() > 0) {
+                        buildInfo.append("; ");
+                    }
+                    buildInfo.append(fieldName).append(" REAL (live=")
+                            .append(liveValue).append(", profile=")
+                            .append(profileValue);
+                    if (status != null && "PROFILE".equals(status)) {
+                        buildInfo.append(" — BuildFields reports success but the live value differs (field reverted / re-read after apply?)");
+                    }
+                    buildInfo.append(")");
+                }
+            }
+            if (buildRealNames.length() == 0) {
+                out.append("MATCH — Build.* static fields: ")
+                        .append(buildMatch).append("/").append(buildComparable)
+                        .append(" comparable fields equal the profile");
+                if (buildInfo.length() > 0) {
+                    out.append(" (").append(buildInfo).append(")");
+                }
+                out.append(". MATCH only proves the Java field in this process equals the persona row — it does NOT prove native code / system_server / earlier caches see the fake value.\n");
+                matchCount++;
+                totalCount++;
+            } else {
+                out.append("REAL — Build.* static fields: ")
+                        .append(buildMatch).append("/").append(buildComparable)
+                        .append(" comparable fields match the profile; REAL: ")
+                        .append(buildRealNames);
+                if (buildInfo.length() > 0) {
+                    out.append(" (").append(buildInfo).append(")");
+                }
+                out.append(". MATCH only proves the Java field in this process equals the persona row — it does NOT prove native code / system_server / earlier caches see the fake value.\n");
+                appendName(realNames, "Build.* fields");
             }
         }
-        out.append("REAL — Build.* static fields: direct field reads see the real phone, not the profile (real MODEL=")
-                .append(Build.MODEL).append(" vs profile ").append(model)
-                .append("; ").append(buildDiff).append("/7 fields differ");
-        if (buildDiff == 0) {
-            out.append(" — same values by coincidence; still read from the real fields, not the fakes");
-        }
-        out.append("; reflection patch comes later — see NOT_DONE)\n");
-        appendName(realNames, "Build.* fields");
+        // ---- Still REAL (never passes). Firebase ID, GAID and the
+        // public IP cannot be measured from Diagnostics — no hook
+        // exists for them — so they are reported as REAL with the
+        // reason, not as measured values. ----
         out.append("REAL — Firebase Installation ID: no hook exists; every user reports the same host value (see NOT_DONE). Not measured in Diagnostics.\n");
         appendName(realNames, "Firebase ID");
         out.append("REAL — Advertising ID (GAID): no hook exists; every user reports the same host value (see NOT_DONE). Not measured in Diagnostics.\n");

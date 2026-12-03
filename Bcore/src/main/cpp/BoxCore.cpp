@@ -198,6 +198,68 @@ jboolean patchUnityCompat(JNIEnv *env, jclass clazz, jstring lib_dir) {
     return changed ? JNI_TRUE : JNI_FALSE;
 }
 
+// Patch 34: JNI fallback for BuildFields — writes one android.os.Build
+// static field with SetStaticObjectField / SetStaticIntField, which
+// bypass the Java final-field check ART applies to Field.set. Called
+// from Java only for a field whose reflection write already failed.
+// Fail-open by contract: any failure (class/field not found, JNI
+// exception, null argument) returns JNI_FALSE and the Java side
+// records REAL for the field. One shared helper does the lookup;
+// the two entry points differ only in the field signature + setter.
+static jboolean setBuildFieldImpl(JNIEnv *env, const char *name,
+                                  jstring strValue, jint intValue,
+                                  bool isInt) {
+    if (name == nullptr) return JNI_FALSE;
+    if (!isInt && strValue == nullptr) return JNI_FALSE;
+    jclass build = env->FindClass("android/os/Build");
+    if (build == nullptr) {
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        return JNI_FALSE;
+    }
+    jfieldID fid = nullptr;
+    if (isInt) {
+        fid = env->GetStaticFieldID(build, name, "I");
+    } else {
+        fid = env->GetStaticFieldID(build, name, "Ljava/lang/String;");
+    }
+    if (fid == nullptr) {
+        // No such field on this Android version (e.g. SOC_MODEL
+        // below Android 12) — not an error, just unwritable here.
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        env->DeleteLocalRef(build);
+        return JNI_FALSE;
+    }
+    if (isInt) {
+        env->SetStaticIntField(build, fid, intValue);
+    } else {
+        env->SetStaticObjectField(build, fid, strValue);
+    }
+    env->DeleteLocalRef(build);
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        return JNI_FALSE;
+    }
+    return JNI_TRUE;
+}
+
+jboolean setBuildField(JNIEnv *env, jclass clazz, jstring field, jstring value) {
+    if (field == nullptr || value == nullptr) return JNI_FALSE;
+    const char *name = env->GetStringUTFChars(field, nullptr);
+    if (name == nullptr) return JNI_FALSE;
+    jboolean ok = setBuildFieldImpl(env, name, value, 0, false);
+    env->ReleaseStringUTFChars(field, name);
+    return ok;
+}
+
+jboolean setBuildIntField(JNIEnv *env, jclass clazz, jstring field, jint value) {
+    if (field == nullptr) return JNI_FALSE;
+    const char *name = env->GetStringUTFChars(field, nullptr);
+    if (name == nullptr) return JNI_FALSE;
+    jboolean ok = setBuildFieldImpl(env, name, nullptr, value, true);
+    env->ReleaseStringUTFChars(field, name);
+    return ok;
+}
+
 // 登记 libxposed 102 模块 native_init.list 的 so 名单；模块 Java 入口里
 // System.loadLibrary 这些 so 时，dlopen 包装按名单拦截并调用其 native_init
 void addXposedNativeLibs(JNIEnv *env, jclass clazz, jobjectArray libs) {
@@ -223,6 +285,8 @@ static JNINativeMethod gMethods[] = {
         {"rescanIOHook", "()V",                                   (void *) rescanIOHook},
         {"patchUnityCompat", "(Ljava/lang/String;)Z",             (void *) patchUnityCompat},
         {"addXposedNativeLibs", "([Ljava/lang/String;)V",         (void *) addXposedNativeLibs},
+        {"setBuildField", "(Ljava/lang/String;Ljava/lang/String;)Z", (void *) setBuildField},
+        {"setBuildIntField", "(Ljava/lang/String;I)Z",            (void *) setBuildIntField},
         {"init",       "(I)V",                                    (void *) init},
 };
 

@@ -85,6 +85,7 @@ import top.niunaijun.blackbox.fake.frameworks.BXposedManager;
 import top.niunaijun.blackbox.fake.hook.HookManager;
 import top.niunaijun.blackbox.fake.hook.CameraCharacteristicsHook;
 import top.niunaijun.blackbox.fake.hook.MicrophoneCharacteristicsHook;
+import top.niunaijun.blackbox.fake.hook.SensorHook;
 import top.niunaijun.blackbox.fake.hook.WebViewUserAgentHook;
 import top.niunaijun.blackbox.fake.service.HCallbackProxy;
 import top.niunaijun.blackbox.hotfix.HotfixManager;
@@ -396,6 +397,10 @@ public class BActivityThread extends IBActivityThread.Stub {
         // onBeforeCreateApplication) — values resolve at call time.
         CameraCharacteristicsHook.install();
         MicrophoneCharacteristicsHook.install();
+        // Patch 35: sensor inventory + values per user — hooks only;
+        // no value is read at install time (the profile loads later,
+        // in onBeforeCreateApplication) — values resolve at call time.
+        SensorHook.install();
 
         AppBindData bindData = new AppBindData();
         bindData.appInfo = applicationInfo;
@@ -420,6 +425,23 @@ public class BActivityThread extends IBActivityThread.Stub {
         Application application;
         try {
             onBeforeCreateApplication(packageName, processName, packageContext);
+            // Patch 34: overwrite android.os.Build static fields with
+            // the per-user persona values — must run here, after
+            // applyUserProfile has populated VirtualUserSettings
+            // (it runs inside onBeforeCreateApplication, via the
+            // BlackBoxLoader beforeCreateApplication callback) and
+            // before makeApplication loads the clone's code (an app
+            // static initialiser that copies Build.MODEL would
+            // otherwise keep the real value). Fail-open by contract:
+            // BuildFields.apply() never throws, and a field it
+            // cannot write keeps the real value (Hook audit records
+            // REAL for it). Same call site as the Patch 24 /proc
+            // files below, for the same reason.
+            try {
+                BuildFields.apply();
+            } catch (Throwable e) {
+                Slog.e(TAG, "BuildFields.apply failed", e);
+            }
             // Patch 24: fake /proc + /sys identity files — must run
             // here, after applyUserProfile has populated
             // VirtualUserSettings (it runs inside

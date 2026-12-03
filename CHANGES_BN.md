@@ -5,6 +5,219 @@
 একটাই জিপ। রেপো রুটে আনজিপ করলেই Replace / Add হয়ে যাবে। ভেতরে
 `Clonelab-main/Clonelab-main/` নেস্টেড ফোল্ডার নেই।
 
+## Patch 35 — সেন্সর তালিকা + মান per-user ফেক (2026-12-03)
+
+## কেন
+Audit 8-এর কারণ #1-এর বাকি অংশের একটা বড় টুকরো: ক্লোন অ্যাপ
+`SensorManager.getSensorList()` / `getDefaultSensor()` ডাকলে আসল
+ফোনের সেন্সরই দেখত — প্রোফাইল মডেলের (যেমন A54-এ barometer নেই,
+Pixel 7a-তে আছে) সঙ্গে কোনো মিল ছিল না; আর `registerListener`-এ
+আসা মানগুলোও আসল হার্ডওয়্যারের। এই প্যাচে ক্লোনের ভেতরে সেন্সরের
+তালিকা আর মান — দুটোই persona-র মডেল অনুযায়ী ফেক হয়। সূত্র:
+গবেষণা রিপোর্ট `research_notes/build-fields-sensor-spoofing-20261203-0549/report.md`
+(§2: GyroEmu-র fabricated-Sensor reflection, HideMyAndroid-এর
+in-flight value-rewrite, Frida-র fixed-value প্যাটার্ন — যেটা
+ইচ্ছা করে নেওয়া হয়নি, নিচে দেখুন) আর per-model উপস্থিতি/
+অনুপস্থিতির ডেটা `clonelab-patch35-sensor-research.md` (৬ মডেলের
+যাচাই করা তালিকা)।
+
+## কী বদলালো
+- **নতুন ফাইল — `Bcore/.../fake/hook/SensorHook.java` (Form B,
+  CameraCharacteristicsHook-এর টেমপ্লেট):** `install()` idempotent;
+  `BActivityThread.handleBindApplication`-এ
+  `MicrophoneCharacteristicsHook.install()`-এর ঠিক পরে ডাকা হয়।
+  মান install-সময়ে পড়া হয় না (Patch 25-এর শিক্ষা) — সব মান
+  call-সময়ে `VirtualUserSettings` থেকে আসে।
+- **Inventory হুক — `getSensorList(int)` / `getDefaultSensor(int)`
+  / `getDefaultSensor(int, boolean)` (afterCall):** প্রোফাইল
+  মডেলের roster-এর fabricated `Sensor` অবজেক্ট ফেরত দেয়; মডেলে
+  নেই এমন টাইপে খালি তালিকা / null (যেমন A54-এ barometer চাইলে
+  null — আসল ফোনে barometer থাকলেও); টেবিলের বাইরের মডেলে আসল
+  তালিকা/সেন্সরই যায়, REAL রেকর্ড হয় (অন্য মডেলের roster বসানো
+  হয় না)। প্রতি কলে Hook audit লাইন: PROFILE (fabricated) /
+  REAL (pass-through) / FAKE (নিচের ফলব্যাক)।
+- **Fabrication — GyroEmu reflection:** `Sensor`-এর public
+  কনস্ট্রাক্টর নেই বলে no-arg declared কনস্ট্রাক্টর (না থাকলে
+  যেকোনো declared কনস্ট্রাক্টর, default আর্গুমেন্টে) +
+  `setAccessible`, তারপর private ফিল্ড নামে, প্রতিটি আলাদা
+  try/catch-এ, fail-open। গবেষণায় যাচাই করা মাত্র ৬টা ফিল্ড-নাম
+  (`mType, mStringType, mName, mVendor, mRequiredPermission,
+  mHandle`); বাকি সব নাম (`mMaximumRange, mResolution, mPower,
+  mMinDelay, mMaxDelay, mReportingMode, mFifoReservedEventCount,
+  mFifoMaxEventCount, mHighestDirectReportRateLevel,
+  mIsDynamicSensor, mIsAdditionalInfoSupported, mId, mVersion`)
+  UNVERIFIED AOSP নাম — শুধু string literal-এ, সরাসরি রেফারেন্স
+  নেই (SDK 28 স্টাবে কম্পাইল, hidden API সরাসরি ব্যবহার নেই —
+  Patch 34-এর BuildFields-এর নিয়ম)। একই fabricated অবজেক্ট
+  প্রতি কলে ফেরত যায় (মডেল-ভেদে cache) — `getSensorList()` আর
+  `getDefaultSensor()` identity-তে মেলে, আসল
+  `SystemSensorManager.mFullSensorsList`-এর মতো।
+- **ফলব্যাক — fabrication ব্যর্থ হলে:** ওই টাইপের আসল সেন্সর
+  দিয়ে filtered real তালিকা (মডেলে আছে এমন টাইপের আসল সেন্সরই,
+  মডেলে নেই এমন টাইপ বাদ) — উপস্থিতি/অনুপস্থিতি ঠিক থাকে, শুধু
+  ওই সেন্সরের নাম/ভেন্ডর/রেঞ্জ আসল থাকে। Hook audit-এ FAKE +
+  কোন টাইপে ফলব্যাক, তা লেখা থাকে — ফোন-টেস্টে কোন পথ চলেছে
+  দেখা যায়। ক্র্যাশ নয়, খালি তালিকাও নয়।
+- **Values হুক — `registerListener` ৪ overload +
+  `unregisterListener` ২ overload (beforeCall):** অ্যাপের
+  listener-কে `RewritingListener` wrapper-এ মোড়ানো হয়;
+  fabricated সেন্সরের জায়গায় একই টাইপের আসল সেন্সর দিয়ে
+  আসল ম্যানেজারে রেজিস্টার করা হয় (fabricated অবজেক্ট আসল
+  ম্যানেজার চেনে না); wrapper `SensorEvent.values` জায়গাতেই
+  বদলে seeded মান বসিয়ে আসল listener-কে দেয়, আর best-effort-এ
+  `SensorEvent.sensor`-ও fabricated অবজেক্টে বদলায় (public
+  final ফিল্ড, reflection — না মানলে আসল অবজেক্টই থাকে, মান
+  তবু ফেক)। `unregisterListener(listener)`-এ সব wrapper নিজে
+  unregister করে আসল কল বাদ দেওয়া হয়; `(listener, sensor)`-এ
+  wrapper + আসল সেন্সরে translate করে কল চলতে দেওয়া হয় —
+  অ্যাপ সবসময় unregister করতে পারে। আসল ফোনে ওই টাইপের সেন্সর
+  না থাকলে `registerListener` false ফেরে (আসবাব নেই — সৎ উত্তর,
+  সিনথেটিক ইভেন্ট বানানো হয় না)।
+- **SENSOR_TABLE + SensorSpec — `VirtualUserSettings`:** CAMERA_TABLE-এর
+  প্যাটার্ন (model-keyed String[][] + parser + `sensorSpecForModel`
+  + `sensorSummary()`)। ৬ মডেল: A54 ১২টি, Pixel 7a ১৩টি
+  (+barometer), Redmi Note 12 ১২টি, S23 ১৩টি (+barometer), Y17s
+  ৯টি (gyro virtual-only, game RV / step / barometer নেই),
+  11R ১০টি (barometer / step নেই)। Barometer শুধু Pixel 7a আর
+  S23-এ। IMU চিপের নাম VERIFIED শুধু A54 (LSM6DSOTR) আর 7a-তে
+  (LSM6DSV); S23 (LSM6DSO) আর Note 12 (lsm6dsoq) ভাই-মডেল থেকে
+  GUESS; Y17s/11R-এর চিপ অজানা — generic নাম + vendor
+  "Generic", বানানো চিপ-নাম নয়। ম্যাগনেটো/লাইট/প্রক্সিমিটি/
+  প্রেসারের নাম সব মডেলে অজানা — generic (A54 প্রক্সিমিটি
+  vendor "Samsung" একমাত্র যাচাই করা ব্যতিক্রম — virtual
+  proximity Samsung-এর ফিচার)। কম্পোজিট সেন্সর (gravity, linear
+  accel, rotation vector, game/geomagnetic RV) "প্রত্যাশিত
+  (UNVERIFIED)" — HAL-নিয়ম থেকে, মাপা নয়।
+- **সংখ্যা — সব UNVERIFIED placeholder (কোড-কমেন্টে লেখা):**
+  maxRange-এ গবেষণা-রিপোর্টের প্রচলিত Android মান (accel
+  39.2266, gyro 34.9066, magneto 2000, light 40000, proximity
+  5.0, pressure 1100.0); accel/gyro minDelay পর্যবেক্ষিত Hz
+  থেকে হিসাব (A54 2000, 7a 2100, S23/Note 12 2300 µs — DERIVED);
+  বাকি সব minDelay/resolution/power/version/fifo generic
+  placeholder। কোনো মডেলেরই পূর্ণ SensorManager ডাম্প পাবলিক
+  ওয়েবে নেই — আসল ফোনে `adb shell dumpsys sensorservice`
+  চালিয়ে বদলাতে হবে (NOT_DONE দেখুন)।
+- **Seeded মান-মডেল — `VirtualUserSettings.fakeSensorValues(type,
+  nowMs)`:** seed = userId + profile model + sensor type (আর
+  সময় — slow drift + noise-এর জন্য)। একই ইউজারে একই static
+  offset সব কলে (আসল ফোনের resting tilt লাফায় না), দুই ইউজারে
+  আলাদা offset/drift/noise। কোথাও fixed-constant অ্যারে নেই —
+  `[0, 9.8, 0]`-ধরনের literal grep-এ ধরা পড়লে প্যাচ বাতিল
+  (research-এর সতর্কবাণী: fixed triple সব ইউজারে এক — shared
+  fingerprint, কম linkable নয়, বেশি)। মডেল (resting ফোন):
+  accel-এ per-user tilt (±0.35) + slow drift + noise, |a| ~9.8;
+  gravity একই tilt (accel-এর সঙ্গে সঙ্গত); linear accel residual
+  (শূন্যের কাছাকাছি); rotation vector তিনটে একই quaternion
+  (tilt-এর pitch/roll + per-user yaw — approximation, লেখা আছে);
+  gyro শূন্যের কাছে ছোট বদল; magneto per-user base ভেক্টর
+  (~30–60 µT); light indoor band (60–400 lx); proximity far
+  (maxRange — discrete state); pressure per-user base
+  (1008–1018 hPa)। মান roster-এর resolution-এ quantise করা হয়।
+  Step counter/detector বদলানো হয় না (null — cumulative count,
+  বানানো ধাপ মিথ্যা হবে)।
+- **Diagnostics — `LogsActivity.kt`:** header-এর "Also NOT faked"
+  তালিকা থেকে sensors বাদ (এখন ফেক হয়) + "Sensors:" লাইন
+  (`sensorSummary()`, "Camera characteristics:" লাইনের ঠিক পরে,
+  "Default location:"-এর আগে)। নতুন stored profile ফিল্ড নেই —
+  মান userId + model থেকে আসে, দুটোই seeding loop-এ আগেই আছে।
+- **PersonaConsistency — Sensors ব্লক (নতুন):**
+  `sensorRosterProblem()` (barometer শুধু 7a/S23, Y17s gyro
+  virtual, duplicate type নেই, maxRange/resolution > 0) +
+  `sensorValuesProblem()` (একই (user, type, time)-এ দুবার একই
+  মান — deterministic; |accel| ~9.8, |gyro| < 0.5, RV quaternion
+  norm ~1, light indoor band, step counter null)। MATCH হলে
+  চ্যানেল গণনায় যায়; টেবিলের বাইরের মডেলে REAL। সৎ লাইন:
+  MATCH মানে টেবিলের আন্তঃসঙ্গতি + মডেলের plausibility — ক্লোনের
+  SensorManager read-back নয় (হোস্ট প্রসেস থেকে read-back-এর
+  পথ নেই; ইনস্টল-প্রমাণ শুধু Hook audit-এর
+  `Pine.SensorManager.*` PROFILE লাইন)। "Sensor unfaked paths"
+  REAL লাইন: NDK/HAL, calibration synthesis, step count, অনুপস্থিত
+  হার্ডওয়্যারের সিনথেটিক ইভেন্ট।
+- **ইচ্ছা করে করা হয়নি:** DEVICE_TABLE-এর সারি বদলানো হয়নি
+  (V2310 = Y17s / Android 13, CPH2487 = OnePlus 11R / brand
+  OnePlus — দুটো পরিচয়-সংশোধন NOT_DONE-তে flagged follow-up,
+  প্রমাণসহ); নেটিভ/HAL পাঠ, calibration-fingerprint synthesis,
+  ক্যামেরা/মাইক (Patch 30/32), GPS (Patch 32) ছোঁয়া হয়নি।
+
+## সৎ সীমা
+- এখানে কম্পাইল হয়নি, ফোনেও টেস্ট হয়নি — GitHub Actions-ই কম্পাইল চেক।
+- **সেন্সর মান শুধু ফোন-রানে প্রমাণ হয়:** ক্লোনের ভেতরে sensor-info
+  অ্যাপে প্রোফাইল মডেলের সেন্সর দেখা + দুই ইউজারে আলাদা seeded মান
+  (টেস্ট তালিকা দেখুন)। Diagnostics-এর MATCH টেবিলের আন্তঃসঙ্গতি
+  প্রমাণ করে, ক্লোনের SensorManager-এর ফেরত প্রমাণ করে না।
+- **সংখ্যাগত মান UNVERIFIED placeholder:** maxRange/resolution/power/
+  version/minDelay/fifo — কোনোটিই আসল ফোন থেকে মাপা নয়। আসল ডাম্প
+  পেলে বদলাতে হবে; ভুল-but-plausible সংখ্যা নিজেই fingerprint-tell।
+- **Fabrication Android 15/16-এ আটকাতে পারে:** `Sensor` private
+  ফিল্ডে reflection + hidden-API নিয়ম — 15/16-এ এর কোনো টেস্ট
+  গবেষণায় পাওয়া যায়নি। আটকালে ফলব্যাক (filtered real list) চলে —
+  উপস্থিতি ঠিক থাকে, নাম/ভেন্ডর আসল থাকে; Hook audit-এর FAKE লাইনেই
+  ধরা পড়বে।
+- **`SensorEvent.sensor` বদলানো best-effort:** final ফিল্ডে
+  reflection ART 15/16-এ না মানলে ইভেন্টে আসল সেন্সর অবজেক্টই
+  থাকে (মান তবু ফেক) — অ্যাপ `event.sensor.getName()` মিলিয়ে
+  দেখলে অমিল ধরা পড়বে।
+- **তিন RV সেন্সরে একই quaternion — approximation:** আসল
+  হার্ডওয়্যারে gyro-only game RV আর mag-only geomagnetic RV
+  সামান্য আলাদা হয়; এই প্যাচে এক orientation থেকে তিনটে বানানো
+  হয়।
+- **Resting-ফোন মডেল মাত্র:** ফোন নড়লে/হাঁটলে accel/gyro-র
+  মান আসল গতির সঙ্গে মিলবে না — wrapper আসল গতিকে মুছে seeded
+  resting-মান বসায়। ব্যবহারকারী নড়াচড়া করছে এমন অ্যাপে এটা
+  অমিল হিসেবে ধরা পড়তে পারে (NOT_DONE)।
+- **Step counter/detector-এর মান আসলই থাকে;** প্রোফাইল মডেলে
+  step না থাকলে (Y17s/11R) তালিকায় নেই, কিন্তু আসল ফোনের step
+  count-ও বদলানো হয় না — register করলে আসল count যায়।
+- **Persona-র Sensors চ্যানেল by-construction সীমা:** roster +
+  মান-মডেলের দুই দিকই একই টেবিল/getter থেকে আসে — "হুক ইনস্টল
+  হয়েছে" প্রমাণ করে না, শুধু "টেবিল আর মডেল নিজেদের সঙ্গে
+  সঙ্গত" প্রমাণ করে। ইনস্টল-প্রমাণ শুধু Hook audit-এর PROFILE
+  লাইন (clone runtime)।
+
+## Patch 35 টেস্ট করার তালিকা (ফোনে)
+1. Patch 35 বিল্ড করে ক্লোনে sensor-info অ্যাপ (যেমন "Sensor List" / "Sensor Toolbox") খুলে প্রোফাইল মডেলের সেন্সর আসে কি না — A54-ইউজারে barometer নেই, Pixel 7a-ইউজারে barometer আছে; Y17s-ইউজারে gyro "Virtual Gyroscope"।
+2. Hook audit export-এ `Pine.SensorManager.getSensorList` / `getDefaultSensor` PROFILE লাইন আসে কি না; fabrication ব্যর্থ হলে FAKE লাইন (কোন টাইপে) আসে কি না।
+3. দুই ইউজারে (একই ফোনে) accel/gyro/light-এর মান আলাদা কি না (seeded per-user) — একই মান এলে seed কাজ করেনি; `[0, 9.8, 0]`-ধরনের স্থির মান এলে মডেল ভাঙা।
+4. একই ইউজারে accel-এর magnitude ~9.8 থাকে কি না, gyro শূন্যের কাছে ছোট বদলায় কি না, light indoor band-এ ঘোরে কি না।
+5. Barometer-ওয়ালা মডেলের (7a/S23) ক্লোন আসল ফোনে (যেমন iQOO — barometer আছে কি না দেখে) `registerListener` করে মান পায় কি না; barometer-ছাড়া মডেলে `getDefaultSensor(TYPE_PRESSURE)` null দেয় কি না।
+6. সেন্সর ব্যবহার করা অ্যাপ (কম্পাস/level/ফিটনেস) ক্লোনে ক্র্যাশ না করে খোলে কি না; listener unregister (অ্যাপ বন্ধ) করার পর আবার খুললে রেজিস্টার হয় কি না (wrapper-ম্যাপ লিক নয়)।
+7. Diagnostics Identity-তে "Sensors:" লাইন আসে কি না; Persona check-এ Sensors MATCH আসে কি না; হাতে-লেখা মডেল-override-এ Sensors REAL আসে কি না।
+8. আসল ফোনের `adb shell dumpsys sensorservice` ডাম্প নিয়ে SENSOR_TABLE-এর সংখ্যা (name/vendor/maxRange/resolution/power/minDelay/version) মিলিয়ে দেখা — অমিল থাকলে টেবিল আপডেট (পরের প্যাচ)।
+
+## Patch 34 — Build.* static ফিল্ড reflection + JNI ফলব্যাক (2026-12-03)
+
+## কেন
+Audit 8-এর কারণ #1-এর বাকি অংশ: ক্লোন অ্যাপ `Build.MODEL` / `Build.BRAND` / `Build.FINGERPRINT` সরাসরি পড়লে ro.* হুক তাকে ছোঁয় না — Java ফিল্ড পড়া আর SystemProperties পড়া দুটো আলাদা পথ। Patch 24-এ ro.* ফেক হয়েছে, কিন্তু `Build.*` ফিল্ডে আসল ফোনের মানই ছিল। এই প্যাচে ক্লোন প্রসেসের `android.os.Build` স্ট্যাটিক ফিল্ডগুলোই persona-র মানে বদলে দেওয়া হয় — Spoofgalaxy-র `HookEntry.kt`-এর কৌশল (reflection, `getDeclaredField` → `setAccessible` → `field.set(null, value)`, প্রতি ফিল্ডে আলাদা try/catch, final-modifier ছোঁয়া হয় না)। সূত্র: https://github.com/mutz555/Spoofgalaxy (DeepWiki সারাংশ: https://deepwiki.com/mutz555/Spoofgalaxy/3-native-hooking-(libspoof.so)) — Spoofgalaxy নিজে prebuilt `libspoof.so` (C++ সোর্স নেই) শিপ করে; CloneLab বাইনারি নেয়নি, Java reflection-এ একই per-process field-overwrite প্যাটার্ন বাস্তবায়ন করেছে।
+
+## কী বদলালো
+- **নতুন ফাইল — `Bcore/.../app/BuildFields.java`:** শুধু `java.lang.reflect`, কোনো Xposed import / নতুন ডিপেন্ডেন্সি নেই। `apply()` / `isApplied()` / `getFieldResults()` (insertion-ordered map, ফিল্ড → `"PROFILE"` / `"REAL"`) — পাবলিক কন্ট্রাক্ট। ২০টা ফিল্ড: `Build` থেকে BRAND, MANUFACTURER, DEVICE, PRODUCT, MODEL, FINGERPRINT, BOARD, HARDWARE, DISPLAY, ID, TAGS, TYPE, USER, HOST, SOC_MODEL, SOC_MANUFACTURER; `Build.VERSION` থেকে RELEASE, INCREMENTAL, SDK_INT, CODENAME। প্রতিটি ফিল্ড আলাদা try/catch-এ — একটা ব্যর্থ হলে বাকিগুলো থামে না, ক্লোন ক্র্যাশ করে না, ব্যর্থ ফিল্ডে আসল মানই থাকে (fail-open)। প্রতি ফিল্ডে Hook audit লাইন: `Build.<FIELD>` + PROFILE (লেখা হয়েছে) / REAL (আসল মানের preview-সহ)।
+- **মান — সব এক persona টেবিল থেকে (`VirtualUserSettings`):** BRAND/MANUFACTURER/DEVICE/PRODUCT/MODEL/FINGERPRINT/ID — আগের effective getter (ro.* হুক আর UA-র সঙ্গে একই মান); BOARD/HARDWARE/SOC_MODEL/SOC_MANUFACTURER/USER/HOST — নতুন `BUILD_TABLE` (প্রতি মডেলে: board/platform codename, চিপ নম্বর, ভেন্ডর, build user/host — বিস্তারিত কোড-কমেন্টে, সোর্সসহ); DISPLAY = buildId + "." + incremental; RELEASE = টেবিলের Android ভার্সন; SDK_INT = সেই ভার্সনের SDK লেভেল (13→33, 14→34); CODENAME = "REL"; INCREMENTAL = টেবিলের build number; TYPE/TAGS = fingerprint-এর `:type/tags` অংশ থেকে parse ("user"/"release-keys")। হাতে-লেখা মডেল টেবিলের বাইরে হলে BOARD/SoC/USER/HOST লেখা হয় না (REAL) — অজানা মডেলে মান বানানো হয়নি।
+- **কল সাইট — `BActivityThread.handleBindApplication`:** `onBeforeCreateApplication(...)`-এর ঠিক পরে, `fakeProcIdentityFiles()`-এর আগে, `makeApplication`-এর আগে। `onBeforeCreateApplication` নিজে শুধু callback dispatch করে — প্রোফাইল ভরে BlackBoxLoader-এর `beforeCreateApplication` callback-এর ভেতরে `applyUserProfile` (BlackBoxLoader.kt:100); তাই `apply()` ওই কলের পরে বসানো হয়েছে, তার ভেতরে নয়। `NativeCore.init` (লাইন ~372) আগেই চলে বলে JNI ফলব্যাকের lib তখন লোডেড।
+- **JNI ফলব্যাক — বানানো হয়েছে:** `NativeCore.setBuildField` / `setBuildIntField` (Java decl) + `BoxCore.cpp`-এ `setBuildFieldImpl`/`setBuildField`/`setBuildIntField` + `gMethods[]`-এ ২টা এন্ট্রি। নতুন নেটিভ ফাইল নেই, CMake/Gradle বদল নেই। শুধু reflection ব্যর্থ হওয়া ফিল্ডে ডাকা হয়; `SetStaticObjectField`/`SetStaticIntField` Java-র final-চেক বাইপাস করে। যেকোনো JNI ব্যর্থতা false ফেরে → REAL।
+- **ইচ্ছা করে করা হয়নি:** SERIAL লেখা হয়নি (Android 10+ -এ `READ_PRIVILEGED_PHONE_STATE` লাগে; serial আগেই `getSerialForPackage`/effectiveSerial + /sys ফাইলে কভার); final-modifier ছোঁয়া হয়নি; `Build.getSerial()` ছোঁয়া হয়নি; `SECURITY_PATCH` / `SUPPORTED_ABIS` / `CPU_ABI` — এই প্যাচের তালিকায় নেই, বাকি (NOT_DONE দেখুন)।
+- **PersonaConsistency — Build.\* ব্লক এখন মাপা হয় (আগে সবসময় REAL):** `Bcore/.../app/PersonaConsistency.java` — পুরনো ৭-ফিল্ডের "direct field reads see the real phone" ব্লক বদলে নতুন তুলনা: এই প্রসেসের আসল `Build.*` মান (MODEL/BRAND/DEVICE/MANUFACTURER/PRODUCT/ID/FINGERPRINT + BOARD/HARDWARE/DISPLAY/TAGS/TYPE/USER/HOST + `Build.VERSION` RELEASE/INCREMENTAL/SDK_INT/CODENAME + reflection-এ পড়া SOC_MODEL/SOC_MANUFACTURER — SDK 28 স্টাবে SOC ফিল্ড নেই বলে `getDeclaredField("SOC_MODEL")` নামে, try/catch-এ) বনাম `BuildFields` যে effective\* getter লেখে সেই একই মান (`effectiveBoard()` / `effectiveHardware()` / `effectiveDisplay()` / `effectiveBuildTags()` / `effectiveBuildType()` / `effectiveBuildUser()` / `effectiveBuildHost()` / `effectiveAndroidVersion()` / `effectiveIncremental()` / `effectiveSdkInt()` / `effectiveSocModel()` / `effectiveSocManufacturer()` + আগের ৭টি) — দুটো একই সোর্স থেকে আসে বলে drift হতে পারে না। প্রতি ফিল্ডে MATCH (মান মিলেছে) / REAL (মান আলাদা — লেখা ব্যর্থ বা apply হয়নি); সব তুলনাযোগ্য ফিল্ড মিললে চ্যানেল MATCH (গণনায় যায়), একটাও অমিল হলে চ্যানেল REAL (কখনো pass নয়)। `BuildFields.isApplied()` false হলে পুরো ব্লক NOT APPLIED (pass নয়) — Diagnostics হোস্ট প্রসেসে চলে বলে সেখানে এটাই স্বাভাবিক ফল (নিচে "সৎ সীমা" দেখুন)। মানের সোর্স নেই এমন ফিল্ড (অজানা মডেলে BOARD/HARDWARE/SOC/USER/HOST, অজানা ভার্সনে RELEASE/INCREMENTAL/SDK_INT — `BuildFields` সেগুলো লেখেই না) INFO লাইন হিসেবে আসে — MATCH নয়, ব্যর্থ লেখাও নয়। `BuildFields` ক্লাস reflection-এ (`Class.forName`) ধরা হয়, যাতে Patch 34-এর মডিউল-ফাইল না থাকা বিল্ডেও Diagnostics ভেঙে না যায় — তখন NOT APPLIED (মডিউল নেই)। সৎ লাইন: "MATCH only proves the Java field in this process equals the persona row — it does NOT prove native code / system_server / earlier caches see the fake value." Header-কমেন্টের "Build.* এখনো REAL" বাক্যও আপডেট করা হয়েছে।
+- **Diagnostics Identity — "Build fields:" লাইন (নতুন):** `app/.../view/setting/LogsActivity.kt` — নতুন `buildFieldsLine()`: প্রতি ইউজারে Serial লাইনের পরেই `BuildFields.getFieldResults()` থেকে প্রতি ফিল্ডে PROFILE/REAL + এক লাইনে সারাংশ (`N PROFILE / M REAL`), যেমন `Build fields: BRAND PROFILE, ..., SOC_MODEL REAL (write failed) (19 PROFILE / 1 REAL)`। `BuildFields` reflection-এ ধরা হয় (মডিউল না থাকলে "(BuildFields module not present — Patch 34 not installed)"); apply() না চললে (হোস্ট প্রসেসে এটাই হয়) লাইন NOT APPLIED দেখায়, কারণসহ। Identity-র header-টেক্সটও ঠিক করা হয়েছে: "Direct Build.* field reads still see the real model" আর "Also NOT faked: ..., Build.* static fields, ..." — দুটোই এখন ভুল (ক্লোনে Build ফিল্ড ফেক হয়), বদলে লেখা হয়েছে ক্লোনে প্রোফাইল মান যায়, হোস্ট Diagnostics-এ আসল মানই থাকে। Persona check ট্যাবে আলাদা কিছু যোগ করতে হয়নি — `PersonaConsistency.checkForUser()`-এর নতুন Build.\* ব্লক সেখানেই আসে। নতুন strings.xml এন্ট্রি নেই — Diagnostics লাইনগুলো কোড-স্ট্রিং (আগের প্যাচগুলোর নিয়ম)। Kotlin ≤1.4।
+
+## সৎ সীমা
+- এখানে কম্পাইল হয়নি, ফোনেও টেস্ট হয়নি — GitHub Actions-ই কম্পাইল চেক।
+- **Android 15/16-এ `Field.set` কাজ করবে কি না UNVERIFIED** (গবেষণায় এই কোডের 15/16 টেস্ট পাওয়া যায়নি) — JNI ফলব্যাকও 15/16-এ অপ্রমাণিত। ফোন-প্রমাণ: Hook audit-এ `Build.<FIELD>` PROFILE/REAL লাইন।
+- **BOARD/HARDWARE/USER/HOST মান আসল ডিভাইস থেকে পড়া নয়** — পাবলিক SoC স্পেক (চিপ নম্বর/প্ল্যাটফর্ম codename) + build-server প্যাটার্নের per-model constant; ভুল host/board নিজেই tell হতে পারে (NOT_DONE-তে ফোন-যাচাইয়ের তালিকা)।
+- **SDK_INT লেখা হলেও আগে-থাকা cache বদলায় না:** ফ্রেমওয়ার্ক/অ্যাপ কোড `SDK_INT` আগেই পড়ে branch নিয়ে থাকলে এই লেখা তার ওপর কাজ করে না।
+- **Per-process মাত্র:** অন্য প্রসেস, system_server, নেটিভ `ro.*` পাঠক এই লেখা দেখে না (সেগুলো ro.* হুকের কাজ)।
+- **Diagnostics (হোস্ট প্রসেস) Build লেখা দেখতে পায় না — NOT APPLIED-ই সঠিক ফল:** `BuildFields.apply()` শুধু ক্লোন প্রসেসে চলে (`handleBindApplication`); Diagnostics অ্যাক্টিভিটি হোস্ট প্রসেসে চলে, যেখানে apply() কখনো চলে না। তাই Identity-র "Build fields:" লাইন আর Persona check-এর Build.\* ব্লক হোস্টে NOT APPLIED দেখাবে — এটা প্যাচের ব্যর্থতা নয়, আর্কিটেকচারের সত্য। PROFILE/REAL-এর প্রমাণ শুধু ক্লোন-সাইডে: Hook audit-এর `Build.<FIELD>` লাইন আর ক্লোনের ভেতরের অ্যাপে `Build.MODEL` সরাসরি পড়া (টেস্ট তালিকার ৭–৯ দেখুন)। Persona-র MATCH-ও শুধু সেই প্রসেসের Java ফিল্ড persona-সারির সঙ্গে মিলেছে প্রমাণ করে — নেটিভ কোড / system_server / আগেই cache করা মান ভুয়া দেখছে, তা প্রমাণ করে না।
+- **Persona-র Build চ্যানেল by-construction সীমা:** তুলনার দুই দিকই একই effective\* getter থেকে আসে — এটা "লেখা মান আর persona-সারি মেলে" প্রমাণ করে, "লেখাটা ক্লোন-প্রসেসে ইনস্টল হয়েছে" প্রমাণ করে না। ইনস্টল-প্রমাণ শুধু Hook audit-এর PROFILE লাইন (clone runtime)।
+
+## Patch 34 টেস্ট করার তালিকা (ফোনে)
+1. Patch 34 বিল্ড করে Meto ক্লোন খুলে Hook audit export-এ ২০টা `Build.<FIELD>` লাইন আসে কি না; কয়টা PROFILE, কয়টা REAL (কোন ফিল্ডে reflection ব্যর্থ হলো)।
+2. Diagnostics Identity-র মানের সঙ্গে `Build.*` মান মেলে কি না (MODEL/FINGERPRINT/ID/VERSION) — একই persona কি না।
+3. দেশ বদলে (ES → IT) Build মান বদলায় না (মডেলের দেশ নেই), শুধু operator/GPS বদলায়।
+4. হাতে-লেখা মডেল-override (টেবিলের বাইরে) দিলে BOARD/SOC/HOST লাইনে REAL আসে কি না (fail-open, ক্র্যাশ নয়)।
+5. রিসাইকেল প্রসেসে (আগের ইউজারের ক্লোন বন্ধ করে অন্য ইউজারের ক্লোন) Build মান নতুন ইউজারেরটাই আসে কি না (পুরনো মান লেগে থাকে কি না)।
+6. `getFieldResults()`-এর মান Hook audit লাইনের সঙ্গে মেলে কি না (দুটোই PROFILE/REAL)।
+7. Diagnostics export-এ Identity-র "Build fields:" লাইন আসে কি না — হোস্ট প্রসেস বলে NOT APPLIED দেখাবে (এটাই সঠিক; PROFILE দেখানোর কথা নয় — উপরে "সৎ সীমা" দেখুন)। Persona check ট্যাবেও Build.\* ব্লক NOT APPLIED দেখাবে, একই কারণে।
+8. ক্লোনের ভেতরে `Build.MODEL` সরাসরি পড়া অ্যাপ (Device Info / camera-info অ্যাপ) প্রোফাইল মডেল দেখায় কি না — আসল ফোনের মডেল (iQOO I2302) নয়। একই অ্যাপে `Build.FINGERPRINT` / `Build.VERSION.RELEASE` / `SDK_INT` প্রোফাইলের সঙ্গে মেলে কি না।
+9. টেবিলের বাইরের হাতে-লেখা মডেলে Persona-র Build ব্লক BOARD/SOC/USER/HOST-এ NO SOURCE INFO দেখায় কি না (MATCH বা REAL নয়)।
+
 ## Patch 33 — Diagnostics + persona-consistency check (2026-12-03)
 
 ## কেন

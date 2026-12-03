@@ -1,10 +1,13 @@
 package top.niunaijun.blackbox.app;
 
+import android.hardware.Sensor;
+
 import java.net.InetSocketAddress;
 import java.net.Proxy;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Random;
 
 import top.niunaijun.blackbox.BlackBoxCore;
 import top.niunaijun.blackbox.utils.Md5Utils;
@@ -2049,6 +2052,276 @@ public class VirtualUserSettings {
     }
 
     // ------------------------------------------------------------------
+    // Patch 34: Build.* static-field values (BuildFields.java).
+    //
+    // The fields below have no stored profile override of their own:
+    // they are derived from the SAME device-table row the ro.* hooks
+    // and the WebView UA already use, so every channel agrees:
+    // Build.MODEL == ro.product.model == the UA model, Build.ID ==
+    // ro.build.id, Build.FINGERPRINT == ro.build.fingerprint,
+    // Build.VERSION.RELEASE == the table's Android version (column 5)
+    // and Build.VERSION.SDK_INT is the SDK level of that version.
+    // A hand-typed model override still wins for MODEL/BRAND/etc.
+    // (the existing effective* getters above), and the row lookup
+    // below follows the EFFECTIVE model — so a hand-typed model
+    // that IS a table row gets that row's board/SoC values.
+    //
+    // BUILD_TABLE columns: 0 model (must equal DEVICE_TABLE
+    // column 0), 1 board, 2 hardware, 3 SoC model (chip number),
+    // 4 SoC manufacturer, 5 build user, 6 build host.
+    //
+    // Sources, per column — VERIFIED = published spec, DERIVED =
+    // computed from the table, CONSTANT = per-model constant in the
+    // public build-server pattern, NOT read from a real device of
+    // that model (see NOT_DONE.md Patch 34):
+    //   board/hardware: the SoC platform codename (VERIFIED public
+    //     spec — Exynos 1380, Tensor G2 = gs201, Snapdragon 685 =
+    //     bengal, Snapdragon 8 Gen 2 = kalama, Snapdragon 778G =
+    //     lahaina). Samsung reports the platform for both BOARD and
+    //     HARDWARE; Qualcomm devices report "qcom" as HARDWARE.
+    //   socModel: the chip model number (VERIFIED public spec —
+    //     Exynos 1380 = S5E8835, Tensor G2 = GS201, SD 685 = SM6225,
+    //     SD 8 Gen 2 = SM8550, SD 778G = SM7325).
+    //   socManufacturer: the SoC vendor (VERIFIED public spec).
+    //   user/host: CONSTANT — no table column carries them and the
+    //     fingerprint format has no slot for them. Samsung builds
+    //     use user "dpi" and a "21DJx" build host (the Spoofgalaxy
+    //     S24 Ultra example uses "dpi"/"21DJB"); Pixel builds use
+    //     "android-build" and an "abfarm-…" host; the other vendors
+    //     use "builder" and a vendor build host. These are plausible
+    //     constants, never verified against a real device of the
+    //     model — a wrong host is itself a tell, so a phone test
+    //     that reads USER/HOST on a real device of each model is
+    //     still needed (NOT_DONE.md).
+    //   DISPLAY / INCREMENTAL / RELEASE / SDK_INT / CODENAME /
+    //     TYPE / TAGS: DERIVED — DISPLAY is buildId + "." +
+    //     incremental (the AOSP ro.build.display.id shape),
+    //     INCREMENTAL is the table build number (column 7), RELEASE
+    //     is the table Android version (column 5), SDK_INT is the
+    //     SDK level of that version, CODENAME is "REL" (release
+    //     builds), TYPE/TAGS are parsed from the effective
+    //     fingerprint's ":type/tags" tail ("user"/"release-keys"
+    //     for every table row).
+    //
+    // Unknown model: a hand-typed model outside the table has no
+    // BUILD_TABLE row, so the board/SoC/user/host getters return
+    // null and BuildFields leaves those fields unwritten (REAL) —
+    // inventing a board for an unknown model would be worse than
+    // leaving the real one. RELEASE/INCREMENTAL/TYPE/TAGS still
+    // derive from the effective fingerprint in that case, so they
+    // stay consistent with the fingerprint the clone reports.
+    // ------------------------------------------------------------------
+
+    private static final String[][] BUILD_TABLE = {
+        // SM-A546B Galaxy A54 — Exynos 1380 (S5E8835).
+        {"SM-A546B", "exynos1380", "exynos1380", "S5E8835", "Samsung", "dpi", "21DJF"},
+        // Pixel 7a — Google Tensor G2 (GS201).
+        {"Pixel 7a", "gs201", "gs201", "GS201", "Google", "android-build", "abfarm-01"},
+        // Redmi Note 12 — Snapdragon 685 (SM6225).
+        {"Redmi Note 12", "bengal", "qcom", "SM6225", "Qualcomm", "builder", "miui-ota-bd01"},
+        // SM-S911B Galaxy S23 — Snapdragon 8 Gen 2 (SM8550).
+        {"SM-S911B", "kalama", "qcom", "SM8550", "Qualcomm", "dpi", "21DJG"},
+        // V2310 vivo V29 — Snapdragon 778G (SM7325).
+        {"V2310", "lahaina", "qcom", "SM7325", "Qualcomm", "builder", "vivo-build-01"},
+        // CPH2487 OPPO Reno10 — Snapdragon 778G (SM7325).
+        {"CPH2487", "lahaina", "qcom", "SM7325", "Qualcomm", "builder", "oppo-build-01"}
+    };
+
+    /** The BUILD_TABLE row for a model name (column 0 match), or null when the model has no row. */
+    public static String[] buildRowForModel(String model) {
+        if (model == null) {
+            return null;
+        }
+        String trimmed = model.trim();
+        if (trimmed.isEmpty()) {
+            return null;
+        }
+        for (int i = 0; i < BUILD_TABLE.length; i++) {
+            if (trimmed.equals(BUILD_TABLE[i][0])) {
+                return BUILD_TABLE[i].clone();
+            }
+        }
+        return null;
+    }
+
+    /** One BUILD_TABLE column for the effective model, or null when the model has no row. */
+    private static String buildColumnForEffectiveModel(int column) {
+        String[] row = buildRowForModel(effectiveModel());
+        if (row == null || row.length <= column) {
+            return null;
+        }
+        return row[column];
+    }
+
+    /** Build.BOARD for the effective model (table column 1), or null when the model has no row. */
+    public static String effectiveBoard() {
+        return buildColumnForEffectiveModel(1);
+    }
+
+    /** Build.HARDWARE for the effective model (table column 2), or null when the model has no row. */
+    public static String effectiveHardware() {
+        return buildColumnForEffectiveModel(2);
+    }
+
+    /** Build.SOC_MODEL for the effective model (table column 3 — chip number), or null when the model has no row. */
+    public static String effectiveSocModel() {
+        return buildColumnForEffectiveModel(3);
+    }
+
+    /** Build.SOC_MANUFACTURER for the effective model (table column 4), or null when the model has no row. */
+    public static String effectiveSocManufacturer() {
+        return buildColumnForEffectiveModel(4);
+    }
+
+    /** Build.USER for the effective model (table column 5 — per-model constant), or null when the model has no row. */
+    public static String effectiveBuildUser() {
+        return buildColumnForEffectiveModel(5);
+    }
+
+    /** Build.HOST for the effective model (table column 6 — per-model constant), or null when the model has no row. */
+    public static String effectiveBuildHost() {
+        return buildColumnForEffectiveModel(6);
+    }
+
+    /**
+     * The Android version a clone reports (Build.VERSION.RELEASE):
+     * the DEVICE_TABLE version (column 5) for the effective model,
+     * else the version parsed from the effective fingerprint
+     * ("…:14/…" → "14"). Null only when neither yields a version —
+     * BuildFields then leaves RELEASE unwritten (REAL).
+     */
+    public static String effectiveAndroidVersion() {
+        String[] row = deviceRowForModel(effectiveModel());
+        if (row != null && row.length > 5 && row[5] != null && !row[5].isEmpty()) {
+            return row[5];
+        }
+        String[] parts = fingerprintParts(effectiveFingerprint());
+        if (parts != null && parts.length > 2) {
+            int colon = parts[2].indexOf(':');
+            if (colon >= 0 && colon + 1 < parts[2].length()) {
+                return parts[2].substring(colon + 1);
+            }
+        }
+        return null;
+    }
+
+    /**
+     * The SDK level for the effective Android version: 31 for 12,
+     * 32 for 12L, 33 for 13, 34 for 14, 35 for 15, 36 for 16.
+     * Null when the version is unknown — BuildFields then leaves
+     * SDK_INT unwritten (REAL) instead of guessing a level.
+     */
+    public static Integer effectiveSdkInt() {
+        String version = effectiveAndroidVersion();
+        if (version == null) {
+            return null;
+        }
+        if ("12".equals(version)) {
+            return Integer.valueOf(31);
+        }
+        if ("12L".equals(version)) {
+            return Integer.valueOf(32);
+        }
+        if ("13".equals(version)) {
+            return Integer.valueOf(33);
+        }
+        if ("14".equals(version)) {
+            return Integer.valueOf(34);
+        }
+        if ("15".equals(version)) {
+            return Integer.valueOf(35);
+        }
+        if ("16".equals(version)) {
+            return Integer.valueOf(36);
+        }
+        return null;
+    }
+
+    /**
+     * The build number a clone reports (Build.VERSION.INCREMENTAL):
+     * the DEVICE_TABLE build number (column 7) for the effective
+     * model, else the incremental parsed from the effective
+     * fingerprint ("…/buildId/buildNumber:type/…" → buildNumber).
+     * Null only when neither yields one.
+     */
+    public static String effectiveIncremental() {
+        String[] row = deviceRowForModel(effectiveModel());
+        if (row != null && row.length > 7 && row[7] != null && !row[7].isEmpty()) {
+            return row[7];
+        }
+        String[] parts = fingerprintParts(effectiveFingerprint());
+        if (parts != null && parts.length > 4) {
+            int colon = parts[4].indexOf(':');
+            if (colon > 0) {
+                return parts[4].substring(0, colon);
+            }
+            return parts[4];
+        }
+        return null;
+    }
+
+    /**
+     * Build.DISPLAY for the clone: build id + "." + incremental
+     * (the AOSP ro.build.display.id shape, e.g.
+     * "UP1A.231005.007.A546BXXU8DXA1"). Null when there is no
+     * incremental to append — BuildFields then leaves DISPLAY
+     * unwritten (REAL).
+     */
+    public static String effectiveDisplay() {
+        String incremental = effectiveIncremental();
+        if (incremental == null || incremental.isEmpty()) {
+            return null;
+        }
+        return effectiveBuildId() + "." + incremental;
+    }
+
+    /**
+     * Build.TYPE for the clone: the type parsed from the effective
+     * fingerprint's ":type/tags" tail ("user" for every table row).
+     * "user" when the fingerprint has no parseable tail.
+     */
+    public static String effectiveBuildType() {
+        String[] parts = fingerprintParts(effectiveFingerprint());
+        if (parts != null && parts.length > 4) {
+            int colon = parts[4].indexOf(':');
+            if (colon >= 0 && colon + 1 < parts[4].length()) {
+                return parts[4].substring(colon + 1);
+            }
+        }
+        return "user";
+    }
+
+    /**
+     * Build.TAGS for the clone: the tags parsed from the effective
+     * fingerprint's ":type/tags" tail ("release-keys" for every
+     * table row). "release-keys" when the fingerprint has no
+     * parseable tail.
+     */
+    public static String effectiveBuildTags() {
+        String[] parts = fingerprintParts(effectiveFingerprint());
+        if (parts != null && parts.length > 5 && !parts[5].isEmpty()) {
+            return parts[5];
+        }
+        return "release-keys";
+    }
+
+    /**
+     * The effective fingerprint split on '/': [brand, product,
+     * "device:version", buildId, "buildNumber:type", tags].
+     * Null when the fingerprint is null or has fewer than 3 parts.
+     */
+    private static String[] fingerprintParts(String fingerprint) {
+        if (fingerprint == null || fingerprint.isEmpty()) {
+            return null;
+        }
+        String[] parts = fingerprint.split("/");
+        if (parts.length < 3) {
+            return null;
+        }
+        return parts;
+    }
+
+    // ------------------------------------------------------------------
     // Patch 32: camera characteristics + GPS consistency (research
     // Group 10).
     //
@@ -2275,6 +2548,663 @@ public class VirtualUserSettings {
                 + " (1/" + front.sensorDenom + "\", "
                 + front.pixelW + "x" + front.pixelH + ", " + front.focalMm
                 + " mm) — characteristics faked";
+    }
+
+    // ------------------------------------------------------------------
+    // Patch 35: SENSOR_TABLE — the sensor roster each device-table
+    // model reports (research:
+    // ~/workspace/clonelab-patch35-sensor-research.md, 2026-12-03).
+    // CAMERA_TABLE pattern: one String[] row per sensor of one model,
+    // keyed by the model name (column 0, must equal DEVICE_TABLE
+    // column 0), parsed by sensorSpecForModel(). Unknown model = no
+    // rows = null = do not fake (hooks pass the real sensors through).
+    //
+    // Columns (all strings, parsed by sensorSpecForModel):
+    //   0 model
+    //   1 sensor type (android.hardware.Sensor.TYPE_* int: 1 accel,
+    //     2 magnetic field, 4 gyroscope, 5 light, 6 pressure,
+    //     8 proximity, 9 gravity, 10 linear acceleration,
+    //     11 rotation vector, 15 game rotation vector,
+    //     18 step detector, 19 step counter,
+    //     20 geomagnetic rotation vector)
+    //   2 name, 3 vendor, 4 version
+    //   5 maxRange, 6 resolution, 7 power (mA)
+    //   8 minDelay (us), 9 maxDelay (us), 10 reporting mode
+    //     (0 continuous, 1 on-change), 11 fifo reserved event
+    //     count, 12 fifo max event count
+    //  13 virtual "1"/"0" — "1" means the sensor is SOFTWARE /
+    //     virtual on this model, not a hardware part (Y17s gyroscope,
+    //     A54 proximity).
+    //
+    // What is VERIFIED and what is NOT (read the research report,
+    // do not present the placeholders as measured values):
+    // - Presence / absence per model is VERIFIED (GSMArena, official
+    //   spec pages, vivo/OnePlus/mi.com): barometer ONLY on Pixel 7a
+    //   and Galaxy S23 — NOT on SM-A546B (USA model only), Redmi
+    //   Note 12, Y17s, OnePlus 11R. Y17s has NO real gyroscope
+    //   (vivo official: "virtual gyroscope"). Hall sensor / IR
+    //   blaster / colour spectrum are NOT SensorManager types and
+    //   are not in this table.
+    // - IMU chip name/vendor is VERIFIED only for SM-A546B
+    //   (LSM6DSOTR) and Pixel 7a (LSM6DSV, BumpRecorder device
+    //   uploads). S23 (LSM6DSO) and Redmi Note 12 (lsm6dsoq) are
+    //   GUESS from sibling models (dm3q / ruby) — labelled GUESS in
+    //   the row comments. Y17s and 11R chip names are UNKNOWN: the
+    //   rows use the generic name + vendor "Generic", never an
+    //   invented chip name. Magnetometer / light / proximity /
+    //   pressure names are UNKNOWN on every model: generic name +
+    //   vendor "Generic" (A54 proximity vendor "Samsung" is the
+    //   one VERIFIED exception — virtual proximity sensing is a
+    //   Samsung feature). Composite sensors (gravity, linear
+    //   acceleration, rotation vector, game / geomagnetic RV) are
+    //   "expected (UNVERIFIED)" from Android HAL rules — they are
+    //   in the table because the HAL normally synthesises them from
+    //   accel + magneto (+ gyro), NOT because each was measured.
+    // - ALL numbers (maxRange / resolution / power / version /
+    //   minDelay / maxDelay / fifo) are UNVERIFIED placeholders:
+    //   NO public SensorManager dump exists for ANY of the six
+    //   models. maxRange uses the conventional Android values from
+    //   the research report (accel 39.2266 m/s^2 = +-4 g, gyro
+    //   34.9066 rad/s = +-2000 dps, magneto 2000 uT, light
+    //   40000 lx, proximity 5 cm, pressure 1100 hPa). minDelay for
+    //   accel/gyro is DERIVED from BumpRecorder-observed sampling
+    //   rates (A54 500 Hz -> ~2000 us, 7a 476.2 Hz -> ~2100 us,
+    //   S23/Note 12 sibling 434.8 Hz -> ~2300 us); every other
+    //   minDelay is a generic placeholder (10000 us, or 0 where the
+    //   sensor is on-change / rate-undocumented). Resolution /
+    //   power / version / fifo are conventional placeholders.
+    //   Replace ALL of them from a real `adb shell dumpsys
+    //   sensorservice` dump (or a Sensor List app) on the actual
+    //   phones — a wrong-but-plausible number is itself a
+    //   fingerprint tell (NOT_DONE.md, Patch 35).
+    // - Step counter / detector: included ONLY where the IMU chip
+    //   family is known to have a hardware pedometer (LSM6DSO
+    //   family: A54, 7a, S23, Note 12 — GUESS from the chip
+    //   family). OMITTED for Y17s and 11R: "unknown" (budget MTK /
+    //   unknown chip) — an unknown sensor is not claimed either
+    //   way. Game rotation vector is OMITTED for Y17s (doubtful
+    //   without a real gyro — the research flags it).
+    // - DEVICE_TABLE is NOT changed by this patch (Patch 35
+    //   decision): its V2310 row still says "V29 / Android 14"
+    //   and its CPH2487 row still says brand "OPPO", both WRONG
+    //   per the research (V2310 = vivo Y17s, Android 13;
+    //   CPH2487 = OnePlus 11R 5G, brand "OnePlus"). The SENSOR_TABLE
+    //   rows below already use the CORRECT identities. The table
+    //   correction is a flagged follow-up in NOT_DONE.md.
+    // ------------------------------------------------------------------
+
+    /** One sensor of one device-table model. */
+    public static final class SensorSpec {
+        public final String model;
+        public final int type;
+        public final String name;
+        public final String vendor;
+        public final int version;
+        public final float maxRange;
+        public final float resolution;
+        public final float power;
+        public final int minDelay;
+        public final int maxDelay;
+        public final int reportingMode;
+        public final int fifoReservedEventCount;
+        public final int fifoMaxEventCount;
+        public final boolean isVirtual;
+
+        SensorSpec(String model, int type, String name, String vendor,
+                int version, float maxRange, float resolution,
+                float power, int minDelay, int maxDelay,
+                int reportingMode, int fifoReservedEventCount,
+                int fifoMaxEventCount, boolean isVirtual) {
+            this.model = model;
+            this.type = type;
+            this.name = name;
+            this.vendor = vendor;
+            this.version = version;
+            this.maxRange = maxRange;
+            this.resolution = resolution;
+            this.power = power;
+            this.minDelay = minDelay;
+            this.maxDelay = maxDelay;
+            this.reportingMode = reportingMode;
+            this.fifoReservedEventCount = fifoReservedEventCount;
+            this.fifoMaxEventCount = fifoMaxEventCount;
+            this.isVirtual = isVirtual;
+        }
+    }
+
+    private static final String[][] SENSOR_TABLE = {
+        // SM-A546B Galaxy A54 (12 sensors, NO barometer — USA only).
+        // Accel/gyro LSM6DSOTR VERIFIED; minDelay 2000 us DERIVED
+        // (500 Hz observed). Proximity VIRTUAL (Samsung).
+        {"SM-A546B", "1", "LSM6DSOTR Accelerometer", "STMicroelectronics", "1", "39.2266", "0.01", "0.5", "2000", "0", "0", "0", "0", "0"},
+        {"SM-A546B", "4", "LSM6DSOTR Gyroscope", "STMicroelectronics", "1", "34.9066", "0.001", "0.5", "2000", "0", "0", "0", "0", "0"},
+        {"SM-A546B", "2", "Magnetic Field", "Generic", "1", "2000", "0.15", "0.5", "10000", "0", "0", "0", "0", "0"},
+        {"SM-A546B", "5", "Light Sensor", "Generic", "1", "40000", "1.0", "0.1", "0", "0", "0", "0", "0", "0"},
+        {"SM-A546B", "8", "Proximity Sensor", "Samsung", "1", "5.0", "1.0", "0.1", "0", "0", "0", "0", "0", "1"},
+        {"SM-A546B", "9", "Gravity", "AOSP", "1", "39.2266", "0.01", "0.5", "10000", "0", "0", "0", "0", "0"},
+        {"SM-A546B", "10", "Linear Acceleration", "AOSP", "1", "39.2266", "0.01", "0.5", "10000", "0", "0", "0", "0", "0"},
+        {"SM-A546B", "11", "Rotation Vector", "AOSP", "1", "1.0", "0.0001", "0.5", "10000", "0", "0", "0", "0", "0"},
+        {"SM-A546B", "15", "Game Rotation Vector", "AOSP", "1", "1.0", "0.0001", "0.5", "10000", "0", "0", "0", "0", "0"},
+        {"SM-A546B", "20", "Geomagnetic Rotation Vector", "AOSP", "1", "1.0", "0.0001", "0.5", "10000", "0", "0", "0", "0", "0"},
+        {"SM-A546B", "19", "Step Counter", "STMicroelectronics", "1", "100000.0", "1.0", "0.1", "0", "0", "1", "0", "0", "0"},
+        {"SM-A546B", "18", "Step Detector", "STMicroelectronics", "1", "1.0", "1.0", "0.1", "0", "0", "1", "0", "0", "0"},
+        // Pixel 7a (13 sensors — the A54 roster + barometer).
+        // Accel/gyro LSM6DSV VERIFIED; minDelay 2100 us DERIVED
+        // (476.2 Hz observed).
+        {"Pixel 7a", "1", "LSM6DSV Accelerometer", "STMicroelectronics", "1", "39.2266", "0.01", "0.5", "2100", "0", "0", "0", "0", "0"},
+        {"Pixel 7a", "4", "LSM6DSV Gyroscope", "STMicroelectronics", "1", "34.9066", "0.001", "0.5", "2100", "0", "0", "0", "0", "0"},
+        {"Pixel 7a", "2", "Magnetic Field", "Generic", "1", "2000", "0.15", "0.5", "10000", "0", "0", "0", "0", "0"},
+        {"Pixel 7a", "5", "Light Sensor", "Generic", "1", "40000", "1.0", "0.1", "0", "0", "0", "0", "0", "0"},
+        {"Pixel 7a", "8", "Proximity Sensor", "Generic", "1", "5.0", "1.0", "0.1", "0", "0", "0", "0", "0", "0"},
+        {"Pixel 7a", "6", "Pressure Sensor", "Generic", "1", "1100.0", "0.01", "0.1", "0", "0", "0", "0", "0", "0"},
+        {"Pixel 7a", "9", "Gravity", "AOSP", "1", "39.2266", "0.01", "0.5", "10000", "0", "0", "0", "0", "0"},
+        {"Pixel 7a", "10", "Linear Acceleration", "AOSP", "1", "39.2266", "0.01", "0.5", "10000", "0", "0", "0", "0", "0"},
+        {"Pixel 7a", "11", "Rotation Vector", "AOSP", "1", "1.0", "0.0001", "0.5", "10000", "0", "0", "0", "0", "0"},
+        {"Pixel 7a", "15", "Game Rotation Vector", "AOSP", "1", "1.0", "0.0001", "0.5", "10000", "0", "0", "0", "0", "0"},
+        {"Pixel 7a", "20", "Geomagnetic Rotation Vector", "AOSP", "1", "1.0", "0.0001", "0.5", "10000", "0", "0", "0", "0", "0"},
+        {"Pixel 7a", "19", "Step Counter", "STMicroelectronics", "1", "100000.0", "1.0", "0.1", "0", "0", "1", "0", "0", "0"},
+        {"Pixel 7a", "18", "Step Detector", "STMicroelectronics", "1", "1.0", "1.0", "0.1", "0", "0", "1", "0", "0", "0"},
+        // Redmi Note 12 (12 sensors, NO barometer). Accel/gyro chip
+        // GUESS from sibling Note 12 Pro (ruby, lsm6dsoq); minDelay
+        // 2300 us DERIVED from the sibling's 434.8 Hz.
+        {"Redmi Note 12", "1", "lsm6dsoq_acc", "STMicroelectronics", "1", "39.2266", "0.01", "0.5", "2300", "0", "0", "0", "0", "0"},
+        {"Redmi Note 12", "4", "lsm6dsoq_gyro", "STMicroelectronics", "1", "34.9066", "0.001", "0.5", "2300", "0", "0", "0", "0", "0"},
+        {"Redmi Note 12", "2", "Magnetic Field", "Generic", "1", "2000", "0.15", "0.5", "10000", "0", "0", "0", "0", "0"},
+        {"Redmi Note 12", "5", "Light Sensor", "Generic", "1", "40000", "1.0", "0.1", "0", "0", "0", "0", "0", "0"},
+        {"Redmi Note 12", "8", "Proximity Sensor", "Generic", "1", "5.0", "1.0", "0.1", "0", "0", "0", "0", "0", "0"},
+        {"Redmi Note 12", "9", "Gravity", "AOSP", "1", "39.2266", "0.01", "0.5", "10000", "0", "0", "0", "0", "0"},
+        {"Redmi Note 12", "10", "Linear Acceleration", "AOSP", "1", "39.2266", "0.01", "0.5", "10000", "0", "0", "0", "0", "0"},
+        {"Redmi Note 12", "11", "Rotation Vector", "AOSP", "1", "1.0", "0.0001", "0.5", "10000", "0", "0", "0", "0", "0"},
+        {"Redmi Note 12", "15", "Game Rotation Vector", "AOSP", "1", "1.0", "0.0001", "0.5", "10000", "0", "0", "0", "0", "0"},
+        {"Redmi Note 12", "20", "Geomagnetic Rotation Vector", "AOSP", "1", "1.0", "0.0001", "0.5", "10000", "0", "0", "0", "0", "0"},
+        {"Redmi Note 12", "19", "Step Counter", "STMicroelectronics", "1", "100000.0", "1.0", "0.1", "0", "0", "1", "0", "0", "0"},
+        {"Redmi Note 12", "18", "Step Detector", "STMicroelectronics", "1", "1.0", "1.0", "0.1", "0", "0", "1", "0", "0", "0"},
+        // SM-S911B Galaxy S23 (13 sensors — A54 roster + barometer).
+        // Accel/gyro chip GUESS from sibling S23 Ultra (dm3q,
+        // LSM6DSO); minDelay 2300 us DERIVED from the sibling.
+        {"SM-S911B", "1", "LSM6DSO Accelerometer", "STMicroelectronics", "1", "39.2266", "0.01", "0.5", "2300", "0", "0", "0", "0", "0"},
+        {"SM-S911B", "4", "LSM6DSO Gyroscope", "STMicroelectronics", "1", "34.9066", "0.001", "0.5", "2300", "0", "0", "0", "0", "0"},
+        {"SM-S911B", "2", "Magnetic Field", "Generic", "1", "2000", "0.15", "0.5", "10000", "0", "0", "0", "0", "0"},
+        {"SM-S911B", "5", "Light Sensor", "Generic", "1", "40000", "1.0", "0.1", "0", "0", "0", "0", "0", "0"},
+        {"SM-S911B", "8", "Proximity Sensor", "Generic", "1", "5.0", "1.0", "0.1", "0", "0", "0", "0", "0", "0"},
+        {"SM-S911B", "6", "Pressure Sensor", "Generic", "1", "1100.0", "0.01", "0.1", "0", "0", "0", "0", "0", "0"},
+        {"SM-S911B", "9", "Gravity", "AOSP", "1", "39.2266", "0.01", "0.5", "10000", "0", "0", "0", "0", "0"},
+        {"SM-S911B", "10", "Linear Acceleration", "AOSP", "1", "39.2266", "0.01", "0.5", "10000", "0", "0", "0", "0", "0"},
+        {"SM-S911B", "11", "Rotation Vector", "AOSP", "1", "1.0", "0.0001", "0.5", "10000", "0", "0", "0", "0", "0"},
+        {"SM-S911B", "15", "Game Rotation Vector", "AOSP", "1", "1.0", "0.0001", "0.5", "10000", "0", "0", "0", "0", "0"},
+        {"SM-S911B", "20", "Geomagnetic Rotation Vector", "AOSP", "1", "1.0", "0.0001", "0.5", "10000", "0", "0", "0", "0", "0"},
+        {"SM-S911B", "19", "Step Counter", "STMicroelectronics", "1", "100000.0", "1.0", "0.1", "0", "0", "1", "0", "0", "0"},
+        {"SM-S911B", "18", "Step Detector", "STMicroelectronics", "1", "1.0", "1.0", "0.1", "0", "0", "1", "0", "0", "0"},
+        // V2310 vivo Y17s (9 sensors, NO barometer, NO step counter /
+        // detector — both unknown on this budget MTK phone, so not
+        // claimed — and NO game rotation vector: doubtful without a
+        // real gyro). Gyroscope is VIRTUAL (vivo official spec).
+        // Chip unknown: generic names. minDelay UNVERIFIED
+        // placeholder (no observed sampling rate for this model).
+        {"V2310", "1", "Accelerometer", "Generic", "1", "39.2266", "0.01", "0.5", "10000", "0", "0", "0", "0", "0"},
+        {"V2310", "4", "Virtual Gyroscope", "vivo", "1", "34.9066", "0.001", "0.5", "10000", "0", "0", "0", "0", "1"},
+        {"V2310", "2", "Magnetic Field", "Generic", "1", "2000", "0.15", "0.5", "10000", "0", "0", "0", "0", "0"},
+        {"V2310", "5", "Light Sensor", "Generic", "1", "40000", "1.0", "0.1", "0", "0", "0", "0", "0", "0"},
+        {"V2310", "8", "Proximity Sensor", "Generic", "1", "5.0", "1.0", "0.1", "0", "0", "0", "0", "0", "0"},
+        {"V2310", "9", "Gravity", "AOSP", "1", "39.2266", "0.01", "0.5", "10000", "0", "0", "0", "0", "0"},
+        {"V2310", "10", "Linear Acceleration", "AOSP", "1", "39.2266", "0.01", "0.5", "10000", "0", "0", "0", "0", "0"},
+        {"V2310", "11", "Rotation Vector", "AOSP", "1", "1.0", "0.0001", "0.5", "10000", "0", "0", "0", "0", "0"},
+        {"V2310", "20", "Geomagnetic Rotation Vector", "AOSP", "1", "1.0", "0.0001", "0.5", "10000", "0", "0", "0", "0", "0"},
+        // CPH2487 OnePlus 11R 5G (11 sensors, NO barometer —
+        // probably absent — and NO step counter / detector:
+        // unknown chip, so not claimed). Chip unknown: generic
+        // names. minDelay UNVERIFIED placeholder.
+        {"CPH2487", "1", "Accelerometer", "Generic", "1", "39.2266", "0.01", "0.5", "10000", "0", "0", "0", "0", "0"},
+        {"CPH2487", "4", "Gyroscope", "Generic", "1", "34.9066", "0.001", "0.5", "10000", "0", "0", "0", "0", "0"},
+        {"CPH2487", "2", "Magnetic Field", "Generic", "1", "2000", "0.15", "0.5", "10000", "0", "0", "0", "0", "0"},
+        {"CPH2487", "5", "Light Sensor", "Generic", "1", "40000", "1.0", "0.1", "0", "0", "0", "0", "0", "0"},
+        {"CPH2487", "8", "Proximity Sensor", "Generic", "1", "5.0", "1.0", "0.1", "0", "0", "0", "0", "0", "0"},
+        {"CPH2487", "9", "Gravity", "AOSP", "1", "39.2266", "0.01", "0.5", "10000", "0", "0", "0", "0", "0"},
+        {"CPH2487", "10", "Linear Acceleration", "AOSP", "1", "39.2266", "0.01", "0.5", "10000", "0", "0", "0", "0", "0"},
+        {"CPH2487", "11", "Rotation Vector", "AOSP", "1", "1.0", "0.0001", "0.5", "10000", "0", "0", "0", "0", "0"},
+        {"CPH2487", "15", "Game Rotation Vector", "AOSP", "1", "1.0", "0.0001", "0.5", "10000", "0", "0", "0", "0", "0"},
+        {"CPH2487", "20", "Geomagnetic Rotation Vector", "AOSP", "1", "1.0", "0.0001", "0.5", "10000", "0", "0", "0", "0", "0"}
+    };
+
+    /**
+     * The sensor roster for the model a clone reports
+     * (effectiveModel), or null when that model has no sensor row
+     * (e.g. a hand-typed model override that matches no table row).
+     * Null means "do not fake": the hooks pass the real sensors
+     * through rather than presenting another model's roster.
+     * All six device-table models have rows.
+     */
+    public static List<SensorSpec> sensorSpecs() {
+        return sensorSpecsForModel(effectiveModel());
+    }
+
+    /** The sensor roster for the given model, or null. */
+    public static List<SensorSpec> sensorSpecsForModel(String model) {
+        if (model == null || model.isEmpty()) {
+            return null;
+        }
+        List<SensorSpec> out = null;
+        for (int i = 0; i < SENSOR_TABLE.length; i++) {
+            String[] row = SENSOR_TABLE[i];
+            if (!model.equals(row[0])) {
+                continue;
+            }
+            SensorSpec spec = parseSensorRow(model, row);
+            if (spec == null) {
+                continue;
+            }
+            if (out == null) {
+                out = new ArrayList<SensorSpec>();
+            }
+            out.add(spec);
+        }
+        return out;
+    }
+
+    /** The spec for one sensor type of the given model, or null. */
+    public static SensorSpec sensorSpecForModel(String model, int type) {
+        if (model == null || model.isEmpty()) {
+            return null;
+        }
+        for (int i = 0; i < SENSOR_TABLE.length; i++) {
+            String[] row = SENSOR_TABLE[i];
+            if (!model.equals(row[0])) {
+                continue;
+            }
+            SensorSpec spec = parseSensorRow(model, row);
+            if (spec != null && spec.type == type) {
+                return spec;
+            }
+        }
+        return null;
+    }
+
+    private static SensorSpec parseSensorRow(String model, String[] row) {
+        try {
+            return new SensorSpec(model,
+                    Integer.parseInt(row[1]),
+                    row[2], row[3],
+                    Integer.parseInt(row[4]),
+                    Float.parseFloat(row[5]),
+                    Float.parseFloat(row[6]),
+                    Float.parseFloat(row[7]),
+                    Integer.parseInt(row[8]),
+                    Integer.parseInt(row[9]),
+                    Integer.parseInt(row[10]),
+                    Integer.parseInt(row[11]),
+                    Integer.parseInt(row[12]),
+                    "1".equals(row[13]));
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    /** Short display name for a Sensor.TYPE_* constant. */
+    public static String sensorTypeShortName(int type) {
+        switch (type) {
+            case Sensor.TYPE_ACCELEROMETER:
+                return "accel";
+            case Sensor.TYPE_MAGNETIC_FIELD:
+                return "magneto";
+            case Sensor.TYPE_GYROSCOPE:
+                return "gyro";
+            case Sensor.TYPE_LIGHT:
+                return "light";
+            case Sensor.TYPE_PRESSURE:
+                return "barometer";
+            case Sensor.TYPE_PROXIMITY:
+                return "proximity";
+            case Sensor.TYPE_GRAVITY:
+                return "gravity";
+            case Sensor.TYPE_LINEAR_ACCELERATION:
+                return "linear accel";
+            case Sensor.TYPE_ROTATION_VECTOR:
+                return "rotation vector";
+            case Sensor.TYPE_GAME_ROTATION_VECTOR:
+                return "game RV";
+            case Sensor.TYPE_STEP_DETECTOR:
+                return "step detector";
+            case Sensor.TYPE_STEP_COUNTER:
+                return "step counter";
+            case Sensor.TYPE_GEOMAGNETIC_ROTATION_VECTOR:
+                return "geomagnetic RV";
+            default:
+                return "type " + type;
+        }
+    }
+
+    /** The android.sensor.* string type for a Sensor.TYPE_* constant. */
+    public static String sensorStringType(int type) {
+        switch (type) {
+            case Sensor.TYPE_ACCELEROMETER:
+                return Sensor.STRING_TYPE_ACCELEROMETER;
+            case Sensor.TYPE_MAGNETIC_FIELD:
+                return Sensor.STRING_TYPE_MAGNETIC_FIELD;
+            case Sensor.TYPE_GYROSCOPE:
+                return Sensor.STRING_TYPE_GYROSCOPE;
+            case Sensor.TYPE_LIGHT:
+                return Sensor.STRING_TYPE_LIGHT;
+            case Sensor.TYPE_PRESSURE:
+                return Sensor.STRING_TYPE_PRESSURE;
+            case Sensor.TYPE_PROXIMITY:
+                return Sensor.STRING_TYPE_PROXIMITY;
+            case Sensor.TYPE_GRAVITY:
+                return Sensor.STRING_TYPE_GRAVITY;
+            case Sensor.TYPE_LINEAR_ACCELERATION:
+                return Sensor.STRING_TYPE_LINEAR_ACCELERATION;
+            case Sensor.TYPE_ROTATION_VECTOR:
+                return Sensor.STRING_TYPE_ROTATION_VECTOR;
+            case Sensor.TYPE_GAME_ROTATION_VECTOR:
+                return Sensor.STRING_TYPE_GAME_ROTATION_VECTOR;
+            case Sensor.TYPE_STEP_DETECTOR:
+                return Sensor.STRING_TYPE_STEP_DETECTOR;
+            case Sensor.TYPE_STEP_COUNTER:
+                return Sensor.STRING_TYPE_STEP_COUNTER;
+            case Sensor.TYPE_GEOMAGNETIC_ROTATION_VECTOR:
+                return Sensor.STRING_TYPE_GEOMAGNETIC_ROTATION_VECTOR;
+            default:
+                return null;
+        }
+    }
+
+    /**
+     * One Diagnostics line for the sensors a clone reports: model +
+     * roster (short names, virtual sensors flagged, barometer
+     * presence stated explicitly), or the honest pass-through note
+     * when the model has no row.
+     */
+    public static String sensorSummary() {
+        String model = effectiveModel();
+        List<SensorSpec> specs = sensorSpecsForModel(model);
+        if (specs == null || specs.isEmpty()) {
+            return model + " — no sensor row (unknown model: "
+                    + "sensors pass through real)";
+        }
+        StringBuilder out = new StringBuilder();
+        out.append(model).append(" — ").append(specs.size())
+                .append(" sensors (");
+        boolean hasBarometer = false;
+        for (int i = 0; i < specs.size(); i++) {
+            SensorSpec spec = specs.get(i);
+            if (i > 0) {
+                out.append(", ");
+            }
+            out.append(sensorTypeShortName(spec.type));
+            if (spec.isVirtual) {
+                out.append(" virtual");
+            }
+            if (spec.type == Sensor.TYPE_PRESSURE) {
+                hasBarometer = true;
+            }
+        }
+        out.append("; barometer ").append(hasBarometer ? "yes" : "no")
+                .append(") — inventory + values faked");
+        return out.toString();
+    }
+
+    // ------------------------------------------------------------------
+    // Patch 35 (b): seeded sensor VALUES — the motion model the
+    // SensorHook listener wrapper applies to SensorEvent.values in
+    // flight. Seeded, NEVER fixed constants: the research (GyroEmu /
+    // XDA Frida fixed triples like accel [0, 9.8, 0]) is explicit
+    // that a fixed triple shared by every user is a SHARED
+    // fingerprint — more linkable, not less. So every value below
+    // is derived at call time from a seed that mixes the virtual
+    // user id, the profile model and the sensor type
+    // (sensorSeed), plus wall-clock time for slow drift and noise.
+    // Two users therefore get different static offsets, different
+    // drift phases and different noise; the same user gets the
+    // SAME static offsets on every call (stable per user — a real
+    // phone's resting tilt does not jump between reads) while the
+    // noise varies with time. No literal constant array is
+    // returned anywhere: every array is computed element by
+    // element below (grep for it — a "[0, 9.8, 0]"-style literal
+    // must never appear in this file).
+    //
+    // Model (a resting phone — the only state this patch models):
+    // - Accelerometer: a per-user resting tilt (ax0/ay0 within
+    //   +-0.35 m/s^2 of flat) + slow sinusoidal drift + Gaussian
+    //   noise (sigma 0.02); az is solved so |a| stays ~9.80665.
+    // - Gravity: the SAME tilt as the accelerometer (same seed),
+    //   magnitude exactly g — so gravity + linear acceleration
+    //   agree with the accelerometer instead of contradicting it.
+    // - Linear acceleration: the residual — near zero, noise only.
+    // - Rotation vector / game RV / geomagnetic RV: a quaternion
+    //   from the same tilt (pitch/roll) plus a per-user yaw with
+    //   slow drift. The three RV sensors share one orientation:
+    //   an approximation (a gyro-only game RV and a mag-only
+    //   geomagnetic RV would differ slightly on real hardware),
+    //   labelled as such — do not present it as measured.
+    // - Gyroscope: small varying values near zero (slow sines +
+    //   noise, |w| well under 0.5 rad/s).
+    // - Magnetometer: a per-user base vector (|B| ~30-60 uT) +
+    //   slow drift + noise.
+    // - Light: a per-user indoor base (60-400 lx) wandering
+    //   +-25% slowly. Proximity: far (maxRange) — a discrete
+    //   state, not a motion value. Pressure: a per-user base
+    //   (1008-1018 hPa) + slow drift.
+    // - Step counter / detector: NOT rewritten (null) — their
+    //   values are cumulative counts, and inventing steps would
+    //   be a lie the app can check against time; the real count
+    //   passes through (NOT_DONE.md).
+    // - Any type not in this model's roster: null (do not rewrite).
+    // Output is quantised to the roster's claimed resolution, so a
+    // value never claims finer precision than the fake sensor
+    // advertises. Calibration-fingerprint synthesis (per-axis
+    // gain/offset/bias matching a real device of the model) is
+    // NOT done here — no open-source method exists for it
+    // (research report §2.3) — and is NOT_DONE, not approximated.
+    // ------------------------------------------------------------------
+
+    /** Deterministic seed for (current user, profile model, type). */
+    private static long sensorSeed(int sensorType) {
+        long seed = ((long) sUserId * 1000003L)
+                ^ ((long) effectiveModel().hashCode() * 31L)
+                ^ ((long) sensorType * 9176L)
+                ^ 0x5DEECE66DL;
+        return seed;
+    }
+
+    /**
+     * Seeded fake values for one sensor event, or null when this
+     * type must NOT be rewritten (step counter/detector, or a type
+     * outside this model's roster). nowMs is elapsed-realtime
+     * milliseconds (SensorHook passes SystemClock.elapsedRealtime):
+     * drift and noise depend on it, static offsets do not.
+     * Never returns a literal constant array.
+     */
+    public static float[] fakeSensorValues(int sensorType, long nowMs) {
+        SensorSpec spec = sensorSpecForModel(effectiveModel(), sensorType);
+        if (spec == null) {
+            return null;
+        }
+        if (sensorType == Sensor.TYPE_STEP_COUNTER
+                || sensorType == Sensor.TYPE_STEP_DETECTOR) {
+            return null;
+        }
+        double tSec = nowMs / 1000.0;
+        float[] out;
+        switch (sensorType) {
+            case Sensor.TYPE_ACCELEROMETER: {
+                float[] tilt = accelTilt(nowMs);
+                out = new float[3];
+                out[0] = tilt[0];
+                out[1] = tilt[1];
+                out[2] = tilt[2];
+                break;
+            }
+            case Sensor.TYPE_GRAVITY: {
+                // Same tilt as the accelerometer, magnitude exactly g.
+                float[] tilt = accelTilt(nowMs);
+                double mag = Math.sqrt(tilt[0] * tilt[0]
+                        + tilt[1] * tilt[1] + tilt[2] * tilt[2]);
+                double scale = 9.80665 / (mag > 0.0 ? mag : 9.80665);
+                out = new float[3];
+                out[0] = (float) (tilt[0] * scale);
+                out[1] = (float) (tilt[1] * scale);
+                out[2] = (float) (tilt[2] * scale);
+                break;
+            }
+            case Sensor.TYPE_LINEAR_ACCELERATION: {
+                // Residual after gravity is removed: near zero.
+                Random noise = new Random(sensorSeed(sensorType)
+                        ^ (nowMs / 200L));
+                out = new float[3];
+                out[0] = (float) noise.nextGaussian() * 0.02f;
+                out[1] = (float) noise.nextGaussian() * 0.02f;
+                out[2] = (float) noise.nextGaussian() * 0.02f;
+                break;
+            }
+            case Sensor.TYPE_GYROSCOPE: {
+                long seed = sensorSeed(sensorType);
+                Random stat = new Random(seed);
+                float freq = 0.1f + stat.nextFloat() * 0.25f;
+                float phase = stat.nextFloat() * 6.2831855f;
+                float amp = 0.02f + stat.nextFloat() * 0.03f;
+                Random noise = new Random(seed ^ (nowMs / 200L));
+                out = new float[3];
+                out[0] = amp * (float) Math.sin(tSec * freq * 6.2831855
+                        + phase) + (float) noise.nextGaussian() * 0.005f;
+                out[1] = amp * (float) Math.sin(tSec * freq * 6.2831855
+                        + phase * 1.7) + (float) noise.nextGaussian()
+                        * 0.005f;
+                out[2] = amp * (float) Math.sin(tSec * freq * 6.2831855
+                        + phase * 2.3) + (float) noise.nextGaussian()
+                        * 0.005f;
+                break;
+            }
+            case Sensor.TYPE_MAGNETIC_FIELD: {
+                long seed = sensorSeed(sensorType);
+                Random stat = new Random(seed);
+                float bx0 = (stat.nextFloat() * 2.0f - 1.0f) * 30.0f;
+                float by0 = (stat.nextFloat() * 2.0f - 1.0f) * 30.0f;
+                float bz0 = 20.0f + stat.nextFloat() * 20.0f;
+                float freq = 0.03f + stat.nextFloat() * 0.05f;
+                float phase = stat.nextFloat() * 6.2831855f;
+                Random noise = new Random(seed ^ (nowMs / 200L));
+                out = new float[3];
+                out[0] = bx0 + 0.8f * (float) Math.sin(tSec * freq
+                        * 6.2831855 + phase)
+                        + (float) noise.nextGaussian() * 0.3f;
+                out[1] = by0 + 0.8f * (float) Math.sin(tSec * freq
+                        * 6.2831855 + phase * 1.7)
+                        + (float) noise.nextGaussian() * 0.3f;
+                out[2] = bz0 + 0.8f * (float) Math.sin(tSec * freq
+                        * 6.2831855 + phase * 2.3)
+                        + (float) noise.nextGaussian() * 0.3f;
+                break;
+            }
+            case Sensor.TYPE_ROTATION_VECTOR:
+            case Sensor.TYPE_GAME_ROTATION_VECTOR:
+            case Sensor.TYPE_GEOMAGNETIC_ROTATION_VECTOR: {
+                // One shared orientation from the accelerometer tilt
+                // (pitch/roll) + a per-user yaw with slow drift.
+                float[] tilt = accelTilt(nowMs);
+                double roll = Math.atan2(tilt[1], tilt[2]);
+                double pitch = Math.atan2(-tilt[0],
+                        Math.sqrt(tilt[1] * tilt[1] + tilt[2] * tilt[2]));
+                long seed = sensorSeed(sensorType);
+                Random stat = new Random(seed);
+                double yaw0 = stat.nextDouble() * 6.2831855;
+                double yawDrift = 0.02 * Math.sin(tSec * 0.05
+                        * 6.2831855 + stat.nextFloat() * 6.2831855);
+                double yaw = yaw0 + yawDrift;
+                double cy = Math.cos(yaw / 2.0);
+                double sy = Math.sin(yaw / 2.0);
+                double cp = Math.cos(pitch / 2.0);
+                double sp = Math.sin(pitch / 2.0);
+                double cr = Math.cos(roll / 2.0);
+                double sr = Math.sin(roll / 2.0);
+                out = new float[4];
+                out[0] = (float) (sr * cp * cy - cr * sp * sy);
+                out[1] = (float) (cr * sp * cy + sr * cp * sy);
+                out[2] = (float) (cr * cp * sy - sr * sp * cy);
+                out[3] = (float) (cr * cp * cy + sr * sp * sy);
+                break;
+            }
+            case Sensor.TYPE_LIGHT: {
+                long seed = sensorSeed(sensorType);
+                Random stat = new Random(seed);
+                float base = 60.0f + stat.nextFloat() * 340.0f;
+                float freq = 0.02f + stat.nextFloat() * 0.05f;
+                float phase = stat.nextFloat() * 6.2831855f;
+                Random noise = new Random(seed ^ (nowMs / 200L));
+                float value = base * (1.0f + 0.25f * (float) Math.sin(
+                        tSec * freq * 6.2831855 + phase))
+                        + (float) noise.nextGaussian() * 2.0f;
+                if (value < 1.0f) {
+                    value = 1.0f;
+                }
+                out = new float[1];
+                out[0] = value;
+                break;
+            }
+            case Sensor.TYPE_PROXIMITY: {
+                // Discrete state (far), not a motion value: the
+                // roster's maxRange. A resting phone is "far".
+                out = new float[1];
+                out[0] = spec.maxRange;
+                break;
+            }
+            case Sensor.TYPE_PRESSURE: {
+                long seed = sensorSeed(sensorType);
+                Random stat = new Random(seed);
+                float base = 1008.0f + stat.nextFloat() * 10.0f;
+                float phase = stat.nextFloat() * 6.2831855f;
+                Random noise = new Random(seed ^ (nowMs / 200L));
+                out = new float[1];
+                out[0] = base + 0.5f * (float) Math.sin(tSec * 0.01
+                        * 6.2831855 + phase)
+                        + (float) noise.nextGaussian() * 0.05f;
+                break;
+            }
+            default:
+                return null;
+        }
+        // Quantise to the roster's claimed resolution, so a value
+        // never claims finer precision than the fake sensor
+        // advertises. (Resolution is always > 0 in the table.)
+        if (spec.resolution > 0.0f) {
+            for (int i = 0; i < out.length; i++) {
+                out[i] = Math.round(out[i] / spec.resolution)
+                        * spec.resolution;
+            }
+        }
+        return out;
+    }
+
+    /**
+     * The accelerometer's resting tilt vector (ax, ay, az) for this
+     * user at this moment: per-user static offsets (stable across
+     * calls — same Random(seed) sequence every time) + slow drift
+     * + noise, with |a| ~ 9.80665. Shared by the accelerometer,
+     * gravity and rotation-vector paths so the fused sensors agree
+     * with each other instead of contradicting each other.
+     */
+    private static float[] accelTilt(long nowMs) {
+        long seed = sensorSeed(Sensor.TYPE_ACCELEROMETER);
+        Random stat = new Random(seed);
+        float ax0 = (stat.nextFloat() * 2.0f - 1.0f) * 0.35f;
+        float ay0 = (stat.nextFloat() * 2.0f - 1.0f) * 0.35f;
+        float driftFreq = 0.05f + stat.nextFloat() * 0.15f;
+        float phase = stat.nextFloat() * 6.2831855f;
+        double tSec = nowMs / 1000.0;
+        Random noise = new Random(seed ^ (nowMs / 200L));
+        float ax = ax0 + 0.06f * (float) Math.sin(tSec * driftFreq
+                * 6.2831855 + phase)
+                + (float) noise.nextGaussian() * 0.02f;
+        float ay = ay0 + 0.06f * (float) Math.sin(tSec * driftFreq
+                * 6.2831855 + phase * 1.7)
+                + (float) noise.nextGaussian() * 0.02f;
+        double g = 9.80665;
+        double az2 = g * g - ax * ax - ay * ay;
+        float az = (float) Math.sqrt(az2 > 0.0 ? az2 : 0.0)
+                + (float) noise.nextGaussian() * 0.02f;
+        float[] out = new float[3];
+        out[0] = ax;
+        out[1] = ay;
+        out[2] = az;
+        return out;
     }
 
     // ------------------------------------------------------------------
