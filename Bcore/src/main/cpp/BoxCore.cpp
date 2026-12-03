@@ -214,6 +214,49 @@ static void recordHookHealth(JNIEnv *env, const char *key,
     env->DeleteLocalRef(cls);
 }
 
+// Patch 46: same fail-silent JNI pattern as recordHookHealth, but into
+// HookAudit.recordPine(api, source, valuePreview) — the hook-audit log
+// is the other file Diagnostics exports. No native HookAudit path
+// existed (HookAudit is Java-only); recordPine is the existing public
+// entry for "caller already knows the source" events, and its
+// maybeWrite dedup (one line per api+source per process) fits a
+// once-per-clone-start install result. Only the FAILED case is
+// recorded here: a successful install is already visible as the
+// HookHealth OK line, while a failed install would otherwise be
+// invisible in the audit (no hook call ever happens). Source "ERROR"
+// is the audit's existing failure value.
+static void recordHookAuditPine(JNIEnv *env, const char *api,
+                                const char *source, const char *value) {
+    if (env == nullptr || api == nullptr || source == nullptr) {
+        return;
+    }
+    jclass cls = env->FindClass("top/niunaijun/blackbox/app/HookAudit");
+    if (cls == nullptr) {
+        env->ExceptionClear();
+        return;
+    }
+    jmethodID mid = env->GetStaticMethodID(cls, "recordPine",
+            "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V");
+    if (mid == nullptr) {
+        env->ExceptionClear();
+        env->DeleteLocalRef(cls);
+        return;
+    }
+    jstring japi = env->NewStringUTF(api);
+    jstring jsource = env->NewStringUTF(source);
+    jstring jvalue = env->NewStringUTF(value == nullptr ? "" : value);
+    if (japi != nullptr && jsource != nullptr && jvalue != nullptr) {
+        env->CallStaticVoidMethod(cls, mid, japi, jsource, jvalue);
+    }
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+    }
+    if (japi != nullptr) env->DeleteLocalRef(japi);
+    if (jsource != nullptr) env->DeleteLocalRef(jsource);
+    if (jvalue != nullptr) env->DeleteLocalRef(jvalue);
+    env->DeleteLocalRef(cls);
+}
+
 void enableIO(JNIEnv *env, jclass clazz) {
     IO::init(env);
     nativeHook(env);
@@ -264,6 +307,11 @@ void enableIO(JNIEnv *env, jclass clazz) {
                     propDetail.c_str());
         } else {
             recordHookHealth(env, "native.NativePropertyHook.install", "FAILED",
+                    propDetail.c_str());
+            // Patch 46: the same failure in the audit log, so
+            // Diagnostics shows it even when the reader only opens
+            // hook-audit.log (HookHealth lives in a separate file).
+            recordHookAuditPine(env, "native.NativePropertyHook.install", "ERROR",
                     propDetail.c_str());
         }
     } else {

@@ -190,7 +190,17 @@ int bytesig_init(int signum) {
   if (__predict_false(signum <= 0 || signum >= __SIGRTMIN || signum == SIGKILL || signum == SIGSTOP))
     return -1;
   if (__predict_false(BYTESIG_STATUS_UNAVAILABLE == bytesig_status)) return -1;
-  if (__predict_false(NULL != bytesig_signal_array[signum])) return -1;
+  // Patch 46: already registered == protection already active (same
+  // handler, same shared bytesig_signal_array). shadowhook_init
+  // registers SIGSEGV/SIGBUS first; bytehook_init then calls the same
+  // bytesig_init on the single compiled copy (Patch 37 dropped
+  // bytehook's bytesig.c from the build to fix the duplicate-symbol
+  // link error), so the second init must be idempotent instead of
+  // failing with -1 (bytehook_init=9 INITERR_SIG). Upstream this never
+  // happens: bytehook and shadowhook ship as separate .so files, each
+  // with its own bytesig statics. Fail-open: a real failure still
+  // returns -1 from the checks above / below.
+  if (__predict_false(NULL != bytesig_signal_array[signum])) return 0;
 
   static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
   pthread_mutex_lock(&lock);

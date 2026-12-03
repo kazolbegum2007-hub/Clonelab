@@ -60,6 +60,11 @@ import top.niunaijun.blackbox.utils.compat.ParceledListSliceCompat;
  * try/catch (Throwable) and returns silently when there is no context
  * or no filesDir. File format mirrors AppLogger: filesDir/diagnostics,
  * 2 MB max, rotate to hook-audit.log.1.
+ *
+ * Patch 46 (Live Trace): record / recordPine / recordFailedStat also
+ * forward every event to LiveTrace.record — tracing ON means every
+ * call is recorded there with no dedup, tracing OFF means the forward
+ * is a cheap no-op. The dedup in this file is unchanged.
  */
 public class HookAudit {
 
@@ -280,8 +285,14 @@ public class HookAudit {
                 return;
             }
             if (sSeenFailedStats.putIfAbsent(path, Boolean.TRUE) != null) {
+                // Patch 46: the audit line stays first-seen, but the
+                // live trace records every failed stat (sampled 1/sec
+                // inside LiveTrace, so a stat flood cannot fill it).
+                LiveTrace.record("OsStub.stat", "EMPTY", path, false, "stat failed");
                 return;
             }
+            // Patch 46: same trace forward for the first sight too.
+            LiveTrace.record("OsStub.stat", "EMPTY", path, false, "stat failed");
             writeLine(currentUserId(), currentPackage(), "OsStub.stat", "EMPTY", path);
         } catch (Throwable ignored) {
             // Never throw out of the audit path.
@@ -328,6 +339,10 @@ public class HookAudit {
             if (context != null && context.length() > 0) {
                 value = context + " | " + value;
             }
+            // Patch 46: live trace gets EVERY call, no dedup (the
+            // forward is a no-op while tracing is off). Traced first
+            // so a dedup/file failure below can never swallow the line.
+            LiveTrace.record(api, source, value, error == null, errorName(error));
             maybeWrite(api, source, value);
         } catch (Throwable ignored) {
             // Never throw out of the audit path.
@@ -349,9 +364,26 @@ public class HookAudit {
             if (api == null || source == null) {
                 return;
             }
+            // Patch 46: live trace gets EVERY call, no dedup — this is
+            // also the path Worker 2's OsStub.open-shared.* lines take,
+            // so shared-path opens are traced (subject to OsStub's own
+            // per-path first-sight gate, which lives in OsStub.java).
+            // Traced first so a dedup/file failure below can never
+            // swallow the line.
+            LiveTrace.record(api, source, valuePreview == null ? "null" : valuePreview,
+                    !"ERROR".equals(source), "ERROR".equals(source) ? "hook threw" : "ok");
             maybeWrite(api, source, valuePreview == null ? "null" : valuePreview);
         } catch (Throwable ignored) {
             // Never throw out of the audit path.
+        }
+    }
+
+    /** Short error identity for the trace reason column: class name only, never the message. */
+    private static String errorName(Throwable error) {
+        try {
+            return error == null ? "ok" : error.getClass().getSimpleName();
+        } catch (Throwable ignored) {
+            return "?";
         }
     }
 

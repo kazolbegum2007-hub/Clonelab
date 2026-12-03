@@ -3,11 +3,15 @@ package top.niunaijun.blackbox.fake.service.libcore;
 import android.os.Process;
 
 import java.lang.reflect.Method;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.ConcurrentHashMap;
 
 import black.libcore.io.BRLibcore;
 import top.niunaijun.blackbox.BlackBoxCore;
 import top.niunaijun.blackbox.app.BActivityThread;
 import top.niunaijun.blackbox.app.HookAudit;
+import top.niunaijun.blackbox.app.LiveTrace;
 import top.niunaijun.blackbox.core.IOCore;
 import top.niunaijun.blackbox.fake.hook.ClassInvocationStub;
 import top.niunaijun.blackbox.fake.hook.MethodHook;
@@ -35,6 +39,79 @@ public class OsStub extends ClassInvocationStub {
      */
     private static final ThreadLocal<String> sStatOrigPath = new ThreadLocal<String>();
 
+    /**
+     * Patch 46: per-(method, path) first-sight gate for shared-path
+     * logging (recordSharedAccess). Static = per-process: each clone
+     * process has its own map, so a path logs once per clone process.
+     * HookAudit's own dedup is keyed user|pkg|api and cannot dedup
+     * per path, so this map is the real flood guard.
+     */
+    private static final ConcurrentHashMap<String, Boolean> sSeenSharedAccess =
+            new ConcurrentHashMap<String, Boolean>();
+
+    /**
+     * Patch 46: shared-storage prefixes — paths OUTSIDE the virtual
+     * data dir where a clone could read another app's / shared files.
+     * "/storage/emulated/0" already covers Download, Android/media
+     * and Android/obb under it; "/sdcard" covers the same trees via
+     * the sdcard symlink; "/data/media" is the same physical storage
+     * reached by its raw path; "/storage/self" is the per-process
+     * view of primary storage. A path matches when it IS a prefix
+     * or lives directly under one (prefix + "/").
+     */
+    private static final String[] SHARED_PREFIXES = {
+            "/sdcard",
+            "/storage/emulated/0",
+            "/storage/self",
+            "/data/media",
+    };
+
+    /**
+     * Patch 46: true iff this absolute path is a shared-outside
+     * path worth logging. The virtual data dir itself
+     * (".../blackbox/data/...") is never shared evidence, and the
+     * clone's OWN external data/obb dir
+     * (/sdcard/Android/data/&lt;ownPkg&gt;, /sdcard/Android/obb/&lt;ownPkg&gt;
+     * and their /data/media/0/... mirrors) is its own data, not a
+     * cross-app read — both are excluded as noise.
+     */
+    private static boolean isSharedOutsidePath(String path) {
+        if (path == null || !path.startsWith("/")) {
+            return false;
+        }
+        if (path.contains("/blackbox/data/")) {
+            return false;
+        }
+        boolean shared = false;
+        for (int i = 0; i < SHARED_PREFIXES.length; i++) {
+            String prefix = SHARED_PREFIXES[i];
+            if (path.equals(prefix) || path.startsWith(prefix + "/")) {
+                shared = true;
+                break;
+            }
+        }
+        if (!shared) {
+            return false;
+        }
+        return !isOwnExternalAppDir(path);
+    }
+
+    /** Patch 46: true iff the path is the clone's own external data/obb dir. */
+    private static boolean isOwnExternalAppDir(String path) {
+        try {
+            String pkg = BActivityThread.getAppPackageName();
+            if (pkg == null || pkg.length() == 0) {
+                return false;
+            }
+            return path.contains("/Android/data/" + pkg + "/")
+                    || path.endsWith("/Android/data/" + pkg)
+                    || path.contains("/Android/obb/" + pkg + "/")
+                    || path.endsWith("/Android/obb/" + pkg);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
     public OsStub() {
         mBase = BRLibcore.get().os();
     }
@@ -60,6 +137,9 @@ public class OsStub extends ClassInvocationStub {
 
     @Override
     public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
+        // Patch 46: shared-outside paths touched by THIS call
+        // (originals, before the redirect rewrites them).
+        List<String> sharedPaths = null;
         if (args != null) {
             for (int i = 0; i < args.length; i++) {
                 if (args[i] == null)
@@ -73,6 +153,17 @@ public class OsStub extends ClassInvocationStub {
                     if ("stat".equals(method.getName()) && i == 0) {
                         sStatOrigPath.set(orig);
                     }
+                    // Patch 46: remember shared-outside paths BEFORE
+                    // the redirect — the redirected path points into
+                    // the virtual dir and would hide the real target.
+                    // Every String arg is checked, so two-path calls
+                    // (rename, link, symlink) record both sides.
+                    if (isSharedOutsidePath(orig)) {
+                        if (sharedPaths == null) {
+                            sharedPaths = new ArrayList<String>();
+                        }
+                        sharedPaths.add(orig);
+                    }
                     args[i] = IOCore.get().redirectPath(orig);
 //                    if (!ObjectsCompat.equals(orig, args[i])) {
 //                        Log.d(TAG, "redirectPath: " + orig + "  => " + args[i]);
@@ -80,7 +171,116 @@ public class OsStub extends ClassInvocationStub {
                 }
             }
         }
-        return super.invoke(proxy, method, args);
+        if (sharedPaths == null) {
+            return super.invoke(proxy, method, args);
+        }
+        String methodName = method == null ? "?" : method.getName();
+        try {
+            Object result = super.invoke(proxy, method, args);
+            recordSharedAccess(methodName, sharedPaths, result, null);
+            return result;
+        } catch (Throwable e) {
+            recordSharedAccess(methodName, sharedPaths, null, e);
+            throw e;
+        }
+    }
+
+    /**
+     * Patch 46: one HookAudit line per distinct (method, shared
+     * path), first sight only, per clone process. Outcome of the
+     * FIRST sight is what is logged: success (a real shared file
+     * was reached) reads REAL, a null result reads EMPTY, a throw
+     * reads ERROR with the error kind only. Only the PATH is ever
+     * logged — never file contents, never an exception message
+     * (it could carry file content). Clone processes only: OsStub
+     * is also injected in the server process, whose pkg is the host
+     * pkg (or null before bind) — its own storage management is
+     * not Meto evidence. Never throws; the real call is returned /
+     * rethrown unchanged by the caller above.
+     */
+    private static void recordSharedAccess(String methodName, List<String> paths,
+                                           Object result, Throwable error) {
+        try {
+            String pkg = BActivityThread.getAppPackageName();
+            if (pkg == null || pkg.equals(BlackBoxCore.getHostPkg())) {
+                return;
+            }
+            for (int i = 0; i < paths.size(); i++) {
+                try {
+                    String path = paths.get(i);
+                    String key = methodName + "|" + path;
+                    // Patch 46 (coordinator): while Live Trace is on,
+                    // the first-sight gate is bypassed so a repeat
+                    // open of the same shared path reaches recordPine
+                    // / LiveTrace.record on EVERY call (camera-opened-
+                    // twice logic applies to shared files too).
+                    // isEnabled() is cached (1/sec poll) and cheap.
+                    boolean tracing = false;
+                    try {
+                        tracing = LiveTrace.isEnabled();
+                    } catch (Throwable ignored) {
+                        // Fall through to the gated path.
+                    }
+                    if (!tracing && sSeenSharedAccess.putIfAbsent(key, Boolean.TRUE) != null) {
+                        continue;
+                    }
+                    String source;
+                    String value;
+                    if (error != null) {
+                        source = "ERROR";
+                        value = path + " | " + errorCode(error);
+                    } else if (result == null) {
+                        source = "EMPTY";
+                        value = path;
+                    } else {
+                        source = "REAL";
+                        value = path;
+                    }
+                    // The path is encoded in the api id: HookAudit's
+                    // dedup key is user|pkg|api, so a bare
+                    // "OsStub.open-shared" api would write only the
+                    // FIRST path ever. Same precedent as
+                    // "IOCore.addRedirect(<path>)" and
+                    // "NetworkInterface.getHardwareAddress(<name>)".
+                    // The value carries the path again so the line
+                    // reads on its own.
+                    HookAudit.recordPine(
+                            "OsStub.open-shared." + methodName + "(" + path + ")",
+                            source, value);
+                } catch (Throwable ignored) {
+                    // One bad path must not drop the others.
+                }
+            }
+        } catch (Throwable ignored) {
+            // Never throw out of the diagnostics path.
+        }
+    }
+
+    /**
+     * Patch 46: short error identity for a failed call — the
+     * exception's simple class name, plus "errno=N" when the public
+     * errno field is readable (ErrnoException). Only the error KIND
+     * is logged, never the message.
+     */
+    private static String errorCode(Throwable e) {
+        try {
+            if (e == null) {
+                return "?";
+            }
+            String name = e.getClass().getSimpleName();
+            try {
+                java.lang.reflect.Field f = e.getClass().getField("errno");
+                Object v = f.get(e);
+                if (v instanceof Number) {
+                    return name + " errno=" + ((Number) v).intValue();
+                }
+            } catch (Throwable ignored) {
+                // No public errno field on this exception type.
+            }
+            return name;
+        } catch (Throwable ignored) {
+            return "?";
+        }
     }
 
     @ProxyMethod("getuid")

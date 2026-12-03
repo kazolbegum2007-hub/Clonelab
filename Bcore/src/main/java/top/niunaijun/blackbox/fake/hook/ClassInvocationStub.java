@@ -52,13 +52,34 @@ public abstract class ClassInvocationStub implements InvocationHandler, IInjectH
     public void injectHook() {
         mBase = getWho();
         if (mBase == null) {
-            // Patch 21 (Audit 7 S4-D6): a null getWho() used to kill
-            // the whole proxy silently (NPE on the next line, with
-            // nothing in the log). Log loudly; behaviour is unchanged
-            // (the NPE still follows) — this line only makes the
-            // failure visible in Diagnostics.
+            // Patch 46: getWho() returns null when the system service
+            // this proxy wraps does not exist on this device — e.g.
+            // IBluetoothProxy (no "bluetooth" service),
+            // ISystemUpdateProxy (no "system_update" service) and
+            // IContextHubServiceProxy (no "contexthub" service) on the
+            // Diagnostics #21 phone. That is a missing service, not a
+            // broken hook, so there is nothing to proxy: return early
+            // instead of NPE-ing on mBase.getClass() below (the NPE
+            // used to be caught by HookManager.injectAll and recorded
+            // as FAILED, hiding the real reason). Recorded as SKIPPED
+            // in Hook health via the existing record API — the proxy
+            // was never attempted because its service is absent.
+            // NOTE: HookManager.injectAll() records OK when
+            // injectHook() returns normally, so it overwrites this
+            // SKIPPED with OK unless it is taught to respect an
+            // already-recorded SKIPPED — that half lives outside
+            // this file (see the Patch 46 handoff). The SKIPPED record
+            // here is the correct half; the injectAll half still needs
+            // that fix for the final line to stay SKIPPED.
             Slog.e(TAG, "getWho() returned null for " + getClass().getSimpleName()
-                    + ", proxy will fail to inject");
+                    + ", service absent on this device; proxy skipped");
+            try {
+                HookHealth.recordSkipped("proxy." + getClass().getSimpleName(),
+                        "service absent on this device (getWho() returned null); proxy not registered");
+            } catch (Throwable ignored) {
+                // Never throw out of the health path.
+            }
+            return;
         }
         mProxyInvocation = Proxy.newProxyInstance(mBase.getClass().getClassLoader(), MethodParameterUtils.getAllInterface(mBase.getClass()), this);
         if (!onlyProxy) {

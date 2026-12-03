@@ -215,8 +215,13 @@ public class HookManager {
             Log.d(TAG, "checkEnv: " + clazz.getSimpleName() + " is bad env");
             try {
                 iInjectHook.injectHook();
-                HookHealth.recordOk("proxy." + iInjectHook.getClass().getSimpleName(),
-                        "re-injected (bad env) — injectHook() returned");
+                // Patch 46: same SKIPPED-respecting guard as injectAll()
+                // (see skippedByInjectHook()) — a re-inject that only
+                // recorded SKIPPED must not be rewritten as OK.
+                if (!skippedByInjectHook(iInjectHook)) {
+                    HookHealth.recordOk("proxy." + iInjectHook.getClass().getSimpleName(),
+                            "re-injected (bad env) — injectHook() returned");
+                }
             } catch (Throwable e) {
                 HookHealth.recordFailed("proxy." + iInjectHook.getClass().getSimpleName(), e);
             }
@@ -230,8 +235,11 @@ public class HookManager {
                 Log.d(TAG, "checkEnv: " + aClass.getSimpleName() + " is bad env");
                 try {
                     iInjectHook.injectHook();
-                    HookHealth.recordOk("proxy." + iInjectHook.getClass().getSimpleName(),
-                            "re-injected (bad env) — injectHook() returned");
+                    // Patch 46: same SKIPPED-respecting guard as injectAll().
+                    if (!skippedByInjectHook(iInjectHook)) {
+                        HookHealth.recordOk("proxy." + iInjectHook.getClass().getSimpleName(),
+                                "re-injected (bad env) — injectHook() returned");
+                    }
                 } catch (Throwable e) {
                     HookHealth.recordFailed("proxy." + iInjectHook.getClass().getSimpleName(), e);
                 }
@@ -241,6 +249,40 @@ public class HookManager {
 
     void addInjector(IInjectHook injectHook) {
         mInjectors.put(injectHook.getClass(), injectHook);
+    }
+
+    /**
+     * Patch 46: did this injector just record SKIPPED from inside
+     * injectHook() instead of registering a proxy? The only such
+     * case in the repo is ClassInvocationStub's absent-service
+     * null-guard (Worker 1): getWho() returns null, it records
+     * SKIPPED ("service absent ... proxy not registered") and
+     * returns normally. HookHealth has NO status-read API (verified:
+     * only record/recordOk/recordSkipped/recordFailed/recordModule/
+     * begin/healthFile are public; sResults is private with no
+     * getter) and HookHealth.java is out of scope here, so the skip
+     * is detected from the injector itself instead of reflecting
+     * into HookHealth internals: the guard leaves mBase null, read
+     * via getBase() (protected, same package — this class is in
+     * top.niunaijun.blackbox.fake.hook, like ClassInvocationStub).
+     * mBase == null after a normal return happens ONLY on that skip
+     * path (injectHook() assigns mBase = getWho() first; a non-null
+     * base always proceeds to proxy creation; nothing clears mBase
+     * afterwards). Injectors that are not ClassInvocationStubs
+     * (HCallbackProxy, AppInstrumentation, ContentServiceStub,
+     * RestrictionsManagerStub) never record SKIPPED from injectHook(),
+     * so they are unaffected. Fail-open: any surprise returns false, i.e.
+     * the old recordOk behaviour.
+     */
+    private static boolean skippedByInjectHook(IInjectHook injectHook) {
+        try {
+            if (injectHook instanceof ClassInvocationStub) {
+                return ((ClassInvocationStub) injectHook).getBase() == null;
+            }
+        } catch (Throwable ignored) {
+            // Fail open: fall through to the old behaviour.
+        }
+        return false;
     }
 
     void injectAll() {
@@ -255,8 +297,14 @@ public class HookManager {
             try {
                 Slog.d(TAG, "hook: " + value);
                 value.injectHook();
-                HookHealth.recordOk(key,
-                        "injectHook() returned (binder proxy registered; calls are audited in Hook audit)");
+                // Patch 46: do NOT overwrite a SKIPPED recorded inside
+                // injectHook() with OK — the proxy was never
+                // registered, so OK would be a lie. A throw still
+                // records FAILED below, exactly as before.
+                if (!skippedByInjectHook(value)) {
+                    HookHealth.recordOk(key,
+                            "injectHook() returned (binder proxy registered; calls are audited in Hook audit)");
+                }
             } catch (Throwable e) {
                 Slog.d(TAG, "hook error: " + value);
                 HookHealth.recordFailed(key, e);

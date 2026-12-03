@@ -129,6 +129,24 @@ add_library( # Sets the name of the library.
         ${SHADOWHOOK_SRC}
         )
 
+# Patch 46: dummy lib for shadowhook's soinfo-layout scan.
+# sh_linker.c dlopens "libshadowhook_nothing.so" (hardcoded name,
+# SH_LINKER_SHADOWHOOK_NOTHING_BASE_NAME) at the end of
+# sh_linker_init(); without it shadowhook_init fails with 12
+# (INIT_LINKER). Renaming the dlopen target is NOT an option: the name
+# is hardcoded in vendored source, and the scan needs a FRESHLY loaded
+# lib whose call_constructors runs during the scan window -- dlopening
+# an already-loaded lib (e.g. libblackbox.so) would not re-run
+# call_constructors, so the scan would still fail. Gradle packages
+# every SHARED library from this CMake build into the APK's
+# lib/<abi>/ (see the header comment of this file), and Android's
+# dlopen finds a bare soname in the app's nativeLibraryDir, so no
+# other wiring is needed. Empty on purpose: no constructors, no
+# JNI_OnLoad, no symbols. Bcore builds only armeabi-v7a + arm64-v8a
+# (Bcore/build.gradle abiFilters), exactly the ABIs shadowhook runs
+# on, so no ABI guard is needed here. Existing targets/flags untouched.
+add_library(shadowhook_nothing SHARED nothing/shadowhook_nothing.c)
+
 # arm64: 16KB page size. target_link_options needs CMake 3.13+,
 # the project builds with CMake 3.10.2, so use the LINK_FLAGS
 # target property instead (PLAN.md §6).

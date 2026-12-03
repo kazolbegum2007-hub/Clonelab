@@ -2,6 +2,8 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
+#include <cerrno>
 #include <cstring>
 #include <dlfcn.h>
 #include <string>
@@ -199,6 +201,40 @@ int prop_foreach_proxy(void (*propfn)(const prop_info *pi, void *cookie),
 // (stub-based, per contract); the stricter mandatory_ok check lives in
 // NativePropertyHookMandatoryHooked() and is used only by BoxCore's
 // HookHealth record and the detail string.
+//
+// ---- Patch 46: root causes of Diagnostics #21's
+// "shadowhook_init=12 bytehook_init=9" (both users, iQOO Android 16) ----
+// Read from the vendored sources (no phone log needed — both are
+// deterministic in this build):
+// (1) bytehook_init=9 INITERR_SIG: shadowhook_init runs FIRST and its
+//     bytesig_init(SIGSEGV) + bytesig_init(SIGBUS) succeed, filling the
+//     shared bytesig_signal_array. bytehook_init then calls the SAME
+//     bytesig_init (single compiled bytesig.c — Patch 37 dropped
+//     bytehook's copy to fix the duplicate-symbol link error), which
+//     returns -1 when the slot is already taken (bytesig.c:193).
+//     Upstream this never happens: bytehook and shadowhook ship as
+//     separate .so files, each with its own bytesig statics. Swapping
+//     the init order does NOT fix it (the second init always fails);
+//     the fix is bytesig_init idempotency (return 0 when already
+//     registered) in vendored bytesig.c — NOT applied here: that file
+//     is outside this worker's scope, and no native code is changed
+//     on a guess. install() logs the diagnosis when it is certain
+//     (shadowhook's bytesig completed — see shadowhookBytesigRegistered).
+// (2) shadowhook_init=12 INIT_LINKER: sh_linker_init() fails, and the
+//     last step of its hook setup dlopens "libshadowhook_nothing.so"
+//     (sh_linker.c sh_linker_hook_call_ctors_dtors) to scan the soinfo
+//     layout — that dummy lib is NOT built or packaged by this repo
+//     (no CMake target, no such file anywhere in the repo), so the
+//     dlopen fails and init dies even if the soinfo symbols and the
+//     call_constructors/call_destructors hooks succeed. Whether the
+//     failure is at the symbol lookup, the hook, or the nothing-dlopen
+//     is what collectProbes() distinguishes in #22 (linker_syms +
+//     nothing_so). Adding the nothing lib is a new .so — forbidden
+//     by this patch's constraints — so no fix is applied here either.
+// Consequence until both are fixed: bytehook never initialises, so
+// hook_all is never reached and native ro.* reads stay real (the
+// Java/native mismatch seen in #21). install() stays fail-open:
+// FAILED is reported, the clone keeps running on the Java hooks.
 static bool s_attempted = false;
 static int s_shadowhookErr = -1;  // -1 = not attempted yet
 static int s_bytehookErr = -1;    // -1 = not attempted yet
@@ -214,6 +250,107 @@ static int s_hookStatus[4] = {
 };
 static int s_hookOkCallers[4] = {0, 0, 0, 0};
 static bool s_hookStubNull[4] = {false, false, false, false};
+
+// ---- Patch 46: failure detail + read-only probes -----------------------
+// Captured in install() so the detail string (which travels to Java and
+// into the HookHealth file — logcat is NOT a reliable channel here)
+// names the failing step instead of only the aggregate codes.
+static int s_shInitErrno = -1;  // shadowhook_get_init_errno(): sticky one-shot init result
+static int s_shErrno = -1;      // shadowhook_get_errno(): TLS errno at failure time
+static int s_errno = 0;         // C errno, captured immediately after shadowhook_init
+static const char *s_failStep = nullptr;  // first failing step (null = none yet)
+static int s_apiLevel = -1;     // ro.build.version.sdk, -1 = unreadable
+static bool s_ctorsSym = false; // dlsym soinfo::call_constructors visible
+static bool s_dtorsSym = false; // dlsym soinfo::call_destructors visible
+static bool s_nothingSo = false;// dlopen libshadowhook_nothing.so succeeded
+static bool s_probesDone = false;
+
+// First failing step wins: shadowhook_init fails before bytehook_init
+// is attempted, so the detail string names the earliest failure.
+static void noteFailStep(const char *step) {
+    if (s_failStep == nullptr) {
+        s_failStep = step;
+    }
+}
+
+// bytehook has NO to_errmsg API (bytehook.h exposes no errno/errmsg
+// getter), so the init-code names come from the BYTEHOOK_STATUS_CODE_*
+// defines in the vendored bytehook.h. Only the codes bytehook_init can
+// return are named; anything else is UNKNOWN.
+static const char *bytehookCodeName(int code) {
+    switch (code) {
+        case BYTEHOOK_STATUS_CODE_OK: return "OK";
+        case BYTEHOOK_STATUS_CODE_INITERR_INVALID_ARG: return "INITERR_INVALID_ARG";
+        case BYTEHOOK_STATUS_CODE_INITERR_SYM: return "INITERR_SYM(bh_linker_init)";
+        case BYTEHOOK_STATUS_CODE_INITERR_TASK: return "INITERR_TASK";
+        case BYTEHOOK_STATUS_CODE_INITERR_HOOK: return "INITERR_HOOK";
+        case BYTEHOOK_STATUS_CODE_INITERR_ELF: return "INITERR_ELF";
+        case BYTEHOOK_STATUS_CODE_INITERR_ELF_REFR: return "INITERR_ELF_REFR";
+        case BYTEHOOK_STATUS_CODE_INITERR_TRAMPO: return "INITERR_TRAMPO";
+        case BYTEHOOK_STATUS_CODE_INITERR_SIG: return "INITERR_SIG(bytesig_init)";
+        case BYTEHOOK_STATUS_CODE_INITERR_DLMTR: return "INITERR_DLMTR";
+        case BYTEHOOK_STATUS_CODE_INITERR_CFI: return "INITERR_CFI";
+        case BYTEHOOK_STATUS_CODE_INITERR_SAFE: return "INITERR_SAFE";
+        case BYTEHOOK_STATUS_CODE_INITERR_HUB: return "INITERR_HUB";
+        default: return "UNKNOWN";
+    }
+}
+
+// Did shadowhook_init get PAST its bytesig_init(SIGSEGV/SIGBUS) calls?
+// Init order in vendored shadowhook.c shadowhook_init(): INIT_ERRNO(7)
+// -> DISABLED(45) -> INVALID_ARG(3) -> bytesig SIGSEGV(8) -> bytesig
+// SIGBUS(9) -> SAFE(11) -> LINKER(12) -> TASK(39) -> OK(0). So a return
+// of 0/11/12/13/39 means both handlers are registered; 7/45/3/8/9
+// means bytesig never completed. Used only to decide whether a
+// bytehook INITERR_SIG is the double-registration (certain) or a
+// first-time bytesig failure (unknown cause).
+static bool shadowhookBytesigRegistered(int shErr) {
+    return shErr == SHADOWHOOK_ERRNO_OK
+            || shErr == SHADOWHOOK_ERRNO_INIT_SAFE
+            || shErr == SHADOWHOOK_ERRNO_INIT_LINKER
+            || shErr == SHADOWHOOK_ERRNO_INIT_HUB
+            || shErr == SHADOWHOOK_ERRNO_INIT_TASK;
+}
+
+// Read-only diagnostic probes — no hooking, no writes, no behaviour
+// change. They run AFTER the init attempts, only to explain a failure
+// in the next Diagnostics export:
+//   api: ro.build.version.sdk (Android 16 = 36 on the iQOO phone).
+//   linker_syms: whether the two soinfo::call_* symbols shadowhook's
+//     sh_linker_init needs are visible via dlsym(RTLD_DEFAULT). 0 =
+//     the linker no longer exports them on this Android version, so
+//     sh_linker_get_symbol_info() fails and shadowhook_init dies with
+//     INIT_LINKER before any hook is attempted.
+//   nothing_so: dlopen("libshadowhook_nothing.so") — shadowhook's
+//     sh_linker_hook_call_ctors_dtors() dlopens this dummy lib to scan
+//     the soinfo layout, and fails the whole init when it is absent.
+//     The lib is NOT built or packaged by this repo's CMakeLists
+//     (no such target, no such file anywhere in the repo), so this
+//     probe is expected to read 0 until a later patch adds it.
+//     dlopen+dlclose of an (empty) lib is inert: it has no JNI_OnLoad
+//     and no constructors with side effects; on the failure path the
+//     hooks are down anyway, so nothing can observe the load.
+static void collectProbes() {
+    if (s_probesDone) {
+        return;
+    }
+    s_probesDone = true;
+    char sdk[PROP_VALUE_MAX];
+    if (__system_property_get("ro.build.version.sdk", sdk) > 0) {
+        s_apiLevel = atoi(sdk);
+    }
+    s_ctorsSym = dlsym(RTLD_DEFAULT,
+            "__dl__ZN6soinfo17call_constructorsEv") != NULL;
+    s_dtorsSym = dlsym(RTLD_DEFAULT,
+            "__dl__ZN6soinfo16call_destructorsEv") != NULL;
+    void *h = dlopen("libshadowhook_nothing.so", RTLD_NOW);
+    if (h != NULL) {
+        s_nothingSo = true;
+        dlclose(h);
+    } else {
+        s_nothingSo = false;
+    }
+}
 
 // bytehook_hooked_t, one call per already-loaded caller ELF hooked (or
 // failed) for this symbol, fired synchronously inside bytehook_hook_all;
@@ -243,9 +380,13 @@ static void onHooked(bytehook_stub_t /*stub*/, int status_code,
 }
 
 // "NOT_ATTEMPTED" before any install() call, else e.g.
-// "shadowhook_init=0 bytehook_init=0 hook_all:__system_property_get=0
-//  __system_property_find=0 __system_property_read=0
-//  __system_property_foreach=255 installed=1 mandatory_ok=1"
+// "shadowhook_init=12 sh_msg=\"Init linker mod failed\" sh_init_errno=12 sh_errno=0 errno=0 bytehook_init=9 bh_msg=\"INITERR_SIG(bytesig_init)\" fail_step=bytehook_init api=36 linker_syms=ctors:1/dtors:1 nothing_so=0 hook_all:__system_property_get=-1
+//  __system_property_find=-1 __system_property_read=-1
+//  __system_property_foreach=-1 installed=0 mandatory_ok=0"
+// (Patch 46: sh_msg from shadowhook_to_errmsg(), bh_msg from the
+// bytehook code table — bytehook has no errmsg API — plus the failing
+// step and the read-only probes. Single line, no newlines, so it
+// survives HookHealth.sanitize() and the one-line file format.)
 static std::string buildStatusDetail() {
     if (!s_attempted) {
         return "NOT_ATTEMPTED";
@@ -253,10 +394,14 @@ static std::string buildStatusDetail() {
     bool mandatoryOk = (s_hookStatus[0] == BYTEHOOK_STATUS_CODE_OK &&
                         s_hookStatus[1] == BYTEHOOK_STATUS_CODE_OK &&
                         s_hookStatus[2] == BYTEHOOK_STATUS_CODE_OK);
-    char buf[512];
+    char buf[1024];
     int n = snprintf(buf, sizeof(buf),
-            "shadowhook_init=%d bytehook_init=%d hook_all:%s=%d %s=%d %s=%d %s=%d installed=%d mandatory_ok=%d",
-            s_shadowhookErr, s_bytehookErr,
+            "shadowhook_init=%d sh_msg=\"%s\" sh_init_errno=%d sh_errno=%d errno=%d bytehook_init=%d bh_msg=\"%s\" fail_step=%s api=%d linker_syms=ctors:%d/dtors:%d nothing_so=%d hook_all:%s=%d %s=%d %s=%d %s=%d installed=%d mandatory_ok=%d",
+            s_shadowhookErr, shadowhook_to_errmsg(s_shadowhookErr),
+            s_shInitErrno, s_shErrno, s_errno,
+            s_bytehookErr, bytehookCodeName(s_bytehookErr),
+            s_failStep != nullptr ? s_failStep : "none", s_apiLevel,
+            s_ctorsSym ? 1 : 0, s_dtorsSym ? 1 : 0, s_nothingSo ? 1 : 0,
             kHookSyms[0], s_hookStubNull[0] ? -1 : s_hookStatus[0],
             kHookSyms[1], s_hookStubNull[1] ? -1 : s_hookStatus[1],
             kHookSyms[2], s_hookStubNull[2] ? -1 : s_hookStatus[2],
@@ -301,9 +446,20 @@ void NativePropertyHook::install() {
     // first — reversed order fails hook setup on arm64 with
     // BYTEHOOK_STATUS_CODE_INITERR_DLMTR. (Order verified in Patch 41:
     // this file already does shadowhook first, bytehook second.)
+    // Patch 46: the order is NOT a fix for the #21 bytehook INITERR_SIG
+    // either — reversed, shadowhook's bytesig_init fails instead
+    // (INIT_SIGSEGV), because both inits share one bytesig.c.
     int shErr = shadowhook_init(SHADOWHOOK_MODE_SHARED, false);
     s_shadowhookErr = shErr;
+    // Patch 46: capture the failure detail NOW — errno is clobbered by
+    // the next libc call (including ALOGE itself). shadowhook_get_errno()
+    // is the TLS errno (sh_errno_get); shadowhook_get_init_errno() is the
+    // sticky one-shot init result (a retry returns the same code).
+    s_errno = errno;
+    s_shErrno = shadowhook_get_errno();
+    s_shInitErrno = shadowhook_get_init_errno();
     if (shErr != SHADOWHOOK_ERRNO_OK) {
+        noteFailStep("shadowhook_init");
         // Patch 41: was ALOGD + continue. A shadowhook failure is fatal
         // to this hook even if bytehook_init below returns OK, because
         // bytehook's dl-init/fini monitor registration needs shadowhook —
@@ -311,18 +467,34 @@ void NativePropertyHook::install() {
         // Logged at ERROR now, and the code is kept in s_shadowhookErr
         // for the detail string (logcat alone is not a reliable channel:
         // Diagnostics keeps only the last 500 lines).
-        ALOGE("NativePropertyHook: shadowhook_init failed: %d (%s)",
-              shErr, shadowhook_to_errmsg(shErr));
+        ALOGE("NativePropertyHook: shadowhook_init failed: %d (%s) init_errno=%d sh_errno=%d errno=%d (%s)",
+              shErr, shadowhook_to_errmsg(shErr), s_shInitErrno, s_shErrno,
+              s_errno, strerror(s_errno));
     }
     int bhErr = bytehook_init(BYTEHOOK_MODE_AUTOMATIC, false);
     s_bytehookErr = bhErr;
     if (bhErr != BYTEHOOK_STATUS_CODE_OK) {
-        ALOGE("NativePropertyHook: bytehook_init failed: %d", bhErr);
+        noteFailStep("bytehook_init");
+        ALOGE("NativePropertyHook: bytehook_init failed: %d (%s)", bhErr,
+              bytehookCodeName(bhErr));
+        if (bhErr == BYTEHOOK_STATUS_CODE_INITERR_SIG
+                && shadowhookBytesigRegistered(shErr)) {
+            // Patch 46: certain, not a guess — shadowhook_init already
+            // registered both signal handlers in the ONE shared
+            // bytesig.c (Patch 37 merge), so bytehook's bytesig_init
+            // re-registration fails. Fix = bytesig_init idempotency in
+            // vendored bytesig.c (outside this worker's scope); init
+            // order swap does NOT help (the second init always fails).
+            ALOGE("NativePropertyHook: bytehook INITERR_SIG cause: "
+                  "bytesig_init re-registration — shadowhook_init already "
+                  "registered SIGSEGV/SIGBUS in the shared bytesig.c");
+        }
         // hook_all is never reached, so all four stubs are NULL by
         // contract (bytehook_hook_all returns NULL while uninitialised).
         for (int i = 0; i < 4; i++) {
             s_hookStubNull[i] = true;
         }
+        collectProbes();
         ALOGE("NativePropertyHook: install FAILED: %s",
               NativePropertyHookStatusDetail().c_str());
         return;
@@ -361,11 +533,14 @@ void NativePropertyHook::install() {
     }
 
     if (stubs[0] == NULL || stubs[1] == NULL || stubs[2] == NULL) {
+        noteFailStep("hook_all");
+        collectProbes();
         ALOGE("NativePropertyHook: install FAILED: %s",
               NativePropertyHookStatusDetail().c_str());
         return;
     }
     s_installed = true;
+    collectProbes();
     ALOGD("NativePropertyHook: installed (get/find/read/foreach, foreach=%s) %s",
           stubs[3] != NULL ? "yes" : "skipped",
           NativePropertyHookStatusDetail().c_str());

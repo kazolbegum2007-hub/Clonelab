@@ -18,6 +18,7 @@ import java.io.File
 import top.niunaijun.blackbox.BlackBoxCore
 import top.niunaijun.blackbox.core.system.accounts.BAccountManagerService
 import top.niunaijun.blackbox.app.HookHealth
+import top.niunaijun.blackbox.app.LiveTrace
 import top.niunaijun.blackbox.app.PersonaConsistency
 import top.niunaijun.blackbox.app.VirtualUserSettings
 
@@ -29,6 +30,8 @@ class LogsActivity : AppCompatActivity() {
     private lateinit var hookAuditButton: Button
     private lateinit var personaButton: Button
     private lateinit var hookHealthButton: Button
+    private lateinit var liveTraceButton: Button
+    private lateinit var traceToggleButton: Button
     private val createDocument = 4107
 
     companion object {
@@ -36,7 +39,7 @@ class LogsActivity : AppCompatActivity() {
         private const val HOOK_AUDIT_MAX_LINES = 500
     }
 
-    // 0 = App log, 1 = System logcat, 2 = Identity (what clones see), 3 = Hook audit, 4 = Persona check, 5 = Hook health.
+    // 0 = App log, 1 = System logcat, 2 = Identity (what clones see), 3 = Hook audit, 4 = Persona check, 5 = Hook health, 6 = Live trace.
     private var viewMode = 0
     private var pendingExportText: String? = null
 
@@ -61,6 +64,17 @@ class LogsActivity : AppCompatActivity() {
             setOnClickListener { clearLogs() }
         }, LinearLayout.LayoutParams(0, -2, 1f))
         root.addView(actions)
+
+        // Patch 46: Live trace start/stop — always visible, works
+        // while a cloned app is running (the flag file reaches clone
+        // processes within ~1 s, no restart needed).
+        val traceRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        traceToggleButton = Button(this).apply {
+            text = getString(R.string.diagnostics_live_trace_start)
+            setOnClickListener { toggleLiveTrace() }
+        }
+        traceRow.addView(traceToggleButton, LinearLayout.LayoutParams(-1, -2, 1f))
+        root.addView(traceRow)
 
         val viewSwitch = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         appLogButton = Button(this).apply {
@@ -111,12 +125,21 @@ class LogsActivity : AppCompatActivity() {
                 refreshLogs()
             }
         }
+        liveTraceButton = Button(this).apply {
+            text = getString(R.string.diagnostics_live_trace)
+            setOnClickListener {
+                viewMode = 6
+                updateViewButtons()
+                refreshLogs()
+            }
+        }
         viewSwitch.addView(appLogButton, LinearLayout.LayoutParams(0, -2, 1f))
         viewSwitch.addView(systemLogButton, LinearLayout.LayoutParams(0, -2, 1f))
         viewSwitch.addView(identityButton, LinearLayout.LayoutParams(0, -2, 1f))
         viewSwitch.addView(hookAuditButton, LinearLayout.LayoutParams(0, -2, 1f))
         viewSwitch.addView(personaButton, LinearLayout.LayoutParams(0, -2, 1f))
         viewSwitch.addView(hookHealthButton, LinearLayout.LayoutParams(0, -2, 1f))
+        viewSwitch.addView(liveTraceButton, LinearLayout.LayoutParams(0, -2, 1f))
         root.addView(viewSwitch)
 
         logText = TextView(this).apply {
@@ -139,6 +162,31 @@ class LogsActivity : AppCompatActivity() {
         hookAuditButton.isEnabled = viewMode != 3
         personaButton.isEnabled = viewMode != 4
         hookHealthButton.isEnabled = viewMode != 5
+        liveTraceButton.isEnabled = viewMode != 6
+        updateTraceToggle()
+    }
+
+    /** Patch 46: the start/stop button always shows the current flag-file state. */
+    private fun updateTraceToggle() {
+        val on = try {
+            LiveTrace.isEnabled(this)
+        } catch (e: Throwable) {
+            false
+        }
+        traceToggleButton.text = getString(if (on) R.string.diagnostics_live_trace_stop else R.string.diagnostics_live_trace_start)
+    }
+
+    /** Patch 46: flip the flag file; clones pick it up within ~1 s, mid-run. */
+    private fun toggleLiveTrace() {
+        try {
+            val on = LiveTrace.isEnabled(this)
+            LiveTrace.setEnabled(this, !on)
+            Toast.makeText(this, if (on) "Live trace stopped" else "Live trace started — open a cloned app now", Toast.LENGTH_SHORT).show()
+        } catch (e: Throwable) {
+            Toast.makeText(this, "Live trace toggle failed: ${e.message}", Toast.LENGTH_LONG).show()
+        }
+        updateTraceToggle()
+        if (viewMode == 6) refreshLogs()
     }
 
     private fun refreshLogs() {
@@ -157,6 +205,12 @@ class LogsActivity : AppCompatActivity() {
         }
         if (viewMode == 5) {
             logText.text = buildHookHealthText()
+            return
+        }
+        if (viewMode == 6) {
+            // Patch 46: the live trace view — no getString() calls in
+            // buildLiveTraceText, so the export thread can reuse it.
+            logText.text = buildLiveTraceText()
             return
         }
         if (viewMode == 3) {
@@ -206,6 +260,56 @@ class LogsActivity : AppCompatActivity() {
             return null
         }
         return text.takeIf { it.isNotBlank() }
+    }
+
+    /**
+     * Patch 46: live-trace lines, newest first, capped at the same
+     * 500 lines the hook-audit view keeps. The file lives next to
+     * the App log (filesDir/diagnostics/live-trace.log) and is
+     * written by the clone processes while tracing is ON; the host
+     * Diagnostics process only reads it (its own ring buffer is
+     * always empty — clones run in their own processes). Returns
+     * null when there is nothing to show.
+     */
+    private fun readLiveTraceLines(): String? {
+        val file = File(File(filesDir, "diagnostics"), "live-trace.log")
+        if (!file.exists()) return null
+        val text = try {
+            file.readLines(Charsets.UTF_8).takeLast(HOOK_AUDIT_MAX_LINES).asReversed().joinToString("\n")
+        } catch (e: Exception) {
+            return null
+        }
+        return text.takeIf { it.isNotBlank() }
+    }
+
+    /**
+     * Patch 46: the "Live trace" block — tracing status + the lines,
+     * newest first. No getString() calls: the export thread calls
+     * this too. When tracing was never started, the section says so
+     * instead of showing an empty file.
+     */
+    private fun buildLiveTraceText(): String {
+        val out = StringBuilder()
+        val on = try {
+            LiveTrace.isEnabled(this)
+        } catch (e: Throwable) {
+            false
+        }
+        out.append("=== LIVE TRACE — every intercepted call, newest first ===\n")
+        if (on) {
+            out.append("Tracing is ON — every intercepted call is recorded, repeats included (camera opened twice = two lines). ")
+            out.append("High-frequency APIs (sensors, stat) are sampled 1/sec — \"x<N> calls\" counts the calls folded into that line. ")
+            out.append("Open any cloned app now, then tap Refresh. Tap \"Stop live trace\" when done, then Export.\n\n")
+        } else {
+            out.append("Tracing is OFF. Tap \"Start live trace\", open a cloned app, tap \"Stop live trace\", then Refresh / Export.\n\n")
+        }
+        val lines = readLiveTraceLines()
+        if (lines == null) {
+            out.append("No live trace lines yet — trace was never started, or no cloned app ran while tracing was on.\n")
+        } else {
+            out.append(lines)
+        }
+        return out.toString()
     }
 
     /**
@@ -852,6 +956,14 @@ class LogsActivity : AppCompatActivity() {
             refreshLogs()
             return
         }
+        if (viewMode == 6) {
+            // Patch 46: the live trace is a plain log file like the
+            // hook audit — delete the file only, never the flag, so
+            // tracing keeps running when it is ON.
+            File(File(filesDir, "diagnostics"), "live-trace.log").delete()
+            refreshLogs()
+            return
+        }
         AppLogger.clear(this@LogsActivity)
         refreshLogs()
     }
@@ -866,6 +978,7 @@ class LogsActivity : AppCompatActivity() {
             val hookHealth = buildHookHealthText()
             val hookAuditLines = readHookAuditLines()
             val hookAudit = if (hookAuditLines == null) hookAuditEmpty else hookAuditHeader + "\n\n" + hookAuditLines
+            val liveTrace = buildLiveTraceText()
             val appLog = AppLogger.exportText(this@LogsActivity)
             val systemResult = LogcatReader.read()
             val systemLog = if (systemResult.failed) {
@@ -873,7 +986,7 @@ class LogsActivity : AppCompatActivity() {
             } else {
                 systemResult.text
             }
-            val text = "$identity\n=== PERSONA CHECK ===\n$persona\n\n=== HOOK HEALTH ===\n$hookHealth\n=== HOOK AUDIT ===\n$hookAudit\n\n=== CLONELAB APP LOG ===\n$appLog\n\n=== SYSTEM LOGCAT (this app's UID only) ===\n$systemLog\n"
+            val text = "$identity\n=== PERSONA CHECK ===\n$persona\n\n=== HOOK HEALTH ===\n$hookHealth\n=== HOOK AUDIT ===\n$hookAudit\n\n=== LIVE TRACE ===\n$liveTrace\n\n=== CLONELAB APP LOG ===\n$appLog\n\n=== SYSTEM LOGCAT (this app's UID only) ===\n$systemLog\n"
             runOnUiThread {
                 pendingExportText = text
                 val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {

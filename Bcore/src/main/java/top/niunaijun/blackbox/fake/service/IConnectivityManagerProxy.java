@@ -9,9 +9,11 @@ import android.util.Log;
 
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
+import java.net.Inet4Address;
 import java.net.InetAddress;
 import java.net.UnknownHostException;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
 
@@ -111,7 +113,32 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
             LinkProperties fake = copyLinkProperties(real);
             List<LinkAddress> addresses = new ArrayList<>();
             for (LinkAddress linkAddress : real.getLinkAddresses()) {
-                addresses.add(newLinkAddress(fakeAddr, linkAddress.getPrefixLength()));
+                // Patch 46: only an IPv4 address carries a prefix usable
+                // for the IPv4 fake address — an IPv6 prefix (64/128)
+                // makes the LinkAddress(InetAddress, int) constructor
+                // throw IllegalArgumentException (prefix > 32 for an
+                // IPv4 address), which surfaces as
+                // InvocationTargetException from the reflective call.
+                // IPv6 entries are skipped; an IPv4 prefix is clamped
+                // to 32 for the same reason.
+                if (linkAddress == null || linkAddress.getAddress() == null
+                        || !(linkAddress.getAddress() instanceof Inet4Address)) {
+                    continue;
+                }
+                int prefix = linkAddress.getPrefixLength();
+                if (prefix < 0) {
+                    prefix = 0;
+                } else if (prefix > 32) {
+                    prefix = 32;
+                }
+                addresses.add(newLinkAddress(fakeAddr, prefix));
+            }
+            if (addresses.isEmpty()) {
+                // No IPv4 address on the real object (IPv6-only link):
+                // keep the profile IP on the fake with the /24 default
+                // (same default the synthetic path uses), instead of
+                // serving a fake with no address at all.
+                addresses.add(newLinkAddress(fakeAddr, 24));
             }
             setLinkAddresses(fake, addresses);
             setDnsServers(fake, Collections.singletonList(gatewayAddr));
@@ -193,8 +220,23 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
                         iface = realIface;
                     }
                     List<LinkAddress> addrs = real.getLinkAddresses();
-                    if (addrs != null && !addrs.isEmpty() && addrs.get(0) != null) {
-                        prefix = addrs.get(0).getPrefixLength();
+                    if (addrs != null) {
+                        // Patch 46: take the prefix from the first IPv4
+                        // address only — an IPv6 prefix (64/128) on the
+                        // IPv4 fake address makes the LinkAddress
+                        // constructor throw IllegalArgumentException.
+                        // IPv6-only links keep the /24 default above.
+                        for (LinkAddress addr : addrs) {
+                            if (addr != null && addr.getAddress() instanceof Inet4Address) {
+                                prefix = addr.getPrefixLength();
+                                if (prefix < 0) {
+                                    prefix = 0;
+                                } else if (prefix > 32) {
+                                    prefix = 32;
+                                }
+                                break;
+                            }
+                        }
                     }
                     List<RouteInfo> routes = real.getRoutes();
                     if (routes != null) {
@@ -270,18 +312,43 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
         }
     }
 
-    /** Patch 41: "SimpleName: message", truncated — the fake-failure cause for the audit line. */
+    /**
+     * Patch 41: "SimpleName: message", truncated — the fake-failure
+     * cause for the audit line. Patch 46: walk the cause chain (a few
+     * steps, until null) — the top exception is usually a bare
+     * InvocationTargetException with a null message, and the real
+     * failure (e.g. the IllegalArgumentException from a bad
+     * LinkAddress prefix) only shows up as its cause.
+     */
     private static String shortCause(Throwable t) {
         try {
             if (t == null) {
                 return "unknown";
             }
-            String message = t.getMessage();
-            String s = t.getClass().getSimpleName()
-                    + (message == null || message.length() == 0 ? "" : ": " + message);
-            s = s.replace('\r', ' ').replace('\n', ' ');
-            if (s.length() > 80) {
-                s = s.substring(0, 80) + "...";
+            StringBuilder sb = new StringBuilder();
+            // Top exception + up to 4 causes; a cause chain that loops
+            // back on itself stops here instead of spinning forever.
+            Throwable cur = t;
+            int depth = 0;
+            while (cur != null && depth < 5) {
+                if (depth > 0) {
+                    sb.append(" <- ");
+                }
+                sb.append(cur.getClass().getSimpleName());
+                String message = cur.getMessage();
+                if (message != null && message.length() > 0) {
+                    sb.append(": ").append(message);
+                }
+                Throwable cause = cur.getCause();
+                if (cause == null || cause == cur) {
+                    break;
+                }
+                cur = cause;
+                depth++;
+            }
+            String s = sb.toString().replace('\r', ' ').replace('\n', ' ');
+            if (s.length() > 240) {
+                s = s.substring(0, 240) + "...";
             }
             return s;
         } catch (Throwable ignored) {
@@ -308,13 +375,20 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
     }
 
     private static void setLinkAddresses(LinkProperties fake, List<LinkAddress> addresses) throws Throwable {
-        Method m = LinkProperties.class.getDeclaredMethod("setLinkAddresses", List.class);
+        // Patch 46: the AOSP signature is setLinkAddresses(
+        // Collection<LinkAddress>) — reflection needs the exact erased
+        // parameter type, so List.class threw NoSuchMethodException
+        // (Diagnostics #21, 35 ERROR lines). Same fix in setDnsServers
+        // and setRoutes below.
+        Method m = LinkProperties.class.getDeclaredMethod("setLinkAddresses", Collection.class);
         m.setAccessible(true);
         m.invoke(fake, addresses);
     }
 
     private static void setDnsServers(LinkProperties fake, List<InetAddress> dns) throws Throwable {
-        Method m = LinkProperties.class.getDeclaredMethod("setDnsServers", List.class);
+        // Patch 46: AOSP signature is setDnsServers(Collection<InetAddress>)
+        // — see setLinkAddresses above; List.class threw NoSuchMethodException.
+        Method m = LinkProperties.class.getDeclaredMethod("setDnsServers", Collection.class);
         m.setAccessible(true);
         m.invoke(fake, dns);
     }
@@ -327,7 +401,9 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
     }
 
     private static void setRoutes(LinkProperties fake, List<RouteInfo> routes) throws Throwable {
-        Method m = LinkProperties.class.getDeclaredMethod("setRoutes", List.class);
+        // Patch 46: AOSP signature is setRoutes(Collection<RouteInfo>)
+        // — see setLinkAddresses above; List.class threw NoSuchMethodException.
+        Method m = LinkProperties.class.getDeclaredMethod("setRoutes", Collection.class);
         m.setAccessible(true);
         m.invoke(fake, routes);
     }

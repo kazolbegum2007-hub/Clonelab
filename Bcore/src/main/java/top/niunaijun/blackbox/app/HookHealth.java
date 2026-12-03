@@ -68,7 +68,9 @@ import top.niunaijun.blackbox.BlackBoxCore;
  * the static list, sorted by module package name by the writer.
  *
  * Status values: OK = installed, FAILED = install threw or reported
- * failure (reason = exception, truncated), SKIPPED = never attempted
+ * failure (reason = exception, truncated — EXCEPT the native
+ * NativePropertyHook line, whose full step detail is kept up to
+ * NATIVE_REASON_MAX chars, Patch 46), SKIPPED = never attempted
  * (version gate, per-app opt-out, not scoped, or phase-2 wiring not
  * yet installed — the reason always says which).
  *
@@ -225,8 +227,15 @@ public final class HookHealth {
 
     /** Key whose FAILED reason is enriched from NativeCore (Patch 41). */
     private static final String NATIVE_PROPERTY_HOOK_KEY = "native.NativePropertyHook.install";
-    /** Longer cap for the native step detail — its steps must survive on one line. */
-    private static final int NATIVE_REASON_MAX = 300;
+    /**
+     * Longer cap for the native step detail — its steps must survive on one line.
+     * Patch 46: 300 -> 600. The Patch 46 detail string (errmsg + errno +
+     * failing step + api/linker_syms/nothing_so probes) is ~350 chars;
+     * at 300 the tail (installed=/mandatory_ok=) was cut off, which is
+     * exactly the verdict the reader needs. 600 leaves headroom for a
+     * longer errmsg without touching the 120 cap every other reason gets.
+     */
+    private static final int NATIVE_REASON_MAX = 600;
 
     /** Reflection handle for NativeCore.getNativePropertyHookStatus() (Worker B, Patch 41). */
     private static volatile Method sNativeStatusMethod = null;
@@ -423,7 +432,14 @@ public final class HookHealth {
                 group = "Other";
             }
         }
-        sResults.put(key, new Entry(group, status, sanitize(reason)));
+        // Patch 46: the native key keeps its full step detail (up to
+        // NATIVE_REASON_MAX) even before the write-time refresh below
+        // replaces it — the default 120 cap would cut the detail to
+        // "shadowhook_init=12 sh_msg=..." and lose the verdict, and
+        // the UI short view reads the same stored reason. Every other
+        // key keeps the 120 cap.
+        int cap = NATIVE_PROPERTY_HOOK_KEY.equals(key) ? NATIVE_REASON_MAX : REASON_MAX;
+        sResults.put(key, new Entry(group, status, sanitize(reason, cap)));
     }
 
     /** Rewrite the whole file in canonical order. Caller holds sLock. */
@@ -516,6 +532,12 @@ public final class HookHealth {
      * the step + error code instead. No-op when the method is absent
      * or returns nothing usable — the old reason survives. Caller
      * holds sLock; never throws.
+     * Patch 46: the cap is NATIVE_REASON_MAX (600) and putLocked()
+     * already stores the full detail for this key, so the refresh is
+     * now a second source for the same string rather than the only
+     * place the full reason survives — if the JNI method is absent,
+     * the BoxCore-recorded reason (also capped at 600) still lands
+     * whole in the file.
      */
     private static void refreshNativePropertyHookLocked() {
         try {

@@ -47,6 +47,17 @@
 // Dobby is NOT vendored in this patch (out of scope); __openat inline
 // hooking is Worker B's NativeIOHook expansion, not this file.
 //
+// Known failure (Patch 46, Diagnostics #21 — both users, Android 16):
+// shadowhook_init=12 (INIT_LINKER) + bytehook_init=9 (INITERR_SIG).
+// Diagnosed from the vendored sources, not fixed in Patch 46 (both
+// fixes lie outside this patch's file scope / constraints): (1) the
+// single shared bytesig.c (Patch 37 merge) makes bytehook's
+// bytesig_init fail as a double-registration after shadowhook's;
+// (2) shadowhook's linker init dlopens libshadowhook_nothing.so,
+// which this repo never builds or packages. See
+// NativePropertyHook.cpp (Patch 46 block) and the detail string —
+// #22's hook-health line names the failing sub-step via the probes.
+//
 
 #ifndef BLACKBOX_NATIVEPROPERTYHOOK_H
 #define BLACKBOX_NATIVEPROPERTYHOOK_H
