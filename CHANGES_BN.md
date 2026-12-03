@@ -5,6 +5,30 @@
 একটাই জিপ। রেপো রুটে আনজিপ করলেই Replace / Add হয়ে যাবে। ভেতরে
 `Clonelab-main/Clonelab-main/` নেস্টেড ফোল্ডার নেই।
 
+## Patch 25 — WebView UA audit-এর install-time ভুল মান সারানো (2026-12-03)
+
+## কেন
+Diagnostics #16-এ Hook audit-এর `Pine.WebView.UserAgent` লাইন তিন ইউজারে একই UA দেখায় (SM-A546B / en-US / Chrome/124), অথচ Identity-তে তিনটা আলাদা প্রোফাইল UA। কারণ: লাইনটা `WebViewUserAgentHook.install()`-এ লেখা হতো, যা `applyUserProfile`-এর আগে চলে — `effectiveUserAgent()` তখন uninitialized statics (user 0, locale নেই) থেকে default বানাতো।
+
+## কী বদলানো হয়েছে
+- `install()`-এর install-time `recordPine("Pine.WebView.UserAgent", "PROFILE", ...)` মুছে ফেলা হয়েছে (বদলে অন্য PROFILE রেকর্ড বসানো হয়নি)। ধাপ-১-এর আসল default UA পড়া (`sRealDefaultUa`) রাখা হয়েছে — call-time REAL শ্রেণিবিভাগে লাগে।
+- `WebSettings.getDefaultUserAgent`-এর Pine হুক এখন আসলে ফেরত দেওয়া মানটাই রেকর্ড করে: PROFILE — ফেরত মান live `effectiveUserAgent()`-এর সমান হলে; REAL — `sRealDefaultUa`-র সমান হলে; FAKE — বাকি সব (যেমন synthetic fallback)। ফেরত মান একটা local-এ রাখা হয়, `getDefaultUserAgent()` আবার ডাকা হয় না (re-entrancy নেই); রেকর্ড try/catch-এ মোড়া, ফেরত মান বদলায় না। api নাম `WebSettings.getDefaultUserAgent`।
+- `HookAudit`-এ নতুন `matchesProfile` case লাগেনি — দুটো UA রেকর্ডই `recordPine` পথে, যেখানে caller নিজেই source দেয়।
+- `applyFakeUserAgent` (`WebView.UserAgent`) যাচাই করা হয়েছে: WebView construction শুধু `makeApplication`-এর পরেই হতে পারে, যা `onBeforeCreateApplication` → `applyUserProfile`-এর পরে — তাই মান post-profile-load UA-ই হয়।
+- অন্য Patch 24 রেকর্ড যাচাই: `fakeSystemProperties`-এর PROFILE রেকর্ড `beforeCall`-এ (call time), `fakeProcIdentityFiles`-এর PROFILE রেকর্ড `onBeforeCreateApplication`-এর পরে — দুটোই ঠিক, ছোঁয়া হয়নি।
+- ccmni0 যোগ করা হয়নি — সব diagnostics এক্সপোর্টে ccmni ০ হিট; একমাত্র দেখা ইন্টারফেস wlan0।
+
+## সীমা (সৎ কথা)
+- **কম্পাইল হয়নি এখানে** — GitHub Actions-ই কম্পাইল চেক; ফোনেও টেস্ট হয়নি।
+- দুই fallback-ই ফেল করলে fall-through-এ কোনো রেকর্ড হয় না (NOT_DONE.md দেখুন)।
+- WebView না বানানো রানে `WebView.UserAgent` লাইন আসবে না — স্বাভাবিক।
+
+## Patch 25 টেস্ট করার তালিকা (ফোনে)
+1. GitHub Actions-এ বিল্ড সবুজ হয় কিনা দেখুন।
+2. Meto চালিয়ে Hook audit-এ দেখুন: UA লাইনের মান ওই ইউজারের Identity UA-র সমান হতে হবে (একই মডেল, একই ভাষা, একই Chrome major)।
+3. `Pine.WebView.UserAgent` লাইন আর আসবে না — এটাই ঠিক।
+4. WebView না বানানো রানে `WebView.UserAgent` লাইন না থাকা স্বাভাবিক।
+
 ## Patch 24 — প্রতি ইউজারে আলাদা ভুয়া ডিভাইস পরিচয় + WebView User-Agent (2026-12-03)
 
 ## কেন

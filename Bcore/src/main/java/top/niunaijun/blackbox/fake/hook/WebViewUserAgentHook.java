@@ -180,15 +180,53 @@ public final class WebViewUserAgentHook {
             Pine.hook(method, new MethodHook() {
                 @Override
                 public void beforeCall(Pine.CallFrame callFrame) {
+                    // Patch 25: keep the value actually returned in
+                    // one local, so the audit below compares it
+                    // instead of re-reading getDefaultUserAgent()
+                    // (no re-entrancy into the hooked method).
+                    String returned = null;
                     try {
-                        callFrame.setResult(effectiveUserAgent());
+                        returned = effectiveUserAgent();
+                        callFrame.setResult(returned);
                     } catch (Throwable ignored) {
                         try {
-                            callFrame.setResult(syntheticFallbackUa());
+                            returned = syntheticFallbackUa();
+                            callFrame.setResult(returned);
                         } catch (Throwable ignored2) {
                             // Fall through to the real value only if
                             // even the fallback cannot be built.
+                            // returned stays null: nothing is
+                            // recorded below, because the caller
+                            // then gets a value this hook did not
+                            // choose (recording EMPTY would lie).
                         }
+                    }
+                    // Record the value actually returned, classified
+                    // at CALL time (the profile is loaded by then —
+                    // app code only runs after applyUserProfile):
+                    // PROFILE when it equals the live profile UA,
+                    // REAL when it equals the real default UA
+                    // captured in step 1, FAKE for anything else
+                    // (e.g. the synthetic fallback). Never throws
+                    // into the caller, never changes the result.
+                    // HookAudit deduplicates first-seen /
+                    // source-changed, so repeated calls are fine.
+                    try {
+                        if (returned != null) {
+                            String source;
+                            if (returned.equals(effectiveUserAgent())) {
+                                source = "PROFILE";
+                            } else if (sRealDefaultUa != null
+                                    && returned.equals(sRealDefaultUa)) {
+                                source = "REAL";
+                            } else {
+                                source = "FAKE";
+                            }
+                            HookAudit.recordPine("WebSettings.getDefaultUserAgent",
+                                    source, preview(returned));
+                        }
+                    } catch (Throwable ignored) {
+                        // Audit must never break the call.
                     }
                 }
             });
@@ -198,12 +236,16 @@ public final class WebViewUserAgentHook {
                     "ERROR", "install failed: " + e);
         }
 
-        try {
-            HookAudit.recordPine("Pine.WebView.UserAgent", "PROFILE",
-                    preview(effectiveUserAgent()));
-        } catch (Throwable ignored) {
-            // Audit must never break install.
-        }
+        // Patch 25 (Diagnostics #16): install() records NOTHING
+        // here. The profile is not loaded yet (applyUserProfile
+        // runs later, inside onBeforeCreateApplication), so
+        // effectiveUserAgent() would compute from uninitialized
+        // statics (user 0, no locale) — the old recordPine
+        // ("Pine.WebView.UserAgent", "PROFILE", ...) line showed
+        // the same SM-A546B / en-US / Chrome/124 default for every
+        // user, mislabelled PROFILE. Real calls are recorded at
+        // call time instead: getDefaultUserAgent above, and
+        // applyFakeUserAgent on WebView construction.
     }
 
     /**
