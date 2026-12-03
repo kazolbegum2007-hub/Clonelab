@@ -18,6 +18,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import top.niunaijun.blackbox.entity.location.BLocation
 import com.clonelab.app.R
 import com.clonelab.app.data.FakeLocationRepository
+import com.clonelab.app.data.profile.CLabInstaller
 import com.clonelab.app.data.profile.CLabSettingsWriter
 import com.clonelab.app.data.profile.VirtualProfileStore
 import com.clonelab.app.databinding.ActivityUserProfileBinding
@@ -1503,18 +1504,55 @@ class UserProfileActivity : LoadingActivity() {
         val xpOn = try { BXposedManager.get().isXPEnable() } catch (e: Throwable) { false }
         val clabOn = try { BXposedManager.get().isModuleEnable(XposedConfig.CLAB_PACKAGE) } catch (e: Throwable) { false }
         if (!xpOn || !clabOn) {
-            container.addView(sectionHint("Camera & Mic (C Lab) is off: enable Xposed and the C Lab module on the Xposed page first, then come back here to pick which clones it runs in. C Lab is a separate Xposed module (xCam fork, GPL-3.0)."), insertAt++)
+            val offHint = sectionHint("Camera & Mic (C Lab) is off: enable Xposed and the C Lab module on the Xposed page first, then come back here to pick which clones it runs in. C Lab is a separate Xposed module (xCam fork, GPL-3.0).")
+            container.addView(offHint, insertAt++)
             val openXpButton = android.widget.Button(this).apply {
                 layoutParams = LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(4) }
                 text = "Open Xposed page"
                 setOnClickListener { XpActivity.start(this@UserProfileActivity) }
             }
             container.addView(openXpButton, insertAt++)
+            // Patch 39: one-tap install of the bundled C Lab module
+            // (xCam v1.2, shipped inside the APK). Only offered when
+            // Xposed itself is already on — installing the module
+            // while Xposed is off would leave it inert, and the
+            // Xposed page is the right place to turn Xposed on.
+            // Install + enable runs in the background (CLabInstaller
+            // is fail-open: a missing asset or failed install only
+            // toasts, never crashes). On success this section is
+            // rebuilt in place so the scope switches appear at once
+            // — the profile fields above it are untouched.
+            if (xpOn && !clabOn) {
+                val installButton = android.widget.Button(this).apply {
+                    layoutParams = LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(4) }
+                    text = "Install C Lab now (bundled xCam v1.2)"
+                }
+                installButton.setOnClickListener {
+                    installButton.isEnabled = false
+                    installButton.text = "Installing C Lab…"
+                    CLabInstaller.ensureInstalled(this@UserProfileActivity) { ok, msg ->
+                        runOnUiThread {
+                            if (ok) {
+                                toast("C Lab installed — pick which clones it runs in below.")
+                                container.removeView(offHint)
+                                container.removeView(openXpButton)
+                                container.removeView(installButton)
+                                addPatch30CLabFields()
+                            } else {
+                                installButton.isEnabled = true
+                                installButton.text = "Install C Lab now (bundled xCam v1.2)"
+                                toast("C Lab install failed: ${msg ?: "unknown error"}")
+                            }
+                        }
+                    }
+                }
+                container.addView(installButton, insertAt++)
+            }
             return
         }
 
         container.addView(sectionLabel("Camera & Mic (C Lab)"), insertAt++)
-        container.addView(sectionHint("C Lab — xCam (hazbu) based, GPL-3.0. It replaces the camera feed with a video or image and the mic input with an audio file, per clone. Default is the real camera and mic — nothing is faked until you switch it on and scope it to a clone below."), insertAt++)
+        container.addView(sectionHint("C Lab — xCam v1.2 by hazbu (https://github.com/hazbu/xCam), GPL-3.0, bundled with CloneLab. It replaces the camera feed with a video or image and the mic input with an audio file, per clone. Default is the real camera and mic — nothing is faked until you switch it on and scope it to a clone below."), insertAt++)
         container.addView(sectionLabel("C Lab scope — which clones it runs in"), insertAt++)
         clabScopeHint = TextView(this).apply {
             layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) }

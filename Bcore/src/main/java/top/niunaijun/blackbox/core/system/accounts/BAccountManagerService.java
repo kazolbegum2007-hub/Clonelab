@@ -47,12 +47,14 @@ import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
 import black.com.android.internal.BRRstyleable;
 import black.com.android.internal.RstyleableStatic;
@@ -125,6 +127,15 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
     // (accounts-<userId>.conf, see BEnvironment.getAccountsConf(int)).
     // systemReady() migrates the old shared accounts.conf once, then
     // loads every per-user file that exists.
+    //
+    // Patch 39: an orphan "accounts-<userId>.conf.bak" is also a
+    // candidate — it is what a crash mid-save leaves behind (the
+    // base .conf renamed to .bak, the new .conf never written).
+    // readUserAccountsFile() restores it via AtomicFile.openRead(),
+    // but only when asked for the base ".conf" path, which the
+    // directory listing never shows when the base file is absent —
+    // so the .bak name is translated back to its base file here.
+    // Each user is read once, whichever name is listed first.
     private void loadAccounts() {
         migrateLegacyAccountsConf();
         File systemDir = BEnvironment.getSystemDir();
@@ -132,20 +143,33 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
         if (files == null) {
             return;
         }
+        Set<Integer> loadedUserIds = new HashSet<Integer>();
         for (File file : files) {
             String name = file.getName();
-            if (!name.startsWith("accounts-") || !name.endsWith(".conf")) {
+            if (!name.startsWith("accounts-")) {
+                continue;
+            }
+            boolean isBackup = name.endsWith(".conf.bak");
+            if (!isBackup && !name.endsWith(".conf")) {
                 continue;
             }
             String idPart = name.substring("accounts-".length(),
-                    name.length() - ".conf".length());
+                    name.length() - (isBackup
+                            ? ".conf.bak".length() : ".conf".length()));
             int userId;
             try {
                 userId = Integer.parseInt(idPart);
             } catch (NumberFormatException e) {
                 continue;
             }
-            BUserAccounts accounts = readUserAccountsFile(file);
+            if (!loadedUserIds.add(Integer.valueOf(userId))) {
+                continue;
+            }
+            File baseFile = isBackup
+                    ? new File(file.getPath().substring(0,
+                            file.getPath().length() - ".bak".length()))
+                    : file;
+            BUserAccounts accounts = readUserAccountsFile(baseFile);
             if (accounts != null) {
                 accounts.userId = userId;
                 synchronized (mUserAccountsMap) {
@@ -200,14 +224,26 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
         Slog.d(TAG, "Migrated legacy accounts.conf to per-user files");
     }
 
+    /**
+     * Patch 39: read through {@code AtomicFile.openRead()} — the
+     * same androidx AtomicFile the write side already uses
+     * (saveUserAccounts, startWrite/finishWrite). openRead()
+     * restores the ".bak" backup when the ".conf" itself is
+     * absent (crash mid-save), so the last good copy is not
+     * silently lost. Returns null only when neither the file nor
+     * its backup exists; a missing file is then a quiet null,
+     * not a stack trace. The legacy migration reader above is
+     * untouched (the legacy file was never written atomically).
+     */
     private BUserAccounts readUserAccountsFile(File file) {
         Parcel parcel = Parcel.obtain();
         InputStream is = null;
         try {
-            if (!file.exists()) {
+            if (!file.exists()
+                    && !new File(file.getPath() + ".bak").exists()) {
                 return null;
             }
-            is = new FileInputStream(file);
+            is = new AtomicFile(file).openRead();
             byte[] bytes = FileUtils.toByteArray(is);
             parcel.unmarshall(bytes, 0, bytes.length);
             parcel.setDataPosition(0);

@@ -283,12 +283,14 @@ public final class WebViewUserAgentHook {
     /**
      * Fallback UA used only when the profile getter throws (it
      * should not — it is derived values plus a stored override).
-     * Built from the same fake model/build id, fixed Android 14
-     * and a fixed plausible Chrome version; never the real UA.
+     * Built from the same fake model/build id, the effective
+     * Android version ("14" when unknown) and a fixed plausible
+     * Chrome version; never the real UA.
      */
     private static String syntheticFallbackUa() {
         String model = "Pixel 8";
         String buildId = "SP1A.210812.016";
+        String androidVersion = "14";
         try {
             String m = VirtualUserSettings.effectiveModel();
             if (m != null && !m.isEmpty()) {
@@ -298,10 +300,14 @@ public final class WebViewUserAgentHook {
             if (b != null && !b.isEmpty()) {
                 buildId = b;
             }
+            String v = VirtualUserSettings.effectiveAndroidVersion();
+            if (v != null && !v.isEmpty()) {
+                androidVersion = v;
+            }
         } catch (Throwable ignored) {
             // Keep the constants above.
         }
-        return "Mozilla/5.0 (Linux; Android 14; " + model
+        return "Mozilla/5.0 (Linux; Android " + androidVersion + "; " + model
                 + " Build/" + buildId + "; wv)"
                 + " AppleWebKit/537.36 (KHTML, like Gecko)"
                 + " Version/4.0 Chrome/120.0.6099.144 Mobile Safari/537.36";

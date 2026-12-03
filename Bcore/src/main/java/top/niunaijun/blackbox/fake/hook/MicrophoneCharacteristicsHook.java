@@ -39,7 +39,15 @@ import top.niunaijun.blackbox.utils.Slog;
  * {@code getType()} is {@code TYPE_BUILTIN_MIC}, and {@code
  * getLocation()} is {@code LOCATION_MAINBODY} — all generic,
  * the same on (nearly) every phone, so they carry no per-model
- * claim and cannot disagree with the profile model.</li>
+ * claim and cannot disagree with the profile model. Patch 39:
+ * these generic values are faked ONLY when the real
+ * {@code getType()} is {@code TYPE_BUILTIN_MIC} — a Bluetooth
+ * or USB microphone keeps its real type, description, address
+ * and location (pass-through, recorded REAL), because faking
+ * every mic as builtin would replace a real identity with a
+ * wrong one. The real type is read under a re-entrancy guard
+ * (same shape as Camera2's {@code sReadingRealFacing}); a
+ * failed read fails open to the real value.</li>
  * <li>NOT faked, deliberately (NOT_DONE.md): {@code
  * getFrequencyResponse()} — frequency-response synthesis has
  * NO open-source Android implementation (research Group 10);
@@ -83,6 +91,17 @@ public final class MicrophoneCharacteristicsHook {
 
     /** The native output sample rate on (nearly) every Android device. */
     private static final String FAKE_OUTPUT_SAMPLE_RATE = "48000";
+
+    /**
+     * Patch 39 — re-entrancy guard: while a getter hook reads the
+     * REAL type through {@code MicrophoneInfo.getType()}, the
+     * getType() hook itself must pass through instead of faking
+     * (same pattern as Camera2's {@code sReadingRealFacing} in
+     * CameraCharacteristicsHook). Without it the guarded read
+     * would re-enter this hook.
+     */
+    private static final ThreadLocal<Boolean> sReadingRealType =
+            new ThreadLocal<Boolean>();
 
     private MicrophoneCharacteristicsHook() {
     }
@@ -158,6 +177,34 @@ public final class MicrophoneCharacteristicsHook {
                                 instanceof MicrophoneInfo)) {
                             return;
                         }
+                        if (Boolean.TRUE.equals(sReadingRealType.get())) {
+                            // Guarded real-type read (see
+                            // readRealType): pass the real value
+                            // through, never fake it.
+                            return;
+                        }
+                        MicrophoneInfo mic =
+                                (MicrophoneInfo) callFrame.thisObject;
+                        // Patch 39: fake the identity ONLY when
+                        // this really is a builtin mic. A
+                        // Bluetooth/USB mic keeps its real
+                        // description/address/type/location —
+                        // faking it as builtin would be a wrong
+                        // identity replacing a real one. A failed
+                        // type read fails open (pass-through).
+                        Integer realType = readRealType(mic);
+                        if (realType == null) {
+                            return;
+                        }
+                        if (realType.intValue()
+                                != AudioDeviceInfo.TYPE_BUILTIN_MIC) {
+                            HookAudit.recordPine(
+                                    "Pine.MicrophoneInfo." + methodName,
+                                    "REAL",
+                                    "non-builtin mic (type " + realType
+                                            + ") — pass-through");
+                            return;
+                        }
                         callFrame.setResult(fakeValue);
                         HookAudit.recordPine(
                                 "Pine.MicrophoneInfo." + methodName,
@@ -171,6 +218,27 @@ public final class MicrophoneCharacteristicsHook {
             Slog.e(TAG, "hook MicrophoneInfo." + methodName + " failed", e);
             HookAudit.recordPine("Pine.MicrophoneInfo." + methodName,
                     "ERROR", "install failed: " + e);
+        }
+    }
+
+    /**
+     * Patch 39 — the REAL {@code getType()} of one microphone,
+     * read under the re-entrancy guard (so the getType() hook
+     * passes the read through instead of re-entering this
+     * decision), or null when the read fails. Null means the
+     * caller must fail open to the real value.
+     */
+    private static Integer readRealType(MicrophoneInfo mic) {
+        if (mic == null || Boolean.TRUE.equals(sReadingRealType.get())) {
+            return null;
+        }
+        sReadingRealType.set(Boolean.TRUE);
+        try {
+            return Integer.valueOf(mic.getType());
+        } catch (Throwable ignored) {
+            return null;
+        } finally {
+            sReadingRealType.remove();
         }
     }
 

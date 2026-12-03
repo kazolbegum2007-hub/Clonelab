@@ -1851,6 +1851,16 @@ public class VirtualUserSettings {
      * "TP1A.220905.001". A hand-typed UA containing one of
      * these exact tokens is indistinguishable (same known limit
      * as the other stale checks).
+     *
+     * Patch 39: also true when the stored UA is this profile's
+     * auto UA in every token except its Android version (see
+     * isStaleVersionAutoUserAgent). The two literals above only
+     * recognise the pre-Patch-36 shapes — but the generator
+     * took the version from the userId-derived row while the
+     * model/build id came from the profile, so a regenerated UA
+     * pairs the NEW build id with the OLD version ("Android 14;
+     * V2310 Build/TP1A.220905.001;" — Diagnostics #17, user 1),
+     * which matches neither literal and was returned verbatim.
      */
     public static boolean isOldAutoUserAgent(String value) {
         if (value == null) {
@@ -1866,7 +1876,72 @@ public class VirtualUserSettings {
         if (trimmed.contains("CPH2487 Build/TP1A.220905.001;")) {
             return true;
         }
-        return false;
+        return isStaleVersionAutoUserAgent(trimmed);
+    }
+
+    /**
+     * Patch 39: true when the stored UA is this profile's
+     * auto-generated UA in every token except its Android
+     * version — the auto skeleton ("Mozilla/5.0 (Linux;
+     * Android ..." + " AppleWebKit/537.36"), the effective
+     * model, and the effective build id all match, but the
+     * "Android N" token disagrees with the profile RELEASE
+     * (effectiveAndroidVersion(), the Build.VERSION.RELEASE
+     * source). That is exactly the shape the pre-Patch-39
+     * generator produced for a user whose stored model differs
+     * from the userId row (user 1: "Android 14; V2310 Build/
+     * TP1A.220905.001;" — model and build id right, version
+     * from the Pixel 7a row). A hand-typed UA is never
+     * touched: any other model, build id or shape passes
+     * through untouched. Known limit, same as the literals
+     * above: a hand-typed UA that happens to be exactly this
+     * profile's auto UA with a wrong version is
+     * indistinguishable from a generated one and re-derives
+     * too. False when the profile RELEASE is unknown (null):
+     * without an expected version there is nothing to compare
+     * against, so the stored value is kept.
+     */
+    public static boolean isStaleVersionAutoUserAgent(String value) {
+        if (value == null) {
+            return false;
+        }
+        String trimmed = value.trim();
+        if (trimmed.isEmpty()) {
+            return false;
+        }
+        // Auto skeleton only — anything else is hand-typed.
+        if (!trimmed.startsWith("Mozilla/5.0 (Linux; Android ")
+                || !trimmed.contains(" AppleWebKit/537.36")) {
+            return false;
+        }
+        String release = effectiveAndroidVersion();
+        if (release == null || release.isEmpty()) {
+            return false;
+        }
+        // "Android <version>;" — the token right after the prefix.
+        int versionStart = "Mozilla/5.0 (Linux; Android ".length();
+        int versionEnd = trimmed.indexOf(';', versionStart);
+        if (versionEnd <= versionStart) {
+            return false;
+        }
+        String uaVersion = trimmed.substring(versionStart, versionEnd).trim();
+        if (uaVersion.isEmpty() || uaVersion.equals(release)) {
+            return false;
+        }
+        // "; <model> Build/<buildId>;" — the tokens after the version.
+        int buildMarker = trimmed.indexOf(" Build/", versionEnd);
+        if (buildMarker < 0) {
+            return false;
+        }
+        String uaModel = trimmed.substring(versionEnd + 1, buildMarker).trim();
+        int buildEnd = trimmed.indexOf(';', buildMarker);
+        if (buildEnd <= buildMarker) {
+            return false;
+        }
+        String uaBuildId = trimmed.substring(buildMarker + " Build/".length(),
+                buildEnd).trim();
+        return uaModel.equals(effectiveModel())
+                && uaBuildId.equals(effectiveBuildId());
     }
 
     public static void setModel(String model) {
@@ -2099,8 +2174,11 @@ public class VirtualUserSettings {
      * model&gt; Build/ &lt;fake build id&gt;; &lt;language&gt;)
      * AppleWebKit/537.36 (KHTML, like Gecko) Chrome/&lt;version&gt;
      * Mobile Safari/537.36". The model/build id/version are the fake
-     * values above (profile override wins, else the user's table
-     * row); the language is the profile language + country
+     * values above (profile override wins, else the effective
+     * model's table row — Patch 39: the version is the effective
+     * model's Android version, the same source as
+     * Build.VERSION.RELEASE, never the userId row's version);
+     * the language is the profile language + country
      * ("bn-BD", "de-DE") or "en-US" when neither is set; the
      * Chrome version is derived per user from MD5("ua:" + userId
      * + ":" + hostPkg) — major 120-135, so two users' UAs differ
@@ -2245,7 +2323,25 @@ public class VirtualUserSettings {
         String[] entry = derivedDeviceEntry(userId);
         String fakeModel = (model != null && !model.isEmpty()) ? model : entry[0];
         String fakeBuildId = (buildId != null && !buildId.isEmpty()) ? buildId : entry[6];
+        // Patch 39: the Android version comes from the row of the
+        // model this UA actually names — the same source as
+        // Build.VERSION.RELEASE (effectiveAndroidVersion()), NOT
+        // from the userId-derived row. The old code took entry[5]
+        // from derivedDeviceEntry(userId): for a user whose stored
+        // model differs from the userId row (user 1: stored V2310,
+        // version 13, but userId row Pixel 7a, version 14) every
+        // regenerated UA mixed the wrong version with the right
+        // model/build id — "Android 14; V2310 Build/
+        // TP1A.220905.001" (Diagnostics #17). A hand-typed model
+        // with no table row keeps the old fallback (the userId
+        // row's version): inventing a version for an unknown
+        // model would be worse than the row default.
         String version = entry[5];
+        String[] modelRow = deviceRowForModel(fakeModel);
+        if (modelRow != null && modelRow.length > 5
+                && modelRow[5] != null && !modelRow[5].isEmpty()) {
+            version = modelRow[5];
+        }
         String lang = "en-US";
         if (languageTag != null && !languageTag.isEmpty()) {
             if (languageTag.contains("-")) {

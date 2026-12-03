@@ -32,7 +32,8 @@ import top.niunaijun.blackbox.utils.Slog;
  * What a sensor-info app in a clone must see is the PROFILE
  * model's sensors — not the real phone's. Two surfaces:
  * <ul>
- * <li>Inventory: {@code SensorManager.getSensorList(int)} and
+ * <li>Inventory: {@code SensorManager.getSensorList(int)},
+ * {@code getDynamicSensorList(int)} and
  * {@code getDefaultSensor(int[, boolean])} return fabricated
  * {@code Sensor} objects built from
  * {@code VirtualUserSettings.SENSOR_TABLE} (one roster per model:
@@ -175,6 +176,7 @@ public final class SensorHook {
         }
         sInstalled = true;
         hookGetSensorList();
+        hookGetDynamicSensorList();
         hookGetDefaultSensor();
         hookGetDefaultSensorWakeUp();
         hookRegisterListener3();
@@ -245,6 +247,86 @@ public final class SensorHook {
         } catch (Throwable e) {
             Slog.e(TAG, "hook SensorManager.getSensorList failed", e);
             HookAudit.recordPine("Pine.SensorManager.getSensorList",
+                    "ERROR", "install failed: " + e);
+        }
+    }
+
+    /**
+     * Patch 39: {@code SensorManager.getDynamicSensorList(int)}
+     * (API 24+) was not hooked anywhere — a dynamic sensor (e.g.
+     * a Bluetooth heart-rate sensor) would have shown the REAL
+     * list. Same afterCall path as {@link #hookGetSensorList}:
+     * the fabricated list per profile model, fabrication
+     * failure -&gt; filtered real list recorded FAKE, unknown
+     * model -&gt; real list recorded REAL, fail-open.
+     *
+     * Known limit: the fabricated sensors are built by
+     * {@link #fabricateSensor} with {@code mIsDynamicSensor}
+     * false, so a sensor returned here still reports
+     * {@code isDynamicSensor() == false} on this dynamic query
+     * — the roster (presence/absence, name, vendor) is the
+     * profile's, the dynamic flag is not faked (NOT_DONE.md).
+     * The method does not exist below API 24: a missing method
+     * is a skip, not a failure.
+     */
+    private static void hookGetDynamicSensorList() {
+        try {
+            Method method = SensorManager.class.getMethod(
+                    "getDynamicSensorList", int.class);
+            Pine.hook(method, new MethodHook() {
+                @Override
+                public void afterCall(Pine.CallFrame callFrame) {
+                    try {
+                        if (callFrame.getThrowable() != null) {
+                            return;
+                        }
+                        int type = callFrame.args != null
+                                && callFrame.args.length > 0
+                                && callFrame.args[0] instanceof Integer
+                                ? ((Integer) callFrame.args[0]).intValue()
+                                : Sensor.TYPE_ALL;
+                        @SuppressWarnings("unchecked")
+                        List<Sensor> real = (List<Sensor>) callFrame.getResult();
+                        List<Sensor> fake = fakeSensorList(type, real);
+                        if (fake == null) {
+                            // Unknown model: pass the real list through.
+                            HookAudit.recordPine(
+                                    "Pine.SensorManager.getDynamicSensorList",
+                                    "REAL",
+                                    "no sensor row for model "
+                                            + VirtualUserSettings
+                                            .effectiveModel());
+                            return;
+                        }
+                        callFrame.setResult(fake);
+                        if (sFallbackTypes.isEmpty()) {
+                            HookAudit.recordPine(
+                                    "Pine.SensorManager.getDynamicSensorList",
+                                    "PROFILE",
+                                    fake.size() + " sensors ("
+                                            + VirtualUserSettings
+                                            .effectiveModel() + ")");
+                        } else {
+                            HookAudit.recordPine(
+                                    "Pine.SensorManager.getDynamicSensorList",
+                                    "FAKE",
+                                    "filtered real fallback for types "
+                                            + sFallbackTypes
+                                            + " (fabrication failed), "
+                                            + fake.size() + " sensors");
+                        }
+                    } catch (Throwable ignored) {
+                        // A failed fake must never break the read:
+                        // the caller then keeps the real list.
+                    }
+                }
+            });
+        } catch (NoSuchMethodException e) {
+            // getDynamicSensorList does not exist below API 24 —
+            // a missing method is a skip, not a failure.
+        } catch (Throwable e) {
+            Slog.e(TAG, "hook SensorManager.getDynamicSensorList failed", e);
+            HookAudit.recordPine("Pine.SensorManager.getDynamicSensorList",
                     "ERROR", "install failed: " + e);
         }
     }

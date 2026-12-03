@@ -5,6 +5,7 @@
 #include "BoxCore.h"
 #include "Log.h"
 #include "IO.h"
+#include <cstring>
 #include <jni.h>
 #include <JniHook/JniHook.h>
 #include <Hook/VMClassLoaderHook.h>
@@ -167,11 +168,72 @@ void enableLibcHook(JNIEnv *env, jclass clazz, jboolean enabled) {
     ALOGD("libc got hook enabled: %d", enabled ? 1 : 0);
 }
 
+// Patch 39: one HookHealth.record() call from native code. Looks up
+// top.niunaijun.blackbox.app.HookHealth.record(String, String, String)
+// fresh on every call (few calls per clone start, no caching worth
+// the stale-method risk) and fails silently — a missing class or a
+// JNI exception here must never break enableIO. The Java side
+// buffers the record until the clone's package is known and writes
+// the per-user hook-health file.
+static void recordHookHealth(JNIEnv *env, const char *key,
+                             const char *status, const char *reason) {
+    if (env == nullptr || key == nullptr || status == nullptr) {
+        return;
+    }
+    jclass cls = env->FindClass("top/niunaijun/blackbox/app/HookHealth");
+    if (cls == nullptr) {
+        env->ExceptionClear();
+        return;
+    }
+    jmethodID mid = env->GetStaticMethodID(cls, "record",
+            "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V");
+    if (mid == nullptr) {
+        env->ExceptionClear();
+        env->DeleteLocalRef(cls);
+        return;
+    }
+    jstring jkey = env->NewStringUTF(key);
+    jstring jstatus = env->NewStringUTF(status);
+    jstring jreason = env->NewStringUTF(reason == nullptr ? "" : reason);
+    if (jkey != nullptr && jstatus != nullptr && jreason != nullptr) {
+        env->CallStaticVoidMethod(cls, mid, jkey, jstatus, jreason);
+    }
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+    }
+    if (jkey != nullptr) env->DeleteLocalRef(jkey);
+    if (jstatus != nullptr) env->DeleteLocalRef(jstatus);
+    if (jreason != nullptr) env->DeleteLocalRef(jreason);
+    env->DeleteLocalRef(cls);
+}
+
 void enableIO(JNIEnv *env, jclass clazz) {
     IO::init(env);
     nativeHook(env);
+    // Patch 39: the four nativeHook inits are void — returning at all
+    // is the only success signal they offer (a failure would crash
+    // the clone start before this line). Recorded as OK with that
+    // honest reason, so they are never silently absent from Hook health.
+    recordHookHealth(env, "native.JniHook.init", "OK",
+            "init() returned (void - no failure signal)");
+    recordHookHealth(env, "native.UnixFileSystemHook.init", "OK",
+            "init() returned (void - no failure signal)");
+    recordHookHealth(env, "native.VMClassLoaderHook.init", "OK",
+            "init() returned (void - no failure signal)");
+    recordHookHealth(env, "native.BinderHook.init", "OK",
+            "init() returned (void - no failure signal)");
     if (g_libc_hook_enabled) {
         NativeIOHook::install();
+#if defined(__aarch64__)
+        // NativeIOHook::install() is void too — no per-library
+        // failure signal exists (a failed dlsym resolve only logs
+        // inside doInstallLocked). OK here means "install() returned".
+        recordHookHealth(env, "native.NativeIOHook.install", "OK",
+                "install() returned (void - no per-library failure signal; scan counts only in logcat)");
+#else
+        recordHookHealth(env, "native.NativeIOHook.install", "SKIPPED",
+                "arm64-only GOT patch; no-op on this arch");
+#endif
         // Patch 26: shadowhook_init + bytehook_init + the four
         // __system_property_* hooks. Same per-app opt-out as the GOT hook
         // above (bytehook also rewrites GOT entries, so an app that scans
@@ -179,6 +241,23 @@ void enableIO(JNIEnv *env, jclass clazz) {
         // enableIO is reached only from IOCore.enableRedirect, called
         // only from BActivityThread.handleBindApplication.
         NativePropertyHook::install();
+        // NativePropertyHook::install() is void and exposes no error
+        // code — but isInstalled() is true ONLY after shadowhook_init
+        // + bytehook_init + all three mandatory hook_all stubs
+        // succeeded (any failure returns early without setting it),
+        // so it is an exact aggregate signal for those sub-steps.
+        if (NativePropertyHook::isInstalled()) {
+            recordHookHealth(env, "native.NativePropertyHook.install", "OK",
+                    "isInstalled() true (shadowhook_init + bytehook_init + get/find/read hooks OK)");
+        } else {
+            recordHookHealth(env, "native.NativePropertyHook.install", "FAILED",
+                    "isInstalled() false - shadowhook_init, bytehook_init, or a hook_all stub failed (see logcat)");
+        }
+    } else {
+        recordHookHealth(env, "native.NativeIOHook.install", "SKIPPED",
+                "disabled for this app (LibcHookConfig)");
+        recordHookHealth(env, "native.NativePropertyHook.install", "SKIPPED",
+                "disabled for this app (LibcHookConfig)");
     }
 }
 
@@ -206,12 +285,27 @@ jboolean patchUnityCompat(JNIEnv *env, jclass clazz, jstring lib_dir) {
 // exception, null argument) returns JNI_FALSE and the Java side
 // records REAL for the field. One shared helper does the lookup;
 // the two entry points differ only in the field signature + setter.
+// Patch 39: the four Build.VERSION fields (RELEASE, INCREMENTAL,
+// SDK_INT, CODENAME) live on the nested android.os.Build$VERSION
+// class, not on android.os.Build — the owner class is chosen by
+// field name below, so the Java side stays unchanged.
 static jboolean setBuildFieldImpl(JNIEnv *env, const char *name,
                                   jstring strValue, jint intValue,
                                   bool isInt) {
     if (name == nullptr) return JNI_FALSE;
     if (!isInt && strValue == nullptr) return JNI_FALSE;
-    jclass build = env->FindClass("android/os/Build");
+    // Patch 39: Build.VERSION fields resolve against
+    // "android/os/Build$VERSION"; all other Build.* fields resolve
+    // against "android/os/Build". The four names are unique across
+    // the two classes, so the branch cannot misroute a field.
+    const char *ownerClass = "android/os/Build";
+    if (strcmp(name, "RELEASE") == 0
+            || strcmp(name, "INCREMENTAL") == 0
+            || strcmp(name, "SDK_INT") == 0
+            || strcmp(name, "CODENAME") == 0) {
+        ownerClass = "android/os/Build$VERSION";
+    }
+    jclass build = env->FindClass(ownerClass);
     if (build == nullptr) {
         if (env->ExceptionCheck()) env->ExceptionClear();
         return JNI_FALSE;

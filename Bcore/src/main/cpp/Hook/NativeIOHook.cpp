@@ -39,9 +39,38 @@
 
 #include <errno.h>
 
-#if defined(__aarch64__)
+#if defined(__aarch64__) || defined(__arm__)
 
 namespace {
+
+// Patch 39: 32-bit (armeabi-v7a) GOT patcher — same code, different
+// relocation format. arm64 uses RELA (Elf64_Rela, DT_RELA/DT_RELASZ,
+// R_AARCH64_*); 32-bit ARM uses REL (Elf32_Rel, DT_REL/DT_RELSZ,
+// R_ARM_* — UnityCompatPatch.cpp already branches the same way, and
+// bytehook's bh_linker.h guards both __aarch64__ and __arm__). The
+// macros below expand to the exact tokens the arm64 code already
+// used, so the arm64 build is token-identical; on __arm__ they
+// select the 32-bit equivalents. Everything else in this namespace
+// is arch-generic (ElfW types, dl_iterate_phdr, dlsym, mprotect).
+// Fail-open is unchanged: a lib with no DT_REL/DT_JMPREL, or an
+// unresolvable real, simply never gets patched (real values flow).
+#if defined(__aarch64__)
+#define NIOH_R_TYPE ELF64_R_TYPE
+#define NIOH_R_SYM ELF64_R_SYM
+#define NIOH_R_JUMP_SLOT R_AARCH64_JUMP_SLOT
+#define NIOH_R_GLOB_DAT R_AARCH64_GLOB_DAT
+#define NIOH_DT_REL DT_RELA
+#define NIOH_DT_RELSZ DT_RELASZ
+typedef Elf64_Rela NiohRel;
+#else // __arm__
+#define NIOH_R_TYPE ELF32_R_TYPE
+#define NIOH_R_SYM ELF32_R_SYM
+#define NIOH_R_JUMP_SLOT R_ARM_JUMP_SLOT
+#define NIOH_R_GLOB_DAT R_ARM_GLOB_DAT
+#define NIOH_DT_REL DT_REL
+#define NIOH_DT_RELSZ DT_RELSZ
+typedef Elf32_Rel NiohRel;
+#endif
 
 // 诊断：被补丁库的路径类调用拿到 EACCES 时打印路径，便于定位漏挂/漏重定向
 inline void logDenied(const char *symbol, const char *path) {
@@ -233,7 +262,7 @@ int my_open(const char *path, int flags, ...) {
     }
     const char *redir = tryRedirect(path);
     int r = real_open(redir, flags, mode);
-    if (r != 0 && errno == EACCES) logDenied("open", path);
+    if (r < 0 && errno == EACCES) logDenied("open", path);
     releaseRedirect(path, redir);
     return r;
 }
@@ -256,7 +285,7 @@ int my_openat(int dirfd, const char *path, int flags, ...) {
     int useDirfd = resolved != nullptr ? AT_FDCWD : dirfd;
     const char *redir = tryRedirect(effective);
     int r = real_openat(useDirfd, redir, flags, mode);
-    if (r != 0 && errno == EACCES) logDenied("openat", path);
+    if (r < 0 && errno == EACCES) logDenied("openat", path);
     releaseRedirect(effective, redir);
     free(resolved);
     return r;
@@ -265,7 +294,7 @@ int my_openat(int dirfd, const char *path, int flags, ...) {
 int my___open_2(const char *path, int flags) {
     const char *redir = tryRedirect(path);
     int r = real___open_2(redir, flags);
-    if (r != 0 && errno == EACCES) logDenied("__open_2", path);
+    if (r < 0 && errno == EACCES) logDenied("__open_2", path);
     releaseRedirect(path, redir);
     return r;
 }
@@ -280,7 +309,7 @@ int my___openat_2(int dirfd, const char *path, int flags) {
     int useDirfd = resolved != nullptr ? AT_FDCWD : dirfd;
     const char *redir = tryRedirect(effective);
     int r = real___openat_2(useDirfd, redir, flags);
-    if (r != 0 && errno == EACCES) logDenied("__openat_2", path);
+    if (r < 0 && errno == EACCES) logDenied("__openat_2", path);
     releaseRedirect(effective, redir);
     free(resolved);
     return r;
@@ -549,7 +578,7 @@ int my___openat(int dirfd, const char *path, int flags, ...) {
     int useDirfd = resolved != nullptr ? AT_FDCWD : dirfd;
     const char *redir = tryRedirect(effective);
     int r = real___openat(useDirfd, redir, flags, mode);
-    if (r != 0 && errno == EACCES) logDenied("__openat", path);
+    if (r < 0 && errno == EACCES) logDenied("__openat", path);
     releaseRedirect(effective, redir);
     free(resolved);
     return r;
@@ -572,7 +601,7 @@ int my___open(const char *path, int flags, ...) {
     }
     const char *redir = tryRedirect(path);
     int r = real___open(redir, flags, mode);
-    if (r != 0 && errno == EACCES) logDenied("__open", path);
+    if (r < 0 && errno == EACCES) logDenied("__open", path);
     releaseRedirect(path, redir);
     return r;
 }
@@ -587,7 +616,7 @@ int my_creat(const char *path, mode_t mode) {
     }
     const char *redir = tryRedirect(path);
     int r = real_creat(redir, mode);
-    if (r != 0 && errno == EACCES) logDenied("creat", path);
+    if (r < 0 && errno == EACCES) logDenied("creat", path);
     releaseRedirect(path, redir);
     return r;
 }
@@ -794,8 +823,8 @@ void scanLoaderSymbolsInLibdl(uintptr_t base) {
         switch (tag) {
             case DT_JMPREL: jmprel = d->d_un.d_ptr; break;
             case DT_PLTRELSZ: pltrelsz = d->d_un.d_val; break;
-            case DT_RELA: rela = d->d_un.d_ptr; break;
-            case DT_RELASZ: relasz = d->d_un.d_val; break;
+            case NIOH_DT_REL: rela = d->d_un.d_ptr; break;
+            case NIOH_DT_RELSZ: relasz = d->d_un.d_val; break;
             case DT_SYMTAB: symtab = d->d_un.d_ptr; break;
             case DT_STRTAB: strtab = d->d_un.d_ptr; break;
             case DT_STRSZ: strsz = d->d_un.d_val; break;
@@ -812,12 +841,12 @@ void scanLoaderSymbolsInLibdl(uintptr_t base) {
 
     auto scan = [&](uintptr_t relAddr, size_t totalBytes) {
         if (totalBytes == 0 || totalBytes > 4 * 1024 * 1024) return;
-        size_t count = totalBytes / sizeof(ElfW(Rela));
-        auto *entries = reinterpret_cast<ElfW(Rela) *>(relAddr);
+        size_t count = totalBytes / sizeof(NiohRel);
+        auto *entries = reinterpret_cast<NiohRel *>(relAddr);
         for (size_t i = 0; i < count; ++i) {
-            uint32_t type = ELF64_R_TYPE(entries[i].r_info);
-            if (type != R_AARCH64_JUMP_SLOT && type != R_AARCH64_GLOB_DAT) continue;
-            uint32_t symIdx = ELF64_R_SYM(entries[i].r_info);
+            uint32_t type = NIOH_R_TYPE(entries[i].r_info);
+            if (type != NIOH_R_JUMP_SLOT && type != NIOH_R_GLOB_DAT) continue;
+            uint32_t symIdx = NIOH_R_SYM(entries[i].r_info);
             uint64_t symOff = static_cast<uint64_t>(symIdx) * sizeof(ElfW(Sym));
             if (strsz == 0 || symOff >= strsz) continue;
             if (syms[symIdx].st_name >= strsz) continue;
@@ -1037,10 +1066,10 @@ int hookCallback(struct dl_phdr_info *info, size_t, void *data) {
             case DT_PLTRELSZ:
                 pltrelsz = d->d_un.d_val;
                 break;
-            case DT_RELA:
+            case NIOH_DT_REL:
                 rela = d->d_un.d_ptr;
                 break;
-            case DT_RELASZ:
+            case NIOH_DT_RELSZ:
                 relasz = d->d_un.d_val;
                 break;
             case DT_SYMTAB:
@@ -1069,12 +1098,12 @@ int hookCallback(struct dl_phdr_info *info, size_t, void *data) {
     void *firstVal = nullptr;
     auto scan = [&](uintptr_t relAddr, size_t totalBytes) -> bool {
         if (totalBytes == 0 || totalBytes > 4 * 1024 * 1024) return true;
-        size_t count = totalBytes / sizeof(ElfW(Rela));
-        auto *entries = reinterpret_cast<ElfW(Rela) *>(relAddr);
+        size_t count = totalBytes / sizeof(NiohRel);
+        auto *entries = reinterpret_cast<NiohRel *>(relAddr);
         for (size_t i = 0; i < count; ++i) {
-            uint32_t type = ELF64_R_TYPE(entries[i].r_info);
-            if (type != R_AARCH64_JUMP_SLOT && type != R_AARCH64_GLOB_DAT) continue;
-            uint32_t symIdx = ELF64_R_SYM(entries[i].r_info);
+            uint32_t type = NIOH_R_TYPE(entries[i].r_info);
+            if (type != NIOH_R_JUMP_SLOT && type != NIOH_R_GLOB_DAT) continue;
+            uint32_t symIdx = NIOH_R_SYM(entries[i].r_info);
             // symtab 无独立长度，用 strsz 界定合理范围（每个符号至少对应一个
             // 名字字节），防止损坏的符号索引越界读
             uint64_t symOff = static_cast<uint64_t>(symIdx) * sizeof(ElfW(Sym));
@@ -1192,10 +1221,10 @@ bool NativeIOHook::removeNamedHook(const void *func) {
     return true;
 }
 
-#else // !__aarch64__
+#else // !(__aarch64__ || __arm__)
 
 void NativeIOHook::install() {
-    // 仅实现了 arm64 的 GOT 补丁，其他架构保持原行为
+    // arm64 与 32-bit ARM 已实现 GOT 补丁；其他架构保持原行为
     ALOGD("NativeIOHook: not supported on this arch, skipped");
 }
 
@@ -1208,4 +1237,4 @@ bool NativeIOHook::removeNamedHook(const void *) {
     return false;
 }
 
-#endif // __aarch64__
+#endif // __aarch64__ || __arm__

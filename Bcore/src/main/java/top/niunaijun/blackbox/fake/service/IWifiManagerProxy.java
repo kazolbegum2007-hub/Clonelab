@@ -18,6 +18,7 @@ import black.android.net.wifi.BRIWifiManagerStub;
 import black.android.net.wifi.BRWifiInfo;
 import black.android.net.wifi.BRWifiSsid;
 import black.android.os.BRServiceManager;
+import top.niunaijun.blackbox.app.HookAudit;
 import top.niunaijun.blackbox.app.VirtualUserSettings;
 import top.niunaijun.blackbox.fake.hook.BinderInvocationStub;
 import top.niunaijun.blackbox.fake.hook.MethodHook;
@@ -123,6 +124,12 @@ public class IWifiManagerProxy extends BinderInvocationStub {
                 // reflection fails, the real local IP stays visible to
                 // the app, and that must show up in logcat/Diagnostics.
                 Log.w(TAG, "Failed to set fake local IP on WifiInfo; the real local IP remains visible to the app", t);
+                // Patch 39: a PROFILE line must not hide this — the
+                // classifier matches the (faked) MAC/SSID in the
+                // WifiInfo even when the IP set above failed, so
+                // record the failure explicitly as ERROR.
+                HookAudit.recordPine("IWifiManagerProxy.getConnectionInfo", "ERROR",
+                        "mIpAddress reflection failed; real local IP visible");
             }
             return wifiInfo;
         }
@@ -289,6 +296,45 @@ public class IWifiManagerProxy extends BinderInvocationStub {
     }
 
     /**
+     * Single-scan results (Patch 39): WifiManager.getSingleScanResults()
+     * (public API, API 30+) routes to IWifiManager.getSingleScanResults(),
+     * not to IWifiScanner — the old scanner hook for this name was dead
+     * (see IWifiScannerProxy) and this name was never moved here with
+     * getScanResults, so a caller got the REAL scan results. Same fake
+     * list as getScanResults (see buildFakeScanResults).
+     */
+    @ProxyMethod("getSingleScanResults")
+    public static class GetSingleScanResults extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            return buildFakeScanResults();
+        }
+    }
+
+    /**
+     * Factory MAC addresses (Patch 39): WifiManager.getFactoryMacAddresses()
+     * (public API, API 30+) routes to IWifiManager.getFactoryMacAddresses()
+     * and returns the phone's REAL factory MACs — the name appeared
+     * nowhere in the repo. One-element array with the profile MAC
+     * (VirtualUserSettings.effectiveMacAddress(), the same value
+     * getConnectionInfo reports), never the real factory MACs.
+     */
+    @ProxyMethod("getFactoryMacAddresses")
+    public static class GetFactoryMacAddresses extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            try {
+                return new String[]{VirtualUserSettings.effectiveMacAddress()};
+            } catch (Throwable t) {
+                // Fail closed: never fall through to the real factory
+                // MACs — the fixed fake MAC is still a fake.
+                Log.w(TAG, "getFactoryMacAddresses failed; returning fixed fake MAC", t);
+                return new String[]{VirtualUserSettings.DEFAULT_FAKE_MAC};
+            }
+        }
+    }
+
+    /**
      * DHCP info (Patch 21, S3-D12): the real DHCP reply carries
      * the real local IP, gateway and DNS servers. The fake reply
      * is built from the profile IP, so it agrees with WifiInfo,
@@ -300,17 +346,42 @@ public class IWifiManagerProxy extends BinderInvocationStub {
     public static class GetDhcpInfo extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            String ip = VirtualUserSettings.effectiveLocalIp(VirtualUserSettings.getLocalIp());
-            String gateway = gatewayOf(ip);
-            DhcpInfo dhcp = new DhcpInfo();
-            dhcp.ipAddress = GetConnectionInfo.ip2Int(ip);
-            dhcp.gateway = GetConnectionInfo.ip2Int(gateway);
-            dhcp.netmask = GetConnectionInfo.ip2Int("255.255.255.0");
-            dhcp.dns1 = GetConnectionInfo.ip2Int(gateway);
-            dhcp.dns2 = GetConnectionInfo.ip2Int(gateway);
-            dhcp.serverAddress = GetConnectionInfo.ip2Int(gateway);
-            dhcp.leaseDuration = 86400;
-            return dhcp;
+            // Patch 39: fail closed (ISubProxy style) — an exception
+            // above used to reach the dispatcher, which runs the REAL
+            // call and leaks the real local IP / gateway / DNS.
+            try {
+                String ip = VirtualUserSettings.effectiveLocalIp(VirtualUserSettings.getLocalIp());
+                String gateway = gatewayOf(ip);
+                DhcpInfo dhcp = new DhcpInfo();
+                dhcp.ipAddress = GetConnectionInfo.ip2Int(ip);
+                dhcp.gateway = GetConnectionInfo.ip2Int(gateway);
+                dhcp.netmask = GetConnectionInfo.ip2Int("255.255.255.0");
+                dhcp.dns1 = GetConnectionInfo.ip2Int(gateway);
+                dhcp.dns2 = GetConnectionInfo.ip2Int(gateway);
+                dhcp.serverAddress = GetConnectionInfo.ip2Int(gateway);
+                dhcp.leaseDuration = 86400;
+                return dhcp;
+            } catch (Throwable t) {
+                Log.w(TAG, "getDhcpInfo failed; returning fixed fake DHCP info", t);
+                try {
+                    String gateway = gatewayOf(VirtualUserSettings.DEFAULT_FAKE_IP);
+                    DhcpInfo dhcp = new DhcpInfo();
+                    dhcp.ipAddress = GetConnectionInfo.ip2Int(VirtualUserSettings.DEFAULT_FAKE_IP);
+                    dhcp.gateway = GetConnectionInfo.ip2Int(gateway);
+                    dhcp.netmask = GetConnectionInfo.ip2Int("255.255.255.0");
+                    dhcp.dns1 = GetConnectionInfo.ip2Int(gateway);
+                    dhcp.dns2 = GetConnectionInfo.ip2Int(gateway);
+                    dhcp.serverAddress = GetConnectionInfo.ip2Int(gateway);
+                    dhcp.leaseDuration = 86400;
+                    return dhcp;
+                } catch (Throwable t2) {
+                    // No fake address can be built at all — an
+                    // all-zero DhcpInfo (0.0.0.0) is still not the
+                    // real DHCP reply.
+                    Log.w(TAG, "Failed to build even the fixed fake DHCP info", t2);
+                    return new DhcpInfo();
+                }
+            }
         }
     }
 

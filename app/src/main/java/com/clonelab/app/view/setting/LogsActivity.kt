@@ -17,6 +17,7 @@ import com.clonelab.app.util.LogcatReader
 import java.io.File
 import top.niunaijun.blackbox.BlackBoxCore
 import top.niunaijun.blackbox.core.system.accounts.BAccountManagerService
+import top.niunaijun.blackbox.app.HookHealth
 import top.niunaijun.blackbox.app.PersonaConsistency
 import top.niunaijun.blackbox.app.VirtualUserSettings
 import top.niunaijun.blackbox.entity.pm.XposedConfig
@@ -29,6 +30,7 @@ class LogsActivity : AppCompatActivity() {
     private lateinit var identityButton: Button
     private lateinit var hookAuditButton: Button
     private lateinit var personaButton: Button
+    private lateinit var hookHealthButton: Button
     private val createDocument = 4107
 
     companion object {
@@ -36,7 +38,7 @@ class LogsActivity : AppCompatActivity() {
         private const val HOOK_AUDIT_MAX_LINES = 500
     }
 
-    // 0 = App log, 1 = System logcat, 2 = Identity (what clones see), 3 = Hook audit, 4 = Persona check.
+    // 0 = App log, 1 = System logcat, 2 = Identity (what clones see), 3 = Hook audit, 4 = Persona check, 5 = Hook health.
     private var viewMode = 0
     private var pendingExportText: String? = null
 
@@ -103,11 +105,20 @@ class LogsActivity : AppCompatActivity() {
                 refreshLogs()
             }
         }
+        hookHealthButton = Button(this).apply {
+            text = getString(R.string.diagnostics_hook_health)
+            setOnClickListener {
+                viewMode = 5
+                updateViewButtons()
+                refreshLogs()
+            }
+        }
         viewSwitch.addView(appLogButton, LinearLayout.LayoutParams(0, -2, 1f))
         viewSwitch.addView(systemLogButton, LinearLayout.LayoutParams(0, -2, 1f))
         viewSwitch.addView(identityButton, LinearLayout.LayoutParams(0, -2, 1f))
         viewSwitch.addView(hookAuditButton, LinearLayout.LayoutParams(0, -2, 1f))
         viewSwitch.addView(personaButton, LinearLayout.LayoutParams(0, -2, 1f))
+        viewSwitch.addView(hookHealthButton, LinearLayout.LayoutParams(0, -2, 1f))
         root.addView(viewSwitch)
 
         logText = TextView(this).apply {
@@ -129,6 +140,7 @@ class LogsActivity : AppCompatActivity() {
         identityButton.isEnabled = viewMode != 2
         hookAuditButton.isEnabled = viewMode != 3
         personaButton.isEnabled = viewMode != 4
+        hookHealthButton.isEnabled = viewMode != 5
     }
 
     private fun refreshLogs() {
@@ -143,6 +155,10 @@ class LogsActivity : AppCompatActivity() {
             // UI thread (same effective* getters the Identity view
             // already calls on refresh), no file or network IO.
             logText.text = buildPersonaCheckText()
+            return
+        }
+        if (viewMode == 5) {
+            logText.text = buildHookHealthText()
             return
         }
         if (viewMode == 3) {
@@ -188,6 +204,58 @@ class LogsActivity : AppCompatActivity() {
         if (!file.exists()) return null
         val text = try {
             file.readLines(Charsets.UTF_8).takeLast(HOOK_AUDIT_MAX_LINES).asReversed().joinToString("\n")
+        } catch (e: Exception) {
+            return null
+        }
+        return text.takeIf { it.isNotBlank() }
+    }
+
+    /**
+     * Patch 39: the "Hook health" block — install status of EVERY
+     * hook, per virtual user, straight from the per-user health
+     * file (filesDir/diagnostics/hook-health-<userId>.txt) that the
+     * clone processes write at clone start via HookHealth. The file
+     * is already in stable group order with one line per hook
+     * ("<group> | <hook> | OK/FAILED/SKIPPED | <reason>"), so this
+     * only concatenates the per-user files — it never reorders or
+     * filters, so two exports stay comparable line by line. A
+     * missing file means that user has no clone start yet. No
+     * getString() calls: the export thread calls this too.
+     */
+    private fun buildHookHealthText(): String {
+        val out = StringBuilder()
+        out.append("=== CLONELAB HOOK HEALTH — install status per hook ===\n")
+        out.append("OK = installed, FAILED = install failed (reason on the line), SKIPPED = never attempted (reason on the line). ")
+        out.append("Unlike Hook audit (which only logs calls that happened), a hook that failed to install appears here as FAILED — that is the gap this block closes. ")
+        out.append("A proxy line records its injectHook() REGISTRATION result — a proxy has no separate install().\n\n")
+        val userIds = try {
+            BlackBoxCore.get().getUsers().map { it.id }.sorted()
+        } catch (e: Throwable) {
+            emptyList()
+        }.takeIf { it.isNotEmpty() } ?: listOf(0)
+        for (userId in userIds) {
+            out.append("--- User ").append(userId).append(" ---\n")
+            val text = readHookHealthFile(userId)
+            if (text == null) {
+                out.append("Hook health: no data — no clone started yet for this user (open a cloned app first, then tap Refresh)\n")
+            } else {
+                out.append(text).append("\n")
+            }
+            out.append("\n")
+        }
+        return out.toString()
+    }
+
+    /** One user's health file as written by HookHealth, or null when there is none. */
+    private fun readHookHealthFile(userId: Int): String? {
+        val file = try {
+            HookHealth.healthFile(this, userId)
+        } catch (e: Throwable) {
+            null
+        } ?: return null
+        if (!file.exists()) return null
+        val text = try {
+            file.readText(Charsets.UTF_8)
         } catch (e: Exception) {
             return null
         }
@@ -829,6 +897,26 @@ class LogsActivity : AppCompatActivity() {
             Toast.makeText(this, R.string.diagnostics_persona_check_readonly, Toast.LENGTH_LONG).show()
             return
         }
+        if (viewMode == 5) {
+            // Patch 39: the health files are plain files like the
+            // hook audit, one per user — delete them all so the next
+            // clone start writes fresh ones.
+            val dir = File(filesDir, "diagnostics")
+            val files = try {
+                dir.listFiles()
+            } catch (e: Exception) {
+                null
+            }
+            if (files != null) {
+                for (file in files) {
+                    if (file.name.startsWith(HookHealth.FILE_PREFIX) && file.name.endsWith(HookHealth.FILE_SUFFIX)) {
+                        file.delete()
+                    }
+                }
+            }
+            refreshLogs()
+            return
+        }
         AppLogger.clear(this@LogsActivity)
         refreshLogs()
     }
@@ -840,6 +928,7 @@ class LogsActivity : AppCompatActivity() {
         Thread {
             val identity = buildIdentityText()
             val persona = buildPersonaCheckText()
+            val hookHealth = buildHookHealthText()
             val hookAuditLines = readHookAuditLines()
             val hookAudit = if (hookAuditLines == null) hookAuditEmpty else hookAuditHeader + "\n\n" + hookAuditLines
             val appLog = AppLogger.exportText(this@LogsActivity)
@@ -849,7 +938,7 @@ class LogsActivity : AppCompatActivity() {
             } else {
                 systemResult.text
             }
-            val text = "$identity\n=== PERSONA CHECK ===\n$persona\n\n=== HOOK AUDIT ===\n$hookAudit\n\n=== CLONELAB APP LOG ===\n$appLog\n\n=== SYSTEM LOGCAT (this app's UID only) ===\n$systemLog\n"
+            val text = "$identity\n=== PERSONA CHECK ===\n$persona\n\n=== HOOK HEALTH ===\n$hookHealth\n=== HOOK AUDIT ===\n$hookAudit\n\n=== CLONELAB APP LOG ===\n$appLog\n\n=== SYSTEM LOGCAT (this app's UID only) ===\n$systemLog\n"
             runOnUiThread {
                 pendingExportText = text
                 val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {

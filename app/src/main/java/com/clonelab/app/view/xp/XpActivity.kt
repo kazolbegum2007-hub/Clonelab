@@ -11,6 +11,7 @@ import cbfg.rvadapter.RVAdapter
 import com.afollestad.materialdialogs.MaterialDialog
 import top.niunaijun.blackbox.BlackBoxCore
 import com.clonelab.app.R
+import com.clonelab.app.data.profile.CLabInstaller
 import com.clonelab.app.bean.XpModuleInfo
 import com.clonelab.app.databinding.ActivityXpBinding
 import com.clonelab.app.util.InjectionUtil
@@ -96,6 +97,25 @@ class XpActivity : LoadingActivity() {
 
     override fun onStart() {
         super.onStart()
+        // Patch 39: auto-install the bundled C Lab (xCam v1.2)
+        // module the first time the Xposed page opens in this
+        // process, so it shows in the list and can be enabled
+        // without a manual APK import. Fail-open: a failed install
+        // only toasts once — the page still loads, and installing
+        // a module by hand (FAB) works as before. On success the
+        // list refreshes so the new module appears at once.
+        if (!CLabInstaller.autoAttemptDone) {
+            CLabInstaller.autoAttemptDone = true
+            CLabInstaller.ensureInstalled(this) { ok, msg ->
+                runOnUiThread {
+                    if (ok) {
+                        viewModel.getInstalledModule()
+                    } else if (msg != null) {
+                        toast("C Lab auto-install failed: $msg")
+                    }
+                }
+            }
+        }
         observeLiveData()
     }
 

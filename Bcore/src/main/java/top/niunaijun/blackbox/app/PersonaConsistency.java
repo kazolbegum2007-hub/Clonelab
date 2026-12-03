@@ -276,6 +276,67 @@ public final class PersonaConsistency {
     }
 
     /**
+     * Internal-consistency problem of the fake microphone identity,
+     * or null when it is coherent: the description and the output
+     * sample rate are the hook's own named constants, read back by
+     * reflection from MicrophoneCharacteristicsHook
+     * (FAKE_DESCRIPTION / FAKE_OUTPUT_SAMPLE_RATE) and compared
+     * against the expected generic builtin-mic values. The other
+     * three fields have no named constant to read — address "",
+     * type TYPE_BUILTIN_MIC and location LOCATION_MAINBODY are
+     * inline literals in the hook's install() — so they are asserted
+     * in the Microphone block's MATCH text, not re-verified here.
+     * This checks the fake identity against itself — NOT a read-back
+     * of MicrophoneInfo.get() (no read-back path exists from
+     * Diagnostics: AudioManager.getMicrophones() here would return
+     * the HOST's real mics, not the clone's faked getters). A
+     * reflection failure is a problem, not a pass (fail closed —
+     * the hook's constants probably moved or were renamed).
+     */
+    private static String microphoneIdentityProblem() {
+        try {
+            Class<?> hook = Class.forName(
+                    "top.niunaijun.blackbox.fake.hook.MicrophoneCharacteristicsHook");
+            String description = readHookStringConstant(hook, "FAKE_DESCRIPTION");
+            if (description == null) {
+                return "cannot read FAKE_DESCRIPTION (hook changed?)";
+            }
+            if (!"Built-in Microphone".equals(description)) {
+                return "FAKE_DESCRIPTION is \"" + description
+                        + "\", not \"Built-in Microphone\"";
+            }
+            String sampleRate = readHookStringConstant(hook, "FAKE_OUTPUT_SAMPLE_RATE");
+            if (sampleRate == null) {
+                return "cannot read FAKE_OUTPUT_SAMPLE_RATE (hook changed?)";
+            }
+            int rate;
+            try {
+                rate = Integer.parseInt(sampleRate);
+            } catch (NumberFormatException e) {
+                return "FAKE_OUTPUT_SAMPLE_RATE is not numeric: \"" + sampleRate + "\"";
+            }
+            if (rate != 48000) {
+                return "FAKE_OUTPUT_SAMPLE_RATE is " + rate + ", not 48000";
+            }
+            return null;
+        } catch (Throwable e) {
+            return "cannot read microphone hook constants: " + e;
+        }
+    }
+
+    /** One private static String constant of a hook class, or null. */
+    private static String readHookStringConstant(Class<?> hook, String name) {
+        try {
+            Field field = hook.getDeclaredField(name);
+            field.setAccessible(true);
+            Object value = field.get(null);
+            return value instanceof String ? (String) value : null;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    /**
      * Roster-rule problem of one model's SENSOR_TABLE rows, or null
      * when every rule holds: barometer only on Pixel 7a / SM-S911B;
      * V2310 gyroscope virtual, no barometer, no game rotation
@@ -854,23 +915,34 @@ public final class PersonaConsistency {
         }
         out.append("\n");
 
-        // ---- Android version: device-table row (by userId — the row the
-        // UA is built from) vs UA Android version vs Client Hints
-        // PLATFORM_VERSION (built from the same parsed UA version). ----
-        String tableVersion = null;
+        // ---- Android version: profile RELEASE (Build.VERSION.RELEASE —
+        // the DEVICE_TABLE version for the EFFECTIVE model) vs UA
+        // Android version vs Client Hints PLATFORM_VERSION (built
+        // from the same parsed UA version). Patch 39: the old code
+        // compared against deviceTableEntry(userId)[5] — the
+        // userId-derived row, the SAME wrong source the UA
+        // generator used. For a user whose stored model differs
+        // from the userId row (user 1: stored V2310, RELEASE 13,
+        // but userId row Pixel 7a, version 14) both sides were
+        // the same wrong "14", so Diagnostics #17 reported a
+        // false MATCH ("table=14 | UA Android=14") while the
+        // profile was Android 13 everywhere else. The generator
+        // now takes the UA version from the effective model's row
+        // too, so this check and the generator finally share one
+        // source of truth — a stored UA that still carries the
+        // wrong token now reports MISMATCH here instead of
+        // hiding inside 17/17 MATCH. ----
+        String releaseVersion = null;
         try {
-            String[] row = VirtualUserSettings.deviceTableEntry(userId);
-            if (row != null && row.length > 5) {
-                tableVersion = row[5];
-            }
+            releaseVersion = VirtualUserSettings.effectiveAndroidVersion();
         } catch (Throwable ignored) {
-            tableVersion = null;
+            releaseVersion = null;
         }
-        boolean versionMatch = tableVersion != null
-                && eq(uaAndroid, tableVersion);
+        boolean versionMatch = releaseVersion != null
+                && eq(uaAndroid, releaseVersion);
         out.append("Android version: ").append(versionMatch ? "MATCH" : "MISMATCH")
-                .append(" — table=").append(tableVersion == null
-                        ? "(unknown)" : tableVersion)
+                .append(" — RELEASE=").append(releaseVersion == null
+                        ? "(unknown)" : releaseVersion)
                 .append(" | UA Android=").append(uaAndroid == null
                         ? "(UA does not parse)" : uaAndroid)
                 .append(" | Client Hints PLATFORM_VERSION=").append(uaAndroid == null
@@ -1360,6 +1432,30 @@ public final class PersonaConsistency {
         // Keys the Patch 32 hook never fakes — always the real phone's.
         out.append("REAL — Camera unfaked keys: SCALER_STREAM_CONFIGURATION_MAP, SENSOR_ORIENTATION, ultrawide/telephoto stay real (Patch 32 NOT_DONE — no constructor / no published per-model values / not in table). Never MATCH.\n");
         appendName(realNames, "Camera unfaked keys");
+
+        // ---- Microphone: generic builtin-mic identity vs the hook's
+        // fake (Patch 32 hook, Patch 39 block). The faked identity is
+        // model-independent — the same five generic values on every
+        // phone — so there is no per-model table row to compare
+        // against, and no read-back path exists from the host
+        // Diagnostics process (see microphoneIdentityProblem).
+        // Internal consistency of the fake identity itself, not a
+        // MicrophoneInfo.get() read-back. ----
+        out.append("Microphone: ");
+        String micProblem = microphoneIdentityProblem();
+        if (micProblem == null) {
+            out.append("MATCH — builtin-mic identity (description \"Built-in Microphone\", address \"\", type TYPE_BUILTIN_MIC, location LOCATION_MAINBODY, output sample rate 48000 — generic values, same on every phone; hook constants read back by reflection, inline install() literals asserted — internal consistency of the fake identity, not a MicrophoneInfo.get() read-back)");
+            matchCount++;
+            totalCount++;
+        } else {
+            out.append("MISMATCH — builtin-mic identity (").append(micProblem).append(")");
+            appendName(mismatchNames, "Microphone");
+            totalCount++;
+        }
+        out.append("\n");
+        // Paths the Patch 32 hook never fakes — always the real phone's.
+        out.append("REAL — Microphone unfaked paths: getMicrophones() list stays real (no public MicrophoneInfo constructor), frequency response / sensitivity / SPL / position / orientation / directionality, getId()/getGroup()/index, non-builtin (Bluetooth/USB) mics pass through real. Never MATCH.\n");
+        appendName(realNames, "Microphone unfaked paths");
 
         // ---- Sensors: roster rules vs the profile model (Patch 35
         // table) + seeded motion-model plausibility. No table row

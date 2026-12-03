@@ -141,21 +141,6 @@ public class ILocationManagerProxy extends BinderInvocationStub {
         }
     }
 
-    @ProxyMethod("getLastKnownLocation")
-    public static class GetLastKnownLocation extends MethodHook {
-
-        @Override
-        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            if (BLocationManager.isFakeLocationEnable()) {
-                // No stored location means "no last known location",
-                // not a crash: convert2SystemLocation() on null NPEs.
-                BLocation location = BLocationManager.get().getLocation(BActivityThread.getUserId(), BActivityThread.getAppPackageName());
-                return location == null ? null : location.convert2SystemLocation();
-            }
-            return method.invoke(who, args);
-        }
-    }
-
     @ProxyMethod("getCurrentLocation")
     public static class GetCurrentLocation extends MethodHook {
 
@@ -299,7 +284,13 @@ public class ILocationManagerProxy extends BinderInvocationStub {
 
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            return Arrays.asList(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER);
+            // Patch 39: fake location OFF means the real provider
+            // state — pass through, like getLastLocation does.
+            // Fake ON keeps the old fixed [GPS, NETWORK] answer.
+            if (BLocationManager.isFakeLocationEnable()) {
+                return Arrays.asList(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER);
+            }
+            return method.invoke(who, args);
         }
     }
 
@@ -308,6 +299,11 @@ public class ILocationManagerProxy extends BinderInvocationStub {
 
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            // Patch 39: fake location OFF means the real enabled
+            // state — pass through. Fake ON keeps GPS-only.
+            if (!BLocationManager.isFakeLocationEnable()) {
+                return method.invoke(who, args);
+            }
             String provider = (String) args[0];
             return Objects.equals(provider, LocationManager.GPS_PROVIDER);
         }

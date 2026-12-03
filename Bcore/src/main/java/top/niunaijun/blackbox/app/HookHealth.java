@@ -1,0 +1,495 @@
+package top.niunaijun.blackbox.app;
+
+import android.content.Context;
+
+import java.io.BufferedWriter;
+import java.io.File;
+import java.io.FileWriter;
+import java.text.SimpleDateFormat;
+import java.util.Date;
+import java.util.LinkedHashMap;
+import java.util.Locale;
+import java.util.Map;
+
+import top.niunaijun.blackbox.BlackBoxCore;
+
+/**
+ * Hook-health recorder for CloneLab Patch 39 (Part 3).
+ *
+ * Problem it closes: HookAudit only logs CALLS that happened. A hook
+ * whose install() threw (or a binder proxy whose injectHook() threw)
+ * never logs a call, so a missing hook is invisible in Diagnostics.
+ * This recorder stores the INSTALL result of every hook instead —
+ * OK / FAILED + reason / SKIPPED + reason — so the Diagnostics
+ * "Hook health" block can list every hook even when it never ran.
+ *
+ * Lifecycle (one clone start = one file):
+ * HookManager.init() runs in doAttachBaseContext, BEFORE the process
+ * knows its own package (AppConfig is set later, by
+ * ProxyContentProvider.initProcess). So record() calls made that
+ * early are only BUFFERED in memory. The file is written once a
+ * package is known: record() auto-begins from
+ * BActivityThread.getUserId()/getAppPackageName() (both are set by
+ * the time IOCore.enableRedirect -> NativeCore.enableIO runs in
+ * handleBindApplication), and the phase-2 wiring calls
+ * begin(userId, packageName) explicitly at the top of
+ * handleBindApplication. begin() OVERWRITES the file (never appends)
+ * and re-seeds every expected key as SKIPPED "not attempted yet", so
+ * a stale file from an older clone start can never survive and two
+ * exports are always comparable line by line.
+ *
+ * File location: the SAME pattern HookAudit uses — the app's own
+ * filesDir/diagnostics/ directory, which every process of this app
+ * (host Diagnostics process AND every :pN clone process) shares,
+ * because they run under the same UID and the same data dir. No new
+ * directory is invented. One file per userId:
+ * filesDir/diagnostics/hook-health-&lt;userId&gt;.txt. The header records
+ * the user, the package and the start timestamp of the clone start
+ * that wrote it, so a stale file is recognisable.
+ *
+ * Order: the file is rewritten WHOLE on every record, in the fixed
+ * EXPECTED order below (group order matches the hook audits:
+ * Telephony, Wi-Fi/BT/Network, Location/Settings/PM, Framework,
+ * System properties/native, Build, MediaDrm, WebView,
+ * Camera/Mic/Sensors, Accounts, Xposed). Install order is irrelevant
+ * — the file order is always the same. Dynamic keys (one Xposed
+ * module line per module, xposed.module.&lt;pkg&gt;) are appended after
+ * the static list, sorted by module package name by the writer.
+ *
+ * Status values: OK = installed, FAILED = install threw or reported
+ * failure (reason = exception, truncated), SKIPPED = never attempted
+ * (version gate, per-app opt-out, not scoped, or phase-2 wiring not
+ * yet installed — the reason always says which).
+ *
+ * Fail-safe: every public entry point is wrapped in try/catch
+ * (Throwable) and fails silently. A missing health file just means
+ * Diagnostics shows "no data — no clone started yet". The recorder
+ * must never crash a clone start.
+ *
+ * Never throws. SDK 28 stubs only — no hidden framework APIs.
+ */
+public final class HookHealth {
+
+    public static final String STATUS_OK = "OK";
+    public static final String STATUS_FAILED = "FAILED";
+    public static final String STATUS_SKIPPED = "SKIPPED";
+
+    /** File name is "hook-health-" + userId + ".txt", next to hook-audit.log. */
+    public static final String FILE_PREFIX = "hook-health-";
+    public static final String FILE_SUFFIX = ".txt";
+
+    private static final int REASON_MAX = 120;
+
+    private static final String HEADER_1 =
+            "# HookHealth — Patch 39. One line per hook, same order every export.";
+    private static final String HEADER_3 =
+            "# status: OK = installed, FAILED = install failed (reason), SKIPPED = never attempted (reason)";
+
+    /**
+     * Canonical inventory: {group, key, default SKIPPED reason}.
+     * Every hook the four audits found MUST appear here, exactly once.
+     * Keys are stable identifiers — Diagnostics prints them verbatim.
+     * "proxy.*" = a binder-proxy injector (HookManager records its
+     * injectHook() REGISTRATION result; there is no separate install()
+     * for a proxy, and the reason says so). "native.*" = recorded
+     * from BoxCore.cpp enableIO(). "fake.*"/"pine.*"/"build.*" =
+     * BActivityThread install sites — phase-2 wiring (see NOT_DONE.md
+     * Patch 39) records their real result; until then they stay
+     * SKIPPED with the "phase-2 wiring pending" reason below, never
+     * silently absent. "xposed.loadXposed" is the static Xposed key;
+     * per-module lines are dynamic (recordModule) and are NOT in
+     * this table.
+     */
+    private static final String[][] EXPECTED = {
+            // Telephony (Audit A).
+            {"Telephony", "proxy.ITelephonyManagerProxy", "not attempted yet"},
+            {"Telephony", "proxy.IPhoneSubInfoProxy", "not attempted yet"},
+            {"Telephony", "proxy.ISubProxy", "not attempted yet"},
+            {"Telephony", "proxy.ITelephonyRegistryProxy", "not attempted yet"},
+            {"Telephony", "proxy.IDeviceIdentifiersPolicyProxy", "not attempted yet"},
+            // Wi-Fi / Bluetooth / Network (Audit A).
+            {"Wi-Fi / Bluetooth / Network", "proxy.IWifiManagerProxy", "not attempted yet"},
+            {"Wi-Fi / Bluetooth / Network", "proxy.IWifiScannerProxy", "not attempted yet"},
+            {"Wi-Fi / Bluetooth / Network", "proxy.IBluetoothManagerProxy", "not attempted yet"},
+            {"Wi-Fi / Bluetooth / Network", "proxy.IBluetoothProxy", "not attempted yet"},
+            {"Wi-Fi / Bluetooth / Network", "proxy.IConnectivityManagerProxy", "not attempted yet"},
+            {"Wi-Fi / Bluetooth / Network", "proxy.INetworkManagementServiceProxy", "not attempted yet"},
+            {"Wi-Fi / Bluetooth / Network", "proxy.IVpnManagerProxy", "not attempted yet"},
+            // Location / Settings / PackageManager (Audit B).
+            {"Location / Settings / PackageManager", "proxy.ILocationManagerProxy", "not attempted yet"},
+            {"Location / Settings / PackageManager", "proxy.IPackageManagerProxy", "not attempted yet"},
+            {"Location / Settings / PackageManager", "proxy.IActivityManagerProxy", "not attempted yet"},
+            {"Location / Settings / PackageManager", "proxy.IActivityTaskManagerProxy", "not attempted yet"},
+            {"Location / Settings / PackageManager", "proxy.IActivityClientProxy", "not attempted yet"},
+            {"Location / Settings / PackageManager", "proxy.IUserManagerProxy", "not attempted yet"},
+            {"Location / Settings / PackageManager", "proxy.IAppOpsManagerProxy", "not attempted yet"},
+            {"Location / Settings / PackageManager", "proxy.IAlarmManagerProxy", "not attempted yet"},
+            {"Location / Settings / PackageManager", "proxy.IAppWidgetManagerProxy", "not attempted yet"},
+            {"Location / Settings / PackageManager", "proxy.IJobServiceProxy", "not attempted yet"},
+            {"Location / Settings / PackageManager", "proxy.ILauncherAppsProxy", "not attempted yet"},
+            {"Location / Settings / PackageManager", "proxy.IShortcutManagerProxy", "not attempted yet"},
+            {"Location / Settings / PackageManager", "proxy.IPermissionManagerProxy", "not attempted yet"},
+            {"Location / Settings / PackageManager", "proxy.ILocaleManagerProxy", "not attempted yet"},
+            {"Location / Settings / PackageManager", "proxy.ISystemUpdateProxy", "not attempted yet"},
+            {"Location / Settings / PackageManager", "proxy.IAutofillManagerProxy", "not attempted yet"},
+            {"Location / Settings / PackageManager", "proxy.IDevicePolicyManagerProxy", "not attempted yet"},
+            {"Location / Settings / PackageManager", "proxy.IStorageManagerProxy", "not attempted yet"},
+            {"Location / Settings / PackageManager", "proxy.IStorageStatsManagerProxy", "not attempted yet"},
+            {"Location / Settings / PackageManager", "proxy.INotificationManagerProxy", "not attempted yet"},
+            {"Location / Settings / PackageManager", "proxy.IPowerManagerProxy", "not attempted yet"},
+            {"Location / Settings / PackageManager", "proxy.IWindowManagerProxy", "not attempted yet"},
+            {"Location / Settings / PackageManager", "proxy.IDisplayManagerProxy", "not attempted yet"},
+            {"Location / Settings / PackageManager", "proxy.IClipboardProxy", "not attempted yet"},
+            {"Location / Settings / PackageManager", "proxy.IAccessibilityManagerProxy", "not attempted yet"},
+            {"Location / Settings / PackageManager", "proxy.IContextHubServiceProxy", "not attempted yet"},
+            {"Location / Settings / PackageManager", "proxy.IVibratorServiceProxy", "not attempted yet"},
+            {"Location / Settings / PackageManager", "proxy.IPersistentDataBlockServiceProxy", "not attempted yet"},
+            {"Location / Settings / PackageManager", "proxy.IMediaSessionManagerProxy", "not attempted yet"},
+            {"Location / Settings / PackageManager", "proxy.IMediaRouterServiceProxy", "not attempted yet"},
+            {"Location / Settings / PackageManager", "proxy.IGraphicsStatsProxy", "not attempted yet"},
+            {"Location / Settings / PackageManager", "proxy.IFingerprintManagerProxy", "not attempted yet"},
+            {"Location / Settings / PackageManager", "proxy.ContentServiceStub", "not attempted yet"},
+            {"Location / Settings / PackageManager", "proxy.RestrictionsManagerStub", "not attempted yet"},
+            {"Location / Settings / PackageManager", "fake.fakeStorageManagerStatus", "phase-2 wiring pending (BActivityThread.handleBindApplication)"},
+            // Framework (Audit B: app-framework hooks, no binder service).
+            {"Framework", "proxy.HCallbackProxy", "not attempted yet"},
+            {"Framework", "proxy.AppInstrumentation", "not attempted yet"},
+            // System properties / native (Audit B).
+            {"System properties / native", "proxy.OsStub", "not attempted yet"},
+            {"System properties / native", "native.JniHook.init", "not attempted yet"},
+            {"System properties / native", "native.UnixFileSystemHook.init", "not attempted yet"},
+            {"System properties / native", "native.VMClassLoaderHook.init", "not attempted yet"},
+            {"System properties / native", "native.BinderHook.init", "not attempted yet"},
+            {"System properties / native", "native.NativeIOHook.install", "not attempted yet"},
+            {"System properties / native", "native.NativePropertyHook.install", "not attempted yet"},
+            {"System properties / native", "fake.fakeSystemProperties", "phase-2 wiring pending (BActivityThread.handleBindApplication)"},
+            {"System properties / native", "fake.fakeWlanMac", "phase-2 wiring pending (BActivityThread.handleBindApplication)"},
+            {"System properties / native", "fake.fakeProcIdentityFiles", "phase-2 wiring pending (BActivityThread.handleBindApplication)"},
+            // Build (Audit C).
+            {"Build", "build.BuildFields.apply", "phase-2 wiring pending (BActivityThread.handleBindApplication)"},
+            // MediaDrm (Audit C).
+            {"MediaDrm", "fake.fakeWidevineDeviceId", "phase-2 wiring pending (BActivityThread.handleBindApplication)"},
+            // WebView (Audit C).
+            {"WebView", "pine.WebViewUserAgentHook.install", "phase-2 wiring pending (BActivityThread.handleBindApplication)"},
+            // Camera / Mic / Sensors (Audit D).
+            {"Camera / Mic / Sensors", "pine.CameraCharacteristicsHook.install", "phase-2 wiring pending (BActivityThread.handleBindApplication)"},
+            {"Camera / Mic / Sensors", "pine.MicrophoneCharacteristicsHook.install", "phase-2 wiring pending (BActivityThread.handleBindApplication)"},
+            {"Camera / Mic / Sensors", "pine.SensorHook.install", "phase-2 wiring pending (BActivityThread.handleBindApplication)"},
+            // Accounts (Audit D).
+            {"Accounts", "proxy.IAccountManagerProxy", "not attempted yet"},
+            // Xposed (Audit D). Per-module lines are dynamic, see recordModule.
+            {"Xposed", "xposed.loadXposed", "phase-2 wiring pending (BActivityThread.loadXposed)"},
+    };
+
+    /** Group for one dynamic Xposed module line. */
+    private static final String XPOSED_GROUP = "Xposed";
+
+    private static final class Entry {
+        final String group;
+        final String status;
+        final String reason;
+
+        Entry(String group, String status, String reason) {
+            this.group = group;
+            this.status = status;
+            this.reason = reason;
+        }
+    }
+
+    /** Group per static key, for records that arrive before begin(). */
+    private static final Map<String, String> GROUP_BY_KEY = new LinkedHashMap<String, String>();
+
+    static {
+        for (String[] row : EXPECTED) {
+            GROUP_BY_KEY.put(row[1], row[0]);
+        }
+    }
+
+    private static final Object sLock = new Object();
+    private static final LinkedHashMap<String, Entry> sResults = new LinkedHashMap<String, Entry>();
+    private static boolean sBegun = false;
+    private static int sUserId = -1;
+    private static String sPackageName = null;
+    private static String sStartedAt = null;
+
+    private HookHealth() {
+    }
+
+    /**
+     * Start of a clone start: overwrite the per-user file, re-seed
+     * every expected key as SKIPPED, then write the header. Call with
+     * the real userId + packageName (top of
+     * BActivityThread.handleBindApplication, phase-2 wiring). Calling
+     * it again for the same process (a second clone start reusing the
+     * process) resets the file — a stale file can never survive.
+     * A null packageName means "too early to know" (HookManager.init
+     * in doAttachBaseContext): seed in memory only, write nothing.
+     */
+    public static void begin(int userId, String packageName) {
+        try {
+            synchronized (sLock) {
+                beginLocked(userId, packageName, false);
+            }
+        } catch (Throwable ignored) {
+            // Never throw out of the health path.
+        }
+    }
+
+    /** One install result. Never throws. Writes the file through when begun. */
+    public static void record(String key, String status, String reason) {
+        try {
+            if (key == null || status == null) {
+                return;
+            }
+            synchronized (sLock) {
+                if (!sBegun) {
+                    // Too early for a file (no package known yet)?
+                    // Buffer the result and try to begin from the
+                    // process statics — by the time the native
+                    // enableIO records arrive in handleBindApplication,
+                    // AppConfig is set and both are known.
+                    if (!tryAutoBeginLocked()) {
+                        putLocked(key, status, reason);
+                        return;
+                    }
+                }
+                putLocked(key, status, reason);
+                writeLocked();
+            }
+        } catch (Throwable ignored) {
+            // Never throw out of the health path.
+        }
+    }
+
+    /** Convenience: install returned normally. */
+    public static void recordOk(String key, String reason) {
+        record(key, STATUS_OK, reason);
+    }
+
+    /** Convenience: install was never attempted (version gate, opt-out, not scoped). */
+    public static void recordSkipped(String key, String reason) {
+        record(key, STATUS_SKIPPED, reason);
+    }
+
+    /** Convenience: install threw — reason is "ClassName: message", truncated. */
+    public static void recordFailed(String key, Throwable e) {
+        String reason;
+        try {
+            if (e == null) {
+                reason = "unknown failure";
+            } else {
+                String message = e.getMessage();
+                reason = e.getClass().getSimpleName()
+                        + (message == null || message.length() == 0 ? "" : ": " + message);
+            }
+        } catch (Throwable ignored) {
+            reason = "unknown failure";
+        }
+        record(key, STATUS_FAILED, reason);
+    }
+
+    /**
+     * One Xposed module load/skip result, from BActivityThread
+     * loadXposed (phase-2 wiring). Dynamic key
+     * "xposed.module.&lt;modulePackage&gt;", listed after the static
+     * Xposed key, sorted by module package name by the writer.
+     * Status is OK (loaded), SKIPPED (not scoped / disabled), or
+     * FAILED (load threw + reason).
+     */
+    public static void recordModule(String modulePackage, String status, String reason) {
+        try {
+            if (modulePackage == null || status == null) {
+                return;
+            }
+            record("xposed.module." + modulePackage, status, reason);
+        } catch (Throwable ignored) {
+            // Never throw out of the health path.
+        }
+    }
+
+    /** File Diagnostics reads: filesDir/diagnostics/hook-health-&lt;userId&gt;.txt. */
+    public static File healthFile(Context ctx, int userId) {
+        try {
+            if (ctx == null) {
+                return null;
+            }
+            return new File(new File(ctx.getFilesDir(), "diagnostics"),
+                    FILE_PREFIX + userId + FILE_SUFFIX);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    /** Same, from the BlackBox context (clone processes). */
+    public static File healthFile(int userId) {
+        try {
+            return healthFile(BlackBoxCore.getContext(), userId);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Internals — caller holds sLock, never throws out.
+    // ------------------------------------------------------------------
+
+    private static void beginLocked(int userId, String packageName, boolean preserveBuffered) {
+        Map<String, Entry> buffered = null;
+        if (preserveBuffered && !sResults.isEmpty()) {
+            buffered = new LinkedHashMap<String, Entry>(sResults);
+        }
+        sResults.clear();
+        seedLocked();
+        if (buffered != null) {
+            for (Map.Entry<String, Entry> e : buffered.entrySet()) {
+                // Only real results overlay the seed — a buffered
+                // SKIPPED seed from an earlier begin() must not win
+                // over the fresh seed (same value either way).
+                sResults.put(e.getKey(), e.getValue());
+            }
+        }
+        sUserId = userId;
+        sPackageName = packageName;
+        if (packageName == null) {
+            // Too early: keep buffering, write nothing yet.
+            sBegun = false;
+            sStartedAt = null;
+            return;
+        }
+        sBegun = true;
+        sStartedAt = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(new Date());
+        writeLocked();
+    }
+
+    /** Seed every expected key as SKIPPED, in canonical order. */
+    private static void seedLocked() {
+        for (String[] row : EXPECTED) {
+            sResults.put(row[1], new Entry(row[0], STATUS_SKIPPED, row[2]));
+        }
+    }
+
+    /**
+     * Begin from the process statics when a first record arrives.
+     * Returns true when a file is now being written. AppConfig is
+     * null in doAttachBaseContext (HookManager.init time), so this
+     * only succeeds once initProcess has run — i.e. from the native
+     * enableIO records in handleBindApplication onwards.
+     */
+    private static boolean tryAutoBeginLocked() {
+        try {
+            String pkg = BActivityThread.getAppPackageName();
+            if (pkg == null) {
+                return false;
+            }
+            beginLocked(BActivityThread.getUserId(), pkg, true);
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static void putLocked(String key, String status, String reason) {
+        String group = GROUP_BY_KEY.get(key);
+        if (group == null) {
+            // Dynamic key (xposed.module.*) or unknown — group by prefix.
+            if (key.startsWith("xposed.module.")) {
+                group = XPOSED_GROUP;
+            } else {
+                group = "Other";
+            }
+        }
+        sResults.put(key, new Entry(group, status, sanitize(reason)));
+    }
+
+    /** Rewrite the whole file in canonical order. Caller holds sLock. */
+    private static void writeLocked() {
+        File file = null;
+        try {
+            file = healthFile(sUserId);
+        } catch (Throwable ignored) {
+            return;
+        }
+        if (file == null) {
+            return;
+        }
+        try {
+            File dir = file.getParentFile();
+            if (dir != null && !dir.exists()) {
+                dir.mkdirs();
+            }
+            String processName = "?";
+            try {
+                String name = BActivityThread.getAppProcessName();
+                if (name != null) {
+                    processName = name;
+                }
+            } catch (Throwable ignored) {
+                // Keep "?".
+            }
+            BufferedWriter writer = null;
+            try {
+                writer = new BufferedWriter(new FileWriter(file, false));
+                writer.write(HEADER_1);
+                writer.newLine();
+                writer.write("# user=" + sUserId + " pkg=" + sPackageName
+                        + " started=" + sStartedAt + " process=" + processName);
+                writer.newLine();
+                writer.write(HEADER_3);
+                writer.newLine();
+                writer.write("# Format: <group> | <hook> | <status> | <reason>."
+                        + " A proxy line records its injectHook() REGISTRATION result —"
+                        + " a proxy has no separate install().");
+                writer.newLine();
+                // Static keys first, in EXPECTED order; dynamic keys
+                // (xposed.module.*) after them, sorted by key.
+                for (String[] row : EXPECTED) {
+                    Entry e = sResults.get(row[1]);
+                    if (e != null) {
+                        writeEntry(writer, e, row[1]);
+                    }
+                }
+                java.util.List<String> dynamic = new java.util.ArrayList<String>();
+                for (String key : sResults.keySet()) {
+                    if (!GROUP_BY_KEY.containsKey(key)) {
+                        dynamic.add(key);
+                    }
+                }
+                java.util.Collections.sort(dynamic);
+                for (String key : dynamic) {
+                    writeEntry(writer, sResults.get(key), key);
+                }
+            } finally {
+                if (writer != null) {
+                    try {
+                        writer.close();
+                    } catch (Throwable ignored) {
+                        // Skip silently.
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+            // Any file failure -> skip silently.
+        }
+    }
+
+    private static void writeEntry(BufferedWriter writer, Entry e, String key) throws java.io.IOException {
+        writer.write(e.group + " | " + key + " | " + e.status + " | " + e.reason);
+        writer.newLine();
+    }
+
+    /** Single line, truncated — a reason must never break the line format. */
+    private static String sanitize(String reason) {
+        try {
+            if (reason == null || reason.length() == 0) {
+                return "(no reason)";
+            }
+            String clean = reason.replace('\r', ' ').replace('\n', ' ');
+            if (clean.length() > REASON_MAX) {
+                clean = clean.substring(0, REASON_MAX) + "...";
+            }
+            return clean;
+        } catch (Throwable ignored) {
+            return "(no reason)";
+        }
+    }
+}

@@ -109,6 +109,7 @@
     <string name="diagnostics_hook_audit_empty">No hook audit events recorded yet. Open a cloned app first, then tap Refresh.</string>
     <string name="diagnostics_persona_check">Persona check</string>
     <string name="diagnostics_persona_check_readonly">Persona check values come from the user profile and cannot be cleared here.</string>
+    <string name="diagnostics_hook_health">Hook health</string>
     <string name="fake_global_location">Set global location</string>
     <string name="fake_global_hint">Pick a location on the map. Every cloned app in this user will then use that one global location.</string>
     <string name="fake_global_applied">Global location applied to all apps in this user</string>

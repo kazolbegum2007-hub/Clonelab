@@ -233,7 +233,15 @@ public class ITelephonyManagerProxy extends BinderInvocationStub {
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
 //                MethodParameterUtils.replaceFirstAppPkg(args);
 //                return method.invoke(who, args);
-            return deviceId();
+            // Patch 39: fail closed (ISubProxy style) — an exception
+            // used to reach the dispatcher, which runs the REAL call
+            // and leaks the real IMEI.
+            try {
+                return deviceId();
+            } catch (Throwable t) {
+                Log.w(TAG, "getDeviceId failed; returning empty", t);
+                return "";
+            }
         }
     }
 
@@ -243,7 +251,12 @@ public class ITelephonyManagerProxy extends BinderInvocationStub {
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
 //                MethodParameterUtils.replaceFirstAppPkg(args);
 //                return method.invoke(who, args);
-            return deviceId();
+            try {
+                return deviceId();
+            } catch (Throwable t) {
+                Log.w(TAG, "getImeiForSlot failed; returning empty", t);
+                return "";
+            }
         }
     }
 
@@ -255,7 +268,12 @@ public class ITelephonyManagerProxy extends BinderInvocationStub {
 //                return method.invoke(who, args);
             // Per-user MEID: the profile value when set, otherwise the
             // derived 14-hex MEID (never the real MEID).
-            return VirtualUserSettings.effectiveMeid();
+            try {
+                return VirtualUserSettings.effectiveMeid();
+            } catch (Throwable t) {
+                Log.w(TAG, "getMeidForSlot failed; returning empty", t);
+                return "";
+            }
         }
     }
 
@@ -293,7 +311,13 @@ public class ITelephonyManagerProxy extends BinderInvocationStub {
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             // Per-user IMSI: the profile value when set, otherwise the
             // derived 15-digit IMSI (valid Luhn) — never the real IMSI.
-            return VirtualUserSettings.effectiveImsi();
+            // Patch 39: fail closed — see getDeviceId above.
+            try {
+                return VirtualUserSettings.effectiveImsi();
+            } catch (Throwable t) {
+                Log.w(TAG, "getSubscriberId failed; returning empty", t);
+                return "";
+            }
         }
     }
 
@@ -301,7 +325,14 @@ public class ITelephonyManagerProxy extends BinderInvocationStub {
     public static class GetDeviceIdWithFeature extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            return deviceId();
+            // Patch 39: fail closed — same fail-open risk as
+            // getDeviceId (same helper), though not in the audit list.
+            try {
+                return deviceId();
+            } catch (Throwable t) {
+                Log.w(TAG, "getDeviceIdWithFeature failed; returning empty", t);
+                return "";
+            }
         }
     }
 
@@ -457,7 +488,13 @@ public class ITelephonyManagerProxy extends BinderInvocationStub {
     public static class GetSimSerialNumber extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            return simSerial();
+            // Patch 39: fail closed — see getDeviceId above.
+            try {
+                return simSerial();
+            } catch (Throwable t) {
+                Log.w(TAG, "getSimSerialNumber failed; returning empty", t);
+                return "";
+            }
         }
     }
 

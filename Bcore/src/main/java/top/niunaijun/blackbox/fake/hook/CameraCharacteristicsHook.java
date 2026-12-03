@@ -11,7 +11,6 @@ import android.util.SizeF;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
 import java.util.WeakHashMap;
 
@@ -71,7 +70,10 @@ import top.niunaijun.blackbox.utils.Slog;
  *
  * Camera1 (legacy {@code android.hardware.Camera}) is hooked the
  * same way, because old apps still use it: {@code Camera.open(int)}
- * records camera -&gt; facing, {@code Camera.getParameters()}
+ * records camera -&gt; facing, reading the facing from the REAL
+ * {@code Camera.getCameraInfo(id)} (Patch 39 — the old 0=back /
+ * 1=front id assumption survives only as the fail-open fallback
+ * when that read fails), {@code Camera.getParameters()}
  * records Parameters -&gt; facing, and the Parameters getters
  * answer from the same camera table (focal length, view angles
  * computed from sensor size + focal so Camera1 and Camera2 can
@@ -368,11 +370,12 @@ public final class CameraCharacteristicsHook {
                             return;
                         }
                         int id = ((Integer) args[0]).intValue();
-                        int facing = id == 0
-                                ? CameraMetadata.LENS_FACING_BACK
-                                : id == 1
-                                        ? CameraMetadata.LENS_FACING_FRONT
-                                        : -1;
+                        // Patch 39: the facing is read from the
+                        // REAL camera info (facingFromCameraInfo),
+                        // never assumed from the id. -1 means no
+                        // facing could be determined: no row is
+                        // recorded and the camera passes through.
+                        int facing = facingFromCameraInfo(id);
                         if (facing < 0) {
                             return;
                         }
@@ -408,6 +411,57 @@ public final class CameraCharacteristicsHook {
         } catch (Throwable e) {
             Slog.e(TAG, "hook Camera.open() failed", e);
         }
+    }
+
+    /**
+     * Patch 39 — re-entrancy guard for the
+     * {@code Camera.getCameraInfo()} read in
+     * {@link #facingFromCameraInfo(int)} (same defensive shape as
+     * {@code sReadingRealFacing}: no hook exists on
+     * getCameraInfo today, so nothing reads this flag yet — it
+     * guards the read if one is ever hooked).
+     */
+    private static final ThreadLocal<Boolean> sReadingRealCameraInfo =
+            new ThreadLocal<Boolean>();
+
+    /**
+     * Patch 39 — the facing of Camera1 id, read from the REAL
+     * camera info ({@code Camera.getCameraInfo} is public API),
+     * never assumed from the id: on a device whose id order is
+     * not 0=back / 1=front the old assumption recorded the wrong
+     * row. Returns {@code LENS_FACING_BACK} / {@code
+     * LENS_FACING_FRONT}, or -1 when the id is not a back/front
+     * camera (read succeeded, facing is external) or no facing
+     * could be determined. Fail-open: when the read itself fails
+     * (or is re-entered under the guard) the old 0=back /
+     * 1=front assumption is used, and an unknown id still gives
+     * -1. Camera2 facing logic is untouched.
+     */
+    private static int facingFromCameraInfo(int id) {
+        if (!Boolean.TRUE.equals(sReadingRealCameraInfo.get())) {
+            sReadingRealCameraInfo.set(Boolean.TRUE);
+            try {
+                Camera.CameraInfo info = new Camera.CameraInfo();
+                Camera.getCameraInfo(id, info);
+                if (info.facing == Camera.CameraInfo.CAMERA_FACING_BACK) {
+                    return CameraMetadata.LENS_FACING_BACK;
+                }
+                if (info.facing == Camera.CameraInfo.CAMERA_FACING_FRONT) {
+                    return CameraMetadata.LENS_FACING_FRONT;
+                }
+                // Read OK, but not a back/front camera.
+                return -1;
+            } catch (Throwable ignored) {
+                // Read failed: fall through to the id assumption.
+            } finally {
+                sReadingRealCameraInfo.remove();
+            }
+        }
+        return id == 0
+                ? CameraMetadata.LENS_FACING_BACK
+                : id == 1
+                        ? CameraMetadata.LENS_FACING_FRONT
+                        : -1;
     }
 
     // ------------------------------------------------------------------
@@ -581,14 +635,18 @@ public final class CameraCharacteristicsHook {
             List<Camera.Size> sizes = new ArrayList<Camera.Size>();
             Camera.Size full = newCameraSize(spec.pixelW, spec.pixelH);
             if (full == null) {
-                return Collections.emptyList();
+                // Patch 39: null, NOT an empty list — the caller
+                // (hookParametersMethod) then passes through the
+                // real list. An empty list is not the real value
+                // and can break camera apps.
+                return null;
             }
             sizes.add(full);
             if (!addSizeIfFits(sizes, 4032, 3024, spec)
                     || !addSizeIfFits(sizes, 1920, 1080, spec)
                     || !addSizeIfFits(sizes, 1280, 720, spec)
                     || !addSizeIfFits(sizes, 640, 480, spec)) {
-                return Collections.emptyList();
+                return null;
             }
             return sizes;
         }
@@ -598,7 +656,9 @@ public final class CameraCharacteristicsHook {
             Camera.Size size480p = newCameraSize(640, 480);
             if (size1080p == null || size720p == null
                     || size480p == null) {
-                return Collections.emptyList();
+                // Patch 39: null so the caller passes through the
+                // real list (see getSupportedPictureSizes).
+                return null;
             }
             List<Camera.Size> sizes = new ArrayList<Camera.Size>();
             sizes.add(size1080p);
@@ -611,14 +671,16 @@ public final class CameraCharacteristicsHook {
             if (spec.video4K) {
                 Camera.Size size4k = newCameraSize(3840, 2160);
                 if (size4k == null) {
-                    return Collections.emptyList();
+                    // Patch 39: null so the caller passes through
+                    // the real list (see getSupportedPictureSizes).
+                    return null;
                 }
                 sizes.add(size4k);
             }
             Camera.Size size1080p = newCameraSize(1920, 1080);
             Camera.Size size720p = newCameraSize(1280, 720);
             if (size1080p == null || size720p == null) {
-                return Collections.emptyList();
+                return null;
             }
             sizes.add(size1080p);
             sizes.add(size720p);
@@ -643,8 +705,10 @@ public final class CameraCharacteristicsHook {
     /**
      * Adds the size when it fits inside the profile resolution.
      * Returns false only when the reflective construction failed
-     * (the caller then returns an empty list); a size that does
-     * not fit is skipped and returns true.
+     * (Patch 39: the caller then returns null, so
+     * hookParametersMethod passes through the real list — never
+     * an empty list); a size that does not fit is skipped and
+     * returns true.
      */
     private static boolean addSizeIfFits(List<Camera.Size> sizes,
             int width, int height, VirtualUserSettings.CameraSpec spec) {
@@ -690,10 +754,11 @@ public final class CameraCharacteristicsHook {
      * API), so it compiles against the SDK 28 stubs.
      *
      * Fail-open: returns null when the lookup or the construction
-     * fails. Callers turn that into a null picture size (the hook
-     * then passes through the real value) or an empty size list
-     * (a valid return). The failure is recorded once in HookAudit
-     * as ERROR.
+     * fails. Callers turn that into a null picture size or a null
+     * size list, and the hook then passes through the real value
+     * (hookParametersMethod returns without setResult on null,
+     * except getSupportedFlashModes where null IS the fake).
+     * The failure is recorded once in HookAudit as ERROR.
      */
     private static synchronized Camera.Size newCameraSize(
             int width, int height) {

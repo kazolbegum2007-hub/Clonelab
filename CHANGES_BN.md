@@ -5,6 +5,150 @@
 একটাই জিপ। রেপো রুটে আনজিপ করলেই Replace / Add হয়ে যাবে। ভেতরে
 `Clonelab-main/Clonelab-main/` নেস্টেড ফোল্ডার নেই।
 
+## Patch 39 — লাইন-ধরে অডিট + ভাঙা হুক ঠিক + Hook health + xCam বান্ডল (2026-12-03)
+
+## কেন
+ব্যবহারকারীর অনুরোধ (2026-12-03): "সম্পূর্ণ প্রজেক্ট লাইন বাই লাইন চেক করো — আমার দেওয়া সব হুক কাজ করতেছে কিনা; যেটা যেটা কাজ করতেছে না সব ঠিক করো; প্রতিটা হুক যেনো ডায়াগনস্টিক-এ আসে সফল/ব্যর্থ; আর xCam APK-সহ আসবে — Xposed মডিউল চালু করলে মডিউলের ওইখানে অটোমেটিক ইনস্টল হবে।" Patch 1–38-এর সব হুক চারটি অডিট গ্রুপে (A: Telephony/SIM/Wi-Fi/BT/Network; B: Location/Settings/PM/native; C: Build/MediaDrm/WebView; D: Camera/Mic/Sensors/Accounts/Xposed) লাইন ধরে পড়া হয়েছে — install() আছে কি না আর কোথা থেকে ডাকা হয়, মেথড সিগনেচার, fail-open, HookAudit রেকর্ড, মৃত কোড/ডুপ্লিকেট রেজিস্ট্রেশন। ক্রস-প্রমাণ হিসেবে Diagnostics #17 (`CloneLab-diagnostics__17.txt`, 842 লাইন, iQOO) ব্যবহার করা হয়েছে — audit 64 PROFILE / 4 FAKE / 2 EMPTY / 0 REAL / 0 ERROR, persona 17/17 MATCH দুই user-ই। #17-তে Meto যে API ডেকেছে আর PROFILE পেয়েছে, সেটা ফোন-প্রমাণিত; বাকিগুলো কোড-যাচাই মাত্র। #17-র নতুন বাগও এই প্যাচে ঠিক করা হয়েছে — user 1-র UA-তে "Android 14" লেখা ছিল, অথচ প্রোফাইলে সর্বত্র Android 13 (RELEASE 13, SDK 33, TP1A build id)।
+
+## অডিটের রায় — প্রতি হুক ফাইল (Scan 8: ৪৫টি ফাইল, ৪৫টি সারি)
+রায়ের অর্থ: **WORKING** = কোড-যাচাই করা, ঠিক আছে; **BROKEN → ঠিক** = অডিটে ভাঙা পাওয়া গেছে, এই প্যাচে কোডে ঠিক করা হয়েছে; **ফোন-প্রমাণ বাকি** = কোড দেখে ঠিক মনে হয়, ফোনে চালিয়ে প্রমাণ হয়নি (Meto #11–#17-তে এই হুক ডাকেনি); **নতুন** = এই প্যাচে যোগ হয়েছে; **NOT_DONE** = যাচাই করে সঠিকভাবে বাকি তালিকায় আছে, ঠিক করা হয়নি। #17 কলাম: Meto ওই ফাইলের হুক #17-তে ডেকেছে কি না।
+
+| ফাইল | রায় | #17 | মন্তব্য |
+|---|---|---|---|
+| ISubProxy.java | WORKING | প্রমাণিত | sub-id মেথড PROFILE; `isActiveSubId` classifier-এ আসে না — P23 NOT_DONE, আগের মতোই বাকি |
+| IPhoneSubInfoProxy.java | BROKEN → ঠিক | ফোন-প্রমাণ বাকি | ৭ হুকে try/catch ছিল না; ৬টি no-arg + ২টি ForSubscriber voicemail হুক যোগ |
+| ITelephonyManagerProxy.java | BROKEN → ঠিক | আংশিক | identity হুকে try/catch; `getNetworkCountryIsoForPhone` প্রমাণিত, বাকি ডাকেনি Meto |
+| IWifiManagerProxy.java | BROKEN → ঠিক | আংশিক | `getSingleScanResults` + `getFactoryMacAddresses` হুক যোগ; `getDhcpInfo` প্রমাণিত |
+| IBluetoothProxy.java | ফোন-প্রমাণ বাকি | — | bonded-device/নাম কোড-যাচাই; Meto ডাকেনি |
+| IBluetoothManagerProxy.java | BROKEN → ঠিক | — | মৃত `GetBondedDevices` ক্লাস মোছা; getAddress/getName ফোন-প্রমাণ বাকি |
+| IConnectivityManagerProxy.java | ফোন-প্রমাণ বাকি | — | LinkProperties fake + WATCHED; Meto ডাকেনি |
+| INetworkManagementServiceProxy.java | ফোন-প্রমাণ বাকি | — | কোড-যাচাই; Meto ডাকেনি |
+| IDeviceIdentifiersPolicyProxy.java | ফোন-প্রমাণ বাকি | — | `getSerialForPackage` কোড-যাচাই; Meto ডাকেনি |
+| ITelephonyRegistryProxy.java | ফোন-প্রমাণ বাকি | — | listen শুধু pkg বদলায়; Meto ডাকেনি |
+| ProxyHook.java | WORKING | আংশিক | Proxy.Selector EMPTY = install প্রমাণ; per-user routing ফোন-প্রমাণ বাকি; `clear()` মৃত কোড, ছোঁয়া হয়নি |
+| IWifiScannerProxy.java | WORKING | — | নকশা অনুযায়ী হুক নেই — scan হুক IWifiManager-এ |
+| ILocationManagerProxy.java | BROKEN → ঠিক | আংশিক | মৃত `getLastKnownLocation` মোছা; fake-off-এ আসল provider; `getLastLocation` প্রমাণিত |
+| SystemProviderStub.java | WORKING | প্রমাণিত | android_id PROFILE |
+| IPackageManagerProxy.java | BROKEN → ঠিক | — | হুক ঠিক ছিল, visibility ভাঙা ছিল — ৫ নাম WATCHED + matchesProfile যোগ |
+| BPackageManagerService.java | WORKING | — | per-user ফিল্টার, GMS-shim বাদ, install time — কোড; ফোন-প্রমাণ বাকি |
+| PackageManagerCompat.java | WORKING | — | host fallback সতর্কতা সহ ঠিক |
+| BPackageUserState.java | WORKING | — | per-user install time — কোড; ফোন-প্রমাণ বাকি |
+| NativePropertyHook.cpp | WORKING | — | কোড-যাচাই; per-call audit লাইন নেই (install status-ই Hook health-এ); নেটিভ read ফোন-প্রমাণ বাকি |
+| NativeIOHook.cpp | BROKEN → ঠিক | — | ৩২-বিট GOT পোর্ট + logDenied fd শর্ত; arm64 আগেই WORKING |
+| OsStub.java | WORKING | — | কোড-যাচাই |
+| BLocationManagerService.java | WORKING | — | fake delivery loop কোড-যাচাই |
+| HookAudit.java | BROKEN → ঠিক | — | WATCHED-এ ১৪ নাম যোগ + PM/voicemail matchesProfile ব্রাঞ্চ |
+| BuildFields.java | WORKING | প্রমাণিত | ২০/২০ PROFILE (#17-র প্রথম ফোন-প্রমাণ) |
+| VirtualUserSettings.java | BROKEN → ঠিক | — | UA জেনারেটর + stale-UA গার্ড; MEID যাচাই করে ঠিক পাওয়া গেছে, বদলানো হয়নি |
+| BoxCore.cpp | BROKEN → ঠিক | — | JNI Build$VERSION শাখা + নেটিভ Hook-health রেকর্ড |
+| NativeCore.java | WORKING | — | JNI fallback ইন্টারফেস অপরিবর্তিত |
+| CameraCharacteristicsHook.java | BROKEN → ঠিক | — | খালি list → null; facingFromCameraInfo; Meto ক্যামেরা খোলেনি |
+| MicrophoneCharacteristicsHook.java | BROKEN → ঠিক | — | শুধু builtin মাইক ফেক; BT/USB pass-through |
+| SensorHook.java | WORKING + BROKEN → ঠিক | আংশিক | roster প্রমাণিত (১৩ বনাম ৯); `getDynamicSensorList` হুক যোগ; মান ফোন-প্রমাণ বাকি |
+| BAccountManagerService.java | BROKEN → ঠিক | — | AtomicFile read + .bak restore; #17-তে ০ অ্যাকাউন্ট |
+| BXposedManagerService.java | WORKING | — | scope ফিল্টার; RemoteException-এ fail-open true (সতর্কতা, নিচে দেখুন) |
+| UserProfileActivity.kt | WORKING | — | C Lab visibility + "Install C Lab now" বাটন যোগ |
+| CLabSettingsWriter.kt | WORKING | — | remote-prefs-এ লেখে; বান্ডল APK এই পথ পড়ে না (জানা সীমা) |
+| ComponentResolver.java | NOT_DONE | — | null-*Info NPE ঝুঁকি — যাচাই করে বাকি তালিকায়, ঠিক করা হয়নি |
+| BUserManagerService.java | ফোন-প্রমাণ বাকি | — | per-user accounts split; deleteUser per-user ফাইল মোছে |
+| BEnvironment.java | WORKING | — | per-user accounts পথ ঠিক |
+| XposedConfig.java | WORKING | — | scopeState default-deny ঠিক |
+| BActivityThread.java | WORKING + BROKEN → ঠিক | প্রমাণিত | install চেইন + BuildFields কল-অর্ডার ঠিক; redirect BY_DESIGN লাইন + hook-health phase-2 যোগ |
+| WebViewUserAgentHook.java | WORKING + BROKEN → ঠিক | প্রমাণিত | getDefaultUserAgent প্রমাণিত; fallback UA-র Android টোকেন ঠিক; Client Hints ফোন-প্রমাণ বাকি |
+| HookHealth.java | নতুন | — | ৬৭-কী EXPECTED টেবিল; ফোন-প্রমাণ বাকি |
+| HookManager.java | WORKING | — | injectAll চেইন + ৫০ injector-এর health রেকর্ড |
+| LogsActivity.kt | WORKING | — | "Hook health" ব্লক + export সেকশন যোগ |
+| CLabInstaller.kt | নতুন | — | বান্ডল auto-installer; ফোন-প্রমাণ বাকি |
+| XpActivity.kt | WORKING | — | onStart-এ auto-install যোগ |
+
+অডিটের সতর্কতা (কোডে ঠিক করা হয়নি, কারণ এগুলো প্রমাণের সীমা, বাগ নয়): (১) Identity ভিউয়ের IMEI/IMSI/BT-bonded/SIM serial হলো getter-এর পুনঃগণনা — হুক-কলের প্রমাণ নয়; Persona-র "Serial: MATCH = getSerialForPackage" একই getter-এর দাবি, কল-রেকর্ড নয়। (২) `HookManager.init()`-এ injector constructor-গুলো `injectAll()`-র try/catch-এর বাইরে চলে — constructor-এ exception হলে init থামবে; এখনো লাইভ বাগ নয়, কাঠামোগত ঝুঁকি। (৩) Xposed scope RemoteException-এ fail-open true — service-স্তরে fail-closed নয়। (৪) নেটিভ হুকের per-call audit লাইন নেই — শুধু install status Hook health-এ আসে।
+
+## কী বদলেছে
+
+### UA ফিক্স — Diagnostics #17-র বাগ (VirtualUserSettings.java + PersonaConsistency.java)
+- **মূল কারণ (কোড + export দুটোতেই যাচাই করা):** UA জেনারেটর Android ভার্সন নিত `derivedDeviceEntry(userId)`-র row থেকে — userId-র row, effective মডেলের row নয়। user 1-র derived row Pixel 7a (v14), effective মডেল V2310 (v13) — তাই UA আবার "Android 14" হতো। Patch 36-র `isOldAutoUserAgent` গার্ডও ধরেনি — ওটা শুধু ২টি literal প্যাটার্ন মেলাত ("Android 14; V2310 Build/UP1A.231005.007;" আর "CPH2487 Build/TP1A.220905.001;") — user 1-র stored UA "Android 14; V2310 Build/TP1A.220905.001;" কোনোটার সঙ্গেই মেলেনি।
+- **ফিক্স:** জেনারেটর এখন ভার্সন নেয় `deviceRowForModel(fakeModel)[5]` থেকে (হাতে-লেখা অজানা মডেলে আগের entry[5] fallback)। নতুন হেল্পার `isStaleVersionAutoUserAgent()` UA-র "Android N" টোকেন পার্স করে `effectiveAndroidVersion()`-এর সঙ্গে মেলায় — শুধু যখন UA-র মডেল == effectiveModel() আর build id == effectiveBuildId()। Persona চেকেও `tableVersion` → `effectiveAndroidVersion()`, লেবেল `table=` → `RELEASE=`। Python সিমুলেশনে যাচাই করা: পুরোনো জেনারেটর বাগটি পুনরুৎপাদন করে, নতুন জেনারেটর user 1-কে "Android 13; V2310 Build/TP1A.220905.001" দেয়; গার্ড user 1-কে stale=True, user 0-কে False দেয়। প্রত্যাশিত #18 ফল: user 1-র UA `Android 13; V2310 Build/TP1A.220905.001; es-ES` + Chrome/132, Persona `Android version: MATCH — RELEASE=13 | UA Android=13`।
+- **MEID যাচাই:** user 0-র 48407505766138 (১৪-অঙ্কের দশমিক-দেখতে) আর user 1-র c258bc9d9869f8 (১২-অক্ষরের hex) — দুটোই একই নিয়মের বৈধ আউটপুট (১৪ hex অক্ষর; user 0-র মানটি কাকতালীয়ভাবে সব অঙ্ক) — বদলানো হয়নি।
+- **সীমা:** stored pref পুরোনো স্ট্রিং-ই রাখে যতক্ষণ না user প্রোফাইল সেভ করে (read-time গার্ড মাত্র, P36-র মতোই); হাতে-লেখা UA পুরোনো auto UA-র সঙ্গে অক্ষরে অক্ষরে মিললে re-derive হবে (P36-র জানা সীমা)।
+
+### JNI ফিক্স (BoxCore.cpp)
+- `setBuildFieldImpl` আগে সবসময় `FindClass("android/os/Build")` করত — RELEASE/INCREMENTAL/SDK_INT/CODENAME-এর জন্য `Build$VERSION` শাখা ছিল না (fallback পথ আংশিক ভাঙা)। এখন field নাম দেখে শাখা বদলায়; `#include <cstring>` যোগ; ব্যর্থতায় আগের মতোই JNI_FALSE, কখনো ক্র্যাশ/ভুয়া সাফল্য নয়। NativeCore.java ছোঁয়া হয়নি। সীমা: fallback পথ ফোনে কখনো চলেনি (#17-তে reflection 20/20)।
+
+### Fallback UA ফিক্স (WebViewUserAgentHook.java:303)
+- `syntheticFallbackUa()` "Android 14" হার্ডকোড করত — এখন `effectiveAndroidVersion()` থেকে নেয় (null/খালি হলে "14" fallback)। এই পথ শুধু `effectiveUserAgent()` throw করলে চলে — কার্যত ফোনে অপ্রমাণযোগ্য।
+
+### A-ফিক্স — অডিট A-র ৫টা ভাঙা + hardening
+- **Fix A1 — `IWifiManagerProxy.java` (`GetSingleScanResults`)** — `getSingleScanResults()` হুক ছিল না; `buildFakeScanResults()` দিয়ে যোগ।
+- **Fix A2 — `IWifiManagerProxy.java` (`GetFactoryMacAddresses`)** — `getFactoryMacAddresses()` হুক যোগ; `effectiveMacAddress()` ফেরে, exception-এ DEFAULT_FAKE_MAC।
+- **Fix A3 — `IPhoneSubInfoProxy.java` (৬টি no-arg হুক)** — `getDeviceId` / `getSubscriberId` / `getIccSerialNumber` / `getLine1Number` / `getVoiceMailNumber` / `getVoiceMailAlphaTag` — helper পথে ফেক; voicemail-এর কোনো helper রেপোতে নেই, তাই `""` (empty = FAKE)।
+- **Fix A4 — `HookAudit.java` WATCHED** — `getPrivilegedConnectedNetwork` যোগ (null → EMPTY)।
+- **Fix A5 — `IBluetoothManagerProxy.java` (মৃত কোড)** — কখনো fire না করা `GetBondedDevices` inner class মোছা (+ অব্যবহৃত import); getAddress/getName আগের মতোই।
+- **Hardening** — IPhoneSubInfo-র ৭ হুক + ITelephony identity হুক (`getDeviceId` / `getImeiForSlot` / `getMeidForSlot` / `getSubscriberId` / `getSimSerialNumber` + `getDeviceIdWithFeature`) এখন নিজের try/catch-এ — ব্যর্থতায় ফেক/খালি, কখনো আসল মান fall-through নয়; `getDhcpInfo` নিজের try/catch; `getConnectionInfo`-এ reflection ব্যর্থতায় HookAudit ERROR লাইন (আগে নীরব blind spot ছিল)।
+- **WATCHED-এ ৭ নাম** — `getIccSerialNumber`, `getLine1Number`, `getVoiceMailNumber`, `getVoiceMailAlphaTag`, `getFactoryMacAddresses`, `getPrivilegedConnectedNetwork`, `getLinkProperties`; `matchesProfile`-এ নতুন ব্রাঞ্চ (ফোন নম্বর, SIM serial, scan, factory-MAC element-wise, LinkProperties profile-IP)।
+- **ফলো-আপে যোগ (AOSP যাচাই করে)** — `getVoiceMailNumberForSubscriber` + `getVoiceMailAlphaTagForSubscriber` হুক (`IPhoneSubInfoProxy.java:319,332`; AOSP `PhoneSubInfoController`-এ দুটোই `getVoiceMailNumber(ForSubscriber)`-কে delegate করে); WATCHED-এ যোগ (`HookAudit.java:124-125`)। `getCompleteVoiceMailNumber(ForSubscriber)`-এর জন্য হুক লাগে না — যাচাই করা: বর্তমান AOSP master `IPhoneSubInfo.aidl`-এ এই মেথড নেই, আর পুরোনো AOSP-তে এটা @hide + CALL_PRIVILEGED (সাধারণ অ্যাপ ডাকতে পারে না) — NOT_DONE দেখুন।
+
+### B-ফিক্স — অডিট B-র ভাঙা হুক
+- **Fix B1 — `ILocationManagerProxy.java` (মৃত `GetLastKnownLocation` মোছা)** — আধুনিক `ILocationManager` AIDL-এ `getLastKnownLocation` মেথডই নেই — এই প্রক্সি কখনো fire করত না। `getLastLocation`-ই আসল পথ — ছোঁয়া হয়নি।
+- **Fix B2 — `ILocationManagerProxy.java` (`GetAllProviders` / `isProviderEnabledForUser`)** — fake location বন্ধ থাকলেও `[GPS, NETWORK]` ফেরত দিত আর GPS ছাড়া সব provider false দেখাত। এখন fake বন্ধ থাকলে আসল মান pass-through (`getLastLocation`-এর একই fake-on/fake-off প্যাটার্ন)।
+- **Fix B3 — `BActivityThread.java` (redirect early-return)** — `/proc/cpuinfo` (১টা), `/proc/version` (২টা), `/sys` serial (১টা) — আসল ফাইল না পেলে চুপচাপ return হতো, Diagnostics-এ কিছু আসত না। এখন প্রতিটিতে `HookAudit.recordPine("IOCore.addRedirect(...)", "BY_DESIGN", কারণ)`। `"SKIPPED"` কোডবেসে কোথাও নেই — ফাইলের একমাত্র skip নজির `Xposed.Scope.skip`-এর `"BY_DESIGN"` ব্যবহার করা হয়েছে।
+- **Fix B4 — `NativeIOHook.cpp` (`logDenied`, ৭টা wrapper)** — open/openat/`__open_2`/`__openat_2`/`__openat`/`__open`/creat-এ `r != 0 && errno == EACCES` ছিল; `r` এখানে fd (সফল হলে ≥ 0) — সফল open-এ stale errno থাকলেই ভুয়া denial লগ হতো। এখন `r < 0`। বাকি ১২টা `r != 0` লাইন 0/-1 ফেরত দেয় — ওখানে সঠিক, ছোঁয়া হয়নি।
+- **Fix B5 — `NativeIOHook.cpp` (৩২-বিট armeabi-v7a GOT পোর্ট)** — আগে `#else` শাখায় `install()` শুধু লগ করে কিছু করত না — ৩২-বিট ক্লোন প্রসেসে নেটিভ `/proc/cpuinfo` পড়ায় আসল মানই আসত। এখন একই GOT patcher arm64 + 32-bit ARM দুটোতেই চলে: relocation ফরম্যাটের পার্থক্য (arm64 RELA বনাম 32-bit ARM REL) `NIOH_*` ম্যাক্রো দিয়ে ঢাকা (`R_ARM_JUMP_SLOT` / `R_ARM_GLOB_DAT`, `Elf32_Rel`, `DT_REL` / `DT_RELSZ`)। ম্যাক্রোগুলো arm64-এ ঠিক আগের টোকেনেই expand করে, তাই arm64 বিল্ড token-identical; fail-open অপরিবর্তিত। `NativeIOHook.h`-র "仅 arm64 实现" কমেন্ট দুই জায়গায় (:32, :35) "arm64 + arm32 实现" করা হয়েছে (ফলো-আপ)।
+- **PM-visibility (ফলো-আপে মার্জ করা)** — `HookAudit.java` ছোঁয়া হয়নি এই রাউন্ডে — ফলো-আপ ওয়ার্কার B-fix-এর exact স্পেস হুবহু বসিয়েছে, কোনো adaptation লাগেনি: WATCHED-এ ৫টি `add` (`HookAudit.java:197-201`, `requestLocationUpdates`-এর ঠিক পরে); `matchesProfile`-এ ৪টি ব্রাঞ্চ (`:506-585`, `getSerialForPackage`-এর ঠিক পরে); হেল্পার `unwrapPmList` / `pmListPackageName` / `sameSignatures` (`:814-844`); import ৫টি যোগ। যাচাই করা: ৫টি `@ProxyMethod` নাম `IPackageManagerProxy.java`-তে আছে; installer হুক সত্যিই `"com.android.vending"` ফেরে; `GmsCore.isGoogleAppOrService(String)` আছে। Perf নোট (ব্লকার নয়): installed-lists ব্রাঞ্চ প্রতিটি এন্ট্রির জন্য `getPackageInfo(pkg, 0, userId)` দিয়ে virtual PM আবার কোয়েরি করে — বড় লিস্টে dispatcher থ্রেডে চলে।
+
+### D-ফিক্স — অডিট D-র ৫টা ভাঙা হুক
+- **Fix D1 — `SensorHook.java` (`hookGetDynamicSensorList()`)** — `SensorManager.getDynamicSensorList(int)` কোথাও হুক ছিল না (grep 0 hit), NOT_DONE-তেও লেখা ছিল না। `hookGetSensorList()`-এর একই `fakeSensorList(type, real)` পথ: প্রোফাইল roster → PROFILE, fabrication ব্যর্থ হলে filtered real list → FAKE, অজানা মডেলে আসল list → REAL; audit নাম `Pine.SensorManager.getDynamicSensorList`। API 24-এর নিচে মেথড নেই — `NoSuchMethodException` skip, ERROR নয়। সীমা: ফেক সেন্সরে `mIsDynamicSensor=false` থাকে (NOT_DONE দেখুন)।
+- **Fix D2 — `MicrophoneCharacteristicsHook.java` (`hookMicrophoneGetter()`, নতুন `sReadingRealType` + `readRealType()`)** — গেটার এখন প্রথমে আসল `getType()` পড়ে (ThreadLocal re-entrancy গার্ড — Camera2-র `sReadingRealFacing`-এর একই প্যাটার্ন)। শুধু `TYPE_BUILTIN_MIC` হলে আগের জেনেরিক মান (description "Built-in Microphone" / address "" / TYPE_BUILTIN_MIC / LOCATION_MAINBODY) বসে; BT/USB মাইক pass-through, audit REAL। type পড়া ব্যর্থ হলে fail-open pass-through। `getMicrophones()` list আগের মতোই আসল + REAL।
+- **Fix D3 — `CameraCharacteristicsHook.java` (`fakeParametersValue()`)** — `getSupportedPictureSizes` / `getSupportedPreviewSizes` / `getSupportedVideoSizes`-এ `newCameraSize()` ব্যর্থ হলে আর `Collections.emptyList()` নয়, `null` ফেরে — `hookParametersMethod()`-এর `fake == null → return` পথে আসল list pass-through হয়। `Collections` import সরানো হয়েছে।
+- **Fix D4 — `CameraCharacteristicsHook.java` (নতুন `facingFromCameraInfo()`, `sReadingRealCameraInfo` গার্ড)** — `Camera.open(int)`-এর afterCall-এ `Camera.getCameraInfo(id, info)` (public API) দিয়ে আসল facing পড়া হয়; read সফল কিন্তু facing back/front নয় (external ক্যামেরা) → -1; read ব্যর্থ হলে fail-open পুরোনো 0=back/1=front অনুমান; অজানা id → -1। `open()` (no-arg) আগের মতোই back ধরে (id নেই)। সৎ নোট: `getCameraInfo`-এ আজ কোনো হুক নেই (repo-wide grep 0 hit), তাই গার্ডের কোনো reader নেই — ভবিষ্যৎ হুকের জন্য defensive shape।
+- **Fix D5 — `BAccountManagerService.java` (`readUserAccountsFile()` + `loadAccounts()`)** — পড়া এখন `new AtomicFile(file).openRead()` — `.conf` না থাকলে `.bak` restore হয়। `loadAccounts()` orphan `.conf.bak` নামকে base `.conf` পথে translate করে (প্রতি user একবারই পড়া হয়, `loadedUserIds` সেট), আর `readUserAccountsFile()` শুধু file + backup দুটোই না থাকলে null ফেরে। `deleteUser()` / `deleteAccountsFile()` অপরিবর্তিত; legacy migration reader ছোঁয়া হয়নি।
+
+### Hook health — Part 3 (Diagnostics-এ প্রতিটি হুকের সফল/ব্যর্থ)
+- **নতুন `HookHealth.java` (৪৯৫ লাইন)** — ৬৭টি কী-র EXPECTED টেবিল (গ্রুপ অনুযায়ী স্থির ক্রম, যাতে দুটি export তুলনা করা যায়)। ফাইল `filesDir/diagnostics/hook-health-<userId>.txt` (HookAudit-এর প্যাটার্ন — host আর :pN ক্লোন একই UID/data dir শেয়ার করে, তাই host Diagnostics পড়তে পারে)। `begin()` overwrite করে (কখনো append নয়), হেডারে user + pkg + ক্লোন-স্টার্ট টাইমস্ট্যাম্প; `record()` package জানা না থাকলে মেমরিতে বাফার করে (HookManager.init doAttachBaseContext-এ চলে, AppConfig তখনো সেট হয়নি), তারপর auto-begin; সব public এন্ট্রি try/catch (Throwable), কখনো throw করে না; reason এক লাইন, ১২০ অক্ষর।
+- **ওয়ারিং:** `HookManager.injectAll()` প্রতিটি injector-এর `proxy.<ClassName>` কী রেকর্ড করে (৫০টি injector — injectHook() ফেরা = OK, throw = FAILED; version-gated else-শাখায় SKIPPED); `checkEnv`/`checkAll` re-injection-ও রেকর্ড করে। `BActivityThread.handleBindApplication` শুরুতে `HookHealth.begin(getUserId(), packageName)` (:337); ১১টি static কী — `fake.fakeStorageManagerStatus` (Android 11-এর নিচে SKIPPED), `fake.fakeWidevineDeviceId`, `fake.fakeWlanMac`, `fake.fakeSystemProperties`, `pine.WebViewUserAgentHook.install`, `pine.CameraCharacteristicsHook.install`, `pine.MicrophoneCharacteristicsHook.install`, `pine.SensorHook.install`, `build.BuildFields.apply` (আসল per-field চেক — `isApplied()` + `getFieldResults()` অ্যাক্সেসর আগেই ছিল; সব PROFILE হলে OK, নইলে FAILED + REAL ফিল্ডের নাম), `fake.fakeProcIdentityFiles`, `xposed.loadXposed`। `loadXposed`-এ per-module `recordModule` (disabled → SKIPPED, scope-fail → SKIPPED, load সফল → OK, catch → FAILED)। `BoxCore.cpp`-এ ৬টি নেটিভ কী (`native.JniHook.init`, `native.UnixFileSystemHook.init`, `native.VMClassLoaderHook.init`, `native.BinderHook.init`, `native.NativeIOHook.install`, `native.NativePropertyHook.install` — `isInstalled()` দিয়ে)।
+- **দুটি বিচ্যুতি (ব্রিফ থেকে, কোড অনুযায়ী ঠিক করা):** (১) ব্রিফে লেখা `HookHealth.begin(packageName, getUserId())` — আর্গুমেন্টের ক্রম ভুল; সিগনেচার `begin(int userId, String packageName)` — সঠিক ক্রমে লেখা হয়েছে। (২) ব্রিফ শুধু per-module `recordModule` বলেছিল, কিন্তু EXPECTED টেবিলে static `xposed.loadXposed` কী-র ডিফল্ট reason "phase-2 wiring pending" — ওয়্যারিংয়ের পরেও SKIPPED থাকলে ভুল হতো; তাই `loadXposed` শেষে `recordOk` / XP বন্ধ থাকলে `recordSkipped` যোগ করা হয়েছে।
+- **Diagnostics (LogsActivity.kt):** "Hook health" বাটন (viewMode 5), `buildHookHealthText()` প্রতি user-এর ফাইল verbatim জোড়া দেয়, export-এ `=== HOOK HEALTH ===` সেকশন (Persona check-এর পরে, Hook audit-এর আগে), Clear-এ `hook-health-*.txt` মোছে; `strings.xml`-এ `diagnostics_hook_health` = "Hook health"।
+- **সৎ সীমা:** Pine `install()` void → "install() returned" শুধু প্রমাণ করে কলটি ফেরেছে, ভেতরের Pine হুকের সাফল্য নয়; `fake.*` মেথড ভেতরের ব্যর্থতা নিজেরাই গিলে ফেলে (তবে ভেতরের install ব্যর্থতায় `HookAudit.recordPine(…, "ERROR", …)` আছে — reason-এ সেটা লেখা আছে); shadowhook_init/bytehook_init-এর আলাদা error code BoxCore থেকে দেখা যায় না (শুধু aggregate `isInstalled()`)। ProxyHook.install() ইচ্ছা করে বাদ — dead code, কোনো caller নেই।
+
+### মাইক Persona ব্লক (ফলো-আপ — PersonaConsistency.java)
+- হেল্পার `microphoneIdentityProblem()` + `readHookStringConstant()` (:277–343), ক্যামেরা ব্লকের ঠিক পরের স্টাইলে। ব্লক :1436–1465 (ক্যামেরার unfaked-keys লাইন ও Sensors ব্লকের মাঝে): MATCH হলে `matchCount++`/`totalCount++`, MISMATCH হলে `appendName(mismatchNames, "Microphone")`। তারপর "Microphone unfaked paths" REAL লাইন (`getMicrophones()` list real, frequency response/sensitivity/SPL/position/orientation/directionality, `getId()`/`getGroup()`/index, non-builtin মাইক pass-through)। যাচাই করা পাঁচ ভ্যালু (হুক ফাইল থেকে): description "Built-in Microphone", address "", TYPE_BUILTIN_MIC, LOCATION_MAINBODY, sample rate "48000"। **সৎ সীমা (ব্লকের নিজের লেখায় বলা আছে):** এটা internal-consistency, read-back নয় — ক্যামেরা ব্লকের মতোই; হুকের দুটি named constant reflection দিয়ে পড়ে মেলানো হয়েছে, reflection ব্যর্থ হলে fail-closed MISMATCH; address/type/location `install()`-এ inline literal, তাই MATCH টেক্সটে asserted, আবার যাচাই করা হয়নি; হোস্ট Diagnostics থেকে কোনো read-back পথ নেই।
+
+### xCam (C Lab) বান্ডল + অটো-ইনস্টল
+- **`app/src/main/assets/clab/xCam-v1.2.apk` (নতুন, 4,373,651 বাইট)** — upstream xCam v1.2 রিলিজ APK, বাইট-ফর-বাইট যাচাই করা: SHA-256 `22cd5a0cbe043d625e663d40b3d993a09f415e932e0a52117cf11783b8a07ec2`, সাইজ 4,373,651 — দুটোই মিলেছে। APK-টা আসল Xposed মডিউল (যাচাই করা: `META-INF/xposed/java_init.list`-এ এন্ট্রি `com.hazbu.xcam.xposed.XCamModule`, `META-INF/xposed/module.prop` আছে, dex-এ `com/hazbu/xcam/` ক্লাস)। `app/build.gradle`-এ কোনো `sourceSets` ওভাররাইড নেই, তাই AGP ডিফল্ট `app/src/main/assets` প্যাকেজ করে। সোর্স ভেন্ডর করা হয়নি — xCam সোর্সে Kotlin 1.5+ `lowercase()` আছে, CloneLab Kotlin 1.4.31-এ কম্পাইলই হতো না; আর xCam বিল্ড করতে Gradle 9.5.0 / AGP 9.3.1 / JDK 17 লাগে, CloneLab-এর JDK 11 / AGP 4.0.1 দিয়ে বিল্ড করা যায় না। তাই প্রিবিল্ট APK-ই একমাত্র পথ।
+- **`app/src/main/assets/clab/LICENSE-xCam-GPL-3.0.txt` (নতুন, 32,496 বাইট)** — xCam-এর GPL-3.0 লাইসেন্সের কপি। সোর্স + attribution: xCam, https://github.com/hazbu/xCam, tag v1.2, commit c0a8b1d (2026-10-15), Copyright (C) 2026 hazbu, GPL-3.0।
+- **`app/src/main/java/com/clonelab/app/data/profile/CLabInstaller.kt` (নতুন)** — বান্ডল ইনস্টলার। `ensureInstalled()` / `ensureInstalledAndScoped()`: asset → cacheDir `clab-xcam-v1.2.apk`-এ কপি করে সাইজ (4,373,651) + SHA-256 যাচাই করে, তারপর `BlackBoxCore.installXPModule(File)` দিয়ে ইনস্টল করে, `BXposedManager.setModuleEnable(CLAB_PACKAGE, true)` দিয়ে এনেবল করে। সব ব্যাকগ্রাউন্ড থ্রেডে, fail-open — asset না থাকলে বা ইনস্টল ফেইল করলে শুধু `(false, কারণ)` ফেরে, কখনো throw করে না, ক্র্যাশ করে না। Kotlin 1.4-সেফ (কোনো `lowercase()` নেই)।
+- **অটো-ইনস্টলের দুই হুক (enable পাথ)** —
+  - `app/src/main/java/com/clonelab/app/view/xp/XpActivity.kt:onStart` — Xposed পেজ প্রথমবার খুললে (প্রতি প্রসেসে একবার, `autoAttemptDone` ফ্ল্যাগ) বান্ডল C Lab ইনস্টল + এনেবল করে; সফল হলে মডিউল তালিকা রিফ্রেশ হয়, ব্যর্থ হলে একবার টোস্ট।
+  - `app/src/main/java/com/clonelab/app/view/profile/UserProfileActivity.kt:addPatch30CLabFields` — Xposed অন কিন্তু C Lab নেই/অফ থাকলে "Install C Lab now (bundled xCam v1.2)" বাটন আসে; চাপলে ইনস্টল + এনেবল হয়ে সেকশনটা জায়গাতেই আবার তৈরি হয় (scope সুইচসহ)। Xposed অফ থাকলে বাটন আসে না। গ্লোবাল Xposed টগল (`SettingFragment.kt:38`, `BlackBoxCore.setXPEnable`) ছোঁয়া হয়নি — ওখানে চুপচাপ APK ইনস্টল করা ঠিক নয়।
+- **সংশোধন — ব্রিফের ধাপ 4(b) ভুল ছিল, কোড অনুযায়ী করা হয়েছে।** ব্রিফে বলা ছিল `installPackageAsUser` দিয়ে ওই virtual userId-তে ইনস্টল করতে — সেটা করলে xCam সাধারণ ক্লোন অ্যাপ হিসেবে ইনস্টল হতো, মডিউল হিসেবে নয়। কোড পড়ে যাচাই করা: `BPackageManagerService.installPackageAsUserLocked` FLAG_XPOSED + userId ≠ USER_XPOSED হলে এরর দেয় ("Please install the XP module in XP module management"); মডিউল একবারই, গ্লোবালি, `BUserHandle.USER_XPOSED` (-4)-এ ইনস্টল হয় (`BlackBoxCore.installXPModule(File)`, `BlackBoxCore.java:237-240`)। Per-user/per-clone নিয়ন্ত্রণ ইনস্টল দিয়ে নয়, scope দিয়ে (`XposedConfig.scopeState`, `BActivityThread.loadXposed`-এর গেট)।
+- **রিস্টার্ট মেকানিজম (কোড-যাচাই করা)** — `setModuleEnable` সব ক্লোন প্রসেস মারে, `setModuleScope` শুধু ওই ক্লোনের প্রসেস মারে (`BXposedManagerService.java:92,235`) — চলমান ক্লোন `loadXposed` আবার চালায় না, তাই kill-ই রিস্টার্ট। আলাদা kill কোড লেখা হয়নি।
+- **getInstalledModules / per-user — কোড পড়ে উত্তর** — আলাদা রেজিস্ট্রেশন লাগে না। `BXposedManagerService.getInstalledModules()` প্রতিবার `mPms.getInstalledApplications(GET_META_DATA, USER_XPOSED)` স্ক্যান করে আর `XposedParserCompat.parseModule` দিয়ে পার্স করে — ইনস্টল করলেই পরের কলে তালিকায় আসে। মডিউল per-user ইনস্টল হয় না — একবার, গ্লোবালি (USER_XPOSED)। Per-user যা আছে তা হলো enable (গ্লোবাল) আর scope (`scopeState`)। C Lab default-deny: scope এন্ট্রি না থাকলে কোনো ক্লোনেই লোড হয় না।
+- **C Lab UI attribution** — আলাদা কোনো C Lab strings ফাইল নেই (Patch 30 থেকে স্ট্রিং কোডে হার্ডকোড করা) — তাই `strings.xml` ছোঁয়া হয়নি; `UserProfileActivity.kt`-এর অন-ব্রাঞ্চ হিন্টে এখন "xCam v1.2 by hazbu (https://github.com/hazbu/xCam), GPL-3.0, bundled with CloneLab" লেখা।
+
+## সৎ সীমা
+- **এখানে কম্পাইল হয়নি — এই প্যাচের একমাত্র প্রমাণ পরের GitHub Actions বিল্ড।** ফোন-টেস্টও হয়নি। সবুজ বিল্ড + APK artifact = ঠিক হয়েছে।
+- **অডিট কোড-পাঠ মাত্র — runtime আচরণের প্রমাণ নয়।** WORKING রায় মানে কোড পড়ে ঠিক মনে হয়েছে; ফোনে চালিয়ে প্রমাণ হয়নি এমন হুকের পাশে "ফোন-প্রমাণ বাকি" লেখা আছে। পরের Diagnostics #18 export-ই আসল প্রমাণ — Hook health ব্লকে সব OK আসা + Hook audit-এ নতুন WATCHED নামগুলোতে PROFILE লাইন আসা।
+- **বান্ডল APK upstream ডিফল্ট নিয়েই চলে।** per-user মিডিয়া/সেটিংসের fork adapter (VirtualUserSettings পড়া `refreshSettings()`) এই প্যাচে নেই — আলাদা fork-এর কাজ (NOT_DONE.md, Patch 39)। `CLabSettingsWriter` আগের মতোই remote-prefs পথে লেখে, কিন্তু বান্ডল v1.2 APK SettingsProvider (`content://com.hazbu.xcam.provider`) ছাড়া আর কোনো পথে সেটিংস পড়ে না — তাই প্রোফাইলে বাছা মিডিয়া ফাইল এই বিল্ডে xCam-এ পৌঁছায় কি না, তা অপ্রমাণিত।
+- **ফোন-প্রমাণ এখনো বাকি** — Slog টেস্ট-মডিউলের প্রমাণও (আগের মতোই) বাকি; C Lab-এর প্রমাণ হবে Xposed পেজে xCam দেখা + প্রোফাইলে scope চালু করে ক্লোনে ক্যামেরা ফেক হওয়া।
+- Fix D4-এর আসল প্রমাণ (ভিন্ন id order-এর ডিভাইস) দুই টেস্ট ফোনে দেওয়া যাবে না — দুটোতেই 0=back/1=front; প্রমাণ শুধু কোড-পাঠ। Fix D5-এর `.bak` restore হাতে ক্র্যাশ করিয়ে টেস্ট করা হয়নি। Fix B5-এর ৩২-বিট পোর্ট এখানে কম্পাইল হয়নি, ফোন-টেস্টও হয়নি — GitHub Actions বিল্ডই একমাত্র প্রমাণ (armeabi-v7a `.so` লিংক + ৩২-বিট ক্লোনে নেটিভ `/proc/cpuinfo` redirect)।
+- `HookManager.init()`-এর constructor-ঝুঁকি আর Xposed scope-এর fail-open true (উপরে "অডিটের সতর্কতা" দেখুন) — এই প্যাচে বদলানো হয়নি।
+
+## Patch 39 টেস্ট করার তালিকা (ফোনে)
+1. Patch 39 বিল্ড সবুজ হয় কি না (এটাই এই প্যাচের প্রমাণ) — APK artifact আসে কি না।
+2. Diagnostics-এ `=== HOOK HEALTH ===` ব্লক আসে কি না — সব ৬৭টি কী OK/SKIPPED, কোনো FAILED নেই কি না; ক্লোন না চালালে "no data" লাইন আসে কি না।
+3. Meto-তে নতুন WATCHED নামগুলোতে audit লাইন আসে কি না — `getInstallerPackageName` / `getInstalledPackages` / `getPackageInfo` PROFILE।
+4. user 1-র UA এখন "Android 13; V2310 Build/TP1A.220905.001" হয় কি না; Persona-তে `Android version: MATCH — RELEASE=13 | UA Android=13` আসে কি না।
+5. Settings > Xposed অন করে Xposed পেজ খুললে তালিকায় "xCam" (com.hazbu.xcam) নিজে থেকে আসে কি না, আর এনেবল থাকে কি না।
+6. প্রোফাইল স্ক্রিনে "Install C Lab now" বাটনে ইনস্টল হয় কি না, আর সেকশনটা জায়গাতেই scope সুইচসহ ফিরে আসে কি না।
+7. একটা ক্লোনে scope চালু করে ক্লোনের ক্যামেরা অ্যাপে ফেক ফিড আসে কি না (বান্ডল ডিফল্টে — প্রোফাইলের মিডিয়া ফাইল ধরা হবে না, এটা জানা সীমা)।
+8. Asset না থাকলে / ইনস্টল ফেইল করলে ক্র্যাশ না হয়ে পরিষ্কার টোস্ট আসে কি না (fail-open)।
+9. BT হার্ট-রেট সেন্সর জোড়া থাকলে sensor-অ্যাপে `getDynamicSensorList()` প্রোফাইল roster দেখায় কি না; Hook audit-এ `Pine.SensorManager.getDynamicSensorList` PROFILE লাইন আসে কি না।
+10. BT/USB মাইক জোড়া থাকলে তার type/description আসল থাকে (REAL), builtin মাইকে PROFILE।
+11. ক্যামেরা-অ্যাপে picture/preview/video size list আসে কি না (খালি list নয়)।
+12. Fake location বন্ধ থাকলে ক্লোন অ্যাপে আসল provider list আসে কি না (`getAllProviders` আসল মান, শুধু GPS নয়); fake চালু থাকলে `[GPS, NETWORK]` + GPS-only থাকে কি না।
+13. `/sys` serial পথ না থাকা ফোনে Diagnostics-এ `IOCore.addRedirect(/sys/...)` BY_DESIGN লাইন আসে কি না (আগে কোনো লাইনই আসত না)।
+14. ৩২-বিট-only অ্যাপের ক্লোনে নেটিভ `/proc/cpuinfo` পড়ায় fake Hardware/Serial আসে কি না (৩২-বিট পোর্টের ফোন-প্রমাণ)।
+15. অ্যাকাউন্ট সেভের মাঝে ক্র্যাশের পর অ্যাকাউন্ট ফিরে আসে কি না (জোর করে টেস্ট ঝুঁকিপূর্ণ — না করাই ভালো, শুধু কোড-পাঠ প্রমাণ)।
+
 ## Patch 38 — x86 নেটিভ বিল্ড বাদ (shadowhook-এর x86 সাপোর্ট নেই) (2026-12-03)
 
 ## কেন

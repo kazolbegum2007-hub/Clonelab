@@ -6,6 +6,8 @@ import java.util.HashMap;
 import java.util.Map;
 
 import top.niunaijun.blackbox.BlackBoxCore;
+import top.niunaijun.blackbox.app.BActivityThread;
+import top.niunaijun.blackbox.app.HookHealth;
 import top.niunaijun.blackbox.fake.delegate.AppInstrumentation;
 import top.niunaijun.blackbox.fake.service.HCallbackProxy;
 import top.niunaijun.blackbox.fake.service.IAccessibilityManagerProxy;
@@ -79,6 +81,18 @@ public class HookManager {
     }
 
     public void init() {
+        // Patch 39: start a hook-health file for this clone start.
+        // At doAttachBaseContext time the package is usually still
+        // unknown (AppConfig is set later, by initProcess), so
+        // HookHealth.begin() with a null package only seeds in
+        // memory — the file itself is written once the first record
+        // can resolve the package (see HookHealth.tryAutoBeginLocked)
+        // or the phase-2 begin() at the top of handleBindApplication.
+        // Never throws: a health failure must not break hook setup.
+        try {
+            HookHealth.begin(BActivityThread.getUserId(), BActivityThread.getAppPackageName());
+        } catch (Throwable ignored) {
+        }
         if (BlackBoxCore.get().isBlackProcess() || BlackBoxCore.get().isServerProcess()) {
             addInjector(new IDisplayManagerProxy());
             addInjector(new OsStub());
@@ -127,43 +141,71 @@ public class HookManager {
             if (BuildCompat.isS()) {
                 addInjector(new IActivityClientProxy(null));
                 addInjector(new IVpnManagerProxy());
+            } else {
+                // Patch 39: a gated injector that is never added must
+                // still appear in Hook health as SKIPPED, never absent.
+                HookHealth.recordSkipped("proxy.IActivityClientProxy", "requires Android 12");
+                HookHealth.recordSkipped("proxy.IVpnManagerProxy", "requires Android 12");
             }
             // 11.0
             if (BuildCompat.isR()) {
                 addInjector(new IPermissionManagerProxy());
+            } else {
+                HookHealth.recordSkipped("proxy.IPermissionManagerProxy", "requires Android 11");
             }
             // 13.0
             if (BuildCompat.isTiramisu()) {
                 addInjector(new ILocaleManagerProxy());
+            } else {
+                HookHealth.recordSkipped("proxy.ILocaleManagerProxy", "requires Android 13");
             }
             // 10.0
             if (BuildCompat.isQ()) {
                 addInjector(new IActivityTaskManagerProxy());
+            } else {
+                HookHealth.recordSkipped("proxy.IActivityTaskManagerProxy", "requires Android 10");
             }
             // 9.0
             if (BuildCompat.isPie()) {
                 addInjector(new ISystemUpdateProxy());
+            } else {
+                HookHealth.recordSkipped("proxy.ISystemUpdateProxy", "requires Android 9");
             }
             // 8.0
             if (BuildCompat.isOreo()) {
                 addInjector(new IAutofillManagerProxy());
                 addInjector(new IDeviceIdentifiersPolicyProxy());
                 addInjector(new IStorageStatsManagerProxy());
+            } else {
+                HookHealth.recordSkipped("proxy.IAutofillManagerProxy", "requires Android 8.0");
+                HookHealth.recordSkipped("proxy.IDeviceIdentifiersPolicyProxy", "requires Android 8.0");
+                HookHealth.recordSkipped("proxy.IStorageStatsManagerProxy", "requires Android 8.0");
             }
             // 7.1
             if (BuildCompat.isN_MR1()) {
                 addInjector(new IShortcutManagerProxy());
+            } else {
+                HookHealth.recordSkipped("proxy.IShortcutManagerProxy", "requires Android 7.1");
             }
             // 7.0
             if (BuildCompat.isN()) {
                 addInjector(new INetworkManagementServiceProxy());
+            } else {
+                HookHealth.recordSkipped("proxy.INetworkManagementServiceProxy", "requires Android 7.0");
             }
             // 6.0
             if (BuildCompat.isM()) {
                 addInjector(new IFingerprintManagerProxy());
                 addInjector(new IGraphicsStatsProxy());
+            } else {
+                HookHealth.recordSkipped("proxy.IFingerprintManagerProxy", "requires Android 6.0");
+                HookHealth.recordSkipped("proxy.IGraphicsStatsProxy", "requires Android 6.0");
             }
         }
+        // Patch 39: in the host Main process no injector is added at
+        // all (the branch above is false) — nothing is recorded, and
+        // no health file is written. The host is not a clone; a
+        // missing file means "no clone started yet", which is correct.
         injectAll();
     }
 
@@ -171,7 +213,13 @@ public class HookManager {
         IInjectHook iInjectHook = mInjectors.get(clazz);
         if (iInjectHook != null && iInjectHook.isBadEnv()) {
             Log.d(TAG, "checkEnv: " + clazz.getSimpleName() + " is bad env");
-            iInjectHook.injectHook();
+            try {
+                iInjectHook.injectHook();
+                HookHealth.recordOk("proxy." + iInjectHook.getClass().getSimpleName(),
+                        "re-injected (bad env) — injectHook() returned");
+            } catch (Throwable e) {
+                HookHealth.recordFailed("proxy." + iInjectHook.getClass().getSimpleName(), e);
+            }
         }
     }
 
@@ -180,7 +228,13 @@ public class HookManager {
             IInjectHook iInjectHook = mInjectors.get(aClass);
             if (iInjectHook != null && iInjectHook.isBadEnv()) {
                 Log.d(TAG, "checkEnv: " + aClass.getSimpleName() + " is bad env");
-                iInjectHook.injectHook();
+                try {
+                    iInjectHook.injectHook();
+                    HookHealth.recordOk("proxy." + iInjectHook.getClass().getSimpleName(),
+                            "re-injected (bad env) — injectHook() returned");
+                } catch (Throwable e) {
+                    HookHealth.recordFailed("proxy." + iInjectHook.getClass().getSimpleName(), e);
+                }
             }
         }
     }
@@ -191,11 +245,21 @@ public class HookManager {
 
     void injectAll() {
         for (IInjectHook value : mInjectors.values()) {
+            // Patch 39: record the REGISTRATION result of every binder
+            // proxy. A proxy has no install() — injectHook() IS its
+            // install — so OK here means "proxy registered", FAILED
+            // means the proxy never hooked anything (and therefore no
+            // call of it can ever appear in Hook audit). The reason
+            // says so on the line itself. HookHealth never throws.
+            String key = "proxy." + value.getClass().getSimpleName();
             try {
                 Slog.d(TAG, "hook: " + value);
                 value.injectHook();
-            } catch (Exception e) {
+                HookHealth.recordOk(key,
+                        "injectHook() returned (binder proxy registered; calls are audited in Hook audit)");
+            } catch (Throwable e) {
                 Slog.d(TAG, "hook error: " + value);
+                HookHealth.recordFailed(key, e);
             }
         }
     }

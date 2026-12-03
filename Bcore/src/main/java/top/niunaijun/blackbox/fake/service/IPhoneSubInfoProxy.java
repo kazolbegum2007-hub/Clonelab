@@ -10,6 +10,7 @@ import top.niunaijun.blackbox.fake.hook.MethodHook;
 import top.niunaijun.blackbox.fake.hook.ProxyMethod;
 import top.niunaijun.blackbox.utils.MethodParameterUtils;
 import top.niunaijun.blackbox.utils.Md5Utils;
+import top.niunaijun.blackbox.utils.Slog;
 
 /**
  * Created by BlackBox on 2022/2/26.
@@ -126,7 +127,14 @@ public class IPhoneSubInfoProxy extends ClassInvocationStub {
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             // Patch 22: the profile / derived line-1 number, like
             // getMsisdnForSubscriber below — never the real number.
-            return phoneNumber();
+            // Patch 39: fail closed (ISubProxy style) — an exception
+            // used to reach the dispatcher, which runs the REAL call.
+            try {
+                return phoneNumber();
+            } catch (Throwable t) {
+                Slog.w(TAG, "getLine1NumberForSubscriber failed; returning null", t);
+                return null;
+            }
         }
     }
 
@@ -140,7 +148,12 @@ public class IPhoneSubInfoProxy extends ClassInvocationStub {
     public static class GetSubscriberIdForSubscriber extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            return subscriberId();
+            try {
+                return subscriberId();
+            } catch (Throwable t) {
+                Slog.w(TAG, "getSubscriberIdForSubscriber failed; returning empty", t);
+                return "";
+            }
         }
     }
 
@@ -148,7 +161,12 @@ public class IPhoneSubInfoProxy extends ClassInvocationStub {
     public static class GetIccSerialNumberForSubscriber extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            return simSerial();
+            try {
+                return simSerial();
+            } catch (Throwable t) {
+                Slog.w(TAG, "getIccSerialNumberForSubscriber failed; returning empty", t);
+                return "";
+            }
         }
     }
 
@@ -156,7 +174,12 @@ public class IPhoneSubInfoProxy extends ClassInvocationStub {
     public static class GetMsisdnForSubscriber extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            return phoneNumber();
+            try {
+                return phoneNumber();
+            } catch (Throwable t) {
+                Slog.w(TAG, "getMsisdnForSubscriber failed; returning null", t);
+                return null;
+            }
         }
     }
 
@@ -164,7 +187,12 @@ public class IPhoneSubInfoProxy extends ClassInvocationStub {
     public static class GetDeviceIdForSubscriber extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            return deviceId();
+            try {
+                return deviceId();
+            } catch (Throwable t) {
+                Slog.w(TAG, "getDeviceIdForSubscriber failed; returning empty", t);
+                return "";
+            }
         }
     }
 
@@ -172,7 +200,12 @@ public class IPhoneSubInfoProxy extends ClassInvocationStub {
     public static class GetImeiForSubscriber extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            return deviceId();
+            try {
+                return deviceId();
+            } catch (Throwable t) {
+                Slog.w(TAG, "getImeiForSubscriber failed; returning empty", t);
+                return "";
+            }
         }
     }
 
@@ -180,7 +213,132 @@ public class IPhoneSubInfoProxy extends ClassInvocationStub {
     public static class GetMeidForSubscriber extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            return meid();
+            try {
+                return meid();
+            } catch (Throwable t) {
+                Slog.w(TAG, "getMeidForSubscriber failed; returning empty", t);
+                return "";
+            }
+        }
+    }
+
+    // Patch 39: the no-arg legacy variants of the same IPhoneSubInfo
+    // methods. Only the *ForSubscriber variants were hooked, but the
+    // no-arg names still exist on IPhoneSubInfo (AOSP) and a caller
+    // reaching them would get the REAL value. Values come from the
+    // same helpers as the *ForSubscriber variants. Modern
+    // TelephonyManager routes via *ForSubscriber, so these are
+    // belt-and-braces — but a leak through them is real. Names are
+    // matched by string, so a name that does not exist on some
+    // version simply never matches.
+    // Voicemail: there is no *ForSubscriber voicemail hook in this
+    // repo to mirror (and no voicemail helper) — the number and the
+    // alpha tag are carrier-stored values with no profile fake, so
+    // both return "" (empty = FAKE), never the real voicemail data.
+    @ProxyMethod("getDeviceId")
+    public static class GetDeviceId extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            try {
+                return deviceId();
+            } catch (Throwable t) {
+                Slog.w(TAG, "getDeviceId failed; returning empty", t);
+                return "";
+            }
+        }
+    }
+
+    @ProxyMethod("getSubscriberId")
+    public static class GetSubscriberId extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            try {
+                return subscriberId();
+            } catch (Throwable t) {
+                Slog.w(TAG, "getSubscriberId failed; returning empty", t);
+                return "";
+            }
+        }
+    }
+
+    @ProxyMethod("getIccSerialNumber")
+    public static class GetIccSerialNumber extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            try {
+                return simSerial();
+            } catch (Throwable t) {
+                Slog.w(TAG, "getIccSerialNumber failed; returning empty", t);
+                return "";
+            }
+        }
+    }
+
+    @ProxyMethod("getLine1Number")
+    public static class GetLine1Number extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            try {
+                return phoneNumber();
+            } catch (Throwable t) {
+                Slog.w(TAG, "getLine1Number failed; returning null", t);
+                return null;
+            }
+        }
+    }
+
+    @ProxyMethod("getVoiceMailNumber")
+    public static class GetVoiceMailNumber extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            return "";
+        }
+    }
+
+    @ProxyMethod("getVoiceMailAlphaTag")
+    public static class GetVoiceMailAlphaTag extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            return "";
+        }
+    }
+
+    // Patch 39: the *ForSubscriber voicemail variants (AOSP
+    // IPhoneSubInfo — verified by web search: PhoneSubInfoController
+    // getVoiceMailNumber delegates to getVoiceMailNumberForSubscriber,
+    // and PhoneSubInfoProxy implements both
+    // getVoiceMailNumberForSubscriber and
+    // getVoiceMailAlphaTagForSubscriber). The no-arg hooks above do
+    // not cover a caller reaching the subscriber variants (modern
+    // TelephonyManager routes via *ForSubscriber). Same "" fake as
+    // the no-arg hooks — the number and the alpha tag are
+    // carrier-stored values with no profile fake, so "" (empty =
+    // FAKE), never the real voicemail data. Names are matched by
+    // string, so a name that does not exist on some version simply
+    // never matches.
+    @ProxyMethod("getVoiceMailNumberForSubscriber")
+    public static class GetVoiceMailNumberForSubscriber extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            try {
+                return "";
+            } catch (Throwable t) {
+                Slog.w(TAG, "getVoiceMailNumberForSubscriber failed; returning empty", t);
+                return "";
+            }
+        }
+    }
+
+    @ProxyMethod("getVoiceMailAlphaTagForSubscriber")
+    public static class GetVoiceMailAlphaTagForSubscriber extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            try {
+                return "";
+            } catch (Throwable t) {
+                Slog.w(TAG, "getVoiceMailAlphaTagForSubscriber failed; returning empty", t);
+                return "";
+            }
         }
     }
 }

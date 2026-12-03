@@ -329,6 +329,12 @@ public class BActivityThread extends IBActivityThread.Stub {
     public synchronized void handleBindApplication(String packageName, String processName) {
         if (isInit())
             return;
+        // Patch 39 (HookHealth phase-2 wiring): start of a clone start —
+        // overwrite the per-user health file and re-seed every expected
+        // key as SKIPPED, so a stale file from an older clone start
+        // (including a process reuse) can never survive. begin() never
+        // throws. Argument order is (userId, packageName).
+        HookHealth.begin(getUserId(), packageName);
         try {
             CrashHandler.create();
         } catch (Throwable ignored) {
@@ -381,26 +387,94 @@ public class BActivityThread extends IBActivityThread.Stub {
         }
         assert packageContext != null;
         IOCore.get().enableRedirect(packageContext);
-        fakeStorageManagerStatus();
-        fakeWidevineDeviceId();
-        fakeWlanMac();
-        fakeSystemProperties();
+        // Patch 39 (HookHealth phase-2 wiring): one recorder call per
+        // install site. The fake.* methods are void and swallow their
+        // inner failures (an inner Pine install failure is a HookAudit
+        // ERROR line), so OK here means "returned without throwing",
+        // not a per-hook success proof — the reason says so.
+        if (!BuildCompat.isR()) {
+            HookHealth.recordSkipped("fake.fakeStorageManagerStatus",
+                    "requires Android 11");
+        } else {
+            try {
+                fakeStorageManagerStatus();
+                HookHealth.recordOk("fake.fakeStorageManagerStatus",
+                        "returned (inner Pine failure, if any, is a HookAudit ERROR line)");
+            } catch (Throwable e) {
+                HookHealth.recordFailed("fake.fakeStorageManagerStatus", e);
+            }
+        }
+        try {
+            fakeWidevineDeviceId();
+            HookHealth.recordOk("fake.fakeWidevineDeviceId",
+                    "returned (covers the two MediaDrm Pine hooks inside; inner failure, if any, is a HookAudit ERROR line)");
+        } catch (Throwable e) {
+            HookHealth.recordFailed("fake.fakeWidevineDeviceId", e);
+        }
+        try {
+            fakeWlanMac();
+            HookHealth.recordOk("fake.fakeWlanMac",
+                    "returned (covers the NetworkInterface Pine hooks inside; inner failure, if any, is a HookAudit ERROR line)");
+        } catch (Throwable e) {
+            HookHealth.recordFailed("fake.fakeWlanMac", e);
+        }
+        try {
+            fakeSystemProperties();
+            HookHealth.recordOk("fake.fakeSystemProperties",
+                    "returned (covers the SystemProperties.get Pine hooks; inner failure, if any, is a HookAudit ERROR line)");
+        } catch (Throwable e) {
+            HookHealth.recordFailed("fake.fakeSystemProperties", e);
+        }
         // Patch 24 (Audit 8 §1): fake WebView User-Agent per user.
         // Must run after WebView.setDataDirectorySuffix above
         // (reading the real default UA initialises the provider)
         // and before any app code creates a WebView.
-        WebViewUserAgentHook.install();
+        // Patch 39 (HookHealth phase-2 wiring): install() is void and
+        // its inner Pine hooks each try/catch internally, so OK here
+        // means only "install() returned", not that every inner Pine
+        // hook succeeded — the reason says so.
+        try {
+            WebViewUserAgentHook.install();
+            HookHealth.recordOk("pine.WebViewUserAgentHook.install",
+                    "install() returned");
+        } catch (Throwable e) {
+            HookHealth.recordFailed("pine.WebViewUserAgentHook.install", e);
+        }
         // Patch 32 (research Group 10): camera/mic CHARACTERISTICS
         // per user — what the camera/mic IS, not the content (that
         // is C Lab, Patch 30). Hooks only; no value is read at
         // install time (the profile loads later, in
         // onBeforeCreateApplication) — values resolve at call time.
-        CameraCharacteristicsHook.install();
-        MicrophoneCharacteristicsHook.install();
+        // Patch 39 (HookHealth phase-2 wiring): install() is void and
+        // its inner Pine hooks each try/catch internally, so OK here
+        // means only "install() returned", not that every inner Pine
+        // hook succeeded — the reason says so.
+        try {
+            CameraCharacteristicsHook.install();
+            HookHealth.recordOk("pine.CameraCharacteristicsHook.install",
+                    "install() returned");
+        } catch (Throwable e) {
+            HookHealth.recordFailed("pine.CameraCharacteristicsHook.install", e);
+        }
+        try {
+            MicrophoneCharacteristicsHook.install();
+            HookHealth.recordOk("pine.MicrophoneCharacteristicsHook.install",
+                    "install() returned");
+        } catch (Throwable e) {
+            HookHealth.recordFailed("pine.MicrophoneCharacteristicsHook.install", e);
+        }
         // Patch 35: sensor inventory + values per user — hooks only;
         // no value is read at install time (the profile loads later,
         // in onBeforeCreateApplication) — values resolve at call time.
-        SensorHook.install();
+        // Patch 39 (HookHealth phase-2 wiring): same "install()
+        // returned" limit as the camera/mic hooks above.
+        try {
+            SensorHook.install();
+            HookHealth.recordOk("pine.SensorHook.install",
+                    "install() returned");
+        } catch (Throwable e) {
+            HookHealth.recordFailed("pine.SensorHook.install", e);
+        }
 
         AppBindData bindData = new AppBindData();
         bindData.appInfo = applicationInfo;
@@ -441,6 +515,37 @@ public class BActivityThread extends IBActivityThread.Stub {
                 BuildFields.apply();
             } catch (Throwable e) {
                 Slog.e(TAG, "BuildFields.apply failed", e);
+                HookHealth.recordFailed("build.BuildFields.apply", e);
+            }
+            // Patch 39 (HookHealth phase-2 wiring): apply() never
+            // throws, so a bare try/catch proves nothing — read the
+            // per-field results instead (BuildFields.isApplied() +
+            // getFieldResults() exist). OK only when every field is
+            // PROFILE; otherwise FAILED with the REAL field names.
+            if (BuildFields.isApplied()) {
+                Map<String, String> buildResults = BuildFields.getFieldResults();
+                StringBuilder realFields = new StringBuilder();
+                int realCount = 0;
+                for (Map.Entry<String, String> entry : buildResults.entrySet()) {
+                    if ("REAL".equals(entry.getValue())) {
+                        if (realFields.length() > 0) {
+                            realFields.append(", ");
+                        }
+                        realFields.append(entry.getKey());
+                        realCount++;
+                    }
+                }
+                if (realCount == 0) {
+                    HookHealth.recordOk("build.BuildFields.apply",
+                            buildResults.size() + " fields, all PROFILE");
+                } else {
+                    HookHealth.record("build.BuildFields.apply",
+                            HookHealth.STATUS_FAILED,
+                            realCount + " REAL field(s): " + realFields.toString());
+                }
+            } else {
+                HookHealth.recordSkipped("build.BuildFields.apply",
+                        "apply() did not complete");
             }
             // Patch 24: fake /proc + /sys identity files — must run
             // here, after applyUserProfile has populated
@@ -448,7 +553,17 @@ public class BActivityThread extends IBActivityThread.Stub {
             // onBeforeCreateApplication) and before makeApplication
             // loads the clone's code (including native libs whose
             // JNI_OnLoad could read /proc/cpuinfo first).
-            fakeProcIdentityFiles();
+            // Patch 39 (HookHealth phase-2 wiring): the method is void
+            // and each redirect try/catches internally (a per-file
+            // failure is a HookAudit ERROR line), so OK here means
+            // "returned without throwing" — the reason says so.
+            try {
+                fakeProcIdentityFiles();
+                HookHealth.recordOk("fake.fakeProcIdentityFiles",
+                        "returned (per-file failure, if any, is a HookAudit ERROR line)");
+            } catch (Throwable e) {
+                HookHealth.recordFailed("fake.fakeProcIdentityFiles", e);
+            }
             // 业务类尚未加载，把补丁 dex 前插到应用类加载器的 dexElements 头部
             if (packageContext != null) {
                 HotfixManager.inject(packageContext.getClassLoader(), packageName, BActivityThread.getUserId());
@@ -1227,6 +1342,13 @@ public class BActivityThread extends IBActivityThread.Stub {
     private void redirectProcCpuinfo(int userId) throws Throwable {
         String real = readSmallFile(new File("/proc/cpuinfo"));
         if (real == null || real.isEmpty()) {
+            // Patch 39: never return silently — Diagnostics must be
+            // able to tell "redirect skipped" from "redirect installed".
+            // BY_DESIGN is the file's existing skip source (see the
+            // Xposed.Scope.skip line): the phone genuinely has no
+            // readable cpuinfo, so conjuring a fake would be worse.
+            HookAudit.recordPine("IOCore.addRedirect(/proc/cpuinfo)", "BY_DESIGN",
+                    "real /proc/cpuinfo unreadable or empty — no redirect installed");
             return;
         }
         String hardware = VirtualUserSettings.effectiveManufacturer()
@@ -1267,10 +1389,16 @@ public class BActivityThread extends IBActivityThread.Stub {
     private void redirectProcVersion(int userId) throws Throwable {
         String real = readSmallFile(new File("/proc/version"));
         if (real == null || real.isEmpty()) {
+            // Patch 39: record the skip (see redirectProcCpuinfo).
+            HookAudit.recordPine("IOCore.addRedirect(/proc/version)", "BY_DESIGN",
+                    "real /proc/version unreadable or empty — no redirect installed");
             return;
         }
         String version = real.trim();
         if (!version.startsWith("Linux version ")) {
+            // Patch 39: record the skip (see redirectProcCpuinfo).
+            HookAudit.recordPine("IOCore.addRedirect(/proc/version)", "BY_DESIGN",
+                    "unexpected /proc/version format (no 'Linux version ' prefix) — no redirect installed");
             return;
         }
         String rest = version.substring("Linux version ".length());
@@ -1295,6 +1423,11 @@ public class BActivityThread extends IBActivityThread.Stub {
     private void redirectSysSerial(int userId, String sysPath) throws Throwable {
         File real = new File(sysPath);
         if (!real.exists()) {
+            // Patch 39: record the skip (see redirectProcCpuinfo).
+            // This path simply does not exist on this phone — the
+            // normal case for most of SYS_SERIAL_PATHS.
+            HookAudit.recordPine("IOCore.addRedirect(" + sysPath + ")", "BY_DESIGN",
+                    "path does not exist on this phone — no redirect installed");
             return;
         }
         String serial = VirtualUserSettings.effectiveSerial();
@@ -1372,6 +1505,10 @@ public class BActivityThread extends IBActivityThread.Stub {
             List<InstalledModule> installedModules = BXposedManager.get().getInstalledModules();
             for (InstalledModule installedModule : installedModules) {
                 if (!installedModule.enable) {
+                    // Patch 39 (HookHealth phase-2 wiring): one
+                    // recordModule line per module, even when skipped.
+                    HookHealth.recordModule(installedModule.packageName,
+                            HookHealth.STATUS_SKIPPED, "module disabled");
                     continue;
                 }
                 // Patch 30: per-clone Xposed scope — the LSPosed
@@ -1389,6 +1526,10 @@ public class BActivityThread extends IBActivityThread.Stub {
                                 installedModule.packageName + " user=" + getUserId() + " pkg=" + vPackageName);
                     } catch (Throwable ignored) {
                     }
+                    // Patch 39 (HookHealth phase-2 wiring).
+                    HookHealth.recordModule(installedModule.packageName,
+                            HookHealth.STATUS_SKIPPED,
+                            "not scoped to user " + getUserId() + ", pkg " + vPackageName);
                     continue;
                 }
                 try {
@@ -1415,8 +1556,21 @@ public class BActivityThread extends IBActivityThread.Stub {
                     LibXposedLoader.loadModule(moduleFile.getAbsolutePath(), moduleClassLoader, moduleApp,
                             vPackageName, context.getApplicationInfo(), isFirstApplication,
                             context.getClassLoader(), vProcessName);
+                    // Patch 39 (HookHealth phase-2 wiring): loadModule
+                    // returned — the module is loaded for this user +
+                    // clone (scoped: the check above already passed).
+                    HookHealth.recordModule(installedModule.packageName,
+                            HookHealth.STATUS_OK,
+                            "loaded (scoped to user " + getUserId() + ", pkg " + vPackageName + ")");
                 } catch (Throwable e) {
                     e.printStackTrace();
+                    // Patch 39 (HookHealth phase-2 wiring).
+                    String loadMessage = e.getMessage();
+                    HookHealth.recordModule(installedModule.packageName,
+                            HookHealth.STATUS_FAILED,
+                            e.getClass().getSimpleName()
+                                    + (loadMessage == null || loadMessage.length() == 0
+                                            ? "" : ": " + loadMessage));
                 }
             }
             // 模块 .so 在入口类初始化时加载，需要为它补打 IO 重定向
@@ -1428,6 +1582,19 @@ public class BActivityThread extends IBActivityThread.Stub {
                 PineXposed.onPackageLoad(vPackageName, vProcessName, context.getApplicationInfo(), isFirstApplication, context.getClassLoader());
             } catch (Throwable ignored) {
             }
+            // Patch 39 (HookHealth phase-2 wiring): the static Xposed
+            // key — loadXposed() ran to the end. Per-module results
+            // are the xposed.module.* lines above. No keys are added
+            // for rescanIOHook() or PineXposed.onPackageLoad (a rescan
+            // / callback, not a new install).
+            HookHealth.recordOk("xposed.loadXposed",
+                    "loadXposed() returned (per-module results in xposed.module.* lines)");
+        } else {
+            // Patch 39 (HookHealth phase-2 wiring): Xposed not enabled
+            // for this clone (or no package/process known yet) — no
+            // module was attempted.
+            HookHealth.recordSkipped("xposed.loadXposed",
+                    "Xposed not enabled for this clone");
         }
         if (BlackBoxCore.get().isHideXposed()) {
             NativeCore.hideXposed();

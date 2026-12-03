@@ -1,6 +1,9 @@
 package top.niunaijun.blackbox.app;
 
 import android.content.Context;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageInfo;
+import android.content.pm.Signature;
 
 import java.io.BufferedWriter;
 import java.io.File;
@@ -12,12 +15,14 @@ import java.util.Date;
 import java.util.HashSet;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 import black.android.content.pm.BRParceledListSlice;
 
 import top.niunaijun.blackbox.BlackBoxCore;
+import top.niunaijun.blackbox.core.GmsCore;
 import top.niunaijun.blackbox.fake.frameworks.BLocationManager;
 import top.niunaijun.blackbox.utils.Md5Utils;
 import top.niunaijun.blackbox.utils.compat.ParceledListSliceCompat;
@@ -100,6 +105,10 @@ public class HookAudit {
         BY_DESIGN.add("getNetworkTypeForSubscriber");
 
         // IPhoneSubInfo — added in Patch 19 (IPhoneSubInfoProxy).
+        // Patch 39: the no-arg legacy variants live here too;
+        // getDeviceId / getSubscriberId were already watched above
+        // (one table entry covers both proxies — the dispatcher
+        // matches by method name only).
         add("getLine1NumberForSubscriber");
         add("getSubscriberIdForSubscriber");
         add("getIccSerialNumberForSubscriber");
@@ -107,6 +116,13 @@ public class HookAudit {
         add("getDeviceIdForSubscriber");
         add("getImeiForSubscriber");
         add("getMeidForSubscriber");
+        add("getIccSerialNumber");
+        add("getLine1Number");
+        add("getVoiceMailNumber");
+        add("getVoiceMailAlphaTag");
+        // Patch 39: the *ForSubscriber voicemail variants (IPhoneSubInfoProxy).
+        add("getVoiceMailNumberForSubscriber");
+        add("getVoiceMailAlphaTagForSubscriber");
 
         // Device identifiers — IDeviceIdentifiersPolicyProxy (Patch 24).
         add("getSerialForPackage");
@@ -141,14 +157,26 @@ public class HookAudit {
 
         // Wi-Fi — IWifiManagerProxy. getDhcpInfo gained a hook in
         // Patch 21 (profile local IP / gateway / DNS, no longer the
-        // real local IP); getSingleScanResults is the dead wifiscanner
-        // scan hook — watched so a future hook is covered.
+        // real local IP); getSingleScanResults gained its hook in
+        // Patch 39 (it used to live only on the dead wifiscanner
+        // proxy); getFactoryMacAddresses and
+        // getPrivilegedConnectedNetwork gained hooks / watching in
+        // Patch 39 (the first leaked the real factory MACs, the
+        // second returned null with no Diagnostics line).
         add("getConnectionInfo");
         add("getConfiguredNetworks");
         add("getPrivilegedConfiguredNetworks");
         add("getScanResults");
         add("getSingleScanResults");
         add("getDhcpInfo");
+        add("getFactoryMacAddresses");
+        add("getPrivilegedConnectedNetwork");
+
+        // Connectivity — IConnectivityManagerProxy. getLinkProperties
+        // is faked there (Patch 21: real link addresses rewritten to
+        // the profile IP) but was invisible in Diagnostics; watched
+        // since Patch 39.
+        add("getLinkProperties");
 
         // Bluetooth — IBluetoothProxy ("bluetooth" service) and
         // IBluetoothManagerProxy ("bluetooth_manager" service) share the
@@ -164,6 +192,13 @@ public class HookAudit {
         add("getLastKnownLocation");
         add("getCurrentLocation");
         add("requestLocationUpdates");
+
+        // PackageManager — IPackageManagerProxy.
+        add("getInstallerPackageName");
+        add("getInstallSourceInfo");
+        add("getInstalledApplications");
+        add("getInstalledPackages");
+        add("getPackageInfo");
     }
 
     private static void add(String methodName) {
@@ -444,12 +479,14 @@ public class HookAudit {
             // Phone number / MSISDN.
             if ("getLine1NumberForDisplay".equals(method)
                     || "getLine1NumberForSubscriber".equals(method)
+                    || "getLine1Number".equals(method)
                     || "getMsisdnForSubscriber".equals(method)) {
                 return equalsAny(s, VirtualUserSettings.getPhoneNumber());
             }
             // SIM serial (ICCID) — derived from the profile IMSI.
             if ("getSimSerialNumber".equals(method)
-                    || "getIccSerialNumberForSubscriber".equals(method)) {
+                    || "getIccSerialNumberForSubscriber".equals(method)
+                    || "getIccSerialNumber".equals(method)) {
                 String expected = VirtualUserSettings.effectiveSimSerial(VirtualUserSettings.getImsi());
                 return expected != null && expected.equals(s);
             }
@@ -461,6 +498,91 @@ public class HookAudit {
             if ("getSerialForPackage".equals(method)) {
                 String expected = VirtualUserSettings.effectiveSerial();
                 return expected != null && expected.equals(s);
+            }
+            // Patch 39 — installer: the hook returns the constant
+            // "com.android.vending" (IPackageManagerProxy
+            // GetInstallerPackageName). Anything else is the real
+            // installer (or a host fall-through).
+            if ("getInstallerPackageName".equals(method)) {
+                return "com.android.vending".equals(s);
+            }
+            // Patch 39 — install source: InstallSourceInfo is absent
+            // from the SDK 28 stubs, so read it only by reflection
+            // (the proxy builds it the same way). Do NOT use
+            // safeString/toString here — the value must come from
+            // the getters. The hook verifies initiating == installing
+            // == "com.android.vending" and originating == null; a
+            // real-PMS fall-through returns the real installer.
+            if ("getInstallSourceInfo".equals(method)) {
+                try {
+                    Class<?> clazz = Class.forName("android.content.pm.InstallSourceInfo");
+                    String initiating = (String) clazz.getMethod("getInitiatingPackageName").invoke(result);
+                    String installing = (String) clazz.getMethod("getInstallingPackageName").invoke(result);
+                    return "com.android.vending".equals(initiating)
+                            && "com.android.vending".equals(installing);
+                } catch (Throwable ignored) {
+                    return false;
+                }
+            }
+            // Patch 39 — installed lists: the hooks return the
+            // virtual PM's per-user list (BPackageManagerService
+            // getInstalledApplications / getInstalledPackages), which
+            // already hides the cloned GMS shim packages
+            // (GmsCore.isGoogleAppOrService). PROFILE iff every entry
+            // is a real virtual install for this user and none is a
+            // Google app/service. The result is a ParceledListSlice
+            // (unwrap with BRParceledListSlice, as resultContentString
+            // does) — a plain List is accepted too, defensively.
+            if ("getInstalledApplications".equals(method)
+                    || "getInstalledPackages".equals(method)) {
+                java.util.List<?> list = unwrapPmList(result);
+                if (list == null || list.isEmpty()) {
+                    return false;
+                }
+                int userId = BActivityThread.getUserId();
+                for (Object e : list) {
+                    String pkg = pmListPackageName(e);
+                    if (pkg == null) {
+                        return false;
+                    }
+                    if (GmsCore.isGoogleAppOrService(pkg)) {
+                        return false;
+                    }
+                    if (BlackBoxCore.getBPackageManager().getPackageInfo(pkg, 0, userId) == null) {
+                        return false;
+                    }
+                }
+                return true;
+            }
+            // Patch 39 — package info: the hook returns the virtual
+            // PM's parsed record (PackageManagerCompat
+            // .generatePackageInfo: versionName / versionCode /
+            // signatures from the clone APK). PROFILE iff the live
+            // virtual record for the same package agrees on version
+            // and signatures. A real-PMS fall-through (host-visible
+            // package) has no virtual record, so expected == null
+            // reads REAL. signingInfo is NOT compared — whether
+            // generatePackageInfo populates it for the caller's flags
+            // was not verified in this round.
+            if ("getPackageInfo".equals(method)) {
+                if (!(result instanceof PackageInfo)) {
+                    return false;
+                }
+                PackageInfo info = (PackageInfo) result;
+                try {
+                    PackageInfo expected = BlackBoxCore.getBPackageManager()
+                            .getPackageInfo(info.packageName, 0, BActivityThread.getUserId());
+                    if (expected == null) {
+                        return false;
+                    }
+                    if (!Objects.equals(info.versionName, expected.versionName)
+                            || info.versionCode != expected.versionCode) {
+                        return false;
+                    }
+                    return sameSignatures(info.signatures, expected.signatures);
+                } catch (Throwable ignored) {
+                    return false;
+                }
             }
             // Operator code (MCC+MNC) — derived from profile country / IMSI.
             if ("getSimOperator".equals(method)
@@ -493,6 +615,36 @@ public class HookAudit {
                 String ip = VirtualUserSettings.effectiveLocalIp(VirtualUserSettings.getLocalIp());
                 return ip != null && !ip.isEmpty() && s.contains(ip);
             }
+            // Patch 39 — LinkProperties: IConnectivityManagerProxy
+            // rewrites the real link addresses to the profile IP, so
+            // match the profile local IP inside its toString, same
+            // rule as getDhcpInfo above. A real leak still reads REAL.
+            if ("getLinkProperties".equals(method)) {
+                String ip = VirtualUserSettings.effectiveLocalIp(VirtualUserSettings.getLocalIp());
+                return ip != null && !ip.isEmpty() && s.contains(ip);
+            }
+            // Patch 39 — factory MACs: getFactoryMacAddresses returns
+            // a String[], whose plain toString is an opaque object
+            // reference, so compare the ELEMENTS against the profile
+            // MAC (or the fixed fake MAC). Any other address is a
+            // real leak and must still read REAL.
+            if ("getFactoryMacAddresses".equals(method)) {
+                if (result != null && result.getClass().isArray()) {
+                    String mac = VirtualUserSettings.effectiveMacAddress();
+                    int n = Array.getLength(result);
+                    for (int i = 0; i < n; i++) {
+                        Object elem = Array.get(result, i);
+                        if (elem instanceof String) {
+                            String addr = (String) elem;
+                            if ((mac != null && !mac.isEmpty() && mac.equalsIgnoreCase(addr))
+                                    || VirtualUserSettings.DEFAULT_FAKE_MAC.equalsIgnoreCase(addr)) {
+                                return true;
+                            }
+                        }
+                    }
+                }
+                return false;
+            }
             // Patch 22 — subscriptions: a list or a single
             // SubscriptionInfo. Compare content, never instanceof
             // alone: a hook-failure fallback to the real service
@@ -523,6 +675,7 @@ public class HookAudit {
             // case-insensitive (ScanResult prints upper-case BSSIDs,
             // the fakes are lower-case); SSIDs stay case-sensitive.
             if ("getScanResults".equals(method)
+                    || "getSingleScanResults".equals(method)
                     || "getConfiguredNetworks".equals(method)
                     || "getPrivilegedConfiguredNetworks".equals(method)) {
                 String content = resultContentString(result);
@@ -655,6 +808,56 @@ public class HookAudit {
         }
         String s = safeString(result);
         return s == null ? "" : s;
+    }
+
+    /** Unwrap a PackageManager list result: ParceledListSlice or plain List. */
+    private static java.util.List<?> unwrapPmList(Object result) {
+        try {
+            if (ParceledListSliceCompat.isParceledListSlice(result)) {
+                return BRParceledListSlice.get(result).getList();
+            }
+        } catch (Throwable ignored) {
+            // Fall through to the plain-List check.
+        }
+        if (result instanceof java.util.List) {
+            return (java.util.List<?>) result;
+        }
+        return null;
+    }
+
+    /** packageName of one ApplicationInfo / PackageInfo list element. */
+    private static String pmListPackageName(Object element) {
+        try {
+            if (element instanceof ApplicationInfo) {
+                return ((ApplicationInfo) element).packageName;
+            }
+            if (element instanceof PackageInfo) {
+                return ((PackageInfo) element).packageName;
+            }
+        } catch (Throwable ignored) {
+            // Fall through to null.
+        }
+        return null;
+    }
+
+    /** Null-safe Signature[] equality by toCharsString set. */
+    private static boolean sameSignatures(Signature[] a, Signature[] b) {
+        if (a == null || b == null) {
+            return a == b;
+        }
+        if (a.length != b.length) {
+            return false;
+        }
+        java.util.Set<String> set = new java.util.HashSet<String>();
+        for (Signature sig : a) {
+            set.add(sig == null ? null : sig.toCharsString());
+        }
+        for (Signature sig : b) {
+            if (!set.remove(sig == null ? null : sig.toCharsString())) {
+                return false;
+            }
+        }
+        return set.isEmpty();
     }
 
     private static boolean containsIgnoreCase(String haystack, String needle) {
