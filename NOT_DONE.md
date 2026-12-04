@@ -630,3 +630,16 @@ Hook audit-এ ইচ্ছা করে নেওয়া হয়নি:
 - **vcam provider UID-চেক ফিক্স এখনো নেই।** Patch 62-র scope নয়; আলাদা প্যাচের প্রার্থী (ব্যবহারকারীর সিদ্ধান্ত অনুযায়ী)।
 - **xCam / C Lab — HALTED, কখনো নয়।**
 - **ফোন-টেস্টে যাচাই বাকি** — বিল্ড সবুজ; toast-এর পরপরই নেওয়া এক্সপোর্টে Live Trace-এ `[MAKO-GATE]` throw-সাইট লাইন (মোড), Hook Health-এ `mako.Gate.install` OK + `mako.Gate.libapp` / `mako.Gate.hooks`-এর status/reason, অন্য অ্যাপে তিনটেই SKIPPED।
+
+## Patch 64-এ নেই (2026-12-04)
+- **এখানে কম্পাইল করা হয়নি; প্রমাণ শুধু পরের সবুজ extract-triggered GitHub Actions বিল্ড + toast-এর পরপরই নেওয়া fresh Diagnostics এক্সপোর্ট।** নতুন decoder-গুলো (DioException/DioExceptionType/underlying error field layout, cid, অফসেট) টাস্কের analysis রিপোর্ট থেকে নেওয়া — asm/pp.txt/objs.txt নিজে এই ধাপে আবার পড়া হয়নি; diff দেখিয়েছে শুধু Patch 64-র বদলগুলোই আছে — কিন্তু এটা কোড-পড়া যাচাই, কম্পাইল-প্রমাণ নয়। Upload-triggered রানের সবুজ বিল্ড প্রমাণ নয় (ওটা পুরোনো কোড বানায়)।
+- **toast-এর কোনো ফিক্স নেই — শুধু মাপা।** Patch 64 শুধু আসল exception-টার নাম লগ করে; মোড ১-এর কারণ জানা গেলেই ফিক্সের সিদ্ধান্ত হবে, পরের প্যাচে।
+- **কনস্ট্রাক্টরের Dart stack থেকে `DioException.type` ডিকোড করা হয়নি — ইচ্ছা করেই।** named-arg slot-এর ফর্মুলা যাচাই করা যায়নি বলে অনুমান করে ডিকোড করা হয়নি; type শুধু বানানো অবজেক্টের field থেকেই পড়া হয় (0x65a2e0 হুকে)।
+- **Raw HandshakeException কনস্ট্রাক্টর দিয়ে যায় না — coverage gap।** adapter-এর fetch যদি HandshakeException সরাসরি rethrow করে, DIO-CTOR লাইন আসবে না; তখন DIO-ERROR-ই (0x65a2e0) একমাত্র সাক্ষী। fetch→assureDioException লিংক এই Blutter output-এ যাচাই করা যায়নি।
+- **Underlying error-এর message @8 ছাড়া আর কোনো field-অর্ডার প্রমাণিত নয়।** SocketException-এর message @8 objs.txt-র const instance দিয়ে প্রমাণিত; HandshakeException/TlsException/CertificateException/OSError-এর message @8 SDK field-order অনুযায়ী, String-cid চেক দিয়ে প্রতিরক্ষামূলকভাবে ডিকোড করা — ভুল হলে `(message-undecoded)` লেখা হবে, ভুল মান নয়।
+- **DIO-CTOR লাইন একা প্রমাণ নয়।** এটা অ্যাপের যেকোনো DioException বানালেই ফায়ার করে (শুধু লগইন নয়) — collapse-র ঠিক আগের DIO-CTOR-ই প্রাসঙ্গিক; অন্য সময়ের DIO-CTOR লাইন লগইনের সঙ্গে মেলানো যাবে না।
+- **MITM / TLS interception নেই।** লগইন request-এর ভেতরটা (payload) এখনো অদেখা — কখনো লগ হয় না: query value, header, body, টোকেন, কুকি, পাসওয়ার্ড। শুধু exception-এর type + message মাপা হয়।
+- **Mako আপডেট হলে libapp.so বদলে যাবে — তখন BuildID/snapshot যাচাই হুক বসাবে না, লগ লাইন লিখে ছেড়ে দেবে।** এটা by design, বাগ নয় — ভুল বিল্ডে ভুল অফসেটে হুক বসানো বিপজ্জনক।
+- **vcam provider UID-চেক ফিক্স এখনো নেই।** Patch 64-র scope নয়; আলাদা প্যাচের প্রার্থী (ব্যবহারকারীর সিদ্ধান্ত অনুযায়ী)।
+- **xCam / C Lab — HALTED, কখনো নয়।**
+- **ফোন-টেস্টে যাচাই বাকি** — বিল্ড সবুজ; toast-এর পরপরই নেওয়া এক্সপোর্টে Live Trace-এ `[MAKO-GATE] DIO-ERROR` লাইন (type + underlying error) PROCEED-COLLAPSE-র কাছে, collapse-র ঠিক আগের `DIO-CTOR` লাইন, Hook Health-এ `mako.Gate.hooks` OK ("8/8 intercepts installed")।
