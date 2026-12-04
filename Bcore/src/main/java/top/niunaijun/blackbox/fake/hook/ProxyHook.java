@@ -1,18 +1,25 @@
 package top.niunaijun.blackbox.fake.hook;
 
 import java.io.IOException;
+import java.lang.reflect.Method;
 import java.net.Authenticator;
+import java.net.HttpURLConnection;
 import java.net.InetSocketAddress;
 import java.net.PasswordAuthentication;
 import java.net.Proxy;
 import java.net.ProxySelector;
 import java.net.SocketAddress;
 import java.net.URI;
+import java.net.URL;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 
+import top.canyie.pine.Pine;
+import top.canyie.pine.callback.MethodHook;
 import top.niunaijun.blackbox.app.HookAudit;
+import top.niunaijun.blackbox.app.HookHealth;
+import top.niunaijun.blackbox.app.LiveTrace;
 import top.niunaijun.blackbox.app.VirtualUserSettings;
 import top.niunaijun.blackbox.utils.Slog;
 
@@ -76,6 +83,32 @@ import top.niunaijun.blackbox.utils.Slog;
  * {@code VirtualUserSettings.proxySummary()} ("host:port (TYPE)")
  * only. The password is never stored anywhere by this class.
  *
+ * Patch 52 (measurement only — log, never fake, never block):
+ * the selector is also the HTTP interception point CloneLab owns.
+ * HttpURLConnection AND every default OkHttp client ask
+ * {@code ProxySelector.getDefault()} before connecting, so
+ * {@code select()} sees every Java-stack HTTP(S) request's host
+ * and path — and logs it to Live Trace as {@code Net.Http}
+ * (scheme + host + path + which proxy applied). What is NEVER
+ * logged: the query string ({@code getRawQuery()} is never
+ * called), headers, bodies, tokens, cookies, credentials.
+ * The HTTP METHOD is not visible here — the selector receives
+ * only a URI, never the connection object — so the method comes
+ * from a second, narrower hook below:
+ * {@code installHttpMethodHook()} Pine-hooks the framework
+ * {@code HttpURLConnection} implementation's {@code connect()}
+ * (beforeCall only, log-only, never setResult) and logs
+ * {@code Net.HttpURLConnection} (method + host + path). OkHttp
+ * has no such hook: its Request object lives in app dex, which
+ * Pine cannot reliably hook (same reason as the Patch 31 class
+ * comment) — OkHttp requests appear in Net.Http with host/path
+ * but no method. WebView page loads appear in NEITHER line:
+ * Chromium's network stack never asks the ProxySelector (its
+ * proxy comes from WebViewUserAgentHook.applyProxyOverride).
+ * Both log lines are sampled 1/sec per (host, path) — repeats
+ * fold into "x&lt;N&gt; calls" — and both are fail-open: any
+ * failure in the logging path leaves the request untouched.
+ *
  * Tunnelling flag: the JDK disables Basic auth on HTTPS CONNECT
  * tunnels by default
  * ({@code jdk.http.auth.tunneling.disabledSchemes=Basic}). Whether
@@ -89,6 +122,13 @@ import top.niunaijun.blackbox.utils.Slog;
  */
 public final class ProxyHook {
     private static final String TAG = "ProxyHook";
+
+    /** Patch 52: the HttpURLConnection method hook is attempted
+     * once per process — install() may run again on a recycled
+     * process, but Pine.hook on the same method twice is not
+     * re-attempted. */
+    private static final AtomicBoolean sHttpHookAttempted =
+            new AtomicBoolean(false);
 
     private ProxyHook() {
     }
@@ -128,6 +168,13 @@ public final class ProxyHook {
         } catch (Throwable e) {
             Slog.e(TAG, "cannot set tunneling auth property", e);
         }
+        // Patch 52: log-only Pine hook on the framework
+        // HttpURLConnection impl's connect() — method + host + path
+        // to Live Trace. install() runs in the clone process only
+        // (BlackBoxLoader.applyUserProfile, before the clone's
+        // Application is created), so the first request already
+        // sees it. Never throws into the caller.
+        installHttpMethodHook();
     }
 
     /**
@@ -153,6 +200,99 @@ public final class ProxyHook {
                     "jdk.http.auth.tunneling.disabledSchemes");
         } catch (Throwable e) {
             Slog.e(TAG, "cannot clear tunneling auth property", e);
+        }
+    }
+
+    /**
+     * Patch 52: the HTTP method lives here, not in the selector.
+     * Pine-hooks the framework HttpURLConnection implementation's
+     * {@code connect()} — beforeCall only, LOG-ONLY, never
+     * setResult, never throws into the caller. The impl class name
+     * differs by Android version, so two names are tried; neither
+     * found means the hook is SKIPPED honestly in HookHealth
+     * (fail-open — the selector's Net.Http line still logs
+     * host/path/via for the same request, only the method is
+     * missing). Only public java.net API is read off the
+     * connection (getRequestMethod / getURL / getHost / getPath)
+     * — no hidden API, no reflection into the impl's fields.
+     * The query string is never read ({@code getQuery()} is never
+     * called), and headers/bodies are never touched — a TLS
+     * request's body is encrypted on the wire anyway, and this
+     * hook never sees plaintext. Sampled 1/sec per
+     * (method, host, path) via LiveTrace.recordSampled.
+     * Runs once per process (AtomicBoolean guard); safe to call
+     * again on a recycled process.
+     */
+    private static void installHttpMethodHook() {
+        if (!sHttpHookAttempted.compareAndSet(false, true)) {
+            return;
+        }
+        Class<?> implClass = null;
+        String foundName = null;
+        String[] names = {
+                "com.android.okhttp.internal.huc.HttpURLConnectionImpl",
+                "com.android.okhttp.HttpURLConnectionImpl",
+        };
+        for (int i = 0; i < names.length; i++) {
+            try {
+                implClass = Class.forName(names[i]);
+                foundName = names[i];
+                break;
+            } catch (Throwable ignored) {
+                // Try the next name.
+            }
+        }
+        if (implClass == null) {
+            HookHealth.recordSkipped("net.HttpURLConnection.connect",
+                    "HttpURLConnection impl class not found on this "
+                    + "Android version (fail-open — method not logged, "
+                    + "Net.Http host/path/via still logged)");
+            return;
+        }
+        try {
+            Method connect = implClass.getMethod("connect");
+            Pine.hook(connect, new MethodHook() {
+                @Override
+                public void beforeCall(Pine.CallFrame callFrame) {
+                    try {
+                        Object target = callFrame.thisObject;
+                        if (!(target instanceof HttpURLConnection)) {
+                            return;
+                        }
+                        HttpURLConnection conn =
+                                (HttpURLConnection) target;
+                        String method = conn.getRequestMethod();
+                        URL url = conn.getURL();
+                        if (url == null) {
+                            return;
+                        }
+                        String host = url.getHost();
+                        if (host == null || host.isEmpty()) {
+                            return;
+                        }
+                        String path = url.getPath();
+                        if (path == null || path.isEmpty()) {
+                            path = "/";
+                        }
+                        String value = (method == null ? "?" : method)
+                                + " " + url.getProtocol() + "://"
+                                + host + path;
+                        LiveTrace.recordSampled(
+                                "Net.HttpURLConnection", "BY_DESIGN",
+                                value, true, "ok",
+                                "Net.HttpURLConnection|" + method
+                                        + "|" + host + "|" + path);
+                    } catch (Throwable ignored) {
+                        // Logging must never break the request.
+                    }
+                }
+            });
+            HookHealth.recordOk("net.HttpURLConnection.connect",
+                    "Pine hook installed on " + foundName
+                    + ".connect (log-only, method+host+path)");
+        } catch (Throwable e) {
+            Slog.e(TAG, "cannot hook HttpURLConnection.connect", e);
+            HookHealth.recordFailed("net.HttpURLConnection.connect", e);
         }
     }
 
@@ -182,6 +322,23 @@ public final class ProxyHook {
 
         @Override
         public List<Proxy> select(URI uri) {
+            List<Proxy> result;
+            try {
+                result = selectInternal(uri);
+            } catch (Throwable ignored) {
+                result = directList();
+            }
+            // Patch 52: log the request (host + path + which proxy
+            // applied) to Live Trace. Logging never changes the
+            // result — a logging failure only drops the line.
+            traceHttp(uri, result);
+            return result;
+        }
+
+        /** The selector rules (see the class comment above) — the
+         * unlogged decision. select() wraps this with Patch 52
+         * Live Trace logging. */
+        private List<Proxy> selectInternal(URI uri) {
             try {
                 auditOnce();
                 if (!VirtualUserSettings.hasProxy()) {
@@ -216,6 +373,61 @@ public final class ProxyHook {
                 return result;
             } catch (Throwable ignored) {
                 return directList();
+            }
+        }
+
+        /**
+         * Patch 52: one Live Trace line per Java-stack HTTP(S)
+         * request — {@code Net.Http}, sampled 1/sec per (host,
+         * path) via LiveTrace.recordSampled (repeats fold into
+         * "x&lt;N&gt; calls" with the last path). Value: scheme +
+         * host + path + which proxy applied ("profile-proxy" when
+         * the returned list holds the user's proxy, "direct"
+         * otherwise). NEVER logged: the query string
+         * ({@code getRawQuery()} is never called — a login token
+         * or restore code in ?... stays out of the export),
+         * headers, bodies, tokens, cookies. The HTTP method is
+         * NOT here — the selector never receives it (see
+         * installHttpMethodHook). Non-http(s) URIs and URIs
+         * without a host are not logged (no request is made for
+         * them through this selector). Never throws.
+         */
+        private void traceHttp(URI uri, List<Proxy> result) {
+            try {
+                if (uri == null) {
+                    return;
+                }
+                String host = uri.getHost();
+                if (host == null || host.isEmpty()) {
+                    return;
+                }
+                String scheme = uri.getScheme();
+                if (scheme == null) {
+                    return;
+                }
+                scheme = scheme.toLowerCase(java.util.Locale.US);
+                if (!"http".equals(scheme) && !"https".equals(scheme)) {
+                    return;
+                }
+                String path = uri.getPath();
+                if (path == null || path.isEmpty()) {
+                    path = "/";
+                }
+                String via = "direct";
+                if (result != null) {
+                    for (Proxy p : result) {
+                        if (p != null && p.type() != Proxy.Type.DIRECT) {
+                            via = "profile-proxy";
+                            break;
+                        }
+                    }
+                }
+                String value = scheme + "://" + host + path
+                        + " via=" + via;
+                LiveTrace.recordSampled("Net.Http", "BY_DESIGN", value,
+                        true, "ok", "Net.Http|" + host + "|" + path);
+            } catch (Throwable ignored) {
+                // Logging must never break the request.
             }
         }
 

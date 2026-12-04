@@ -458,6 +458,13 @@ ssize_t (*real_sendmsg)(int, const struct msghdr *, int);
 ssize_t (*real_sendto)(int, const void *, size_t, int, const struct sockaddr *, socklen_t);
 ssize_t (*real_recvmsg)(int, struct msghdr *, int);
 ssize_t (*real_recv)(int, void *, size_t, int);
+// Patch 52: connect() — TCP/UDP destination IP:port. Same GOT patcher,
+// log-only like the rest: the destination is the socket's immediate
+// target (through the profile proxy that is the proxy's IP, not the
+// origin's — the Net.Http via= label is what tells direct from
+// proxied). Only AF_INET/AF_INET6 are logged; AF_UNIX and other
+// families never produce a line.
+int (*real_connect)(int, const struct sockaddr *, socklen_t);
 
 // redirectPath 命中规则时返回 malloc 的新串，否则原样返回入参
 inline const char *tryRedirect(const char *path) {
@@ -1543,6 +1550,91 @@ ssize_t my_recv(int fd, void *buf, size_t len, int flags) {
     return r;
 }
 
+// Patch 52: connect() destination logging — MEASUREMENT ONLY (log,
+// fakes nothing, blocks nothing). One LiveTrace line per (ip, port),
+// 1/sec, via the same emitNativeTrace cap (2000/process) as the
+// other native lines. Only AF_INET/AF_INET6: AF_UNIX (local IPC) and
+// other families carry no network destination and never log. The
+// value is tcp/udp + IP:port ONLY — no payload, no hostname lookup
+// (reverse DNS would itself open a connection and could block).
+// tcp vs udp comes from ::getsockopt(SO_TYPE) straight to libc
+// (getsockopt is not a hooked symbol, so no recursion); if it
+// fails the kind is "?" and the line still logs. A FAILED connect
+// still logs (the destination is the evidence — e.g. a refused
+// connection to a restore endpoint still proves the attempt);
+// errno is appended, never the reason for the failure. GOT scope
+// is the usual one: only PLT calls from patched /data libs are
+// seen — the Java stacks' socket connects run through libcore in
+// /apex and are NOT seen here (they are seen one layer up, in
+// Net.Http / Net.HttpURLConnection, which log host/path instead
+// of the raw destination).
+static void traceConnect(int fd, const struct sockaddr *addr,
+                         bool succeeded, int savedErrno) {
+    if (!traceGate()) return;
+    char ip[INET6_ADDRSTRLEN];
+    int port = 0;
+    const void *src = nullptr;
+    bool isV6 = (addr->sa_family == AF_INET6);
+    if (isV6) {
+        const struct sockaddr_in6 *in6 =
+                reinterpret_cast<const struct sockaddr_in6 *>(addr);
+        src = &in6->sin6_addr;
+        port = ntohs(in6->sin6_port);
+    } else {
+        const struct sockaddr_in *in =
+                reinterpret_cast<const struct sockaddr_in *>(addr);
+        src = &in->sin_addr;
+        port = ntohs(in->sin_port);
+    }
+    if (inet_ntop(addr->sa_family, src, ip, sizeof(ip)) == nullptr) return;
+    const char *kind = "?";
+    int soType = 0;
+    socklen_t optLen = sizeof(soType);
+    if (::getsockopt(fd, SOL_SOCKET, SO_TYPE, &soType, &optLen) == 0) {
+        if (soType == SOCK_STREAM) kind = "tcp";
+        else if (soType == SOCK_DGRAM) kind = "udp";
+    }
+    std::string value = std::string(kind) + " ";
+    if (isV6) value += "[";
+    value += ip;
+    if (isV6) value += "]";
+    value += ":" + std::to_string(port);
+    if (!succeeded) {
+        value += " errno=";
+        const char *en = errnoName(savedErrno);
+        if (en != nullptr) {
+            value += en;
+        } else {
+            value += std::to_string(savedErrno);
+        }
+    }
+    std::string key = std::string("NativeIO.connect|") + ip + ":" +
+                      std::to_string(port);
+    emitNativeTrace("NativeIO.connect", succeeded ? "NATIVE-REAL" : "NATIVE-ERROR",
+                    value, succeeded, "ok", key);
+}
+
+int my_connect(int sockfd, const struct sockaddr *addr, socklen_t addrlen) {
+    if (real_connect == nullptr) {
+        errno = ENOSYS;
+        return -1;
+    }
+    int r = real_connect(sockfd, addr, addrlen);
+    int savedErrno = errno;  // logging below may clobber errno
+    // addrlen guard: only read sin_addr/sin_port when the caller
+    // really passed a full sockaddr_in(6) — a short addrlen must
+    // never be read past (fail-open: the call itself already ran).
+    if (addr != nullptr &&
+        ((addr->sa_family == AF_INET &&
+          addrlen >= static_cast<socklen_t>(sizeof(struct sockaddr_in))) ||
+         (addr->sa_family == AF_INET6 &&
+          addrlen >= static_cast<socklen_t>(sizeof(struct sockaddr_in6))))) {
+        traceConnect(sockfd, addr, r == 0, savedErrno);
+    }
+    errno = savedErrno;
+    return r;
+}
+
 // Patch 26 故意未加的符号（不要半挂）:
 //   - statx：compileSdkVersion 28 的 NDK 头文件里没有 statx() 声明与
 //     struct statx（要 API 30+）；手写内核 UAPI 结构体 + 原型有 ABI
@@ -1653,6 +1745,9 @@ HookEntry g_entries[] = {
         {"sendto",           (void *) my_sendto,             (void **) &real_sendto},
         {"recvmsg",          (void *) my_recvmsg,            (void **) &real_recvmsg},
         {"recv",             (void *) my_recv,               (void **) &real_recv},
+        // Patch 52: connect() — TCP/UDP destination IP:port, log-only.
+        // Same GOT patcher; coverage line carries conn=N.
+        {"connect",          (void *) my_connect,            (void **) &real_connect},
 };
 
 // Patch 49: GOT slots rewritten per g_entries symbol, for BoxCore's
@@ -2120,15 +2215,20 @@ static void emitCoverageIfChanged(bool firstInstall) {
     // last-value below.
     int netlinkN = countFor("sendmsg") + countFor("sendto") +
                    countFor("recvmsg") + countFor("recv");
+    // Patch 52: connect slots — same rule: a rescan that only
+    // patches connect must still emit a line.
+    int connectN = countFor("connect");
     static int s_lastOpen = -1;
     static int s_lastOpenat = -1;
     static int s_lastFopen = -1;
     static int s_lastIoctl = -1;
     static int s_lastGetifaddrs = -1;
     static int s_lastNetlink = -1;
+    static int s_lastConnect = -1;
     if (!firstInstall && openN == s_lastOpen && openatN == s_lastOpenat &&
         fopenN == s_lastFopen && ioctlN == s_lastIoctl &&
-        getifaddrsN == s_lastGetifaddrs && netlinkN == s_lastNetlink) {
+        getifaddrsN == s_lastGetifaddrs && netlinkN == s_lastNetlink &&
+        connectN == s_lastConnect) {
         return;
     }
     // Value must fit LiveTrace's 120-char native preview cap, so the
@@ -2136,16 +2236,19 @@ static void emitCoverageIfChanged(bool firstInstall) {
     // getifaddrs slots); the LiveTrace HEADER spells them out.
     // netlink sits before gif so a worst-case truncation loses the
     // already-known getifaddrs count, never the new netlink count.
+    // Patch 52: conn sits between netlink and gif for the same
+    // reason — a truncation loses gif (known since Patch 49),
+    // never the new connect count.
     char buf[128];
     snprintf(buf, sizeof(buf),
-            "installs=%d resc=%d scanned=%d patched=%d skipped=%d open=%d openat=%d fopen=%d ioctl=%d netlink=%d gif=%d",
+            "installs=%d resc=%d scanned=%d patched=%d skipped=%d open=%d openat=%d fopen=%d ioctl=%d netlink=%d conn=%d gif=%d",
             s_installCount.load(std::memory_order_relaxed),
             s_installCount.load(std::memory_order_relaxed) > 0
                 ? s_installCount.load(std::memory_order_relaxed) - 1 : 0,
             s_libsScannedTotal.load(std::memory_order_relaxed),
             s_libsPatchedTotal.load(std::memory_order_relaxed),
             s_libsSkippedTotal.load(std::memory_order_relaxed),
-            openN, openatN, fopenN, ioctlN, netlinkN, getifaddrsN);
+            openN, openatN, fopenN, ioctlN, netlinkN, connectN, getifaddrsN);
     if (!emitCoverageTrace(std::string(buf))) return;  // tracing off — retry next scan
     s_lastOpen = openN;
     s_lastOpenat = openatN;
@@ -2153,6 +2256,7 @@ static void emitCoverageIfChanged(bool firstInstall) {
     s_lastIoctl = ioctlN;
     s_lastGetifaddrs = getifaddrsN;
     s_lastNetlink = netlinkN;
+    s_lastConnect = connectN;
     s_coverageEmitted.fetch_add(1, std::memory_order_relaxed);
 }
 
@@ -2321,15 +2425,17 @@ std::string NativeIOHook::coverageStatus(const char *symbol) {
     if (symbol == nullptr || symbol[0] == '\0') {
         // Aggregate line (HookHealth native.NativeIOHook.install key).
         // Patch 51: netlink = sendmsg+sendto+recvmsg+recv slots.
+        // Patch 52: connect slots added the same way.
         char buf[256];
         snprintf(buf, sizeof(buf),
                 "installs=%d rescans=%d libs scanned=%d libs newly patched=%d libs skipped=%d; "
-                "slots open=%d openat=%d fopen=%d ioctl=%d getifaddrs=%d netlink=%d",
+                "slots open=%d openat=%d fopen=%d ioctl=%d getifaddrs=%d netlink=%d connect=%d",
                 installs, rescans, scanned, patched, skipped,
                 patchedCount("open"), patchedCount("openat"), patchedCount("fopen"),
                 patchedCount("ioctl"), patchedCount("getifaddrs"),
                 patchedCount("sendmsg") + patchedCount("sendto") +
-                patchedCount("recvmsg") + patchedCount("recv"));
+                patchedCount("recvmsg") + patchedCount("recv"),
+                patchedCount("connect"));
         return std::string(buf);
     }
     if (!isRealResolved(symbol)) return "NOT_RESOLVED";

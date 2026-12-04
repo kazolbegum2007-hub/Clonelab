@@ -108,6 +108,10 @@ public final class LiveTrace {
             + "# NativeIO.sendmsg/sendto/recvmsg/recv (Patch 51, measurement only — nothing faked): NETLINK_ROUTE socket traffic only. The fd was created as AF_NETLINK/NETLINK_ROUTE (socket() remembers it) AND still is one (re-verified with getsockopt SO_DOMAIN at log time), so ordinary TCP/UDP traffic never logs. Value = message type only — RTM_GETLINK=18 request / RTM_NEWLINK=16 reply, RTM_GETADDR=22 / RTM_NEWADDR=20, RTM_GETROUTE=26 / RTM_NEWROUTE=24, RTM_GETNEIGH=30 / RTM_NEWNEIGH=28 (numbers verified against linux/rtnetlink.h; the Patch 51 brief's 'RTM_GETLINK (16)' was wrong — 16 is NEWLINK) — + ifindex + interface name when resolvable; attributes and payloads are never logged, and the MAC/address itself is never logged. Sampled 1/sec per (api, type); same 2000/process cap as other native lines.\n"
             + "# NativeIO.coverage (Patch 51): value now also carries netlink=N (sendmsg+sendto+recvmsg+recv GOT slots) and uses the short labels resc (= rescans) and gif (= getifaddrs slots) so the line still fits the 120-char cap. netlink=0 here + zero NativeIO.sendmsg/recvmsg lines means the netlink hook never landed in any loaded lib — not that Meto never uses netlink.\n"
             + "# ContentProvider.* (Patch 51, measurement only — nothing faked): IContentProvider calls intercepted in ContentProviderStub / SystemProviderStub (every provider the clone acquires — ContentProviderDelegate wraps them all, incl. MediaStore 'media', which goes to SystemProviderStub). Value = operation + content://authority/path ONLY (never row contents, column values, selection args or file bytes); source REAL = shared-storage authority (media / downloads / com.android.externalstorage.documents / com.android.providers.media.documents / com.android.providers.downloads.documents — the phone's shared store, outside the virtual redirect), BY_DESIGN = other providers (the call passes through unchanged). Sampled 1/sec per (operation, authority).\n"
+            + "# Net.Http (Patch 52, measurement only — nothing faked, nothing blocked): every Java-stack HTTP(S) request seen by the per-process ProxySelector (HttpURLConnection + default OkHttp clients — both ask ProxySelector.getDefault() before connecting). Value = scheme + host + path + via=profile-proxy/direct. NEVER logged: query string values (?... is never read), headers, bodies, tokens, cookies. No method here — the selector never receives it (see Net.HttpURLConnection). Sampled 1/sec per (host, path).\n"
+            + "# Net.HttpURLConnection (Patch 52, measurement only): Pine hook on the framework HttpURLConnection impl's connect() (beforeCall only, log-only). Value = METHOD + scheme + host + path (same never-logged list as Net.Http). HttpURLConnection only — OkHttp requests have no method line (its Request object lives in app dex, Pine cannot hook it), and WebView page loads have NEITHER line (Chromium's network stack never asks the ProxySelector). Sampled 1/sec per (method, host, path).\n"
+            + "# NativeIO.connect (Patch 52, measurement only — nothing faked): TCP/UDP connect() from the app's own /data libs (GOT patcher scope — framework/libcore socket calls from /apex libs are NOT seen). Value = tcp/udp + destination IP:port (the socket's immediate destination — through the profile proxy it is the proxy's IP, not the origin's; combine with Net.Http via= to tell direct from proxied). Failed connects log too (errno= in value). Sampled 1/sec per (ip, port); same 2000/process cap as other native lines.\n"
+            + "# NativeIO.coverage (Patch 52): value now also carries conn=N (connect GOT slots). conn=0 here + zero NativeIO.connect lines means the connect hook never landed in any loaded lib — not that the app never connects.\n"
             + "# GOT-patch limit: only PLT calls from patched /data libs are seen — libc-internal calls, system libs, static code and raw syscalls still bypass.\n"
             + "# High-frequency APIs (sensors, stat) are sampled 1/sec — \"x<N> calls\" counts the calls folded into that line.";
 
@@ -279,7 +283,13 @@ public final class LiveTrace {
                 return;
             }
             String key = sampleKey;
-            if (key != null && key.startsWith("NativeIO.")
+            // Patch 52: Net.* keys are per (host, path) too, so the
+            // same flood guard applies — distinct paths must not
+            // grow the sample map without bound. Folded keys share
+            // the overflow aggregate key (the api on the line is
+            // unchanged — only the sample key folds).
+            if (key != null && (key.startsWith("NativeIO.")
+                    || key.startsWith("Net."))
                     && !sSamples.containsKey(key) && sSamples.size() >= MAX_SAMPLE_KEYS) {
                 // Distinct-path key flood: fold into one aggregate key
                 // instead of growing the sample map without bound.

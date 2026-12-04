@@ -31,6 +31,10 @@
 // #26 ioctl-কে প্রমাণসহ বাতিল করেছে)। শুধু NETLINK_ROUTE সকেটের
 // হেডার (টাইপ + ifindex + ইন্টারফেস নাম) লগ হয় — পেলোড কখনো নয়।
 // coverage লাইনে netlink=N (চার সিম্বলের slot যোগফল) যোগ হয়েছে।
+// Patch 52: 同一 GOT 补丁现也覆盖 connect() — TCP/UDP গন্তব্য
+// IP:port শুধু লগ হয় (কোনো fake/block নেই); coverage লাইনে
+// conn=N যোগ হয়েছে। Java-স্তরের HTTP (host/path/via/method)
+// ProxyHook-এর Net.Http / Net.HttpURLConnection লাইনে আসে।
 //
 
 #ifndef BLACKBOX_NATIVEIOHOOK_H

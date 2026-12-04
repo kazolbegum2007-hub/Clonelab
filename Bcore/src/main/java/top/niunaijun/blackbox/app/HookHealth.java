@@ -178,6 +178,7 @@ public final class HookHealth {
             {"System properties / native", "native.NativeIOHook.ioctl", "not attempted yet"},
             {"System properties / native", "native.NativeIOHook.getifaddrs", "not attempted yet"},
             {"System properties / native", "native.NativeIOHook.netlink", "not attempted yet"},
+            {"System properties / native", "native.NativeIOHook.connect", "not attempted yet"},
             {"System properties / native", "native.NativePropertyHook.install", "not attempted yet"},
             {"System properties / native", "fake.fakeSystemProperties", "phase-2 wiring pending (BActivityThread.handleBindApplication)"},
             {"System properties / native", "fake.fakeWlanMac", "phase-2 wiring pending (BActivityThread.handleBindApplication)"},
@@ -188,6 +189,15 @@ public final class HookHealth {
             {"MediaDrm", "fake.fakeWidevineDeviceId", "phase-2 wiring pending (BActivityThread.handleBindApplication)"},
             // WebView (Audit C).
             {"WebView", "pine.WebViewUserAgentHook.install", "phase-2 wiring pending (BActivityThread.handleBindApplication)"},
+            // Network (Patch 52): the HTTP method hook lives in
+            // ProxyHook.install() (clone process, before the clone's
+            // Application is created) — OK = Pine hook installed on
+            // the framework HttpURLConnection impl's connect(),
+            // SKIPPED = impl class not found on this Android
+            // version, FAILED = Pine.hook threw. The selector's own
+            // Net.Http line needs no key: the Proxy.Selector audit
+            // line already proves select() ran for a real request.
+            {"Network", "net.HttpURLConnection.connect", "not attempted yet"},
             // Camera / Mic / Sensors (Audit D).
             {"Camera / Mic / Sensors", "pine.CameraCharacteristicsHook.install", "phase-2 wiring pending (BActivityThread.handleBindApplication)"},
             {"Camera / Mic / Sensors", "pine.MicrophoneCharacteristicsHook.install", "phase-2 wiring pending (BActivityThread.handleBindApplication)"},
@@ -247,6 +257,10 @@ public final class HookHealth {
      * (the representative symbol); the aggregate install key carries
      * the four-symbol netlink=N sum. Same refresh rules as ioctl. */
     private static final String NATIVE_IO_HOOK_NETLINK_KEY = "native.NativeIOHook.netlink";
+    /** Patch 52: connect() family — live per-symbol line is
+     * connect's own (the coverage line's conn=N is the same
+     * count). Same refresh rules as ioctl. */
+    private static final String NATIVE_IO_HOOK_CONNECT_KEY = "native.NativeIOHook.connect";
     /**
      * Longer cap for the native step detail — its steps must survive on one line.
      * Patch 46: 300 -> 600. The Patch 46 detail string (errmsg + errno +
@@ -471,7 +485,8 @@ public final class HookHealth {
                 || NATIVE_IO_HOOK_INSTALL_KEY.equals(key)
                 || NATIVE_IO_HOOK_IOCTL_KEY.equals(key)
                 || NATIVE_IO_HOOK_GETIFADDRS_KEY.equals(key)
-                || NATIVE_IO_HOOK_NETLINK_KEY.equals(key))
+                || NATIVE_IO_HOOK_NETLINK_KEY.equals(key)
+                || NATIVE_IO_HOOK_CONNECT_KEY.equals(key))
                 ? NATIVE_REASON_MAX : REASON_MAX;
         sResults.put(key, new Entry(group, status, sanitize(reason, cap)));
     }
@@ -610,7 +625,7 @@ public final class HookHealth {
     }
 
     /**
-     * Patch 50: refresh the three NativeIOHook OK reasons with the
+     * Patch 50: refresh the NativeIOHook OK reasons with the
      * LIVE cumulative coverage
      * (NativeCore.getNativeIOHookCoverageStatus(symbol), looked up by
      * reflection so this file still compiles when the method is
@@ -644,6 +659,7 @@ public final class HookHealth {
             refreshNativeIOHookKeyLocked(NATIVE_IO_HOOK_IOCTL_KEY, "ioctl");
             refreshNativeIOHookKeyLocked(NATIVE_IO_HOOK_GETIFADDRS_KEY, "getifaddrs");
             refreshNativeIOHookKeyLocked(NATIVE_IO_HOOK_NETLINK_KEY, "sendmsg");
+            refreshNativeIOHookKeyLocked(NATIVE_IO_HOOK_CONNECT_KEY, "connect");
         } catch (Throwable ignored) {
             // Never throw out of the health path.
         }
