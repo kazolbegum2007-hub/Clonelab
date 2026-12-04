@@ -15,11 +15,52 @@
 //       function of the server's timestamp header)
 //   (4) server business "status" != 200
 //
-// This file hooks the 6 proven addresses in Mako's libapp.so with
+// This file hooks the 8 proven addresses in Mako's libapp.so with
 // ShadowHook (intercept, NOT replace: the pre-callback runs and the
 // original instruction then executes untouched) and logs which mode
 // fires through the existing Diagnostics channel (LiveTrace +
 // HookHealth). Log only — no behaviour change, no faking, no fix.
+//
+// Patch 64 adds two more intercepts (same channel, still log-only):
+//   0x65a2e0  Api.proceed catch-handler entry — x0 is the ORIGINAL
+//             exception the catch-all swallows (DioException or
+//             ApiException); logged as Mako.Gate.DIO-ERROR.
+//   0x6a7bdc  DioException::DioException constructor — x2 is the
+//             underlying error; logged as Mako.Gate.DIO-CTOR. It fires
+//             for every DioException construction in the app, so a
+//             DIO-CTOR line is only meaningful next to the
+//             PROCEED-COLLAPSE that follows it.
+//
+// Patch 65 (measurement only): decode the underlying ArgumentError's
+// message (@24 — asm-proven, NOT @12) with runtime classification
+// (message is `dynamic`: Smi/Mint/Double/Bool/null/String, or
+// "(message-not-a-string: <Class>)"), fix the null-message bug (the
+// VM stores the Null OBJECT, cid 172, never 0 — so the Dio message
+// now prints "-" instead of "(message-undecoded)"), correct the
+// TlsException-family message offset to @12 (type @8), and replace
+// the hardcoded underlying-error name switch with a generated static
+// cid->name table (132 Error/Exception entries from the Blutter
+// class table). No new hook, no new address, no behaviour change.
+//
+// Patch 66 (FIX for the P63 splash hang + P65's decoding kept):
+// P62 opens Mako, P63/P64 hang it on the splash screen (logo +
+// spinner) and then crash out of CloneLab — user-bisected; the
+// hang is intermittent (#40 opened Mako 5x on P63, both phones
+// affected). The watcher now waits 10 s after libapp.so is
+// verified before installing the intercepts, so the install lands
+// after Dart-isolate startup instead of in the middle of it, and
+// logs "[MAKO-GATE] libapp.so verified, waiting 10s before
+// installing hooks (Patch 66 startup-delay)" so the export can
+// confirm the delay (the "8/8 hooks installed" line records when
+// the install actually happened). What was proved/disproved: the
+// torn-instruction patching race is DISPROVED (ShadowHook's patch
+// is one atomic 4-byte store); the install TIMING during startup
+// is the remaining suspect, and the delay doubles as a bisect —
+// if P66 still hangs at the splash, the callbacks themselves are
+// the suspect. A login tap inside the first 10 s after launch is
+// NOT captured (hooks not installed yet) — tap login again after
+// the splash clears. xdl watcher and 5000-line caps unchanged;
+// no new hook, no new address.
 //
 // How to read the log (lines appear in order):
 //   only PROCEED-COLLAPSE                  -> mode 1

@@ -612,6 +612,15 @@ Hook audit-এ ইচ্ছা করে নেওয়া হয়নি:
 - **xCam / C Lab — HALTED, কখনো নয়।**
 - **ফোন-টেস্টে যাচাই বাকি** — বিল্ড সবুজ; toast-এর পরপরই নেওয়া এক্সপোর্টে Live Trace-এ `[MAKO-GATE]` throw-সাইট লাইন (মোড), Hook Health-এ `mako.Gate.install` OK + `mako.Gate.libapp` / `mako.Gate.hooks`-এর status/reason, অন্য অ্যাপে তিনটেই SKIPPED।
 
+## Patch 63-এ নেই (2026-12-04)
+- **এখানে কম্পাইল করা হয়নি; প্রমাণ শুধু পরের সবুজ extract-triggered GitHub Actions বিল্ড + toast-এর পরপরই নেওয়া fresh Diagnostics এক্সপোর্ট।** xdl-র suffix-match `xdl.c` থেকে পড়ে যাচাই করা হয়েছে (`xdl_find_iterate_cb`: `xdl_util_ends_with(info->dlpi_name, filename)`; `XDL_DEFAULT` = 0x00 মানে find-only, force-load নয়), আর diff দেখিয়েছে শুধু poll-loop ব্লক + তিনটে cap (ring ২০০০→৫০০০, এক্সপোর্ট ৫০০→৫০০০, native cap ২০০০→৫০০০) বদলেছে — কিন্তু এটা কোড-পড়া যাচাই, কম্পাইল-প্রমাণ নয়। Upload-triggered রানের সবুজ বিল্ড প্রমাণ নয় (ওটা পুরোনো কোড বানায়)।
+- **toast-এর কোনো ফিক্স নেই — শুধু মাপা।** Patch 63 শুধু P62-র watcher lookup সারায়; গেটের মোড-লগিং P61-র মতোই। মোড জানা গেলেই ফিক্সের সিদ্ধান্ত হবে, পরের প্যাচে।
+- **MITM / TLS interception নেই।** লগইন request-এর ভেতরটা (payload) এখনো অদেখা — কখনো লগ হয় না: query value, header, body, টোকেন, কুকি, পাসওয়ার্ড। শুধু কোন গেট-মোড ফায়ার করেছে, সেটুকুই মাপা হয়।
+- **Mako আপডেট হলে libapp.so বদলে যাবে — তখন BuildID/snapshot যাচাই হুক বসাবে না, লগ লাইন লিখে ছেড়ে দেবে।** এটা by design, বাগ নয় — ভুল বিল্ডে ভুল অফসেটে হুক বসানো বিপজ্জনক।
+- **vcam provider UID-চেক ফিক্স এখনো নেই।** Patch 63-র scope নয়; আলাদা প্যাচের প্রার্থী (ব্যবহারকারীর সিদ্ধান্ত অনুযায়ী)।
+- **xCam / C Lab — HALTED, কখনো নয়।**
+- **ফোন-টেস্টে যাচাই বাকি** — বিল্ড সবুজ; toast-এর পরপরই নেওয়া এক্সপোর্টে Hook Health-এ `mako.Gate.libapp` আর SKIPPED নয় (OK বা FAILED, reason-সহ), Live Trace-এ `[MAKO-GATE]` throw-সাইট লাইন (মোড) + ৫০০-র বেশি লাইন থাকলে ৫০০০-লাইন cap কাজ করছে, অন্য অ্যাপে তিনটেই SKIPPED।
+
 ## Patch 62-এ নেই (2026-12-04)
 - **এখানে কম্পাইল করা হয়নি; প্রমাণ শুধু পরের সবুজ extract-triggered GitHub Actions বিল্ড + toast-এর পরপরই নেওয়া fresh Diagnostics এক্সপোর্ট।** xdl API-র প্রতিটা বিবরণ xdl.h/xdl.c থেকে পড়ে যাচাই করা হয়েছে (XDL_DEFAULT = 0x00, XDL_DI_DLINFO = 1, xdl_info 0 = success / -1 = failure, dli_fbase = load_bias, dli_fname = pathname), আর diff দেখিয়েছে শুধু dlinfo→xdl ব্লকটাই বদলেছে — কিন্তু এটা কোড-পড়া যাচাই, কম্পাইল-প্রমাণ নয়। Upload-triggered রানের সবুজ বিল্ড প্রমাণ নয় (ওটা পুরোনো কোড বানায়)।
 - **toast-এর কোনো ফিক্স নেই — শুধু মাপা।** Patch 62 শুধু P61-র বিল্ড-এরর সারায়; গেটের মোড-লগিং P61-র মতোই। মোড জানা গেলেই ফিক্সের সিদ্ধান্ত হবে, পরের প্যাচে।
@@ -621,3 +630,40 @@ Hook audit-এ ইচ্ছা করে নেওয়া হয়নি:
 - **vcam provider UID-চেক ফিক্স এখনো নেই।** Patch 62-র scope নয়; আলাদা প্যাচের প্রার্থী (ব্যবহারকারীর সিদ্ধান্ত অনুযায়ী)।
 - **xCam / C Lab — HALTED, কখনো নয়।**
 - **ফোন-টেস্টে যাচাই বাকি** — বিল্ড সবুজ; toast-এর পরপরই নেওয়া এক্সপোর্টে Live Trace-এ `[MAKO-GATE]` throw-সাইট লাইন (মোড), Hook Health-এ `mako.Gate.install` OK + `mako.Gate.libapp` / `mako.Gate.hooks`-এর status/reason, অন্য অ্যাপে তিনটেই SKIPPED।
+
+## Patch 66-এ নেই (2026-12-04)
+- **এখানে কম্পাইল করা হয়নি; প্রমাণ শুধু পরের সবুজ extract-triggered GitHub Actions বিল্ড + ফোনে Mako খুলে লগইন পর্যন্ত যাওয়া + toast-এর পরপরই নেওয়া fresh Diagnostics এক্সপোর্ট।** Delay-টা (10s sleep + log লাইন) আর P65 ডিকোডিং অপরিবর্তিত — diff দেখিয়েছে শুধু Patch 66-র বদলগুলোই আছে — কিন্তু এটা কোড-পড়া যাচাই, কম্পাইল-প্রমাণ নয়। Upload-triggered রানের সবুজ বিল্ড প্রমাণ নয় (ওটা পুরোনো কোড বানায়)।
+- **Splash আটকানোর আসল mechanism অপ্রমাণিত — delay-টা bisect হিসেবেও কাজ করে।** Torn-instruction race কোড থেকে ভুল প্রমাণিত; install-timing-ই বাকি সন্দেহভাজন। P66-তেও splash আটকালে install-timing তত্ত্ব ভুল — তখন callback-গুলোই (Dart thread-এ JNI attach + LiveTrace file I/O) সন্দেহভাজন, আর পরের ধাপ হবে আটকানোর সময়/পরে নেওয়া Diagnostics export (Mako লাইন এসেছে কিনা, install লাইন এসেছে কিনা) — কোড-পড়া দিয়ে আর এগোনো যাবে না।
+- **Lifecycle-gated install (প্রথম frame / Activity resume-র পর হুক) করা হয়নি।** `BActivityThread`-এ প্রমাণযোগ্য resume-callback জায়গা পাওয়া যায়নি — অনুমান করে বসানো হয়নি।
+- **toast-এর কোনো ফিক্স নেই — শুধু মাপা + splash-ফিক্স।** Patch 66 splash-আটকানো সারায় (যদি install-timing-ই কারণ হয়) আর P65-র ArgumentError ডিকোডিং রাখে; কোন argument invalid জানা গেলেই toast-ফিক্সের সিদ্ধান্ত হবে, পরের প্যাচে।
+- **launch-এর প্রথম ১০ সেকেন্ডের ভেতরে লগইন চাপলে ওই attempt ধরা পড়বে না।** Hook তখনো বসেনি — splash পেরিয়ে গেলে আবার লগইন চাপতে হবে। এটা delay-র জেনেশুনে নেওয়া trade-off, বাগ নয়।
+- **MITM / TLS interception নেই।** লগইন request-এর ভেতরটা (payload) এখনো অদেখা — কখনো লগ হয় না: query value, header, body, টোকেন, কুকি, পাসওয়ার্ড। শুধু exception-এর type + message মাপা হয়।
+- **Mako আপডেট হলে libapp.so বদলে যাবে — তখন BuildID/snapshot যাচাই হুক বসাবে না, লগ লাইন লিখে ছেড়ে দেবে।** এটা by design, বাগ নয় — ভুল বিল্ডে ভুল অফসেটে হুক বসানো বিপজ্জনক।
+- **vcam provider UID-চেক ফিক্স এখনো নেই।** Patch 66-র scope নয়; আলাদা প্যাচের প্রার্থী (ব্যবহারকারীর সিদ্ধান্ত অনুযায়ী)।
+- **xCam / C Lab — HALTED, কখনো নয়।**
+- **ফোন-টেস্টে যাচাই বাকি** — বিল্ড সবুজ; Mako splash পেরিয়ে লগইন স্ক্রিনে যায়; Live Trace-এ `[MAKO-GATE] libapp.so verified, waiting 10s before installing hooks (Patch 66 startup-delay)` লাইন, ~১০ সেকেন্ড পরে `[MAKO-GATE] 8/8 hooks installed`; toast-এর পরপরই নেওয়া এক্সপোর্টে `[MAKO-GATE] DIO-ERROR` লাইন (`msg=- error=ArgumentError: <message>`) PROCEED-COLLAPSE-র কাছে, Hook Health-এ `mako.Gate.hooks` OK ("8/8 intercepts installed")।
+
+## Patch 65-এ নেই (2026-12-04)
+- **এখানে কম্পাইল করা হয়নি; প্রমাণ শুধু পরের সবুজ extract-triggered GitHub Actions বিল্ড + toast-এর পরপরই নেওয়া fresh Diagnostics এক্সপোর্ট।** নতুন decoder-গুলো (ArgumentError @24, §(2) classification, null-object ফিক্স, Tls @12, generated cid→name table) টাস্কের analysis রিপোর্ট থেকে নেওয়া — asm/pp.txt/objs.txt নিজে এই ধাপে আবার পড়া হয়নি; diff দেখিয়েছে শুধু Patch 65-র বদলগুলোই আছে — কিন্তু এটা কোড-পড়া যাচাই, কম্পাইল-প্রমাণ নয়। Upload-triggered রানের সবুজ বিল্ড প্রমাণ নয় (ওটা পুরোনো কোড বানায়)।
+- **toast-এর কোনো ফিক্স নেই — শুধু মাপা।** Patch 65 শুধু ArgumentError message-টা ডিকোড করে; কোন argument invalid জানা গেলেই ফিক্সের সিদ্ধান্ত হবে, পরের প্যাচে।
+- **Dynamic class-name route UNPROVEN — করা হয়নি।** Thread → IsolateGroup → class-table chain-এর কোনো numeric offset VM source-এ সংখ্যা হিসেবে নেই (`OFFSET_OF(...)` মাত্র), আর ClassTable layout unstable — তাই static generated table-ই ব্যবহার করা হয়েছে; libapp.so বদলালে table REGENERATE করতে হবে, নইলে নাম ভুল হবে (কোড-কমেন্টে লেখা)।
+- **_ClientSocketException message @8 best guess — UNPROVEN।** size 20 / sid 1642 ছাড়া প্রমাণ নেই; ভুল হলে `(message-undecoded)` ছাপবে, ভুল মান নয়।
+- **ArgumentError message-এর আসল টেক্সট ফোন-রান ছাড়া অজানা।** কোন argument invalid, তা শুধু toast-এর পরপরই নেওয়া Diagnostics-ই বলবে।
+- **MITM / TLS interception নেই।** লগইন request-এর ভেতরটা (payload) এখনো অদেখা — কখনো লগ হয় না: query value, header, body, টোকেন, কুকি, পাসওয়ার্ড। শুধু exception-এর type + message মাপা হয়।
+- **Mako আপডেট হলে libapp.so বদলে যাবে — তখন BuildID/snapshot যাচাই হুক বসাবে না, লগ লাইন লিখে ছেড়ে দেবে।** এটা by design, বাগ নয় — ভুল বিল্ডে ভুল অফসেটে হুক বসানো বিপজ্জনক।
+- **vcam provider UID-চেক ফিক্স এখনো নেই।** Patch 65-র scope নয়; আলাদা প্যাচের প্রার্থী (ব্যবহারকারীর সিদ্ধান্ত অনুযায়ী)।
+- **xCam / C Lab — HALTED, কখনো নয়।**
+- **ফোন-টেস্টে যাচাই বাকি** — বিল্ড সবুজ; toast-এর পরপরই নেওয়া এক্সপোর্টে Live Trace-এ `[MAKO-GATE] DIO-ERROR` লাইন (`msg=- error=ArgumentError: <message>`) PROCEED-COLLAPSE-র কাছে, collapse-র ঠিক আগের `DIO-CTOR` লাইন, Hook Health-এ `mako.Gate.hooks` OK ("8/8 intercepts installed")।
+
+## Patch 64-এ নেই (2026-12-04)
+- **এখানে কম্পাইল করা হয়নি; প্রমাণ শুধু পরের সবুজ extract-triggered GitHub Actions বিল্ড + toast-এর পরপরই নেওয়া fresh Diagnostics এক্সপোর্ট।** নতুন decoder-গুলো (DioException/DioExceptionType/underlying error field layout, cid, অফসেট) টাস্কের analysis রিপোর্ট থেকে নেওয়া — asm/pp.txt/objs.txt নিজে এই ধাপে আবার পড়া হয়নি; diff দেখিয়েছে শুধু Patch 64-র বদলগুলোই আছে — কিন্তু এটা কোড-পড়া যাচাই, কম্পাইল-প্রমাণ নয়। Upload-triggered রানের সবুজ বিল্ড প্রমাণ নয় (ওটা পুরোনো কোড বানায়)।
+- **toast-এর কোনো ফিক্স নেই — শুধু মাপা।** Patch 64 শুধু আসল exception-টার নাম লগ করে; মোড ১-এর কারণ জানা গেলেই ফিক্সের সিদ্ধান্ত হবে, পরের প্যাচে।
+- **কনস্ট্রাক্টরের Dart stack থেকে `DioException.type` ডিকোড করা হয়নি — ইচ্ছা করেই।** named-arg slot-এর ফর্মুলা যাচাই করা যায়নি বলে অনুমান করে ডিকোড করা হয়নি; type শুধু বানানো অবজেক্টের field থেকেই পড়া হয় (0x65a2e0 হুকে)।
+- **Raw HandshakeException কনস্ট্রাক্টর দিয়ে যায় না — coverage gap।** adapter-এর fetch যদি HandshakeException সরাসরি rethrow করে, DIO-CTOR লাইন আসবে না; তখন DIO-ERROR-ই (0x65a2e0) একমাত্র সাক্ষী। fetch→assureDioException লিংক এই Blutter output-এ যাচাই করা যায়নি।
+- **Underlying error-এর message @8 ছাড়া আর কোনো field-অর্ডার প্রমাণিত নয়।** SocketException-এর message @8 objs.txt-র const instance দিয়ে প্রমাণিত; HandshakeException/TlsException/CertificateException/OSError-এর message @8 SDK field-order অনুযায়ী, String-cid চেক দিয়ে প্রতিরক্ষামূলকভাবে ডিকোড করা — ভুল হলে `(message-undecoded)` লেখা হবে, ভুল মান নয়।
+- **DIO-CTOR লাইন একা প্রমাণ নয়।** এটা অ্যাপের যেকোনো DioException বানালেই ফায়ার করে (শুধু লগইন নয়) — collapse-র ঠিক আগের DIO-CTOR-ই প্রাসঙ্গিক; অন্য সময়ের DIO-CTOR লাইন লগইনের সঙ্গে মেলানো যাবে না।
+- **MITM / TLS interception নেই।** লগইন request-এর ভেতরটা (payload) এখনো অদেখা — কখনো লগ হয় না: query value, header, body, টোকেন, কুকি, পাসওয়ার্ড। শুধু exception-এর type + message মাপা হয়।
+- **Mako আপডেট হলে libapp.so বদলে যাবে — তখন BuildID/snapshot যাচাই হুক বসাবে না, লগ লাইন লিখে ছেড়ে দেবে।** এটা by design, বাগ নয় — ভুল বিল্ডে ভুল অফসেটে হুক বসানো বিপজ্জনক।
+- **vcam provider UID-চেক ফিক্স এখনো নেই।** Patch 64-র scope নয়; আলাদা প্যাচের প্রার্থী (ব্যবহারকারীর সিদ্ধান্ত অনুযায়ী)।
+- **xCam / C Lab — HALTED, কখনো নয়।**
+- **ফোন-টেস্টে যাচাই বাকি** — বিল্ড সবুজ; toast-এর পরপরই নেওয়া এক্সপোর্টে Live Trace-এ `[MAKO-GATE] DIO-ERROR` লাইন (type + underlying error) PROCEED-COLLAPSE-র কাছে, collapse-র ঠিক আগের `DIO-CTOR` লাইন, Hook Health-এ `mako.Gate.hooks` OK ("8/8 intercepts installed")।

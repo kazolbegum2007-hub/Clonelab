@@ -44,6 +44,102 @@
 // callback only (intercept, NOT replace). After the callback returns,
 // execution continues at the hooked instruction with registers and
 // memory untouched — the callbacks below never modify ctx.
+//
+// Patch 64: log the ORIGINAL exception Api.proceed's catch-all
+// swallows (MEASUREMENT ONLY — same channel, no behaviour change).
+// Diagnostics #40 PROVED mode 1 (Dio post() threw) but the exact
+// error is still hidden, because proceed's catch discards the
+// original exception and replaces it with ApiException(-1, toast).
+// Two new intercepts (hook count 6 -> 8):
+//   A' 0x65a2e0  catch-handler entry of Api.proceed — on entry x0 is
+//       the original exception (tagged pointer), x1 the stack trace.
+//       Proven by 3 independent catch handlers in the Blutter asm
+//       (handleResponse catch 0x66427c, IOHttpClientAdapter._fetch
+//       catch 0x6b2604, CryptoWorker._isolateMain catch 0x9e8234),
+//       all of which read the exception from x0 on handler entry.
+//       The existing 0x65a324 hook CANNOT see it: the catch block
+//       never saves the exception, and by 0x65a324 x0 is the new
+//       ApiException only. This hook fires for EVERY failure mode
+//       (modes 1-4), because handleResponse's ApiException is also
+//       caught by proceed's catch-all — so its decoder handles
+//       cid 431 (ApiException) as well as cid 2793 (DioException).
+//   B  0x6a7bdc  DioException::DioException constructor — on entry
+//       x1 is `this`, x2 is `error`, x3 is `requestOptions`. Proven
+//       by the call sites (assureDioException 0x6a8740, the
+//       connectionError factory 0x6a7aac, the connectionTimeout
+//       factory 0x6b27d0). It fires for EVERY DioException
+//       construction anywhere in the app, not just login — its lines
+//       must be correlated with the PROCEED-COLLAPSE line (the last
+//       constructor hit before a collapse is the relevant one).
+//       Coverage gap (honest): a raw HandshakeException rethrown by
+//       the adapter never passes the constructor (the fetch ->
+//       assureDioException link is not verifiable in this Blutter
+//       output) — which is exactly why the 0x65a2e0 hook is primary.
+//   NOT decoded: DioException.type from the constructor's Dart stack
+//       (the named-arg slot formula is unverified) — type is decoded
+//       from the constructed object's fields only.
+//
+// Patch 65: decode the underlying ArgumentError's message and fix
+// the null-message bug (MEASUREMENT ONLY — same channel, no
+// behaviour change). Diagnostics #41 showed the login failure is a
+// Dart ArgumentError (cid 6688) wrapped in a DioException, but both
+// the Dio message and the ArgumentError message printed
+// "(message-undecoded)":
+//   * ArgumentError.message is at real+24, NOT @12 — proven by the
+//     app's own ArgumentError construction asm (0x6b7b0c in
+//     dio/src/options.dart: AllocateArgumentErrorStub, size 28;
+//     _stackTrace @8, _hasValue @12, invalidValue @16, name @20,
+//     message @24) and Dart 3.13.4 SDK field order (Error adds one
+//     field, _stackTrace; ArgumentError declares _hasValue,
+//     invalidValue, name, message — message is `dynamic`, so the
+//     field is classified at runtime, never assumed to be a String).
+//   * The Dio message printed "(message-undecoded)" because the VM
+//     initialises pointer fields to the Null OBJECT (cid 172),
+//     never to 0 — P64's decodeFieldString only treated a zero word
+//     as null, so a null message fell through to the String-cid
+//     check and failed. assureDioException wraps with no message
+//     arg, so the Dio message IS null and now prints "-".
+//   * Underlying-error class names now come from a static table
+//     generated from the Blutter class table (132 Error/Exception
+//     entries), replacing the hardcoded switch. The dynamic
+//     Thread -> IsolateGroup -> class-table route was NOT
+//     implemented: every offset in that chain exists in the VM
+//     source only as OFFSET_OF(...), never as a number, and the
+//     ClassTable layout is explicitly unstable — no offset there
+//     may be guessed.
+//   * TlsException-family message is @12 (type @8), NOT @8 — P64
+//     would have printed e.g. "HandshakeException:
+//     HandshakeException". _ClientSocketException @8 is a best
+//     guess (UNPROVEN); a failed String-cid check still prints
+//     "(message-undecoded)", never a wrong value.
+//
+// Patch 66: DEFER hook installation 10 s past startup (FIX, not
+// measurement — the P63 splash hang). User-bisected: P62 opens Mako
+// and reaches login, P63 hangs on the splash (logo + spinner) and
+// then crashes out of CloneLab, P64 hangs too (it contains P63's
+// watcher); Diagnostics #40 opened Mako 5x on P63, so the hang is
+// intermittent, and it hits both phones. P62 -> P63 changed exactly
+// 6 files: the watcher poll (dlopen(RTLD_NOLOAD) -> xdl_open) and
+// the three log caps (2000/500 -> 5000). The watcher now waits
+// kInstallDelayMs (10 s) after libapp.so is verified before calling
+// installHooks(base), and logs the wait so the next Diagnostics
+// export can confirm it. What the analysis proved and disproved:
+// ShadowHook's patch is one atomic 4-byte store (island mode), so
+// there is NO torn-instruction window — the "patching a running
+// function corrupts it" mechanism is DISPROVED. What remains is the
+// install TIMING: P63 is the first build in which the intercepts
+// install at all, and they land the instant libapp.so appears,
+// while the Dart isolate is starting; the callbacks are new JNI +
+// file-I/O work on the Dart thread that never ran in P62. The xdl
+// poll (find-only, 500 ms) and the caps (O(1) ring / counter /
+// export-read) were ruled out as stall causes. The delay is also a
+// bisect (see the kInstallDelayMs comment): if P66 still hangs,
+// the callbacks themselves are the suspect. The P65 decoding
+// (ArgumentError @24, cid-172 null fix, Tls @12, generated table)
+// is INCLUDED unchanged — the toast diagnosis is not lost in the
+// fix patch. A login tap inside the first 10 s after launch is
+// NOT captured (hooks not installed yet) — tap again after the
+// splash clears.
 
 #include "MakoGateHook.h"
 
@@ -56,7 +152,6 @@
 #include <string>
 #include <thread>
 
-#include <dlfcn.h>
 #include <elf.h>
 #include <fcntl.h>
 #include <link.h>
@@ -88,12 +183,68 @@ static const uintptr_t kGate1 = 0x664398;
 static const uintptr_t kBusinessStatus = 0x664274;
 static const uintptr_t kCatchAll = 0x6642cc;
 
+// Patch 64: the original exception Api.proceed's catch-all swallows.
+//   0x65a2e0  catch-handler entry of Api.proceed (x0 = original
+//             exception, x1 = stack trace on entry).
+//   0x6a7bdc  DioException::DioException constructor (x1 = this,
+//             x2 = error, x3 = requestOptions on entry).
+static const uintptr_t kDioErrorEntry = 0x65a2e0;
+static const uintptr_t kDioExceptionCtor = 0x6a7bdc;
+
 // Dart class ids (Blutter Classes table for this snapshot).
 static const uint32_t kCidApiException = 431;   // {fbitmap:12, sid:45, size:20}
 static const uint32_t kCidResponse = 2778;      // {fbitmap:0, size:44}
 static const uint32_t kCidOneByteString = 94;   // {lenOffset:8, dataOffset:16}
 static const uint32_t kCidTwoByteString = 95;   // {lenOffset:8, dataOffset:16}
 static const uint32_t kCidNull = 172;
+
+// Patch 64 class ids (Blutter Classes table for this snapshot).
+static const uint32_t kCidDioException = 2793;          // size 36
+static const uint32_t kCidDioExceptionType = 7132;
+static const uint32_t kCidSocketException = 5898;
+static const uint32_t kCidHandshakeException = 5911;
+static const uint32_t kCidTlsException = 5909;
+static const uint32_t kCidCertificateException = 5910;
+static const uint32_t kCidOSError = 5964;
+static const uint32_t kCidClientSocketException = 1643;
+
+// Patch 65 class ids (Blutter Classes table for this snapshot).
+static const uint32_t kCidArgumentError = 6688;  // size 28
+static const uint32_t kCidMint = 61;     // {valOffset:8} — raw int64 @8
+static const uint32_t kCidDouble = 62;   // {valOffset:8} — double @8
+static const uint32_t kCidBool = 63;     // {valOffset:8} — bool byte @8
+
+// DioException layout (size 36, field offset 8, all fields 4-byte
+// compressed object pointers):
+//   requestOptions @8, response @12 (nullable), type @16 (ptr to
+//   DioExceptionType, never null), error @20 (nullable),
+//   stackTrace @24 (nullable), message @28 (nullable String ptr).
+static const size_t kDioTypeOff = 16;
+static const size_t kDioErrorOff = 20;
+static const size_t kDioMsgOff = 28;
+// DioExceptionType layout: index raw int64 at real 8 (NO Smi shift),
+// name compressed String ptr at real 16.
+static const size_t kDioTypeIndexOff = 8;
+static const size_t kDioTypeNameOff = 16;
+// Underlying error objects — message-offset dispatch (Patch 65):
+//   @8  default: SocketException (proven by the objs.txt const
+//       instance), OSError (SDK field order, String-cid checked),
+//       _ClientSocketException (BEST GUESS — UNPROVEN; size 20,
+//       sid 1642; a failed String-cid check prints
+//       "(message-undecoded)", never a wrong value).
+//   @12 TlsException family (HandshakeException, CertificateException
+//       extend TlsException, same layout): `type` @8, `message` @12
+//       (SDK secure_socket.dart declaration order type, message,
+//       osError). P64's @8 was WRONG here — it would print e.g.
+//       "HandshakeException: HandshakeException".
+//   @24 ArgumentError: asm-proven (see the header comment); decoded
+//       by decodeArgumentErrorMessage, NOT as a plain String field,
+//       because message is `dynamic`.
+// OSError.errorCode is a raw int64 at real 12 (no shift).
+static const size_t kUnderlyingMsgOff = 8;
+static const size_t kTlsMsgOff = 12;
+static const size_t kArgErrMsgOff = 24;
+static const size_t kOSErrorCodeOff = 12;
 
 // ApiException layout (size 0x14 = 20 bytes):
 //   code    real offset 8,  raw int64 (NO Smi shift — see header comment)
@@ -114,6 +265,43 @@ static const int kMakoTraceCap = 500;
 // Watcher: poll every 500 ms, up to 10 minutes.
 static const int kWatcherTries = 1200;
 static const int kWatcherPollMs = 500;
+
+// Patch 66: delay between libapp.so being verified and the intercepts
+// being installed (milliseconds). The watcher used to call
+// installHooks(base) the instant libapp.so appeared — which is while
+// the Flutter engine is still starting the Dart isolate and the Dart
+// thread is beginning to execute those very functions (Api.proceed
+// for the startup config fetch). P63 was the first build in which the
+// intercepts actually installed (P62's dlopen could never find
+// libapp.so), and P63/P64 intermittently hang Mako on the splash
+// screen and then crash out of CloneLab (user-bisected: P62 opens,
+// P63 hangs, P64 hangs; Diagnostics #40 opened Mako 5x on P63, so
+// the hang is intermittent, and P64 also hung on the other phone).
+// The code-level analysis (Patch 66) DISPROVED the torn-instruction
+// mechanism: ShadowHook's patch is a single atomic 4-byte store
+// (island mode, sh_util.c __atomic_store_n SEQ_CST), so patching a
+// running function cannot corrupt its execution — but the install
+// landing during isolate startup is the only new P63 work on the
+// app's critical startup path, and the intercept callbacks are brand-
+// new JNI + file-I/O work on the Dart thread (AttachCurrentThread +
+// LiveTrace.recordSampled + per-line file open/write/close) that
+// never ran in P62. The xdl poll and the log caps were ruled out
+// (find-only poll every 500 ms; O(1) ring append / counter gate /
+// export-time read — none can stall startup for minutes).
+// 10 s: the startup config fetch runs in the first ~1-2 s after
+// libapp.so appears and the user reaches the login screen ~2-5 s
+// after process start, so 10 s is safely past startup with margin
+// for a cold start on a mid-range phone. Tradeoff (honest): a login
+// tap inside the first 10 s after launch is NOT captured by the
+// gate hooks (they are not installed yet) — tap login again after
+// the splash clears, or wait ~10 s after launch before tapping.
+// The delay also doubles as a bisect: if P66 still hangs at the
+// splash, the install-timing theory is wrong and the callbacks
+// themselves are the suspect; if the splash passes and login
+// diagnostics appear, the startup-window install was the cause.
+// The xdl watcher is KEPT (no revert to dlopen — that would make
+// the hooks never install) and the 5000-line caps are KEPT.
+static const int kInstallDelayMs = 10000;
 
 // ---------------------------------------------------------------------------
 // Patch 61: HookHealth from native — copy of BoxCore.cpp's
@@ -539,6 +727,12 @@ static bool findArgByCid(shadowhook_cpu_context_t *ctx, uint64_t heapBase,
     return false;
 }
 
+// Patch 65: forward declaration — peekCid is defined in the Patch
+// 64 section below; decodeApiException's message branch needs it
+// for the null-object check (the VM stores the Null OBJECT, cid
+// 172, never 0 — see decodeFieldString).
+static bool peekCid(uint64_t tagged, uint64_t heapBase, uint32_t &cidOut);
+
 // Decode the ApiException in x0 at a throw site. Returns true when the
 // code was read (the message is best-effort: on failure msgOut is
 // "(message-undecoded)" but the code is still valid). Returns false
@@ -585,12 +779,471 @@ static bool decodeApiException(uint64_t x0, uint64_t heapBase,
     }
     // message at real+16: 32-bit compressed pointer to a String.
     uint64_t msgTagged = heapBase + (int64_t)(int32_t) msgCompressed;
+    // Patch 65: same null-object fix as decodeFieldString — the VM
+    // initialises pointer fields to the Null OBJECT (cid 172), never
+    // to 0, so the `== 0` test above is dead for a real null field.
+    // A null message used to fall through to decodeDartString, fail
+    // the String-cid check, and print "(message-undecoded)".
+    uint32_t msgCid = 0;
+    if (peekCid(msgTagged, heapBase, msgCid) && msgCid == kCidNull) {
+        msgOut = "(message-null)";
+        return true;
+    }
     std::string msg;
     if (!decodeDartString(msgTagged, heapBase, msg, 100)) {
         msgOut = "(message-undecoded)";
         return true;
     }
     msgOut = msg;
+    return true;
+}
+
+// ---------------------------------------------------------------------------
+// Patch 64: DioException decoding. Same guarded-read discipline as
+// above (msync page check before every dereference, cid verified
+// before any field is read). On ANY decode failure the caller logs
+// the failure and continues — a hook must never crash the clone.
+// ---------------------------------------------------------------------------
+
+// Class id of a tagged Dart pointer, without decoding the object.
+static bool peekCid(uint64_t tagged, uint64_t heapBase, uint32_t &cidOut) {
+    uint64_t real = 0;
+    if (!decompressTagged(tagged, heapBase, real)) return false;
+    return getCid(real, cidOut);
+}
+
+// Read a compressed-pointer String field at real+off. Returns true
+// and sets out when a String decoded (possibly empty); returns false
+// when the field is null (isNull=true), unreadable, or not a String
+// (decodeDartString itself checks the String cid 94/95).
+static bool decodeFieldString(uint64_t real, size_t off, uint64_t heapBase,
+                              std::string &out, size_t maxChars,
+                              bool &isNull) {
+    isNull = false;
+    uint32_t compressed = 0;
+    if (!readU32(real + off, compressed)) return false;
+    if (compressed == 0) {
+        isNull = true;
+        return false;
+    }
+    uint64_t tagged = heapBase + (int64_t)(int32_t) compressed;
+    // Patch 65: the Dart VM initialises pointer fields to the Null
+    // OBJECT (cid 172), never to 0 (runtime/vm/raw_object.h,
+    // runtime/vm/object.h: "Used to initialize object pointer fields
+    // to Object::null() instead of 0") — so a null field is a real
+    // heap object here, not a zero word. The `compressed == 0` check
+    // above is dead for a real null field and stays only as
+    // belt-and-braces. Without this check a null message fell
+    // through to decodeDartString, failed the String-cid check
+    // (172 != 94/95), and printed "(message-undecoded)" with
+    // isNull=false. peekCid failing (unreadable object) is NOT
+    // null — decodeDartString then fails the same way as before.
+    uint32_t fieldCid = 0;
+    if (peekCid(tagged, heapBase, fieldCid) && fieldCid == kCidNull) {
+        isNull = true;
+        return false;
+    }
+    return decodeDartString(tagged, heapBase, out, maxChars);
+}
+
+// DioExceptionType index -> name (Dio's own enum order).
+static const char *dioTypeName(int64_t index) {
+    switch (index) {
+        case 0: return "connectionTimeout";
+        case 1: return "sendTimeout";
+        case 2: return "receiveTimeout";
+        case 3: return "badCertificate";
+        case 4: return "badResponse";
+        case 5: return "cancel";
+        case 6: return "connectionError";
+        case 7: return "unknown";
+        default: return "invalid-index";
+    }
+}
+
+// Patch 65: generated static cid->name table (table-driven, NOT
+// dynamic — the dynamic Thread -> IsolateGroup -> class-table route
+// was NOT implemented: every numeric offset in that chain exists in
+// the VM source only as OFFSET_OF(...), never as a number, and the
+// ClassTable is a std::tuple whose layout the source explicitly says
+// is unstable, so NO offset in that chain may be guessed).
+// Generated from the Blutter class table in mako-login-hook.js
+// (snapshot hash 0451907c2eaa8467e848c0067bfe8ed4,
+//  libapp.so BuildID b204e8b0a140e419200a7a0858e91244).
+// REGENERATE if libapp.so changes — cids are snapshot-specific.
+// Every entry whose name ends in Error or Exception (132 entries,
+// sorted by cid, deduplicated by cid — first wins; duplicate names
+// kept as separate cid-keyed entries, e.g. ApiException at cids 431
+// and 603).
+struct CidName { uint32_t cid; const char* name; };
+static const CidName kCidNames[] = {
+    {181, "VideoCompressTimeoutException"},
+    {182, "VideoUploadCancelledException"},
+    {183, "VideoResolutionException"},
+    {184, "VideoFileTooLargeException"},
+    {431, "ApiException"},
+    {468, "WebResourceError"},
+    {469, "AndroidWebResourceError"},
+    {488, "SslError"},
+    {513, "WebResourceError"},
+    {525, "WebSocketChannelException"},
+    {585, "UnsupportedSchemeError"},
+    {586, "UriContentError"},
+    {603, "ApiException"},
+    {629, "DatabaseException"},
+    {630, "SqfliteDatabaseException"},
+    {811, "RegistryFactoryException"},
+    {833, "InvalidCipherTextException"},
+    {851, "MissingPlatformDirectoryException"},
+    {852, "PathException"},
+    {861, "OpenStoreException"},
+    {862, "CantLaunchPageException"},
+    {962, "NIMError"},
+    {1126, "JsonEncodingException"},
+    {1127, "JsonDataException"},
+    {1374, "IAPError"},
+    {1446, "CacheRetrievalError"},
+    {1462, "HandleError"},
+    {1468, "ImageException"},
+    {1642, "ClientException"},
+    {1643, "_ClientSocketException"},
+    {1668, "_EncodingRangeException"},
+    {1675, "ReparseException"},
+    {1676, "SourceSpanException"},
+    {1677, "SourceSpanFormatException"},
+    {1678, "StringScannerException"},
+    {1679, "ParseError"},
+    {1811, "PositionUpdateException"},
+    {1812, "PermissionRequestInProgressException"},
+    {1813, "PermissionDeniedException"},
+    {1814, "PermissionDefinitionsNotFoundException"},
+    {1815, "LocationServiceDisabledException"},
+    {1816, "InvalidPermissionException"},
+    {1817, "AlreadySubscribedException"},
+    {1818, "ActivityMissingException"},
+    {2152, "MissingPluginException"},
+    {2153, "PlatformException"},
+    {2285, "NetworkImageLoadException"},
+    {2693, "FirebaseException"},
+    {2718, "FacePhotoException"},
+    {2726, "FaceVerificationApiException"},
+    {2793, "DioException"},
+    {2928, "SecretBoxPaddingError"},
+    {2932, "SecretBoxAuthenticationError"},
+    {3011, "TaskException"},
+    {3012, "TaskHttpException"},
+    {3013, "TaskResumeException"},
+    {3014, "TaskConnectionException"},
+    {3015, "TaskUrlException"},
+    {3016, "TaskFileSystemException"},
+    {3043, "AudioPlayerException"},
+    {3420, "AgoraRtcException"},
+    {3512, "PictureRasterizationException"},
+    {4987, "_HelperError"},
+    {5894, "StdinException"},
+    {5895, "StdoutException"},
+    {5898, "SocketException"},
+    {5909, "TlsException"},
+    {5910, "CertificateException"},
+    {5911, "HandshakeException"},
+    {5921, "ProcessException"},
+    {5945, "FileSystemException"},
+    {5946, "PathNotFoundException"},
+    {5947, "PathExistsException"},
+    {5948, "PathAccessException"},
+    {5964, "OSError"},
+    {5971, "WebSocketException"},
+    {6008, "RedirectException"},
+    {6009, "IOException"},
+    {6010, "HttpException"},
+    {6101, "RemoteError"},
+    {6107, "IsolateSpawnException"},
+    {6114, "IterableElementError"},
+    {6355, "_ZoneHandleUncaughtError"},
+    {6377, "_DelayedError"},
+    {6460, "TimeoutException"},
+    {6462, "DeferredLoadException"},
+    {6470, "AsyncError"},
+    {6508, "_InternalError"},
+    {6645, "IntegerDivisionByZeroException"},
+    {6646, "FormatException"},
+    {6647, "ArchiveException"},
+    {6648, "ArchivePasswordException"},
+    {6649, "ArchiveLimitException"},
+    {6650, "ArchiveChecksumException"},
+    {6651, "ArchiveMacException"},
+    {6652, "ZstdSequencesEncoderException"},
+    {6653, "ZstdSequencesException"},
+    {6654, "ZstdLiteralsException"},
+    {6655, "ZstdHuffmanEncoderException"},
+    {6656, "ZstdHuffmanException"},
+    {6657, "ZstdFseEncoderException"},
+    {6658, "ZstdFseException"},
+    {6659, "ZstdFrameException"},
+    {6661, "ZstdBlockException"},
+    {6662, "_Exception"},
+    {6663, "Exception"},
+    {6664, "StackOverflowError"},
+    {6665, "OutOfMemoryError"},
+    {6666, "Error"},
+    {6668, "CompressError"},
+    {6671, "FlutterError"},
+    {6672, "AbstractClassInstantiationError"},
+    {6673, "FieldAccessError"},
+    {6674, "ReachabilityError"},
+    {6675, "LateError"},
+    {6677, "JsonUnsupportedObjectError"},
+    {6678, "JsonCyclicError"},
+    {6679, "_DeferredNotLoadedError"},
+    {6680, "_CompileTimeError"},
+    {6681, "_TypeError"},
+    {6682, "_AssertionError"},
+    {6683, "ConcurrentModificationError"},
+    {6684, "StateError"},
+    {6685, "UnimplementedError"},
+    {6686, "UnsupportedError"},
+    {6687, "NoSuchMethodError"},
+    {6688, "ArgumentError"},
+    {6689, "IndexError"},
+    {6690, "RangeError"},
+    {6691, "TypeError"},
+    {6692, "AssertionError"},
+    {6924, "PingError"},
+};
+static const char* classNameForCid(uint32_t cid) { for (size_t i = 0; i < sizeof(kCidNames)/sizeof(kCidNames[0]); ++i) if (kCidNames[i].cid == cid) return kCidNames[i].name; return nullptr; }
+
+// Underlying error object cid -> display name. Any other cid is
+// reported as its number — never guessed.
+static std::string underlyingErrorName(uint32_t cid) {
+    const char* name = classNameForCid(cid);
+    if (name != nullptr) return std::string(name);
+    return "cid=" + std::to_string(cid);
+}
+
+// Patch 65: decode the `message` field of an ArgumentError (cid
+// 6688) at real+24. The field is `dynamic`, so a non-String is
+// legitimate — classify BEFORE trusting it, same guarded-read
+// discipline as P64 (isReadable/msync first, never crash):
+//   Smi (bit 0 clear) -> the decoded integer (value >> 1);
+//   null (cid 172) -> "(message-null)";
+//   String (cid 94/95) -> decodeDartString (failure ->
+//     "(message-undecoded)");
+//   Mint (cid 61) -> raw int64 @+8 (valOffset:8 in the class table);
+//   Double (cid 62) -> the double @+8 (valOffset:8);
+//   Bool (cid 63) -> the bool byte @+8 (valOffset:8);
+//   any other cid -> "(message-not-a-string: <ClassName>)" (name
+//     from the generated table, else "cid=NNNN").
+// Unreadable field -> "(message-unreadable)" (distinct from
+// "(message-undecoded)"). NEVER prints a wrong value. The
+// `compressed == 0` check is belt-and-braces (the VM never stores 0
+// in a pointer field — it stores the Null object).
+static std::string decodeArgumentErrorMessage(uint64_t real,
+                                              uint64_t heapBase) {
+    uint32_t compressed = 0;
+    if (!readU32(real + kArgErrMsgOff, compressed)) {
+        return "(message-unreadable)";
+    }
+    if (compressed == 0) {
+        return "(message-null)";
+    }
+    if ((compressed & 1) == 0) {
+        // Smi: the integer message itself, shifted (31-bit Smi in
+        // the 32-bit compressed slot).
+        return std::to_string((int32_t) compressed >> 1);
+    }
+    uint64_t tagged = heapBase + (int64_t)(int32_t) compressed;
+    uint32_t cid = 0;
+    if (!peekCid(tagged, heapBase, cid)) {
+        return "(message-undecoded)";
+    }
+    if (cid == kCidNull) {
+        return "(message-null)";
+    }
+    if (cid == kCidOneByteString || cid == kCidTwoByteString) {
+        std::string s;
+        if (decodeDartString(tagged, heapBase, s, 40)) return s;
+        return "(message-undecoded)";
+    }
+    uint64_t valReal = 0;
+    if (cid == kCidMint) {
+        int64_t v = 0;
+        if (decompressTagged(tagged, heapBase, valReal) &&
+            readI64(valReal + 8, v)) {
+            return std::to_string(v);
+        }
+        return "(message-undecoded)";
+    }
+    if (cid == kCidDouble) {
+        double d = 0;
+        if (decompressTagged(tagged, heapBase, valReal) &&
+            isReadable(valReal + 8, sizeof(double))) {
+            std::memcpy(&d, (const void *) (valReal + 8), sizeof(d));
+            char buf[32];
+            std::snprintf(buf, sizeof(buf), "%g", d);
+            return std::string(buf);
+        }
+        return "(message-undecoded)";
+    }
+    if (cid == kCidBool) {
+        uint8_t b = 0;
+        if (decompressTagged(tagged, heapBase, valReal) &&
+            isReadable(valReal + 8, sizeof(b))) {
+            std::memcpy(&b, (const void *) (valReal + 8), sizeof(b));
+            return b != 0 ? "true" : "false";
+        }
+        return "(message-undecoded)";
+    }
+    const char* clsName = classNameForCid(cid);
+    if (clsName != nullptr) {
+        return std::string("(message-not-a-string: ") + clsName + ")";
+    }
+    return "(message-not-a-string: cid=" + std::to_string(cid) + ")";
+}
+
+// Describe the underlying `error` object (one level only, cid-checked):
+// "<Type>: <message>" with a best-effort message (String-cid
+// checked); OSError also carries " errorCode=<n>". Null -> "none".
+// Patch 65 message-offset dispatch: @8 default (SocketException,
+// OSError, _ClientSocketException — the last is a best guess,
+// UNPROVEN), @12 for the TlsException family (type @8, message @12
+// — P64's @8 was wrong there), @24 for ArgumentError via
+// decodeArgumentErrorMessage (message is `dynamic`).
+static void describeUnderlyingError(uint64_t tagged, uint64_t heapBase,
+                                    std::string &out) {
+    if (tagged == 0) {
+        out = "none";
+        return;
+    }
+    if ((tagged & 1) == 0) {
+        out = "(error-not-an-object)";
+        return;
+    }
+    uint64_t real = 0;
+    if (!decompressTagged(tagged, heapBase, real)) {
+        out = "(error-unreadable)";
+        return;
+    }
+    uint32_t cid = 0;
+    if (!getCid(real, cid)) {
+        out = "(error-cid-unreadable)";
+        return;
+    }
+    if (cid == kCidNull) {
+        out = "none";
+        return;
+    }
+    std::string name = underlyingErrorName(cid);
+    if (cid == kCidArgumentError) {
+        std::string msg = decodeArgumentErrorMessage(real, heapBase);
+        if (msg == "(message-null)") {
+            out = name + " (message-null)";
+        } else {
+            out = name + ": " + msg;
+        }
+    } else {
+        size_t msgOff = kUnderlyingMsgOff;
+        if (cid == kCidTlsException || cid == kCidHandshakeException ||
+            cid == kCidCertificateException) {
+            msgOff = kTlsMsgOff;
+        }
+        bool msgNull = false;
+        std::string msg;
+        if (decodeFieldString(real, msgOff, heapBase, msg, 40,
+                              msgNull)) {
+            out = name + ": " + msg;
+        } else if (msgNull) {
+            out = name + " (message-null)";
+        } else {
+            out = name + " (message-undecoded)";
+        }
+    }
+    // OSError also carries a raw int64 errorCode @12 (no Smi shift —
+    // fbitmap-proven native field, like ApiException.code).
+    if (cid == kCidOSError) {
+        int64_t code = 0;
+        if (readI64(real + kOSErrorCodeOff, code)) {
+            out += " errorCode=" + std::to_string(code);
+        }
+    }
+}
+
+// Decode a DioException (cid 2793) from a tagged pointer. typeOut is
+// the DioExceptionType name (the object's own name string when it
+// decodes, else the index table), typeIndexOut the raw index,
+// msgOut the Dio message ("-" when null/empty), errorOut the
+// one-level underlying-error description. Returns false with failOut
+// naming the problem when the exception itself cannot be decoded.
+static bool decodeDioException(uint64_t tagged, uint64_t heapBase,
+                               std::string &typeOut, int64_t &typeIndexOut,
+                               std::string &msgOut, std::string &errorOut,
+                               std::string &failOut) {
+    uint64_t real = 0;
+    if (!decompressTagged(tagged, heapBase, real)) {
+        failOut = "(DioException unreadable)";
+        return false;
+    }
+    uint32_t cid = 0;
+    if (!getCid(real, cid)) {
+        failOut = "(cid unreadable)";
+        return false;
+    }
+    if (cid != kCidDioException) {
+        failOut = "(cid!=2793)";
+        return false;
+    }
+    // type @16: compressed ptr to DioExceptionType (never null).
+    uint32_t typeCompressed = 0;
+    if (!readU32(real + kDioTypeOff, typeCompressed) ||
+        typeCompressed == 0) {
+        failOut = "(type unreadable)";
+        return false;
+    }
+    uint64_t typeTagged = heapBase + (int64_t)(int32_t) typeCompressed;
+    uint64_t typeReal = 0;
+    if (!decompressTagged(typeTagged, heapBase, typeReal)) {
+        failOut = "(type unreadable)";
+        return false;
+    }
+    uint32_t typeCid = 0;
+    if (!getCid(typeReal, typeCid) || typeCid != kCidDioExceptionType) {
+        failOut = "(type cid!=7132)";
+        return false;
+    }
+    // index at real+8: RAW int64 — the enum stores the already-decoded
+    // int, like ApiException.code. Do NOT shift.
+    int64_t index = 0;
+    if (!readI64(typeReal + kDioTypeIndexOff, index)) {
+        failOut = "(type index unreadable)";
+        return false;
+    }
+    typeIndexOut = index;
+    // name @16 (compressed String ptr); fall back to the index table.
+    bool nameNull = false;
+    std::string name;
+    if (decodeFieldString(typeReal, kDioTypeNameOff, heapBase, name, 40,
+                          nameNull) && !name.empty()) {
+        typeOut = name;
+    } else {
+        typeOut = dioTypeName(index);
+    }
+    // message @28 (nullable String ptr).
+    bool msgNull = false;
+    std::string m;
+    if (decodeFieldString(real, kDioMsgOff, heapBase, m, 40, msgNull)) {
+        msgOut = m.empty() ? "-" : m;
+    } else {
+        msgOut = msgNull ? "-" : "(message-undecoded)";
+    }
+    // error @20 (nullable): recurse one level, cid-checked.
+    uint32_t errCompressed = 0;
+    if (!readU32(real + kDioErrorOff, errCompressed)) {
+        errorOut = "(error-unreadable)";
+    } else if (errCompressed == 0) {
+        errorOut = "none";
+    } else {
+        uint64_t errTagged = heapBase + (int64_t)(int32_t) errCompressed;
+        describeUnderlyingError(errTagged, heapBase, errorOut);
+    }
     return true;
 }
 
@@ -733,6 +1386,113 @@ static void onThrowSite(shadowhook_cpu_context_t *ctx, void *data) {
                 break;
         }
     } catch (...) { /* never escape into Dart */ }
+    errno = savedErrno;
+}
+
+// Patch 64 (primary): catch-handler entry of Api.proceed, 0x65a2e0.
+// On entry x0 is the ORIGINAL exception the catch-all swallows
+// (x1 is the stack trace) — the 0x65a324 PROCEED-COLLAPSE line only
+// ever shows the NEW ApiException(-1, toast). Fires for EVERY
+// failure mode (modes 1-4): handleResponse's ApiException is also
+// caught by proceed's catch-all, so an ApiException here is decoded
+// with the existing decoder. Never modifies x0/x1 or any register.
+static void doDioError(shadowhook_cpu_context_t *ctx) {
+    if (ctx == nullptr) return;
+    uint64_t heapBase = heapBaseFrom(ctx);
+    if (heapBase == 0) return;
+    uint64_t x0 = ctx->regs[0];
+    std::string value;
+    if ((x0 & 1) == 0) {
+        value = "[MAKO-GATE] DIO-ERROR (x0 not a tagged object)";
+        emitMakoTrace("Mako.Gate.DIO-ERROR", "BY_DESIGN", value, true,
+                      "ok", nullptr);
+        return;
+    }
+    uint32_t cid = 0;
+    if (!peekCid(x0, heapBase, cid)) {
+        value = "[MAKO-GATE] DIO-ERROR (x0 unreadable)";
+        emitMakoTrace("Mako.Gate.DIO-ERROR", "BY_DESIGN", value, true,
+                      "ok", nullptr);
+        return;
+    }
+    if (cid == kCidApiException) {
+        // Modes 2-4: the original exception IS an ApiException
+        // (thrown by handleResponse, re-caught here).
+        int64_t code = 0;
+        std::string msg;
+        std::string fail;
+        if (decodeApiException(x0, heapBase, code, msg, fail)) {
+            value = "[MAKO-GATE] DIO-ERROR type=ApiException code=" +
+                    std::to_string(code) + " msg=" + msg;
+        } else {
+            value = "[MAKO-GATE] DIO-ERROR type=ApiException " + fail;
+        }
+        emitMakoTrace("Mako.Gate.DIO-ERROR", "BY_DESIGN", value, true,
+                      "ok", nullptr);
+        return;
+    }
+    if (cid != kCidDioException) {
+        value = "[MAKO-GATE] DIO-ERROR type=cid=" +
+                std::to_string(cid) + " (not DioException/ApiException)";
+        emitMakoTrace("Mako.Gate.DIO-ERROR", "BY_DESIGN", value, true,
+                      "ok", nullptr);
+        return;
+    }
+    std::string typeName;
+    int64_t typeIndex = -1;
+    std::string dioMsg;
+    std::string errorDesc;
+    std::string fail;
+    if (!decodeDioException(x0, heapBase, typeName, typeIndex, dioMsg,
+                            errorDesc, fail)) {
+        value = "[MAKO-GATE] DIO-ERROR type=DioException " + fail;
+        emitMakoTrace("Mako.Gate.DIO-ERROR", "BY_DESIGN", value, true,
+                      "ok", nullptr);
+        return;
+    }
+    // One line: type name + index, Dio message, underlying error
+    // type + message. The 120-char native cap (emitMakoTrace) may
+    // truncate the tail of a long error message — the type, which is
+    // the decisive part, comes first.
+    value = "[MAKO-GATE] DIO-ERROR type=DioException " + typeName +
+            "(" + std::to_string(typeIndex) + ") msg=" + dioMsg +
+            " error=" + errorDesc;
+    emitMakoTrace("Mako.Gate.DIO-ERROR", "BY_DESIGN", value, true,
+                  "ok", nullptr);
+}
+
+// Patch 64 (complement): DioException::DioException constructor,
+// 0x6a7bdc. On entry x1 is `this`, x2 is `error`, x3 is
+// `requestOptions`. Only the error (x2) is logged, decoded the same
+// way as above — DioException.type is NEVER decoded from the
+// constructor's Dart stack (the named-arg slot formula is
+// unverified); it is decoded from the constructed object's fields
+// only, by the 0x65a2e0 hook. This fires for EVERY DioException
+// construction anywhere in the app, not just login — correlate with
+// the following PROCEED-COLLAPSE line (the last DIO-CTOR before a
+// collapse is the relevant one). Never modifies any register.
+static void doDioCtor(shadowhook_cpu_context_t *ctx) {
+    if (ctx == nullptr) return;
+    uint64_t heapBase = heapBaseFrom(ctx);
+    if (heapBase == 0) return;
+    std::string errorDesc;
+    describeUnderlyingError(ctx->regs[2], heapBase, errorDesc);
+    std::string value = "[MAKO-GATE] DIO-CTOR error=" + errorDesc;
+    emitMakoTrace("Mako.Gate.DIO-CTOR", "BY_DESIGN", value, true,
+                  "ok", nullptr);
+}
+
+static void onDioError(shadowhook_cpu_context_t *ctx, void *data) {
+    (void) data;
+    int savedErrno = errno;
+    try { doDioError(ctx); } catch (...) { /* never escape into Dart */ }
+    errno = savedErrno;
+}
+
+static void onDioCtor(shadowhook_cpu_context_t *ctx, void *data) {
+    (void) data;
+    int savedErrno = errno;
+    try { doDioCtor(ctx); } catch (...) { /* never escape into Dart */ }
     errno = savedErrno;
 }
 
@@ -896,6 +1656,10 @@ static void installHooks(uintptr_t base) {
          (void *) (uintptr_t) kSiteBusinessStatus, "BUSINESS-STATUS"},
         {kCatchAll, &onThrowSite,
          (void *) (uintptr_t) kSiteCatchAll, "CATCH-ALL"},
+        // Patch 64: the original exception (catch-handler entry) and
+        // the DioException constructor (underlying error).
+        {kDioErrorEntry, &onDioError, nullptr, "DIO-ERROR"},
+        {kDioExceptionCtor, &onDioCtor, nullptr, "DIO-CTOR"},
     };
     int okCount = 0;
     std::string failed;
@@ -912,40 +1676,53 @@ static void installHooks(uintptr_t base) {
             failed += kSites[i].name;
         }
     }
-    if (okCount == 6) {
+    if (okCount == 8) {
         emitMakoTrace("Mako.Gate.install", "BY_DESIGN",
-                      "[MAKO-GATE] 6/6 hooks installed",
+                      "[MAKO-GATE] 8/8 hooks installed",
                       true, "ok", nullptr);
         recordHookHealth(getTraceEnv(), "mako.Gate.hooks", "OK",
-                         "6/6 intercepts installed");
-        ALOGD("MakoGateHook: 6/6 intercepts installed");
+                         "8/8 intercepts installed");
+        ALOGD("MakoGateHook: 8/8 intercepts installed");
     } else {
         std::string reason = "failed: " + failed;
         emitMakoTrace("Mako.Gate.install", "BY_DESIGN",
                       "[MAKO-GATE] hooks partial " +
-                      std::to_string(okCount) + "/6 failed: " + failed,
+                      std::to_string(okCount) + "/8 failed: " + failed,
                       false, reason.c_str(), nullptr);
         recordHookHealth(getTraceEnv(), "mako.Gate.hooks", "FAILED",
                          reason.c_str());
-        ALOGD("MakoGateHook: %d/6 intercepts installed, failed: %s",
+        ALOGD("MakoGateHook: %d/8 intercepts installed, failed: %s",
               okCount, failed.c_str());
     }
 }
 
 // Watcher thread: polls for libapp.so (Mako loads it lazily via the
-// Flutter engine, after CloneLab's own init), verifies the build, then
-// installs the 6 intercepts. Exits after the 10-minute timeout with a
-// log line if libapp.so never appeared (e.g. Mako is not installed in
-// this virtual user — the common case, not an error).
+// Flutter engine, after CloneLab's own init), verifies the build,
+// waits kInstallDelayMs (Patch 66: past Dart-isolate startup —
+// installing the instant libapp.so appears intermittently hangs
+// Mako on the splash screen, P63 regression), then installs the 8
+// intercepts. Exits after the 10-minute timeout with a log line if
+// libapp.so never appeared (e.g. Mako is not installed in this
+// virtual user — the common case, not an error).
 static void watcherMain() {
-    void *handle = nullptr;
+    // Patch 63: the watcher polls with xdl_open, not dlopen(RTLD_NOLOAD).
+    // Diagnostics #39 proved dlopen can never match: libapp.so has no
+    // DT_SONAME (readelf -d shows 6 dynamic entries, no SONAME) and the
+    // Flutter engine loads it by full path, so bionic's bare-name lookup
+    // never finds it. xdl_find (xdl.c: xdl_find_iterate_cb) suffix-matches
+    // the requested name against each loaded object's dlpi_name
+    // (xdl_util_ends_with), so "libapp.so" matches
+    // ".../lib/arm64/libapp.so". XDL_DEFAULT = 0x00 means find-only
+    // (no force-load). The handle from the successful poll is reused
+    // for xdl_info below — no second open.
+    void *xdlHandle = nullptr;
     for (int i = 0; i < kWatcherTries; ++i) {
-        handle = dlopen("libapp.so", RTLD_NOLOAD);
-        if (handle != nullptr) break;
+        xdlHandle = xdl_open("libapp.so", XDL_DEFAULT);
+        if (xdlHandle != nullptr) break;
         std::this_thread::sleep_for(
             std::chrono::milliseconds(kWatcherPollMs));
     }
-    if (handle == nullptr) {
+    if (xdlHandle == nullptr) {
         emitMakoTrace("Mako.Gate.install", "BY_DESIGN",
                       "[MAKO-GATE] libapp.so not found after 10 min, "
                       "watcher exiting",
@@ -954,20 +1731,17 @@ static void watcherMain() {
                          "libapp.so not found after 10 min");
         return;
     }
-    // NOTE: no dlclose — RTLD_NOLOAD does not take a reference, and
-    // the handle is only used to detect that libapp.so is loaded.
     // Patch 62: bionic has no dlinfo(RTLD_DI_LINKMAP) (glibc-only —
     // the P61 extract-triggered build failed on exactly this line),
     // so the load base + pathname come from the vendored xdl
     // (ShadowHook's dependency, already compiled into the build).
-    // xdl_open with XDL_DEFAULT finds the already-loaded object
-    // (no force-load); xdl_info(XDL_DI_DLINFO) fills dli_fbase
-    // (== link_map l_addr) and dli_fname (== link_map l_name).
+    // xdl_info(XDL_DI_DLINFO) fills dli_fbase (== link_map l_addr)
+    // and dli_fname (== link_map l_name). The handle is the one from
+    // the poll above (Patch 63) — it is already open, so xdl_info
+    // is called on it directly.
     xdl_info_t info;
-    void *xdlHandle = xdl_open("libapp.so", XDL_DEFAULT);
-    if (xdlHandle == nullptr ||
-        xdl_info(xdlHandle, XDL_DI_DLINFO, &info) != 0) {
-        if (xdlHandle != nullptr) xdl_close(xdlHandle);
+    if (xdl_info(xdlHandle, XDL_DI_DLINFO, &info) != 0) {
+        xdl_close(xdlHandle);
         emitMakoTrace("Mako.Gate.install", "BY_DESIGN",
                       "[MAKO-GATE] libapp.so dlinfo failed, not hooking",
                       false, "dlinfo failed", nullptr);
@@ -1005,6 +1779,27 @@ static void watcherMain() {
                                    : "snapshot-hash verified");
     ALOGD("MakoGateHook: libapp.so build verified (%s), base=%p",
           verified == 1 ? "build-id" : "snapshot-hash", (void *) base);
+    // Patch 66: do NOT install the intercepts yet. libapp.so has
+    // just appeared, which is while the Flutter engine is starting
+    // the Dart isolate — installing here intermittently hangs Mako
+    // on the splash screen (P63 regression, user-bisected: P62
+    // opens, P63/P64 hang). Wait kInstallDelayMs so the app is
+    // past startup; only the watcher thread sleeps, the app threads
+    // are never blocked by this. The wait is logged so the export
+    // shows it; the existing "8/8 hooks installed" line (from
+    // installHooks) records when the install actually happened —
+    // the gap between the two lines IS the delay. A login tap
+    // inside the delay is not captured (see the kInstallDelayMs
+    // comment) — the user taps login again after the splash clears.
+    emitMakoTrace("Mako.Gate.install", "BY_DESIGN",
+                  "[MAKO-GATE] libapp.so verified, waiting " +
+                  std::to_string(kInstallDelayMs / 1000) +
+                  "s before installing hooks (Patch 66 startup-delay)",
+                  true, "ok", nullptr);
+    ALOGD("MakoGateHook: waiting %d ms before installing hooks",
+          kInstallDelayMs);
+    std::this_thread::sleep_for(
+        std::chrono::milliseconds(kInstallDelayMs));
     installHooks(base);
 }
 

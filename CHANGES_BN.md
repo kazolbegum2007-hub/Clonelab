@@ -5,6 +5,161 @@
 একটাই জিপ। রেপো রুটে আনজিপ করলেই Replace / Add হয়ে যাবে। ভেতরে
 `Clonelab-main/Clonelab-main/` নেস্টেড ফোল্ডার নেই।
 
+## Patch 66 — P63-র splash-আটকানো ফিক্স: hook বসানো ১০ সেকেন্ড পিছিয়ে দেওয়া + P65-র ডিকোডিং রাখা (2026-12-04)
+
+## কেন
+- **P62-তে Mako খোলে, P63-তে splash-এ আটকায়, P64-তেও আটকায় — ব্যবহারকারী নিজে bisect করে প্রমাণ করেছেন।** P62 দিয়ে লগইন পর্যন্ত যাওয়া যায়; P63 বসালে Mako splash-এ (লোগো + ঘুরন্ত চাকা) আটকে থাকে, বেশ কিছুক্ষণ পরে ক্র্যাশ করে পুরো CloneLab থেকে বের করে দেয়। P64-তেও একই আটকানো (P64-র ভেতরে P63-র watcher আছে)। আবার Diagnostics #40-তে P63 দিয়েই Mako ৫ বার খুলেছিল — তাই আটকানোটা **intermittent**, প্রতিবার নয়; দুটো ফোনেই হয়।
+- **P62 → P63-এ মাত্র ৬টা ফাইল বদলেছে (zip থেকে যাচাই করা):** watcher-র poll লুপ `dlopen(RTLD_NOLOAD)` → `xdl_open(XDL_DEFAULT)` আর তিনটে log cap ২০০০/৫০০ → ৫০০০। আর কিছু না। তাই ভাঙাটা এই দুটোর একটার ভেতরেই।
+- **P65 এখনো ইনস্টল করা যাবে না** — ওর ভেতরে P63-র watcher আছে, তাই P65-ও splash আটকাবে। Patch 66 P65-র ওপরেই বানানো (cumulative), যাতে toast-এর diagnosis (ArgumentError @24 ডিকোড) ফিক্স প্যাচে হারিয়ে না যায়।
+
+## প্রমাণ (code analysis — ফোন-প্রমাণ নয়)
+- **ছেঁড়া-instruction race DISPROVED (ভুল প্রমাণিত)।** ShadowHook-এর patch একটাই atomic ৪-byte store (island mode, `sh_util.c`-তে `__atomic_store_n` SEQ_CST) — Dart thread যেই instruction-ই চালাক না কেন, হয় পুরোনোটা পাবে নয় নতুন branch-টা পাবে, দুটোই বৈধ ৪-byte instruction; আধা-লেখা instruction চালানোর কোনো জানালা নেই, আর ShadowHook কোথাও thread suspend করে না। তাই "hook বসানোর সময় Dart thread ফাংশনটা চালাচ্ছিল বলে ভেঙেছে" — এই mechanism ভুল।
+- **যা বাকি থাকে — install-এর TIMING।** P63-ই প্রথম বিল্ড যেখানে hook আসলে বসে (P62-তে dlopen কখনো libapp.so খুঁজে পেত না, তাই hook বসতই না — #39-এ প্রমাণিত)। watcher libapp.so দেখা মাত্রই, কোনো অপেক্ষা ছাড়া, `installHooks` ডাকে — ঠিক সেই মুহূর্তে Flutter engine Dart isolate চালু করছে আর Dart thread startup config fetch-এর `Api.proceed` চালাতে শুরু করেছে। আর hook বসার পর Dart thread-এ একদম নতুন কাজ চলে — JNI `AttachCurrentThread` + `LiveTrace.recordSampled` + প্রতি লাইনে ফাইল open/write/close — যা P62-তে কখনো চলেনি। ঠিক কোন জায়গায় আটকায়, তা কোড থেকে প্রমাণ করা যায়নি — সেটা ফোনের প্রমাণেই বোঝা যাবে।
+- **xdl poll আর log cap — দুটোই বাতিল।** `xdl_open(XDL_DEFAULT)` শুধু খোঁজে, force-load করে না (`xdl.c:562-570` → `xdl_find` → `dl_iterate_phdr`); ৫০০ ms-এ একবার poll loader lock মাইক্রোসেকেন্ড ধরে, মেইন thread-কে মিনিটের পর মিনিট আটকাতে পারে না। Cap-গুলো O(1) ring append / counter gate / export-সময়ে read — কতটুকু রাখা হবে বদলায়, প্রতি লাইনের খরচ বদলায় না।
+- **১০ সেকেন্ড কেন:** startup config fetch libapp.so আসার প্রথম ~১-২ সেকেন্ডে চলে, ব্যবহারকারী লগইন স্ক্রিনে পৌঁছায় process শুরুর ~২-৫ সেকেন্ডে — তাই ১০ সেকেন্ড cold start-এর margin-সহ নিরাপদে startup-এর পরে। সৎ trade-off: launch-এর প্রথম ১০ সেকেন্ডের ভেতরে লগইন চাপলে ওই attempt-টা gate hook-এ ধরা পড়বে না (hook তখনো বসেনি) — splash পেরিয়ে গেলে আবার লগইন চাপতে হবে, অথবা launch-এর ~১০ সেকেন্ড পরে চাপতে হবে।
+
+## কী বদলানো হয়েছে (file:line)
+- **`Bcore/src/main/cpp/Hook/MakoGateHook.cpp` — শুধু Patch 66 যোগ:**
+  - নতুন constant `kInstallDelayMs = 10000` (watcher const-দের পাশে) — কেন ১০ সেকেন্ড, trade-off, আর bisect-হিসেবে কাজ — সব কমেন্টে লেখা।
+  - `watcherMain`-এ build verify-র পর, `installHooks(base)`-এর আগে: `[MAKO-GATE] libapp.so verified, waiting 10s before installing hooks (Patch 66 startup-delay)` লাইন লগ করে `std::this_thread::sleep_for(10s)` — শুধু watcher thread ঘুমায়, অ্যাপের thread কখনো ব্লক হয় না। তারপর `installHooks(base)` আগের মতোই — ওর `8/8 hooks installed` লাইনই আসল install-এর সময় লেখে; দুই লাইনের মাঝের ব্যবধানই delay-র প্রমাণ।
+  - Header কমেন্টে Patch 66 অনুচ্ছেদ + `watcherMain`-এর কমেন্টে delay-র কথা। xdl watcher রাখা হয়েছে (dlopen-এ ফেরা হয়নি — তাহলে hook কখনো বসত না), ৫০০০-লাইনের cap রাখা হয়েছে, ৮টা হুক / ঠিকানা / BuildID যাচাই — হুবহু আগের মতো।
+  - **P65-র ডিকোডিং অপরিবর্তিত:** ArgumentError message @24 + classifier, cid-172 null ফিক্স (Dio message `-`), Tls @12, ১৩২-এন্ট্রির generated cid→name table — কিছুই ছোঁয়া হয়নি।
+- **`Bcore/src/main/cpp/Hook/MakoGateHook.h` — শুধু ডক:** Patch 66 অনুচ্ছেদ (delay কেন, কী প্রমাণিত/অপ্রমাণিত, ১০ সেকেন্ডের ভেতরে লগইন চাপলে ধরা পড়বে না)। নতুন declaration নেই।
+- **`Bcore/src/main/java/top/niunaijun/blackbox/app/LiveTrace.java` — HEADER-এ এক বাক্য বাড়ানো:** আগের P64/P65 লাইনেই Patch 66 বাক্য যোগ (১০ সেকেন্ড delay, log লাইন, ১০ সেকেন্ডের ভেতরে লগইন ধরা পড়বে না)। অন্য কিছু ছোঁয়া হয়নি।
+
+## নতুন লগ লাইন (ফরম্যাট + উদাহরণ)
+- **Delay লাইন (0x65a2e0/0x6a7bdc হুক বসার আগে):** `[MAKO-GATE] libapp.so verified, waiting 10s before installing hooks (Patch 66 startup-delay)` — তারপর ~১০ সেকেন্ড ব্যবধানে `[MAKO-GATE] 8/8 hooks installed`। export-এ এই দুই লাইনের মাঝের সময়ই delay-র প্রমাণ।
+- **DIO-ERROR (0x65a2e0, আগের মতোই — P65):** `[MAKO-GATE] DIO-ERROR type=DioException unknown(7) msg=- error=ArgumentError: <message text decoded from @24>` — toast-এর পরপরই নেওয়া export-এ PROCEED-COLLAPSE-র কাছে থাকবে।
+
+## যা প্রমাণিত নয় — সৎভাবে
+- **আটকানোর আসল mechanism এখনো অপ্রমাণিত।** torn-instruction race ভুল প্রমাণিত হয়েছে; install-timing-ই বাকি থাকা সন্দেহভাজন, কিন্তু Dart thread-এর JNI + file I/O কাজটাই যে আটকায়, তার ফোন-প্রমাণ নেই। **Delay-টা একই সঙ্গে bisect:** P66-তেও splash আটকালে install-timing তত্ত্ব ভুল — তখন callback-গুলোই সন্দেহভাজন (পরের ধাপ: আটকানোর সময়/পরে নেওয়া Diagnostics export — Mako লাইন আছে কিনা, install লাইন এসেছে কিনা)। Splash পেরিয়ে গিয়ে লগইন diagnostics এলে startup-window-ই কারণ ছিল।
+- **Lifecycle-gated install (প্রথম frame / Activity resume-র পর হুক) করা হয়নি।** ধারণায় ভালো (অনুমানের সংখ্যার বদলে আসল "startup শেষ" সংকেত), কিন্তু `BActivityThread`-এ প্রমাণযোগ্য resume-callback জায়গা পাওয়া যায়নি — তাই অনুমান করে বসানো হয়নি; fixed delay-ই কোড থেকে প্রমাণযোগ্য সবচেয়ে ছোট বদল।
+
+## এই প্যাচ যা স্পষ্ট করে বলে
+- এখানে কম্পাইল করা হয়নি — প্রমাণ শুধু পরের সবুজ **extract-triggered** GitHub Actions বিল্ড + ফোনে Mako খুলে লগইন পর্যন্ত যাওয়া + toast-এর পরপরই নেওয়া fresh Diagnostics এক্সপোর্ট।
+
+## Patch 66 টেস্ট করার তালিকা (ফোনে)
+1. **সঠিক রানের APK ইনস্টল করতে হবে:** extract-triggered রান সবুজ হলে তার Artifact `CloneLab-debug-apk` ডাউনলোড করে ইনস্টল করবেন (upload-triggered রান পুরোনো কোড বানায় — P46-র শিক্ষা)। Mirror-সমস্যা (আগেরবারের 502-র মতো) হলে "Re-run failed jobs" চাপবেন — কোডের এরর নয়।
+2. Mako খুলুন — **splash (লোগো + ঘুরন্ত চাকা) পেরিয়ে লগইন স্ক্রিন আসতে হবে।** না এলে (আবার আটকালে) সঙ্গে সঙ্গে জানাবেন — তখন install-timing তত্ত্ব ভুল, আর ক্র্যাশের ঠিক পরের Diagnostics export লাগবে।
+3. Live Trace-এ `[MAKO-GATE] libapp.so verified, waiting 10s before installing hooks (Patch 66 startup-delay)` লাইন খুঁজুন, তার ~১০ সেকেন্ড পরে `[MAKO-GATE] 8/8 hooks installed` — দুটোই থাকতে হবে।
+4. **লগইন চাপার আগে ~১০ সেকেন্ড অপেক্ষা করুন** (launch-এর পর), তারপর Email login (বা Skip) চাপুন যতক্ষণ "Network not stable" toast না আসে — **toast আসার পরপরই** Diagnostics export নিন।
+5. Live Trace-এ `[MAKO-GATE] DIO-ERROR` লাইন খুঁজুন — `msg=- error=ArgumentError: ...` অংশটাই আসল কারণ — message-এ কোন argument invalid, সেটা পড়ুন।
+6. Hook Health-এ `mako.Gate.hooks` OK হতে হবে ("8/8 intercepts installed")।
+
+## Patch 65 — ArgumentError-র message ডিকোড করা + null-message বাগ সারানো (2026-12-04)
+
+## কেন
+- **Diagnostics #41-তে আসল এররটা নামে চেনা গেছে, কিন্তু message-টা এখনো অদেখা।** DIO-ERROR লাইন দেখিয়েছে `msg=(message-undecoded) error=cid=6688 (message-undecoded)` — underlying error Dart `ArgumentError` (cid 6688), কিন্তু কোন argument invalid (যেমন `contentType`?) তা জানা যায় না, কারণ message-টা ডিকোডই হয়নি।
+- **টাস্কের candidate অফসেট @12 ভুল ছিল।** Analysis-এ অ্যাপের নিজের asm + Dart 3.13.4 SDK source + size-অঙ্ক দিয়ে প্রমাণ হয়েছে: `ArgumentError.message` আসলে **@24**-এ, @12-এ নয়।
+- **Dio message-টাও `(message-undecoded)` ছাপছিল — অফসেট ঠিক থাকা সত্ত্বেও।** কারণ আলাদা: Dart VM pointer field-কে 0 দিয়ে নয়, Null OBJECT (cid 172) দিয়ে init করে — P64-র decoder শুধু 0-কে null ধরত, তাই null message String-cid চেকে ফেল করে `(message-undecoded)` হতো।
+
+## প্রমাণ (analysis worker যাচাই করেছে — এই প্যাচে নতুন করে asm পড়া হয়নি)
+- **ArgumentError layout — size 28 = 8-byte header + ৫টা 4-byte slot:** SDK `errors.dart`-এ `ArgumentError` ঘোষণা করে, ক্রমে: `_hasValue` (Bool), `invalidValue` (dynamic), `name` (String?), `message` (dynamic — `String?` নয়); superclass `Error`-এর নিজের কোনো field নেই, কিন্তু VM patch একটা field যোগ করে: `_stackTrace` (StackTrace?)। Layout-নিয়ম (superclass আগে, তারপর ঘোষণার ক্রম; প্রথম field real+8): `_stackTrace` @8, `_hasValue` @12, `invalidValue` @16, `name` @20, `message` @24। Class table-ও মেলে: ArgumentError cid 6688, size 28।
+- **নির্ণায়ক asm প্রমাণ:** অ্যাপের নিজের `ArgumentError` construction `blutter-out/asm/dio/src/options.dart`-এ `0x6b7b0c` (`AllocateArgumentErrorStub`, size 0x1c=28; tagged pointer x1 = real+1, তাই `stur [x1,#N]` পড়ে real+N+1-এ): `stur w0,[x1,#0xb]` → real+12 = `true` (`_hasValue`); `stur w0,[x1,#0xf]` → real+16 = offending value (`invalidValue`); `stur w0,[x1,#0x13]` → real+20 = `"contentType"` (`name`); `stur w0,[x1,#0x17]` → real+24 = `"Unable to set different values for \`contentType\` and the content-type header."` (`message`)।
+- **Calibration:** একই layout-নিয়ম P64-র প্রমাণিত অফসেটগুলো হুবহু ফেরায় (DioException type @16 / error @20 / message @28; SocketException message @8)।
+- **Null-message-র কারণ:** `assureDioException` (`dio_mixin.dart`, 0x6a8740) non-Dio error-কে const args `List(5) [0, 0x3, 0, 0x3, null]` দিয়ে wrap করে — কোনো string নেই — তাই কনস্ট্রাক্টরের `"message"` নামের named-arg lookup খুঁজে পায় না, field_1b-তে NULL বসে। অর্থাৎ লগইনের DioException-এর message আসলেই null, আর ফিক্সের পর সেটা `msg=-` ছাপবে।
+- **Mint/Double/Bool value অফসেট:** class table-ই দেয় — cid 61 (int), 62 (double), 63 (bool) তিনটেরই `valOffset:8`।
+
+## কী বদলানো হয়েছে (file:line)
+- **`Bcore/src/main/cpp/Hook/MakoGateHook.cpp` — শুধু Patch 65 যোগ:**
+  - নতুন cid: ArgumentError 6688, Mint 61, Double 62, Bool 63; নতুন অফসেট: `kArgErrMsgOff = 24` (ArgumentError.message), `kTlsMsgOff = 12` (TlsException-family message)।
+  - নতুন decoder `decodeArgumentErrorMessage(real, heapBase)` — message field `dynamic` বলে runtime-এ classify করে, String ধরে নেয় না: field পড়া না গেলে `(message-unreadable)`; 0 হলে `(message-null)`; Smi (bit 0 clear) হলে ডিকোড করা integer (`value >> 1`); cid 172 (Null) হলে `(message-null)`; cid 94/95 হলে আগের `decodeDartString` (ফেল হলে `(message-undecoded)`); cid 61 (Mint) হলে raw int64 @+8; cid 62 (Double) হলে double @+8; cid 63 (Bool) হলে bool byte @+8 (`true`/`false`); অন্য cid হলে `(message-not-a-string: <ClassName>)` (নাম generated table থেকে, না থাকলে `cid=NNNN`)। ভুল মান কখনো ছাপে না।
+  - **Null-message ফিক্স (§3):** `decodeFieldString`-এ field value decompress করার পর cid পড়া হয় — cid 172 হলে `isNull = true` (আগে শুধু `compressed == 0`-কে null ধরা হতো, সেটা আসল null field-এ কখনো মেলে না; `== 0` চেক belt-and-braces হিসেবে রয়ে গেছে)। একই ফিক্স `decodeApiException`-এর message branch-এও (`peekCid`-এর forward declaration যোগ হয়েছে, কারণ সেটা ফাইলে পরে define করা)। `decodeDartString`-এ নতুন String cid যোগ করা হয়নি (Dart 3.13.4-এ String cid শুধু 94/95-ই), Dio message অফসেট @28 বদলানো হয়নি (প্রমাণিত সঠিক)।
+  - **Generated static cid→name table (§4):** `underlyingErrorName()`-এর hardcoded ৬-cid switch-এর জায়গায় `kCidNames[]` (১৩২ এন্ট্রি) + `classNameForCid()` lookup। Table-টা script দিয়ে বানানো (হাতে টাইপ নয়): `mako-login-hook.js`-এর full-form `{id,name,fbitmap,sid,size,argOffset}` এন্ট্রি ৬৪৪৫টা থেকে নাম `Error`/`Exception` দিয়ে শেষ হওয়াগুলো — ১৩২টা, cid-ক্রমে, cid-দিয়ে dedup (প্রথমটা জেতে); একই নামের আলাদা cid আলাদা এন্ট্রি (যেমন `ApiException` cids 431 আর 603)। অজানা cid আগের মতোই `cid=NNNN` (কখনো অনুমান নয়)। Dynamic Thread → IsolateGroup → class-table route করা হয়নি — chain-এর প্রতিটা numeric offset VM source-এ শুধু `OFFSET_OF(...)` হিসেবে আছে, সংখ্যা হিসেবে কোথাও নেই, আর `ClassTable` একটা `std::tuple` যার layout source নিজেই unstable বলে — তাই ওই chain-এর কোনো offset অনুমান করা যায়নি; কোড-কমেন্টে এটা লেখা আছে।
+  - **Message-offset dispatch (§5) `describeUnderlyingError`-এ:** @8 default (SocketException প্রমাণিত, OSError, _ClientSocketException — শেষটা best guess, **UNPROVEN**, size 20 / sid 1642; @8-এর মান String না হলে `(message-undecoded)`); @12 TlsException family (TlsException, HandshakeException, CertificateException — `type` @8, `message` @12, SDK declaration order; **P64-র @8 এখানে ভুল ছিল** — সেটা যেমন `HandshakeException: HandshakeException` ছাপত); @24 ArgumentError (উপরের classifier দিয়ে)। OSError errorCode @12 আগের মতোই।
+  - আগের ৮টা হুক, watcher, BuildID/snapshot যাচাই, log cap (৫০০/process), DIO-ERROR / DIO-CTOR লাইন-ফরম্যাট, PROCEED-COLLAPSE লাইন — হুবহু আগের মতো। নতুন হুক নেই, নতুন ঠিকানা নেই, আচরণে কোনো বদল নেই — শুধু আজ `(message-undecoded)` / `cid=NNNN` ছাপা মানগুলো ভরে।
+- **`Bcore/src/main/cpp/Hook/MakoGateHook.h` — শুধু ডক:** Patch 65 অনুচ্ছেদ (ArgumentError @24 + classifier, null-message ফিক্স, Tls @12 সংশোধন, generated table)। নতুন declaration নেই।
+- **`Bcore/src/main/java/top/niunaijun/blackbox/app/LiveTrace.java` — HEADER-এ এক লাইন বাড়ানো:** আগের P64 লাইনেই Patch 65 বাক্য যোগ (ArgumentError @24 + classification, null হলে Dio message `-`, Tls @12, ১৩২-এন্ট্রির generated table)। অন্য কিছু ছোঁয়া হয়নি।
+
+## নতুন লগ লাইন (ফরম্যাট + উদাহরণ)
+- **DIO-ERROR (0x65a2e0):** `[MAKO-GATE] DIO-ERROR type=DioException unknown(7) msg=- error=ArgumentError: <message text decoded from @24>` — `msg=-` কারণ Dio message null (assureDioException কোনো message দেয় না); `error=`-এর পরের টেক্সটটাই আসল invalid argument-এর বর্ণনা (যেমন contentType-সংক্রান্ত বার্তা)। ArgumentError message String না হলে §(2) অনুযায়ী, যেমন `error=ArgumentError: 42` (Smi/Mint) বা `error=ArgumentError (message-not-a-string: <ClassName>)`। `type=… unknown(7)` অংশ বদলায়নি।
+- **DIO-CTOR (0x6a7bdc):** `[MAKO-GATE] DIO-CTOR error=ArgumentError: <same message text>` — একই decoder, collapse-র ঠিক আগের DIO-CTOR-ই প্রাসঙ্গিক (আগের নিয়ম)।
+- **TlsException-family সংশোধন:** আগে `error=HandshakeException: HandshakeException` ছাপত (message @8-এ আসলে `type` field-টা পড়া হতো); এখন আসল message @12 থেকে পড়ে, যেমন `error=HandshakeException: Connection terminated during handshake`।
+- **পড়ার নিয়ম:** DIO-ERROR-এ `error=ArgumentError: ...` থাকলে message-টাই বলে দেবে কোন argument invalid — সেটাই মোড ১-এর আসল কারণ (যেমন profile-fake করা কোনো মান header-এ গিয়ে Dio-র validation-এ ধরা পড়লে, message-এ তার নাম থাকবে)।
+
+## যা ডিকোড করা যায়নি / coverage gap — সৎভাবে
+- **Dynamic class-name route করা হয়নি — ইচ্ছা করেই।** Thread (x26) আর `Class.name_` @ real+8 প্রমাণিত, কিন্তু Thread → IsolateGroup → class-table array → Class chain-এর প্রতিটা offset VM source-এ শুধু `OFFSET_OF(...)` — সংখ্যা কোথাও নেই; `ClassTable` `std::tuple`, layout unstable বলে source নিজেই জানায়। তাই static generated table-ই fallback — snapshot-নির্দিষ্ট, libapp.so বদলালে REGENERATE করতে হবে (কোড-কমেন্টে লেখা)।
+- **_ClientSocketException message @8 best guess — UNPROVEN।** size 20 আর sid 1642 ছাড়া আর কোনো প্রমাণ নেই; String-cid চেক ফেল হলে `(message-undecoded)` ছাপবে, ভুল মান নয়।
+- **ArgumentError message-এর আসল টেক্সট ফোন-রান ছাড়া অজানা।** এই প্যাচ শুধু decoder বানায়; কোন argument invalid, তা toast-এর পরপরই নেওয়া Diagnostics-ই বলবে।
+
+## এই প্যাচ যা স্পষ্ট করে বলে
+- এখানে কম্পাইল করা হয়নি — প্রমাণ শুধু পরের সবুজ **extract-triggered** GitHub Actions বিল্ড + toast-এর পরপরই নেওয়া fresh Diagnostics এক্সপোর্ট।
+
+## Patch 65 টেস্ট করার তালিকা (ফোনে — toast-এর পরপরই নেওয়া Diagnostics)
+1. **সঠিক রানের APK ইনস্টল করতে হবে:** extract-triggered রান সবুজ হলে তার Artifact `CloneLab-debug-apk` ডাউনলোড করে ইনস্টল করবেন (upload-triggered রান পুরোনো কোড বানায় — P46-র শিক্ষা)। Mirror-সমস্যা (আগেরবারের 502-র মতো) হলে "Re-run failed jobs" চাপবেন — কোডের এরর নয়।
+2. Live Trace চালু করে Machat খুলুন। Email login (বা Skip) চাপুন যতক্ষণ "Network not stable" toast না আসে — **toast আসার পরপরই** Diagnostics export নিন।
+3. Live Trace-এ `[MAKO-GATE] DIO-ERROR` লাইন খুঁজুন — PROCEED-COLLAPSE লাইনের ঠিক আগে/কাছে থাকবে। `msg=- error=ArgumentError: ...` অংশটাই আসল কারণ — message-এ কোন argument invalid, সেটা পড়ুন (যেমন `contentType` সংক্রান্ত বার্তা হলে header-মানটাই সন্দেহভাজন)।
+4. `DIO-CTOR` লাইনও দেখুন — collapse-র ঠিক আগেরটা DIO-ERROR-র সঙ্গে মিলছে কিনা। TlsException-family হলে message-টা এখন আসল বার্তা কিনা দেখুন (আগের `HandshakeException: HandshakeException` ভুল আর থাকার কথা নয়)।
+5. Hook Health-এ `mako.Gate.hooks` OK হতে হবে ("8/8 intercepts installed")।
+
+## Patch 64 — proceed-র catch-all যে আসল Dio exception গিলে ফেলে, সেটাই লগ করা (2026-12-04)
+
+## কেন
+- **মোড ১ প্রমাণিত, কিন্তু আসল এররটা এখনো অদেখা।** Diagnostics #40 প্রমাণ করেছে Dio post() নিজেই throw করে (PROCEED-COLLAPSE ৪ বার, GATE-1 / BUSINESS-STATUS / CATCH-ALL শূন্য) — কিন্তু কোন এরর (TLS? timeout? connection refused?) তা জানা যায় না, কারণ proceed-র catch-all আসল exception-টা ফেলে দিয়ে ApiException(-1, toast) বানায়।
+- **CA-ফাইল তত্ত্ব মৃত।** Termux-এ যাচাই হয়েছে: Dart যে তিনটে CA hash খুঁজেছিল (ad40cdd9, 8eca108a, 7094ad99) — একটাও হোস্ট ফোনে নেই, অথচ হোস্টে লগইন চলে। তাই clone-এর ENOENT হোস্টের বাস্তবতাই — CA store অদৃশ্য নয়।
+- **0x65a324 হুক দিয়ে আসল exception পড়া যায় না।** Blutter asm প্রমাণ করেছে: catch ব্লক exception-টা কোথাও সেভ করে না; 0x65a324-এ পৌঁছানোর আগেই x0 শুধু নতুন ApiException। তাই আসলটা ধরতে catch-handler-এর এন্ট্রি-ই হুক করতে হয়।
+
+## পদ্ধতি (A′ প্রাইমারি + B কমপ্লিমেন্ট)
+- **A′ — নতুন হুক `0x65a2e0` (Api.proceed-র catch-handler এন্ট্রি, প্রাইমারি):** এন্ট্রিতে x0 = আসল exception (tagged pointer), x1 = stack trace — ৩টে স্বাধীন catch handler-এর asm-এ একই প্রমাণ (handleResponse catch 0x66427c, IOHttpClientAdapter._fetch catch 0x6b2604, CryptoWorker._isolateMain catch 0x9e8234 — তিনটেই handler এন্ট্রিতে exception x0 থেকে পড়ে)। pre-callback x0/x1 বা কোনো রেজিস্টার বদলায় না (আগের হুকগুলোর মতোই শৃঙ্খলা)। মোড ১–৪ সবগুলোতেই ফায়ার করে — handleResponse-র ApiException-ও proceed-র catch-all-এ ধরা পড়ে — তাই decoder cid 431 (ApiException)-ও সামলায়।
+- **B — নতুন হুক `0x6a7bdc` (DioException::DioException কনস্ট্রাক্টর, কমপ্লিমেন্ট):** এন্ট্রিতে x1 = this, x2 = error, x3 = requestOptions — call site-গুলো থেকে প্রমাণিত (assureDioException 0x6a8740, connectionError factory 0x6a7aac, connectionTimeout factory 0x6b27d0)। অ্যাপের যেকোনো জায়গায় DioException বানালেই ফায়ার করে, শুধু লগইনে নয় — তাই এর লাইন PROCEED-COLLAPSE-র সঙ্গে মিলিয়ে পড়তে হয় (collapse-র ঠিক আগের DIO-CTOR-ই প্রাসঙ্গিক)।
+
+## কী বদলানো হয়েছে (file:line)
+- **`Bcore/src/main/cpp/Hook/MakoGateHook.cpp` — শুধু Patch 64 যোগ:**
+  - নতুন অফসেট: `kDioErrorEntry = 0x65a2e0`, `kDioExceptionCtor = 0x6a7bdc`; নতুন cid: DioException 2793, DioExceptionType 7132, SocketException 5898, HandshakeException 5911, TlsException 5909, CertificateException 5910, OSError 5964, _ClientSocketException 1643; নতুন অফসেট: DioException-এ type @16 / error @20 / message @28, DioExceptionType-এ index raw int64 @8 (Smi shift নেই — ApiException.code-র মতোই) / name @16, underlying error-এ message @8, OSError.errorCode raw int64 @12 (shift নেই)।
+  - নতুন decoder (`decodeDioException`, `describeUnderlyingError`, `decodeFieldString`, `peekCid`): DioException-এর type-নাম (অবজেক্টের নিজের name স্ট্রিং, না পেলে index-টেবিল: 0 connectionTimeout, 1 sendTimeout, 2 receiveTimeout, 3 badCertificate, 4 badResponse, 5 cancel, 6 connectionError, 7 unknown) + index + Dio message + underlying error এক ধাপ (cid-চেকসহ; SocketException/HandshakeException/TlsException/CertificateException/OSError/_ClientSocketException নামে, অন্য cid নম্বরসহ; OSError-এ errorCode-ও)। প্রতিটা field পড়ার আগে cid যাচাই, প্রতিটা dereference-এর আগে msync page চেক (P61-র প্যাটার্ন) — যেকোনো decode ফেল হলে ব্যর্থতার লাইন লিখে এগিয়ে যায়, ক্লোন কখনো ক্র্যাশ করে না।
+  - নতুন pre-callback `doDioError` (0x65a2e0) আর `doDioCtor` (0x6a7bdc) + wrapper `onDioError` / `onDioCtor` (try/catch + errno save/restore, P61-র মতো) — কোনো রেজিস্টার বা মেমরি বদলায় না।
+  - হুক ৬ → ৮: sites array-তে ২টো নতুন এন্ট্রি; install লাইন "8/8 hooks installed", HookHealth reason "8/8 intercepts installed", partial লাইন "/8" — এর বাইরে install flow-তে কিছু বদলায়নি। আগের ৬টা হুক, watcher, BuildID/snapshot যাচাই, log cap (৫০০/process) — হুবহু আগের মতো। নতুন HookHealth row নেই (আগের `mako.Gate.hooks` row-ই install-এর ফল ধরে, 8/8 সংখ্যাটা তার reason-এ)।
+  - PROCEED-COLLAPSE লাইন আর ApiException decoder — হুবহু আগের মতো; নতুন লাইনগুলো শুধু অতিরিক্ত।
+- **`Bcore/src/main/cpp/Hook/MakoGateHook.h` — শুধু ডক:** "6 proven addresses" → "8 proven addresses" + Patch 64 অনুচ্ছেদ (দুটো নতুন ঠিকানা আর DIO-CTOR correlation-নিয়ম)। নতুন declaration নেই।
+- **`Bcore/src/main/java/top/niunaijun/blackbox/app/LiveTrace.java` — HEADER-এ এক লাইন:** `Mako.Gate.DIO-ERROR / Mako.Gate.DIO-CTOR (Patch 64, measurement only)` — দুটো নতুন api নাম আর তাদের মানে। অন্য কিছু ছোঁয়া হয়নি।
+
+## নতুন লগ লাইন (ফরম্যাট + উদাহরণ)
+- **DIO-ERROR (api `Mako.Gate.DIO-ERROR`, 0x65a2e0):** `[MAKO-GATE] DIO-ERROR type=DioException connectionError(6) msg=- error=HandshakeException: Connection terminated during handshake` — এক লাইনে type (নাম + index), Dio message (`-` মানে null/খালি), underlying error-এর type + message। x0 ApiException হলে (মোড ২/৩/৪): `[MAKO-GATE] DIO-ERROR type=ApiException code=404 msg=Not Found` (আগের decoder)। Dio message আর error message ৪০ অক্ষরে কাটা হয়; পুরো লাইনে ১২০-অক্ষরের native cap (emitMakoTrace) — লম্বা error message-এর লেজ কাটা যেতে পারে, তবে নির্ণায়ক type-টা আগে থাকে বলে সেটা বাঁচে।
+- **DIO-CTOR (api `Mako.Gate.DIO-CTOR`, 0x6a7bdc):** `[MAKO-GATE] DIO-CTOR error=HandshakeException: Connection terminated during handshake` — শুধু error (x2), একই decoder। error null হলে `error=none`। এই লাইন অ্যাপের যেকোনো DioException-এ ফায়ার করে — collapse-র ঠিক আগের DIO-CTOR-ই প্রাসঙ্গিক।
+- **পড়ার নিয়ম:** DIO-ERROR-এ `type=DioException connectionError(6)` + `error=HandshakeException: ...` থাকলে মোড ১-এর আসল কারণ জানা গেল (যেমন `CERTIFICATE_VERIFY_FAILED` / timeout / refused)। `type=ApiException code=...` থাকলে মোড ২/৩/৪ — PROCEED-COLLAPSE লাইনের code/message-এর সঙ্গে মিলিয়ে দেখুন।
+
+## যা ডিকোড করা যায়নি / coverage gap — সৎভাবে
+- **কনস্ট্রাক্টরের Dart stack থেকে `DioException.type` ডিকোড করা হয়নি — ইচ্ছা করেই।** named-arg slot-এর ফর্মুলা Blutter output-এ যাচাই করা যায়নি, তাই অনুমান করে ডিকোড করা হয়নি; type শুধু বানানো অবজেক্টের field থেকেই পড়া হয় (0x65a2e0 হুকে)।
+- **Raw HandshakeException কনস্ট্রাক্টর দিয়ে যায় না।** adapter-এর fetch যদি HandshakeException সরাসরি rethrow করে (assureDioException-এর লিংক এই Blutter output-এ যাচাই করা যায়নি), তাহলে DIO-CTOR লাইন আসবে না — DIO-ERROR-ই (0x65a2e0) তখন একমাত্র সাক্ষী। এজন্যই 0x65a2e0 প্রাইমারি।
+- **Underlying error-এর message @8 ছাড়া আর কোনো field-অর্ডার প্রমাণিত নয়।** SocketException-এর message @8 objs.txt-র const instance দিয়ে প্রমাণিত; HandshakeException/TlsException/CertificateException/OSError-এর message @8 SDK field-order অনুযায়ী, String-cid চেক দিয়ে প্রতিরক্ষামূলকভাবে ডিকোড করা — ভুল হলে `(message-undecoded)` লেখা হবে, ভুল মান নয়। OSError.errorCode @12 fbitmap-প্রমাণিত।
+
+## এই প্যাচ যা স্পষ্ট করে বলে
+- এখানে কম্পাইল করা হয়নি — প্রমাণ শুধু পরের সবুজ **extract-triggered** GitHub Actions বিল্ড + toast-এর পরপরই নেওয়া fresh Diagnostics এক্সপোর্ট।
+
+## Patch 64 টেস্ট করার তালিকা (ফোনে — toast-এর পরপরই নেওয়া Diagnostics)
+1. **সঠিক রানের APK ইনস্টল করতে হবে:** extract-triggered রান সবুজ হলে তার Artifact `CloneLab-debug-apk` ডাউনলোড করে ইনস্টল করবেন (upload-triggered রান পুরোনো কোড বানায় — P46-র শিক্ষা)। Mirror-সমস্যা (আগেরবারের 502-র মতো) হলে "Re-run failed jobs" চাপবেন — কোডের এরর নয়।
+2. Live Trace চালু করে Machat খুলুন। Email login (বা Skip) চাপুন যতক্ষণ "Network not stable" toast না আসে — **toast আসার পরপরই** Diagnostics export নিন।
+3. Live Trace-এ `[MAKO-GATE] DIO-ERROR` লাইন খুঁজুন — PROCEED-COLLAPSE লাইনের ঠিক আগে/কাছে থাকবে। `type=DioException ... error=...` অংশটাই আসল কারণ (যেমন connectionError + HandshakeException/CERTIFICATE_VERIFY_FAILED, বা connectionTimeout)।
+4. `DIO-CTOR` লাইনও দেখুন — collapse-র ঠিক আগেরটা DIO-ERROR-র সঙ্গে মিলছে কিনা। DIO-CTOR না থাকলে (raw rethrow) সেটাও জানাবেন — DIO-ERROR-ই তখন প্রমাণ।
+5. Hook Health-এ `mako.Gate.hooks` OK হতে হবে ("8/8 intercepts installed")।
+
+## Patch 63 — P62-র watcher libapp.so খুঁজেই পেত না: dlopen(RTLD_NOLOAD) বদলে xdl_open poll (2026-12-04)
+
+## কেন
+- **Diagnostics #39 প্রমাণ করেছে P62-র watcher কখনো সফল হতে পারে না:** `mako.Gate.install` OK ("watcher started"), কিন্তু `mako.Gate.libapp` SKIPPED ("not attempted yet"), `mako.Gate.hooks` SKIPPED ("not attempted yet"), Live Trace-এ একটাও `[MAKO-GATE]` ইভেন্ট লাইন নেই (শুধু HEADER-এর ডক লাইন)। Toast ২ বার ফায়ার করেছে, অথচ গেট-হুক একবারও বসেনি।
+- **কারণ — libapp.so-র DT_SONAME নেই।** `~/workspace/mako-apk/lib/libapp.so`-র ওপর `readelf -d` দেখিয়েছে ৬টা dynamic এন্ট্রি, SONAME একটাও নয়; Flutter engine libapp.so-কে full path দিয়ে লোড করে। bionic-র `dlopen("libapp.so", RTLD_NOLOAD)` bare-name lookup তাই কখনো ম্যাচ করে না — watcher ১২০০ বার poll করেও চিরকাল খালি হাতে ফেরে।
+- **Diagnostics লগ ছোট বলে আগের লাইন মুছে যেত:** ব্যবহারকারীর অনুরোধ (2026-12-04 ~17:30 EET) — Diagnostics এক্সপোর্টে Live Trace লাইন মাত্র ৫০০টা দেখাত (৫০৫ = ৫০০ লাইন + হেডার), Chamet-এর মতো flood হলে Machat-এর লাইন হারিয়ে যেত। তিনটে আলাদা cap বেঁধে রেখেছিল: এক্সপোর্টের `takeLast(500)`, native cap ২০০০/process, ring ২০০০ লাইন।
+- **বদলটা vendored xdl-র suffix-match — নতুন dependency নয়।** `xdl.c`-র `xdl_find_iterate_cb` নিজে পড়ে যাচাই করা: নামে leading `/` না থাকলে আর `dlpi_name` `/` দিয়ে শুরু হলে `xdl_util_ends_with(info->dlpi_name, filename)` চলে — তাই `"libapp.so"` ম্যাচ করে `".../lib/arm64/libapp.so"`-কে। `XDL_DEFAULT` = 0x00 মানে শুধু খোঁজা (force-load নয় — `xdl_open` flags-এ force বিট না থাকলে শুধু `xdl_find` চলে)।
+
+## কী বদলানো হয়েছে (file:line)
+- **`Bcore/src/main/cpp/Hook/MakoGateHook.cpp` — শুধু `watcherMain()`-র poll ব্লক:** `dlopen("libapp.so", RTLD_NOLOAD)` poll-এর জায়গায় `xdl_open("libapp.so", XDL_DEFAULT)` poll — একই ৫০০ ms cadence, একই ১২০০ try / ১০-মিনিট timeout, একই timeout লগ লাইন (`[MAKO-GATE] libapp.so not found after 10 min, watcher exiting` + `mako.Gate.libapp` FAILED "libapp.so not found after 10 min")। Poll-এ পাওয়া handle-ই `xdl_info(handle, XDL_DI_DLINFO, &info)`-তে reuse হয় — দ্বিতীয় `xdl_open` নেই। `xdl_info != 0` হলে আগের মতোই fail-safe: `xdl_close` + একই `[MAKO-GATE] libapp.so dlinfo failed, not hooking` লাইন + `mako.Gate.libapp` FAILED ("dlinfo failed")। Success path-এ একটাই `xdl_close` আগের জায়গাতেই আছে (`xdl_info` সফলের পর, `base`/`path` পড়ার আগে)। এর নিচের সবকিছু (null/empty চেক, `verifyLibappBuild(path)`, `installHooks(base)`, প্রতিটা log লাইন, প্রতিটা HookHealth key) হুবহু আগের মতো। `dlopen` কোডে আর কোথাও নেই (শুধু Patch 63 ব্যাখ্যার কমেন্টে নামটা আছে); `dlopen`-ই ছিল `<dlfcn.h>`-র একমাত্র ব্যবহার, তাই ওই include-টাও সরানো হয়েছে।
+- **Live Trace cap তিনটেই ৫০০০ (শুধু capacity, sampling-এ হাত নেই — 1/sec sampling হুবহু আগের মতো):**
+  - **`app/.../LogsActivity.kt` — এক্সপোর্ট cap ৫০০ → ৫০০০ (আসল bottleneck):** `HOOK_AUDIT_MAX_LINES = 5000`; `readLiveTraceLines()` এখন `live-trace.log`-এর শেষ ৫০০০ লাইন দেখায় (আগে ৫০০)। একই কনস্ট্যান্ট hook-audit view-ও ব্যবহার করে, তাই সেটাও ৫০০০ লাইন দেখাবে। cap-টা বলা কমেন্টগুলোও আপডেট করা হয়েছে।
+  - **`Bcore/.../NativeIOHook.cpp` — native cap ২০০০ → ৫০০০:** `kNativeTraceCap = 5000`; `emitNativeTrace()` এখন process-প্রতি ৫০০০ native লাইনের পরেই ফেলতে শুরু করে (আগে ২০০০)। cap-টা বলা কমেন্টগুলো (৫ জায়গা) ৫০০০-এ আপডেট করা হয়েছে; সংখ্যা ছাড়া কমেন্ট (~১৬৮ লাইন) যেমন ছিল তেমনই আছে।
+  - **`Bcore/.../LiveTrace.java` — ring ২০০০ → ৫০০০:** `MAX_RING_LINES = 5000` (in-memory ring; এক্সপোর্ট ফাইল পড়ে, ring নয় — `snapshot()`-এর কোনো caller নেই — তবু সামঞ্জস্যের জন্য বাড়ানো, মেমরি ~১ MB)। ক্লাস-কমেন্ট আর trace ফাইলের HEADER-এ cap-টা বলা লাইনগুলোও ৫০০০-এ আপডেট করা হয়েছে।
+  - **ছোঁয়া হয়নি:** `LogcatReader.MAX_LINES = 500` (system-logcat view, scope-র বাইরে), `MAX_BYTES = 2 MB` (ফাইল rotation — ৫০০০ লাইন × ~২০০ B ≈ ১ MB < ২ MB, তাই বাঁধে না), `SAMPLE_WINDOW_MS` / `sampleFold` (1/sec sampling)।
+- অন্য কোনো ফাইল, অন্য কোনো ফাংশন ছোঁয়া হয়নি।
+
+## এই প্যাচ যা স্পষ্ট করে বলে
+- এখানে কম্পাইল করা হয়নি — প্রমাণ শুধু পরের সবুজ **extract-triggered** GitHub Actions বিল্ড + toast-এর পরপরই নেওয়া fresh Diagnostics এক্সপোর্ট।
+
+## Patch 63 টেস্ট করার তালিকা (ফোনে — toast-এর পরপরই নেওয়া Diagnostics)
+1. **সঠিক রানের APK ইনস্টল করতে হবে:** extract-triggered রান সবুজ হলে তার Artifact `CloneLab-debug-apk` ডাউনলোড করে ইনস্টল করবেন (upload-triggered রান পুরোনো কোড বানায় — P46-র শিক্ষা)। Mirror-সমস্যা (আগেরবারের 502-র মতো) হলে "Re-run failed jobs" চাপবেন — কোডের এরর নয়।
+2. Live Trace চালু করে Machat খুলুন। Email login (বা Skip) চাপুন যতক্ষণ "Network not stable" toast না আসে — **toast আসার পরপরই** Diagnostics export নিন।
+3. Hook Health-এ `mako.Gate.libapp` আর `mako.Gate.hooks` দেখুন: P63 সফল হলে `libapp` আর SKIPPED থাকবে না — OK ("build-id verified" বা "snapshot-hash verified") বা FAILED (reason-সহ) হবে, আর `hooks` OK ("6/6 intercepts installed") বা FAILED হবে। `libapp` এখনো SKIPPED থাকলে watcher এখনো libapp.so খুঁজে পায়নি — সেটাই পরের তথ্য।
+4. Live Trace-এ `[MAKO-GATE]` লাইন খুঁজুন — কোন throw-সাইট লাইন আছে (PROCEED-COLLAPSE / GATE-1 / BUSINESS-STATUS / CATCH-ALL), সেটাই মোড (P61-র টেবিল দেখুন)।
+5. **Cap চেক:** এক্সপোর্টের Live Trace সেকশনে এখন শেষ ৫০০০ লাইন পর্যন্ত থাকবে (আগে ৫০০) — flood হলেও আগের লাইন মুছবে না। লাইনের সংখ্যা দেখে বুঝবেন (৫০০-র বেশি লাইন থাকলেই cap কাজ করছে)।
+
 ## Patch 62 — P61-র একটাই বিল্ড-এরর সারানো: bionic-এ dlinfo(RTLD_DI_LINKMAP) নেই, xdl দিয়ে বদল (2026-12-04)
 
 ## কেন
