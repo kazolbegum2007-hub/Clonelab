@@ -5,6 +5,33 @@
 একটাই জিপ। রেপো রুটে আনজিপ করলেই Replace / Add হয়ে যাবে। ভেতরে
 `Clonelab-main/Clonelab-main/` নেস্টেড ফোল্ডার নেই।
 
+## Patch 56 — P55-র বিল্ড-ফিক্স: NetworkCallback import → reflection (2026-12-04)
+
+## কেন
+P55-র extract-triggered বিল্ড ফেল করেছে — `:Bcore:compileDebugJavaWithJavac`, ৫টা error, সব একটাই symbol: `BActivityThread.java:21` (NetworkCallback-এর import লাইন) আর `:1494/:1496/:1498/:1500` (৪টা `NetworkCallback.class` ব্যবহার) — `cannot find symbol: class NetworkCallback, location: package android.net`। `BUILD FAILED in 2m 15s`। কারণ যাচাই করা: `Bcore/build.gradle:5`-এ `compileSdkVersion 28` — runner-এর SDK 28 android.jar javac-কে `android.net.NetworkCallback` দেয় না (একই ফাইলের `NetworkRequest` import ঠিকই চলে — শুধু এই এক ক্লাসেই সমস্যা)। stub jar-এ ক্লাসটা কেন নেই, সেটা এখান থেকে প্রমাণ হয়নি — কারণ বানানো হয়নি। আর এই রান P55 কোডেই ফেল করেছে, তাই এটাই আসল extract-triggered রান (upload-triggered রান পুরোনো P54 কোড বানিয়ে সবুজ হতো — বিভ্রান্তিকর, আগের মতোই)।
+
+## কী বদলানো হয়েছে (file:line)
+- **`BActivityThread.java` — শুধু এই এক ফাইল:**
+  - NetworkCallback-এর import লাইন মুছে দেওয়া হয়েছে (`:21` ছিল)।
+  - `installPatch55NetworkCallbackHooks()` (`:1496`): `Class<?> networkCallbackClass` একবার `Class.forName("android.net.NetworkCallback")` দিয়ে নেওয়া হয়, try/catch-এ মোড়া — ক্লাস runtime-এ না থাকলে `null`, তখন ৪টা overload-এর হুক বসে না আর আগের `HookHealth.recordSkipped("net.ConnectivityManager.callbacks", "no register*NetworkCallback overload found on this Android version")` শাখাতেই SKIPPED হয় (একই শাখা, একই মেসেজ — নতুন শাখা নয়)। ক্লাস থাকলে আগের মতোই ৪ overload হুক হয় — হুকের লজিক, লগিং, কিছুই বদলায়নি। `import android.net.NetworkRequest;` যেমন ছিল তেমনই আছে (ওটা কম্পাইল হয়)।
+  - এটা প্রজেক্টের নিজের নিয়মই: compile-time-এ না-পাওয়া API শুধু reflection-এ — P55-তেই `sun.nio.ch.SocketChannelImpl` একইভাবে `Class.forName` দিয়ে নেওয়া হয়েছিল।
+- **ছোঁয়া হয়নি:** P55-র আর কোনো আচরণ নয়, নতুন ডায়াগনস্টিক নয়, GMS নয়, core_siblings ফিক্স নয়, build.yml নয়, xCam / C Lab নয়।
+
+## এই প্যাচ যা স্পষ্ট করে বলে
+- **Runtime-এ ক্লাসটা আছে।** `android.net.NetworkCallback` Android 15/16-এ আছে (ConnectivityManager.registerNetworkCallback ওটাই নেয়) — তাই ফোনে `Class.forName` পাবে; শুধু SDK 28 stub jar-ই javac-কে দেয় না।
+- **SKIPPED মানে হুক বসেনি — ফেল নয়।** ফোনে ক্লাস না থাকলে (অন্য Android ভার্সন) callback হুকগুলো সৎভাবে SKIPPED হয়, আগের শাখাতেই — আর ওই চ্যানেলের লাইন না থাকাটাই সঠিক।
+
+- মার্কার: `Class.forName("android.net.NetworkCallback")` BActivityThread.java-তে; NetworkCallback-এর import কোডে কোথাও নেই (পুরো zip-এ grep-যাচাই)।
+- বন্ধনী-ব্যালান্স (string/comment বাদ দিয়ে, সঠিক lexer): ছোঁয়া ফাইলে `{}`/`()`/`[]` সমান — BActivityThread.java (P55 আসল ফাইলের সঙ্গেও একই অফসেট — stripper-এর artifact, এডিটের নয়)।
+- strings.xml apostrophe স্ক্যান: P56-তে strings.xml ছোঁয়া হয়নি (স্ক্যান প্রযোজ্য নয়)। Kotlin ফাইল ছোঁয়া হয়নি (Kotlin ≤1.4 স্ক্যান প্রযোজ্য নয়)।
+- এখানে কম্পাইল করা হয়নি — প্রমাণ শুধু পরের সবুজ **extract-triggered** GitHub Actions বিল্ড + toast-এর পরপরই নেওয়া Diagnostics #33।
+
+## Patch 56 টেস্ট করার তালিকা (ফোনে — Diagnostics #33, P55-রটাই)
+1. **সঠিক রানের APK ইনস্টল করতে হবে:** extract-triggered রান সবুজ হলে তার Artifact `CloneLab-debug-apk` ডাউনলোড করে ইনস্টল করবেন (upload-triggered রান পুরোনো কোড বানায় — P46-র শিক্ষা)।
+2. Live Trace চালু করে Machat খুলুন। Email login (বা Skip) চাপুন যতক্ষণ "Network not stable" toast না আসে — **toast আসার পরপরই** Diagnostics export নিন (দেরি করলে ring buffer থেকে মুহূর্তটা হারিয়ে যাবে — #31-র শিক্ষা)।
+3. Live Trace-এ `Toast.show` লাইন খুঁজুন (toast-এর text + সময়) — তার **ঠিক আগের ১০–২০ লাইনই** কারণ (বিস্তারিত: Patch 55-র টেস্ট তালিকা দেখুন)।
+4. Hook Health-এ `net.ConnectivityManager.callbacks` OK হতে হবে (Android 15/16-এ ক্লাস আছে) — SKIPPED হলে `Class.forName` ফেল করেছে, তখন তার ERROR লাইনে কারণ দেখুন। Coverage লাইনে `dns=N` দেখুন (N > 0 হতে হবে)।
+
 ## Patch 55 — Machat "Network not stable" toast: শুধু মাপা, কিছু বদলানো হয়নি (2026-12-04)
 
 ## কেন

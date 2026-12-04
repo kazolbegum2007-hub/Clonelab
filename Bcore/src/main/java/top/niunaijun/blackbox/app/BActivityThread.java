@@ -18,7 +18,6 @@ import android.content.pm.ProviderInfo;
 import android.content.pm.ServiceInfo;
 import android.net.ConnectivityManager;
 import android.net.Network;
-import android.net.NetworkCallback;
 import android.net.NetworkCapabilities;
 import android.net.NetworkInfo;
 import android.net.NetworkRequest;
@@ -1487,17 +1486,31 @@ public class BActivityThread extends IBActivityThread.Stub {
      * up separately and an absent overload is skipped silently.
      * The aggregate key is OK if at least one overload hooked,
      * SKIPPED if none exist on this Android version.
+     * Patch 56: the class is resolved via Class.forName — the SDK 28
+     * stub jar (compileSdkVersion 28) does not expose
+     * android.net.NetworkCallback to javac, so a direct import fails
+     * the build (P55, 5 errors). It exists at runtime on Android
+     * 15/16; if absent, the hooks are skipped via the same SKIPPED
+     * branch below.
      */
     private void installPatch55NetworkCallbackHooks() {
+        final Class<?> networkCallbackClass;
+        try {
+            networkCallbackClass = Class.forName("android.net.NetworkCallback");
+        } catch (Throwable ignored) {
+            networkCallbackClass = null;
+        }
         int hooked = 0;
-        hooked += hookPatch55CallbackRegistration("registerDefaultNetworkCallback",
-                new Class<?>[]{NetworkCallback.class});
-        hooked += hookPatch55CallbackRegistration("registerDefaultNetworkCallback",
-                new Class<?>[]{NetworkCallback.class, Handler.class});
-        hooked += hookPatch55CallbackRegistration("registerNetworkCallback",
-                new Class<?>[]{NetworkRequest.class, NetworkCallback.class});
-        hooked += hookPatch55CallbackRegistration("registerNetworkCallback",
-                new Class<?>[]{NetworkRequest.class, NetworkCallback.class, Handler.class});
+        if (networkCallbackClass != null) {
+            hooked += hookPatch55CallbackRegistration("registerDefaultNetworkCallback",
+                    new Class<?>[]{networkCallbackClass});
+            hooked += hookPatch55CallbackRegistration("registerDefaultNetworkCallback",
+                    new Class<?>[]{networkCallbackClass, Handler.class});
+            hooked += hookPatch55CallbackRegistration("registerNetworkCallback",
+                    new Class<?>[]{NetworkRequest.class, networkCallbackClass});
+            hooked += hookPatch55CallbackRegistration("registerNetworkCallback",
+                    new Class<?>[]{NetworkRequest.class, networkCallbackClass, Handler.class});
+        }
         if (hooked > 0) {
             HookHealth.recordOk("net.ConnectivityManager.callbacks",
                     "Pine hook installed on " + hooked + " register*NetworkCallback overload(s) (log-only, registration fact only, callbacks never wrapped)");
