@@ -20,6 +20,7 @@ import black.android.app.BRActivityThread;
 import black.android.app.BRContextImpl;
 import top.niunaijun.blackbox.BlackBoxCore;
 import top.niunaijun.blackbox.app.BActivityThread;
+import top.niunaijun.blackbox.app.FakeSystemPackages;
 import top.niunaijun.blackbox.app.HookAudit;
 import top.niunaijun.blackbox.core.env.AppSystemEnv;
 import top.niunaijun.blackbox.fake.hook.BinderInvocationStub;
@@ -202,6 +203,18 @@ public class IPackageManagerProxy extends BinderInvocationStub {
             PackageInfo packageInfo = BlackBoxCore.getBPackageManager().getPackageInfo(packageName, flag, BActivityThread.getUserId());
             if (packageInfo != null) {
                 return packageInfo;
+            }
+            // Patch 53: the profile-implied system packages have no
+            // virtual record — answer the profile fake instead of
+            // leaking the host (WebView, which is host-visible below)
+            // or answering EMPTY (vending/GMS, which are not). Only
+            // the three names FakeSystemPackages knows can return
+            // here; the calling app's own package is never one of
+            // them, so its identity is never faked. Null falls
+            // through to the old host-visible / null behaviour.
+            PackageInfo fakeInfo = FakeSystemPackages.getFakePackageInfo(packageName);
+            if (fakeInfo != null) {
+                return fakeInfo;
             }
             if (AppSystemEnv.isHostVisiblePackage(packageName)) {
                 return method.invoke(who, args);

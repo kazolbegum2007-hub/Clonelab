@@ -685,7 +685,13 @@ public class HookAudit {
                     PackageInfo expected = BlackBoxCore.getBPackageManager()
                             .getPackageInfo(info.packageName, 0, BActivityThread.getUserId());
                     if (expected == null) {
-                        return false;
+                        // Patch 53: the profile-faked system packages
+                        // (WebView / Play Store / GMS) have no virtual
+                        // record — the fake itself is the expected
+                        // value, so an exact fake match reads PROFILE
+                        // and anything else (e.g. a host fall-through
+                        // for WebView) still reads REAL.
+                        return FakeSystemPackages.isFakePackageVersion(info);
                     }
                     if (!Objects.equals(info.versionName, expected.versionName)
                             || info.versionCode != expected.versionCode) {

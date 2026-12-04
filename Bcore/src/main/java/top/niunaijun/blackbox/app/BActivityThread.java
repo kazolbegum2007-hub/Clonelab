@@ -1329,6 +1329,36 @@ public class BActivityThread extends IBActivityThread.Stub {
             Slog.e(TAG, "fake /proc/version failed", e);
             HookAudit.recordPine("IOCore.addRedirect(/proc/version)", "ERROR", "install failed: " + e);
         }
+        // Patch 53: the remaining real/empty file surfaces from the
+        // second-phone export — /proc/meminfo, /proc/net/tcp,
+        // /system/build.prop and the /sys CPU freq + topology files.
+        // Same fail-open shape as above: each method installs its
+        // own redirect or records why it skipped, and a throw here
+        // only costs that file, never the clone start.
+        try {
+            redirectProcMeminfo(userId);
+        } catch (Throwable e) {
+            Slog.e(TAG, "fake /proc/meminfo failed", e);
+            HookAudit.recordPine("IOCore.addRedirect(/proc/meminfo)", "ERROR", "install failed: " + e);
+        }
+        try {
+            redirectProcNetTcp(userId);
+        } catch (Throwable e) {
+            Slog.e(TAG, "fake /proc/net/tcp failed", e);
+            HookAudit.recordPine("IOCore.addRedirect(/proc/net/tcp)", "ERROR", "install failed: " + e);
+        }
+        try {
+            redirectSystemBuildProp(userId);
+        } catch (Throwable e) {
+            Slog.e(TAG, "fake /system/build.prop failed", e);
+            HookAudit.recordPine("IOCore.addRedirect(/system/build.prop)", "ERROR", "install failed: " + e);
+        }
+        try {
+            redirectCpuFreqFiles(userId);
+        } catch (Throwable e) {
+            Slog.e(TAG, "fake /sys CPU freq files failed", e);
+            HookAudit.recordPine("IOCore.addRedirect(/sys/devices/system/cpu/cpu*/cpufreq/*)", "ERROR", "install failed: " + e);
+        }
         for (String sysPath : SYS_SERIAL_PATHS) {
             try {
                 redirectSysSerial(userId, sysPath);
@@ -1402,16 +1432,51 @@ public class BActivityThread extends IBActivityThread.Stub {
     private void redirectProcVersion(int userId) throws Throwable {
         String real = readSmallFile(new File("/proc/version"));
         if (real == null || real.isEmpty()) {
-            // Patch 39: record the skip (see redirectProcCpuinfo).
-            HookAudit.recordPine("IOCore.addRedirect(/proc/version)", "BY_DESIGN",
-                    "real /proc/version unreadable or empty — no redirect installed");
+            // Patch 53: the second-phone export showed the real
+            // file EACCES in the clone process, so the old rule
+            // ("no redirect when unreadable") left the denial in
+            // place — the denial itself is a detectable
+            // inconsistency, since the file is world-readable on a
+            // real phone. Fall back to the per-model kernel from
+            // the CPU table instead of skipping; only when the
+            // model has no table row is there nothing to serve
+            // and the old skip stands (fail-open — the denial
+            // remains, the clone still starts).
+            String kernel = VirtualUserSettings.effectiveKernelVersion();
+            if (kernel == null || kernel.isEmpty()) {
+                // Patch 39: record the skip (see redirectProcCpuinfo).
+                HookAudit.recordPine("IOCore.addRedirect(/proc/version)", "BY_DESIGN",
+                        "real /proc/version unreadable and no kernel for this model — no redirect installed");
+                return;
+            }
+            String fake = "Linux version " + kernel
+                    + " (builder@buildhost) #1 SMP PREEMPT\n";
+            File fakeFile = new File(BEnvironment.getUserDir(userId), "fake_proc_version");
+            writeFakeFile(fakeFile, fake);
+            IOCore.get().addRedirect("/proc/version", fakeFile.getAbsolutePath());
+            HookAudit.recordPine("IOCore.addRedirect(/proc/version)", "PROFILE",
+                    "Linux version " + kernel + " (table fallback — real file unreadable)");
             return;
         }
         String version = real.trim();
         if (!version.startsWith("Linux version ")) {
-            // Patch 39: record the skip (see redirectProcCpuinfo).
-            HookAudit.recordPine("IOCore.addRedirect(/proc/version)", "BY_DESIGN",
-                    "unexpected /proc/version format (no 'Linux version ' prefix) — no redirect installed");
+            // Patch 53: same table fallback as above — an
+            // unparseable real file is no better than an
+            // unreadable one.
+            String kernel = VirtualUserSettings.effectiveKernelVersion();
+            if (kernel == null || kernel.isEmpty()) {
+                // Patch 39: record the skip (see redirectProcCpuinfo).
+                HookAudit.recordPine("IOCore.addRedirect(/proc/version)", "BY_DESIGN",
+                        "unexpected /proc/version format (no 'Linux version ' prefix) and no kernel for this model — no redirect installed");
+                return;
+            }
+            String fake = "Linux version " + kernel
+                    + " (builder@buildhost) #1 SMP PREEMPT\n";
+            File fakeFile = new File(BEnvironment.getUserDir(userId), "fake_proc_version");
+            writeFakeFile(fakeFile, fake);
+            IOCore.get().addRedirect("/proc/version", fakeFile.getAbsolutePath());
+            HookAudit.recordPine("IOCore.addRedirect(/proc/version)", "PROFILE",
+                    "Linux version " + kernel + " (table fallback — real format unexpected)");
             return;
         }
         String rest = version.substring("Linux version ".length());
@@ -1424,6 +1489,287 @@ public class BActivityThread extends IBActivityThread.Stub {
         IOCore.get().addRedirect("/proc/version", fakeFile.getAbsolutePath());
         HookAudit.recordPine("IOCore.addRedirect(/proc/version)", "PROFILE",
                 "Linux version " + kernel);
+    }
+
+    /**
+     * Patch 53: /proc/meminfo — the second-phone export showed
+     * it fopened NATIVE-REAL (the host's RAM size, which does
+     * not match the profile model's RAM). Total comes from the
+     * CPU table (per-model RAM, same sourcing rule as the CPU
+     * freqs); MemFree/MemAvailable and the rest are plausible
+     * static fractions of it (a live kernel would vary them —
+     * a static plausible value is still closer to the profile
+     * than the host's real total). No table row for the model
+     * means no redirect (fail-open — the real file stays).
+     */
+    private void redirectProcMeminfo(int userId) throws Throwable {
+        int totalMB = VirtualUserSettings.effectiveTotalRamMB();
+        if (totalMB <= 0) {
+            HookAudit.recordPine("IOCore.addRedirect(/proc/meminfo)", "BY_DESIGN",
+                    "no RAM for this model — no redirect installed");
+            return;
+        }
+        // 256 MB kept back for the kernel/firmware carve-out, so
+        // the served total is the usable RAM, not the chip size.
+        int totalKb = totalMB * 1024 - 262144;
+        String content = meminfoContent(totalKb);
+        File fakeFile = new File(BEnvironment.getUserDir(userId), "fake_proc_meminfo");
+        writeFakeFile(fakeFile, content);
+        IOCore.get().addRedirect("/proc/meminfo", fakeFile.getAbsolutePath());
+        HookAudit.recordPine("IOCore.addRedirect(/proc/meminfo)", "PROFILE",
+                "MemTotal=" + totalKb + " kB");
+    }
+
+    /** Patch 53: the generated /proc/meminfo for a total in kB (static plausible fractions). */
+    private static String meminfoContent(int totalKb) {
+        StringBuilder out = new StringBuilder(1024);
+        appendMeminfo(out, "MemTotal", totalKb);
+        appendMeminfo(out, "MemFree", totalKb / 4);
+        appendMeminfo(out, "MemAvailable", totalKb * 45 / 100);
+        appendMeminfo(out, "Buffers", totalKb / 32);
+        appendMeminfo(out, "Cached", totalKb / 4);
+        appendMeminfo(out, "SwapCached", 0);
+        appendMeminfo(out, "Active", totalKb * 3 / 10);
+        appendMeminfo(out, "Inactive", totalKb / 5);
+        appendMeminfo(out, "Active(anon)", totalKb / 5);
+        appendMeminfo(out, "Inactive(anon)", totalKb / 10);
+        appendMeminfo(out, "Active(file)", totalKb / 10);
+        appendMeminfo(out, "Inactive(file)", totalKb / 10);
+        appendMeminfo(out, "Unevictable", 0);
+        appendMeminfo(out, "Mlocked", 0);
+        appendMeminfo(out, "SwapTotal", 0);
+        appendMeminfo(out, "SwapFree", 0);
+        appendMeminfo(out, "Dirty", totalKb / 512);
+        appendMeminfo(out, "Writeback", 0);
+        appendMeminfo(out, "AnonPages", totalKb / 5);
+        appendMeminfo(out, "Mapped", totalKb / 16);
+        appendMeminfo(out, "Shmem", totalKb / 64);
+        appendMeminfo(out, "Slab", totalKb / 32);
+        appendMeminfo(out, "SReclaimable", totalKb / 64);
+        appendMeminfo(out, "SUnreclaim", totalKb / 64);
+        appendMeminfo(out, "KernelStack", 8192);
+        appendMeminfo(out, "PageTables", totalKb / 256);
+        appendMeminfo(out, "CommitLimit", totalKb);
+        appendMeminfo(out, "Committed_AS", totalKb / 2);
+        out.append("VmallocTotal:   34359738367 kB\n");
+        appendMeminfo(out, "VmallocUsed", 0);
+        appendMeminfo(out, "VmallocChunk", 0);
+        appendMeminfo(out, "HardwareCorrupted", 0);
+        appendMeminfo(out, "AnonHugePages", 0);
+        appendMeminfo(out, "CmaTotal", 0);
+        appendMeminfo(out, "CmaFree", 0);
+        return out.toString();
+    }
+
+    private static void appendMeminfo(StringBuilder out, String key, int kb) {
+        out.append(key).append(':');
+        for (int i = key.length(); i < 15; i++) {
+            out.append(' ');
+        }
+        out.append(kb).append(" kB\n");
+    }
+
+    /**
+     * Patch 53: /proc/net/tcp — the second-phone export showed
+     * it access()ed EACCES in the clone process, so a direct
+     * read fails where a real phone serves the table. The fake
+     * is the same shape as BlackBoxLoader's /proc/net/arp +
+     * route tables (Patch 21): one loopback listener plus one
+     * ESTABLISHED connection whose local address is the profile
+     * local IP and whose remote is the profile gateway :443.
+     * No table row is needed — the local IP is per-user derived
+     * when the profile has none — but a missing/empty IP means
+     * no redirect (fail-open — the denial remains).
+     */
+    private void redirectProcNetTcp(int userId) throws Throwable {
+        String localIp = VirtualUserSettings.effectiveLocalIp();
+        if (localIp == null || localIp.isEmpty()) {
+            HookAudit.recordPine("IOCore.addRedirect(/proc/net/tcp)", "BY_DESIGN",
+                    "no profile local IP — no redirect installed");
+            return;
+        }
+        String gatewayIp = gatewayIpFor(localIp);
+        int uid = 1000;
+        try {
+            uid = getBUid();
+        } catch (Throwable ignored) {
+            // Keep the 1000 fallback above.
+        }
+        String content = tcpContent(localIp, gatewayIp, uid);
+        File fakeFile = new File(BEnvironment.getUserDir(userId), "fake_proc_net_tcp");
+        writeFakeFile(fakeFile, content);
+        IOCore.get().addRedirect("/proc/net/tcp", fakeFile.getAbsolutePath());
+        HookAudit.recordPine("IOCore.addRedirect(/proc/net/tcp)", "PROFILE",
+                "local=" + localIp);
+    }
+
+    /** Patch 53: the generated /proc/net/tcp (header + loopback listener + one ESTABLISHED entry). */
+    private static String tcpContent(String localIp, String gatewayIp, int uid) {
+        StringBuilder out = new StringBuilder(512);
+        out.append("  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n");
+        out.append("   0: 0100007F:0035 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 10001 1 0000000000000000 100 0 0 10 0\n");
+        out.append("   1: ").append(ipv4ToProcHex(localIp)).append(":B394 ")
+                .append(ipv4ToProcHex(gatewayIp)).append(":01BB 01 00000000:00000000 00:00000000 00000000 ")
+                .append(uid).append("        0 10002 1 0000000000000000 100 0 0 10 0\n");
+        return out.toString();
+    }
+
+    /** Patch 53: profile local IP with its last octet replaced by 1 (the gateway — same rule as BlackBoxLoader). */
+    private static String gatewayIpFor(String localIp) {
+        if (localIp == null) {
+            return "192.168.1.1";
+        }
+        String[] parts = localIp.split("\\.");
+        if (parts.length != 4) {
+            return "192.168.1.1";
+        }
+        return parts[0] + "." + parts[1] + "." + parts[2] + ".1";
+    }
+
+    /** Patch 53: an IPv4 address as /proc/net stores it — little-endian hex, e.g. 192.168.1.1 -&gt; "0101A8C0". */
+    private static String ipv4ToProcHex(String ip) {
+        if (ip == null) {
+            return "00000000";
+        }
+        String[] parts = ip.split("\\.");
+        if (parts.length != 4) {
+            return "00000000";
+        }
+        try {
+            int[] octets = new int[4];
+            for (int i = 0; i < 4; i++) {
+                octets[i] = Integer.parseInt(parts[i]);
+                if (octets[i] < 0 || octets[i] > 255) {
+                    return "00000000";
+                }
+            }
+            return String.format(Locale.US, "%02X%02X%02X%02X",
+                    octets[3], octets[2], octets[1], octets[0]);
+        } catch (Throwable ignored) {
+            return "00000000";
+        }
+    }
+
+    /**
+     * Patch 53: /system/build.prop — the second-phone export
+     * showed it access()ed EACCES in the clone process, while a
+     * real phone serves it world-readable. The fake is built
+     * only from the profile's own Build getters (fingerprint,
+     * model, brand, device, manufacturer, product, release,
+     * build id, incremental, type, tags, user, host, serial),
+     * so it can never disagree with what Build.* and ro.*
+     * already report. No fingerprint means no redirect
+     * (fail-open — the denial remains).
+     */
+    private void redirectSystemBuildProp(int userId) throws Throwable {
+        String fingerprint = VirtualUserSettings.effectiveFingerprint();
+        if (fingerprint == null || fingerprint.isEmpty()) {
+            HookAudit.recordPine("IOCore.addRedirect(/system/build.prop)", "BY_DESIGN",
+                    "no fingerprint for this profile — no redirect installed");
+            return;
+        }
+        String content = buildPropContent();
+        File fakeFile = new File(BEnvironment.getUserDir(userId), "fake_system_build_prop");
+        writeFakeFile(fakeFile, content);
+        IOCore.get().addRedirect("/system/build.prop", fakeFile.getAbsolutePath());
+        HookAudit.recordPine("IOCore.addRedirect(/system/build.prop)", "PROFILE",
+                "fingerprint=" + fingerprint);
+    }
+
+    /** Patch 53: the generated /system/build.prop, from the profile's effective* getters only. */
+    private static String buildPropContent() {
+        StringBuilder out = new StringBuilder(1024);
+        out.append("# begin build properties\n");
+        out.append("# autogenerated by CloneLab (Patch 53) — profile values, not the host build\n");
+        appendBuildProp(out, "ro.build.id", VirtualUserSettings.effectiveBuildId());
+        appendBuildProp(out, "ro.build.display.id", VirtualUserSettings.effectiveDisplay());
+        appendBuildProp(out, "ro.build.version.incremental", VirtualUserSettings.effectiveIncremental());
+        Integer sdk = VirtualUserSettings.effectiveSdkInt();
+        appendBuildProp(out, "ro.build.version.sdk", sdk == null ? null : String.valueOf(sdk.intValue()));
+        appendBuildProp(out, "ro.build.version.release", VirtualUserSettings.effectiveAndroidVersion());
+        out.append("ro.build.version.codename=REL\n");
+        appendBuildProp(out, "ro.build.type", VirtualUserSettings.effectiveBuildType());
+        appendBuildProp(out, "ro.build.tags", VirtualUserSettings.effectiveBuildTags());
+        appendBuildProp(out, "ro.build.fingerprint", VirtualUserSettings.effectiveFingerprint());
+        appendBuildProp(out, "ro.product.brand", VirtualUserSettings.effectiveBrand());
+        appendBuildProp(out, "ro.product.name", VirtualUserSettings.effectiveProductName());
+        appendBuildProp(out, "ro.product.device", VirtualUserSettings.effectiveDevice());
+        appendBuildProp(out, "ro.product.model", VirtualUserSettings.effectiveModel());
+        appendBuildProp(out, "ro.product.manufacturer", VirtualUserSettings.effectiveManufacturer());
+        appendBuildProp(out, "ro.build.user", VirtualUserSettings.effectiveBuildUser());
+        appendBuildProp(out, "ro.build.host", VirtualUserSettings.effectiveBuildHost());
+        appendBuildProp(out, "ro.serialno", VirtualUserSettings.effectiveSerial());
+        return out.toString();
+    }
+
+    private static void appendBuildProp(StringBuilder out, String key, String value) {
+        if (value == null || value.isEmpty()) {
+            return;
+        }
+        out.append(key).append('=').append(value).append('\n');
+    }
+
+    /**
+     * Patch 53: /sys CPU freq + topology files — the second-phone
+     * export showed scaling_cur_freq fopened NATIVE-REAL and
+     * core_siblings opened NATIVE-REAL for cpu3..cpu7. Each real
+     * path that exists on this phone is redirected at a
+     * per-profile fake file (same pattern as the /sys serial
+     * files above): scaling_cur_freq (a plausible mid value
+     * between the table min and that CPU's max), cpuinfo_max_freq
+     * / cpuinfo_min_freq (the table values), topology/
+     * core_siblings (single-bit mask — ARM cores have no SMT
+     * siblings, so each CPU is its own sibling set) and
+     * topology/physical_package_id (0 — one package). A path
+     * that does not exist on this phone is skipped, never
+     * conjured; a model with no CPU table row gets no redirect
+     * at all (fail-open — the real files stay). One summary
+     * PROFILE line covers the group, so the HookAudit view is
+     * not flooded with one line per file.
+     */
+    private void redirectCpuFreqFiles(int userId) throws Throwable {
+        int count = VirtualUserSettings.effectiveCpuCount();
+        int minFreq = VirtualUserSettings.effectiveCpuMinFreqKHz();
+        if (count <= 0 || minFreq < 0) {
+            HookAudit.recordPine("IOCore.addRedirect(/sys/devices/system/cpu/cpu*/cpufreq/*)", "BY_DESIGN",
+                    "no CPU table row for this model — no redirect installed");
+            return;
+        }
+        int installed = 0;
+        int skipped = 0;
+        for (int cpu = 0; cpu < count; cpu++) {
+            int maxFreq = VirtualUserSettings.effectiveCpuMaxFreqKHz(cpu);
+            if (maxFreq < 0) {
+                skipped += 5;
+                continue;
+            }
+            int curFreq = (maxFreq + minFreq) / 2;
+            String[][] files = {
+                {"cpufreq/scaling_cur_freq", String.valueOf(curFreq) + "\n"},
+                {"cpufreq/cpuinfo_max_freq", String.valueOf(maxFreq) + "\n"},
+                {"cpufreq/cpuinfo_min_freq", String.valueOf(minFreq) + "\n"},
+                {"topology/core_siblings", String.format(Locale.US, "%02x", 1 << cpu) + "\n"},
+                {"topology/physical_package_id", "0\n"},
+            };
+            for (int i = 0; i < files.length; i++) {
+                String realPath = "/sys/devices/system/cpu/cpu" + cpu + "/" + files[i][0];
+                try {
+                    if (!new File(realPath).exists()) {
+                        skipped++;
+                        continue;
+                    }
+                    String name = "fake_sys_cpu" + cpu + "_" + files[i][0].replace('/', '_');
+                    File fakeFile = new File(BEnvironment.getUserDir(userId), name);
+                    writeFakeFile(fakeFile, files[i][1]);
+                    IOCore.get().addRedirect(realPath, fakeFile.getAbsolutePath());
+                    installed++;
+                } catch (Throwable ignored) {
+                    skipped++;
+                }
+            }
+        }
+        HookAudit.recordPine("IOCore.addRedirect(/sys/devices/system/cpu/cpu*/cpufreq/*)", "PROFILE",
+                "cpus=" + count + " files=" + installed + " skipped=" + skipped);
     }
 
     /**

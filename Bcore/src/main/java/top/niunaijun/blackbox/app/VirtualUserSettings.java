@@ -2471,6 +2471,156 @@ public class VirtualUserSettings {
         return null;
     }
 
+    // ------------------------------------------------------------------
+    // Patch 53: per-model CPU / RAM / kernel table (CPU_TABLE).
+    //
+    // Feeds the Patch 53 fake files in BActivityThread:
+    // /sys CPU freq + topology files, /proc/meminfo and the
+    // /proc/version fallback (when the real file cannot be read —
+    // the second-phone export showed EACCES there, so the old
+    // "keep the real kernel token" rule alone left no redirect).
+    //
+    // CPU_TABLE columns: 0 model (must equal DEVICE_TABLE
+    // column 0), 1 per-CPU max freq in kHz, comma-separated in
+    // cpu order (one value per core — cluster layout), 2 min
+    // freq in kHz (one value, all cores), 3 total RAM in MB,
+    // 4 kernel version string for the /proc/version fallback.
+    //
+    // Sources, per column — VERIFIED = published chipset/device
+    // spec, PLAUSIBLE = a plausible constant, NOT read from a
+    // real sysfs dump of that model (see NOT_DONE.md Patch 53):
+    //   per-CPU max freq: VERIFIED public spec — the chipset's
+    //     advertised max clocks per cluster (Exynos 1380 4xA78
+    //     2.4 + 4xA55 2.0 GHz; Tensor G2 2xX1 2.85 + 2xA78 2.35 +
+    //     4xA55 1.8; Snapdragon 685 4xA73 2.8 + 4xA53 1.9;
+    //     Snapdragon 8 Gen 2 1xX3 3.36 + 2xA715 2.8 + 2xA710 2.8
+    //     + 3xA510 2.0; Helio G85 2xA75 2.0 + 6xA55 1.8;
+    //     Snapdragon 8+ Gen 1 1xX2 3.19 + 3xA710 2.75 + 4xA510
+    //     2.0). Every row is 8 cores — the same count the host
+    //     phone showed (cpu0..cpu7 in the second-phone export).
+    //   min freq: PLAUSIBLE — 400000 kHz (400 MHz) for every
+    //     row; no real sysfs dump was read for any model.
+    //   total RAM: VERIFIED public spec for the common variant
+    //     (A54 8 GB, Pixel 7a 8 GB, Redmi Note 12 8 GB, S23
+    //     8 GB, Y17s 4 GB, OnePlus 11R 8 GB). Redmi Note 12,
+    //     Y17s and 11R also ship other RAM sizes — the table
+    //     picks the common one, so a different-variant profile
+    //     reports the table size, not the variant's (NOT_DONE).
+    //   kernel: PLAUSIBLE — the chipset-era kernel series with
+    //     a typical patch level (5.15 / 5.10 / 4.19); the exact
+    //     patch number was NOT read from a real device of the
+    //     model. Only used when the real /proc/version cannot
+    //     be read at all — when it can, the real kernel token
+    //     is kept (redirectProcVersion's old rule).
+    //
+    // Unknown model: a hand-typed model outside the table has
+    // no row, so every getter below returns its fail-open value
+    // (0 / -1 / null) and BActivityThread installs NO redirect
+    // for these files — inventing CPU data for an unknown model
+    // would be worse than leaving the real files.
+    // ------------------------------------------------------------------
+
+    private static final String[][] CPU_TABLE = {
+        // SM-A546B Galaxy A54 — Exynos 1380.
+        {"SM-A546B", "2400000,2400000,2400000,2400000,2000000,2000000,2000000,2000000", "400000", "8192", "5.15.94-android13-8"},
+        // Pixel 7a — Google Tensor G2.
+        {"Pixel 7a", "2850000,2850000,2350000,2350000,1800000,1800000,1800000,1800000", "400000", "8192", "5.10.157-android13-4"},
+        // Redmi Note 12 — Snapdragon 685.
+        {"Redmi Note 12", "2800000,2800000,2800000,2800000,1900000,1900000,1900000,1900000", "400000", "8192", "4.19.191-android13-9"},
+        // SM-S911B Galaxy S23 — Snapdragon 8 Gen 2.
+        {"SM-S911B", "3360000,2800000,2800000,2800000,2800000,2000000,2000000,2000000", "400000", "8192", "5.15.123-android13-8"},
+        // V2310 vivo Y17s — MediaTek Helio G85.
+        {"V2310", "2000000,2000000,1800000,1800000,1800000,1800000,1800000,1800000", "400000", "4096", "4.19.191-android13-9"},
+        // CPH2487 OnePlus 11R 5G — Snapdragon 8+ Gen 1.
+        {"CPH2487", "3190000,2750000,2750000,2750000,2000000,2000000,2000000,2000000", "400000", "8192", "5.10.157-android13-4"}
+    };
+
+    /** The CPU_TABLE row for a model name (column 0 match), or null when the model has no row. */
+    public static String[] cpuTableRowForModel(String model) {
+        if (model == null) {
+            return null;
+        }
+        String trimmed = model.trim();
+        if (trimmed.isEmpty()) {
+            return null;
+        }
+        for (int i = 0; i < CPU_TABLE.length; i++) {
+            if (trimmed.equals(CPU_TABLE[i][0])) {
+                return CPU_TABLE[i].clone();
+            }
+        }
+        return null;
+    }
+
+    /** Core count for the effective model (column 1 length), or 0 when the model has no row. */
+    public static int effectiveCpuCount() {
+        try {
+            String[] row = cpuTableRowForModel(effectiveModel());
+            if (row == null || row.length <= 1 || row[1] == null || row[1].isEmpty()) {
+                return 0;
+            }
+            return row[1].split(",").length;
+        } catch (Throwable ignored) {
+            return 0;
+        }
+    }
+
+    /** Max freq in kHz for one CPU of the effective model (column 1), or -1 when unknown. */
+    public static int effectiveCpuMaxFreqKHz(int cpu) {
+        try {
+            String[] row = cpuTableRowForModel(effectiveModel());
+            if (row == null || row.length <= 1 || row[1] == null) {
+                return -1;
+            }
+            String[] parts = row[1].split(",");
+            if (cpu < 0 || cpu >= parts.length) {
+                return -1;
+            }
+            return Integer.parseInt(parts[cpu].trim());
+        } catch (Throwable ignored) {
+            return -1;
+        }
+    }
+
+    /** Min freq in kHz for the effective model (column 2, all cores), or -1 when unknown. */
+    public static int effectiveCpuMinFreqKHz() {
+        try {
+            String[] row = cpuTableRowForModel(effectiveModel());
+            if (row == null || row.length <= 2 || row[2] == null) {
+                return -1;
+            }
+            return Integer.parseInt(row[2].trim());
+        } catch (Throwable ignored) {
+            return -1;
+        }
+    }
+
+    /** Total RAM in MB for the effective model (column 3), or 0 when the model has no row. */
+    public static int effectiveTotalRamMB() {
+        try {
+            String[] row = cpuTableRowForModel(effectiveModel());
+            if (row == null || row.length <= 3 || row[3] == null) {
+                return 0;
+            }
+            return Integer.parseInt(row[3].trim());
+        } catch (Throwable ignored) {
+            return 0;
+        }
+    }
+
+    /** Kernel version string for the effective model (column 4), or null when the model has no row. */
+    public static String effectiveKernelVersion() {
+        try {
+            String[] row = cpuTableRowForModel(effectiveModel());
+            if (row == null || row.length <= 4 || row[4] == null || row[4].isEmpty()) {
+                return null;
+            }
+            return row[4];
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
     /** One BUILD_TABLE column for the effective model, or null when the model has no row. */
     private static String buildColumnForEffectiveModel(int column) {
         String[] row = buildRowForModel(effectiveModel());
