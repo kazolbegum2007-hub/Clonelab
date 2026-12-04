@@ -216,6 +216,13 @@ public class IActivityManagerProxy extends ClassInvocationStub {
             Intent intent = (Intent) args[1];
             String resolvedType = (String) args[2];
             ResolveInfo resolveInfo = BlackBoxCore.getBPackageManager().resolveService(intent, 0, resolvedType, BActivityThread.getUserId());
+            // Patch 60 (review R6): a ResolveInfo with a null
+            // serviceInfo (package not installed for this user, or
+            // hidden) is treated exactly like an unresolved service
+            // — fail closed below, never dereference serviceInfo.
+            if (resolveInfo != null && resolveInfo.serviceInfo == null) {
+                resolveInfo = null;
+            }
             // 宿主直通：直通应用的 Service 不在容器内虚拟化，直接交给真实系统
             if (resolveInfo != null && AppSystemEnv.isHostPackage(resolveInfo.serviceInfo.packageName)) {
                 Log.d(TAG, "HostPassThrough startService: " + intent);
@@ -314,6 +321,13 @@ public class IActivityManagerProxy extends ClassInvocationStub {
             int userId = intent.getIntExtra("_B_|_UserId", -1);
             userId = userId == -1 ? BActivityThread.getUserId() : userId;
             ResolveInfo resolveInfo = BlackBoxCore.getBPackageManager().resolveService(intent, 0, resolvedType, userId);
+            // Patch 60 (review R6): a ResolveInfo with a null
+            // serviceInfo (package not installed for this user, or
+            // hidden) is treated exactly like an unresolved service
+            // — never dereference serviceInfo below.
+            if (resolveInfo != null && resolveInfo.serviceInfo == null) {
+                resolveInfo = null;
+            }
             // 宿主直通：直通应用的 Service 绑定请求直接交给真实系统，
             // 否则 guest 会绑定到容器里的副本（或什么都不发生）。
             if (resolveInfo != null && AppSystemEnv.isHostPackage(resolveInfo.serviceInfo.packageName)) {

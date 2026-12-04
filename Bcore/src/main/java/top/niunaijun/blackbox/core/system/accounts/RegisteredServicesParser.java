@@ -16,6 +16,12 @@ import top.niunaijun.blackbox.core.system.pm.PackageManagerCompat;
 public class RegisteredServicesParser {
 
     public XmlResourceParser getParser(Context context, ServiceInfo serviceInfo, String name) {
+        // Patch 60 (review R6): defensive null guard — a null
+        // ServiceInfo (package not installed for this user) has no
+        // meta-data to parse.
+        if (serviceInfo == null) {
+            return null;
+        }
         Bundle meta = serviceInfo.metaData;
         if (meta != null) {
             int xmlId = meta.getInt(name);

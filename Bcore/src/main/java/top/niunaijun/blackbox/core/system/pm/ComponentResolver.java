@@ -399,6 +399,18 @@ public class ComponentResolver {
                 return null;
             }
             ServiceInfo si = PackageManagerCompat.generateServiceInfo(service, mFlags, ps.readUserState(userId), userId);
+            // Patch 60 (review R6): generateServiceInfo returns null
+            // when checkUseInstalledOrHidden fails (package not
+            // installed for this user, or hidden). A non-null
+            // ResolveInfo with a null serviceInfo NPEs at 6+
+            // downstream sites (IActivityManagerProxy StartService /
+            // BindService, ActiveServices, BJobManagerService,
+            // BAccountManagerService). Return null here — the
+            // resolver filters null results (IntentResolver only
+            // adds a result when oneResult != null).
+            if (si == null) {
+                return null;
+            }
 
             final ResolveInfo res = new ResolveInfo();
             res.serviceInfo = si;
@@ -503,6 +515,13 @@ public class ComponentResolver {
             }
             ActivityInfo ai =
                     PackageManagerCompat.generateActivityInfo(activity, mFlags, ps.readUserState(userId), userId);
+            // Patch 60 (review R6): same null-*Info guard as the
+            // service resolver above — generateActivityInfo returns
+            // null when checkUseInstalledOrHidden fails, and a
+            // ResolveInfo with a null activityInfo NPEs downstream.
+            if (ai == null) {
+                return null;
+            }
 
             final ResolveInfo res = new ResolveInfo();
             res.activityInfo = ai;
@@ -622,6 +641,13 @@ public class ComponentResolver {
             }
 
             ProviderInfo pi = PackageManagerCompat.generateProviderInfo(provider, mFlags, ps.readUserState(userId), userId);
+            // Patch 60 (review R6): same null-*Info guard as the
+            // service/activity resolvers above — generateProviderInfo
+            // returns null when checkUseInstalledOrHidden fails, and
+            // a ResolveInfo with a null providerInfo NPEs downstream.
+            if (pi == null) {
+                return null;
+            }
             final ResolveInfo res = new ResolveInfo();
             res.providerInfo = pi;
             if ((mFlags & PackageManager.GET_RESOLVED_FILTER) != 0) {

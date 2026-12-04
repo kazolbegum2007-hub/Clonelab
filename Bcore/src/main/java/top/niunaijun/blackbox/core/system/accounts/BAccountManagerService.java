@@ -1587,6 +1587,12 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
     private void generateServicesMap(List<ResolveInfo> services, Map<String, AuthenticatorInfo> map,
                                      RegisteredServicesParser accountParser) {
         for (ResolveInfo info : services) {
+            // Patch 60 (review R6): skip a ResolveInfo with a null
+            // serviceInfo (package not installed for this user) —
+            // getParser dereferences info.serviceInfo.
+            if (info == null || info.serviceInfo == null) {
+                continue;
+            }
             XmlResourceParser parser = accountParser.getParser(mContext, info.serviceInfo,
                     AccountManager.AUTHENTICATOR_META_DATA_NAME);
             if (parser != null) {

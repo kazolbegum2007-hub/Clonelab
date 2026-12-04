@@ -589,3 +589,13 @@ Hook audit-এ ইচ্ছা করে নেওয়া হয়নি:
 - **NetworkCallback wrap করা হয়নি — ইচ্ছা করেই।** Callback wrap করলে unregister মিলত না — আচরণ বদলাত। শুধু registration-এর ঘটনা আর ফেল-ধাপ লগ হয়।
 - **xCam / C Lab — HALTED, কখনো নয়।**
 - **ফোন-টেস্টে যাচাই বাকি** — বিল্ড সবুজ; #34-তে Live Trace-এ `Toast.setText` লাইনে toast-এর আসল টেক্সট, PROFILE FAKE CHECK-এ `core_siblings_list` PROFILE ("0"), Hook audit-এ CPU summary `cpus=8 files=48 skipped=0 failed=0`, Live Trace-এ core_siblings_list-এর NATIVE-ERROR ENOENT আর নেই, Hook Health-এ `net.Toast.setText` OK আর callbacks SKIPPED হলে ERROR লাইনে ধাপের নাম।
+
+## Patch 60-এ নেই (2026-12-04)
+- **এখানে কম্পাইল করা হয়নি; প্রমাণ শুধু পরের সবুজ extract-triggered GitHub Actions বিল্ড + Diagnostics #36।** মার্কার, brace balance, ro.* key / header-অনুপস্থিতি / null-গার্ড / newResult স্ক্যান সব পাস — কিন্তু এটা কোড-পড়া যাচাই, কম্পাইল-প্রমাণ নয়। Upload-triggered রানের সবুজ বিল্ড প্রমাণ নয় (ওটা পুরোনো কোড বানায়)।
+- **রিভিউয়ের বাকি ফলাফল (R5, R7–R32) এই প্যাচে নেই — সারিবদ্ধ, পরের প্রার্থী।** HookHealth re-seed (R5), com.clonelab.app পাথ (R7), enableRedirect-এর swallowed NPE (R8), void native install-এ OK (R9), aggregate wrapper-এ OK (R10), VPN লিক (R11), native নেটওয়ার্ক রিডে আসল মান (R12), Java shortest-prefix বনাম native first-match (R13), PID 22778-এর নীরব থামা (R14), createService-এ serviceInfo চেক (R15 — P60-তে শুধু R6-র সাইটগুলো গার্ড করা হয়েছে), R16–R32 — কোনোটাই এই প্যাচের scope নয়।
+- **Machat toast-এর trigger প্রমাণ নয়।** P60 toast-এর সবচেয়ে সম্ভাব্য ফিডটা সরিয়েছে (ro.* অমিল + CloneLab হেডার) — কিন্তু সিদ্ধান্ত Machat-এর বন্ধ SDK-এর ভেতরে; toast থামবে কিনা #36-তেই জানা যাবে। toast-এর টেক্সট ধরার setView হুকও যোগ করা হয়নি (টেক্সট স্ক্রিনশটেই জানা)।
+- **GMS onException / null-check ডায়াগনস্টিক — এই প্যাচেও নেই (deferred)।** GMS এখন বন্ধ; toast-ই সমস্যা।
+- **MITM / TLS interception নেই।** লগইন request-এর ভেতরটা (payload) এখনো অদেখা — কখনো লগ হয় না: query value, header, body, টোকেন, কুকি, পাসওয়ার্ড।
+- **ro.product.board / ro.product.cpu.abi ফেক করা হয়নি — ইচ্ছা করেই।** এগুলো framework/native কোডের ওপর নির্ভরশীল হার্ডওয়্যার ডেটা, আলাদাভাবে per-phone পরিচয় নয়; P60-র scope-এ ছিল না।
+- **xCam / C Lab — HALTED, কখনো নয়।**
+- **ফোন-টেস্টে যাচাই বাকি** — বিল্ড সবুজ; #36-তে PERSONA CHECK-এ `ro.* version` MATCH (মোট 19/19), PROFILE FAKE CHECK-এ build.prop-এ CloneLab হেডার নেই, Chamet-এ :356/:361/:372 FATAL নেই, Machat লগইনে toast আসে কিনা তার ফল।

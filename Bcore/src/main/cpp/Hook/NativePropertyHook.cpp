@@ -45,11 +45,13 @@ bool isAllowlisted(const char *key) {
     if (strcmp(key, "ro.build.id") == 0
             || strcmp(key, "ro.build.fingerprint") == 0
             || strcmp(key, "ro.build.version.release") == 0
+            || strcmp(key, "ro.build.version.sdk") == 0
             || strcmp(key, "ro.build.version.incremental") == 0
             || strcmp(key, "ro.build.tags") == 0
             || strcmp(key, "ro.build.type") == 0
             || strcmp(key, "ro.hardware") == 0
-            || strcmp(key, "ro.serialno") == 0) {
+            || strcmp(key, "ro.serialno") == 0
+            || strcmp(key, "ro.boot.serialno") == 0) {
         return true;
     }
     return false;

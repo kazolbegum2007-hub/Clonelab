@@ -49,6 +49,11 @@ public class ActiveServices {
         if (resolveInfo == null)
             return;
 //            throw new RuntimeException("resolveService service exception");
+        // Patch 60 (review R6): a ResolveInfo with a null serviceInfo
+        // (package not installed for this user) fails the same way as
+        // an unresolved service — never dereference serviceInfo.
+        if (resolveInfo.serviceInfo == null)
+            return;
         ServiceInfo serviceInfo = resolveInfo.serviceInfo;
         ProcessRecord processRecord = BProcessManagerService.get().startProcessLocked(serviceInfo.packageName, serviceInfo.processName, userId, -1, Binder.getCallingPid());
         if (processRecord == null) {
@@ -86,6 +91,10 @@ public class ActiveServices {
             ResolveInfo resolveInfo = resolveService(intent, resolvedType, userId);
             if (resolveInfo == null)
                 return 0;
+            // Patch 60 (review R6): null serviceInfo fails the same
+            // way as an unresolved service.
+            if (resolveInfo.serviceInfo == null)
+                return 0;
             ServiceInfo serviceInfo = resolveInfo.serviceInfo;
             ProcessRecord processRecord = BProcessManagerService.get().startProcessLocked(serviceInfo.packageName, serviceInfo.processName, userId, -1, Binder.getCallingPid());
             if (processRecord == null) {
@@ -102,6 +111,10 @@ public class ActiveServices {
     public Intent bindService(Intent intent, final IBinder binder, String resolvedType, int userId) {
         ResolveInfo resolveInfo = resolveService(intent, resolvedType, userId);
         if (resolveInfo == null)
+            return intent;
+        // Patch 60 (review R6): null serviceInfo fails the same way
+        // as an unresolved service.
+        if (resolveInfo.serviceInfo == null)
             return intent;
         ServiceInfo serviceInfo = resolveInfo.serviceInfo;
         ProcessRecord processRecord = BProcessManagerService.get().startProcessLocked(
@@ -257,6 +270,10 @@ public class ActiveServices {
     public IBinder peekService(Intent intent, String resolvedType, int userId) {
         ResolveInfo resolveInfo = resolveService(intent, resolvedType, userId);
         if (resolveInfo == null)
+            return null;
+        // Patch 60 (review R6): null serviceInfo fails the same way
+        // as an unresolved service.
+        if (resolveInfo.serviceInfo == null)
             return null;
         ProcessRecord processRecord =
                 BProcessManagerService.get().findProcessRecord(resolveInfo.serviceInfo.packageName, resolveInfo.serviceInfo.processName, userId);

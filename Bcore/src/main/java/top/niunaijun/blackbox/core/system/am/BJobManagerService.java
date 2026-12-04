@@ -65,6 +65,12 @@ public class BJobManagerService extends IBJobManagerService.Stub implements ISys
             // own stated contract.
             return null;
         }
+        // Patch 60 (review R6): a ResolveInfo with a null serviceInfo
+        // (package not installed for this user) fails the same way as
+        // an unresolved service.
+        if (resolveInfo.serviceInfo == null) {
+            return null;
+        }
         ServiceInfo serviceInfo = resolveInfo.serviceInfo;
         ProcessRecord processRecord = BProcessManagerService.get().findProcessRecord(serviceInfo.packageName, serviceInfo.processName, userId);
         if (processRecord == null) {

@@ -405,6 +405,21 @@ public class BActivityThread extends IBActivityThread.Stub {
             return;
         }
         ApplicationInfo applicationInfo = packageInfo.applicationInfo;
+        // Patch 60 (review R1): PackageInfo.applicationInfo can be
+        // null even when PackageInfo is non-null (generatePackageInfo
+        // returns a non-null PackageInfo with null applicationInfo
+        // when the host getApplicationInfo throws). Dereferencing it
+        // at the targetSdkVersion reads below would NPE exactly like
+        // the :356 Chamet crash. Log and return early — without an
+        // ApplicationInfo there is no package context to build;
+        // createService / createJobService bail (return null) when
+        // !isInit().
+        if (applicationInfo == null) {
+            HookAudit.recordPine("BActivityThread.handleBindApplication", "ERROR",
+                    "applicationInfo null — bind skipped: package=" + packageName
+                            + " process=" + processName + " user=" + BActivityThread.getUserId());
+            return;
+        }
         if (packageInfo.providers == null) {
             packageInfo.providers = new ProviderInfo[]{};
         }
@@ -413,6 +428,18 @@ public class BActivityThread extends IBActivityThread.Stub {
         Object boundApplication = BRActivityThread.get(BlackBoxCore.mainThread()).mBoundApplication();
 
         Context packageContext = createPackageContext(applicationInfo);
+        // Patch 60 (review R1): createPackageContext returns null
+        // when the host createPackageContext throws (caught inside
+        // it) — the assert below is a no-op in production, and the
+        // next line (BRContextImpl.get(packageContext)) would NPE.
+        // Log and return early; createService / createJobService
+        // bail (return null) when !isInit().
+        if (packageContext == null) {
+            HookAudit.recordPine("BActivityThread.handleBindApplication", "ERROR",
+                    "createPackageContext returned null — bind skipped: package=" + packageName
+                            + " process=" + processName + " user=" + BActivityThread.getUserId());
+            return;
+        }
         Object loadedApk = BRContextImpl.get(packageContext).mPackageInfo();
         BRLoadedApk.get(loadedApk)._set_mSecurityViolation(false);
         // fix applicationInfo
@@ -1813,8 +1840,10 @@ public class BActivityThread extends IBActivityThread.Stub {
      * first suspect.
      *
      * Patch 24 (Audit 8 §1): the same hook now also answers the
-     * eight ro.* identity keys (model, brand, device, manufacturer,
-     * fingerprint, serial, build id, product name) from
+     * fifteen ro.* identity keys (model, brand, device,
+     * manufacturer, fingerprint, serial, build id, product name,
+     * plus Patch 60: build version release/sdk/incremental, build
+     * tags, build type, hardware, boot serialno) from
      * VirtualUserSettings' effective* getters — profile value when
      * set, else the per-user derived table value, never the real
      * phone value and never null. The getters are read lazily at
@@ -1899,14 +1928,17 @@ public class BActivityThread extends IBActivityThread.Stub {
     }
 
     /**
-     * One of the eight ro.* identity keys this hook answers, or false
-     * for every other system-property key (which must never record).
-     * Deliberately NOT included: ro.boot.serialno (the same serial
-     * under another key — not in the Patch 24 list, needs a
-     * follow-up decision), ro.build.version.* / ro.hardware /
-     * ro.product.board / ro.product.cpu.abi (version/hardware data
-     * the framework and native code rely on, and not per-phone
-     * identifiers on their own).
+     * One of the fifteen ro.* identity keys this hook answers, or
+     * false for every other system-property key (which must never
+     * record). Patch 60: the five version/tags/type keys, ro.hardware
+     * and ro.boot.serialno were added because the review proved the
+     * property channel returned REAL host values for them while
+     * Build.* and the fake build.prop said profile values
+     * (Build.VERSION.RELEASE=13 vs ro.build.version.release=16 on
+     * an Android 16 host) — a contradiction an SDK can read.
+     * Deliberately NOT included: ro.product.board /
+     * ro.product.cpu.abi (hardware data the framework and native
+     * code rely on, and not per-phone identifiers on their own).
      */
     private static boolean isIdentityPropertyKey(String key) {
         return "ro.product.model".equals(key)
@@ -1916,7 +1948,14 @@ public class BActivityThread extends IBActivityThread.Stub {
                 || "ro.build.fingerprint".equals(key)
                 || "ro.serialno".equals(key)
                 || "ro.build.id".equals(key)
-                || "ro.product.name".equals(key);
+                || "ro.product.name".equals(key)
+                || "ro.build.version.release".equals(key)
+                || "ro.build.version.sdk".equals(key)
+                || "ro.build.version.incremental".equals(key)
+                || "ro.build.tags".equals(key)
+                || "ro.build.type".equals(key)
+                || "ro.hardware".equals(key)
+                || "ro.boot.serialno".equals(key);
     }
 
     /** True for any key this hook fakes (gsm.* operator keys or ro.* identity keys). */
@@ -1958,7 +1997,7 @@ public class BActivityThread extends IBActivityThread.Stub {
      * never return null); if one ever did, "" is returned instead
      * of the real value. Cheap string-equals on the key first:
      * SystemProperties.get() is called often, and only these
-     * eight keys are ever faked here.
+     * fifteen keys are ever faked here.
      */
     private static String fakeIdentityProperty(String key) {
         String fake;
@@ -1978,6 +2017,33 @@ public class BActivityThread extends IBActivityThread.Stub {
             fake = VirtualUserSettings.effectiveBuildId();
         } else if ("ro.product.name".equals(key)) {
             fake = VirtualUserSettings.effectiveProductName();
+        } else if ("ro.build.version.release".equals(key)) {
+            // Patch 60: the profile Android version (same source as
+            // Build.VERSION.RELEASE and the fake build.prop).
+            fake = VirtualUserSettings.effectiveAndroidVersion();
+        } else if ("ro.build.version.sdk".equals(key)) {
+            // Patch 60: the profile SDK int (same source as
+            // Build.VERSION.SDK_INT and the fake build.prop).
+            Integer sdk = VirtualUserSettings.effectiveSdkInt();
+            fake = sdk == null ? null : String.valueOf(sdk.intValue());
+        } else if ("ro.build.version.incremental".equals(key)) {
+            // Patch 60: same source as the fake build.prop.
+            fake = VirtualUserSettings.effectiveIncremental();
+        } else if ("ro.build.tags".equals(key)) {
+            // Patch 60: parsed from the effective fingerprint's
+            // ":type/tags" tail ("release-keys" fallback).
+            fake = VirtualUserSettings.effectiveBuildTags();
+        } else if ("ro.build.type".equals(key)) {
+            // Patch 60: parsed from the effective fingerprint's
+            // ":type/tags" tail ("user" fallback).
+            fake = VirtualUserSettings.effectiveBuildType();
+        } else if ("ro.hardware".equals(key)) {
+            // Patch 60: Build.HARDWARE for the effective model
+            // (table column 2); null for a model with no table row.
+            fake = VirtualUserSettings.effectiveHardware();
+        } else if ("ro.boot.serialno".equals(key)) {
+            // Patch 60: the same fake serial as ro.serialno.
+            fake = VirtualUserSettings.effectiveSerial();
         } else {
             return null;
         }
@@ -2001,7 +2067,7 @@ public class BActivityThread extends IBActivityThread.Stub {
      * The fake value for one system-property key, or null to pass
      * through to the real value. Cheap string-equals on the key
      * first: SystemProperties.get() is called often, and only
-     * these six keys are ever faked here (the eight ro.* identity
+     * these six keys are ever faked here (the fifteen ro.* identity
      * keys are answered by fakeIdentityProperty, called next by
      * the hook when this returns null).
      *
@@ -2153,8 +2219,12 @@ public class BActivityThread extends IBActivityThread.Stub {
      * fully synthetic cpuinfo could misdetect the CPU and crash
      * or slow the app. If the real file cannot be read, no
      * redirect is installed (a wrong cpuinfo is worse than the
-     * real one). Java IO bypasses the native GOT hooks, so the
-     * read below always sees the real file.
+     * real one). Patch 60: Java IO does NOT bypass the native GOT
+     * hooks — OsStub rewrites libcore Os path args through
+     * IOCore.redirectPath(), so Java IO goes through the same
+     * rule table as native. This read sees the real file only
+     * because of install order: no rule matching /proc/cpuinfo
+     * exists yet when this runs.
      */
     private void redirectProcCpuinfo(int userId) throws Throwable {
         String real = readSmallFile(new File("/proc/cpuinfo"));
@@ -2454,7 +2524,6 @@ public class BActivityThread extends IBActivityThread.Stub {
     private static String buildPropContent() {
         StringBuilder out = new StringBuilder(1024);
         out.append("# begin build properties\n");
-        out.append("# autogenerated by CloneLab (Patch 53) — profile values, not the host build\n");
         appendBuildProp(out, "ro.build.id", VirtualUserSettings.effectiveBuildId());
         appendBuildProp(out, "ro.build.display.id", VirtualUserSettings.effectiveDisplay());
         appendBuildProp(out, "ro.build.version.incremental", VirtualUserSettings.effectiveIncremental());
@@ -2650,10 +2719,13 @@ public class BActivityThread extends IBActivityThread.Stub {
 
     /**
      * Reads a small proc/sys file as text, or null when it cannot
-     * be read. Java IO bypasses the native GOT hooks, so this
-     * always sees the real file. Bounded at 64 KB: /proc files are
-     * a few KB; anything larger is not a file this method should
-     * be rewriting.
+     * be read. Patch 60: Java IO does NOT bypass the native GOT
+     * hooks — OsStub rewrites libcore Os path args through
+     * IOCore.redirectPath(), so this goes through the same rule
+     * table as native. Callers only see the real file because of
+     * install order (no matching rule exists yet when they read).
+     * Bounded at 64 KB: /proc files are a few KB; anything larger
+     * is not a file this method should be rewriting.
      */
     private static String readSmallFile(File file) {
         BufferedReader reader = null;

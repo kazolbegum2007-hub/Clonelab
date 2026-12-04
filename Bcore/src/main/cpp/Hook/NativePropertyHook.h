@@ -22,14 +22,16 @@
 // derived values for the whole process.
 //
 // Per-key allowlist (research Group 2): only ro.product.*, ro.build.id /
-// .fingerprint / .version.release / .version.incremental / .tags / .type,
-// ro.hardware, ro.soc.*, ro.serialno and gsm.* are ever considered. NEVER
-// faked: ro.build.version.sdk, ro.secure, ro.debuggable, ro.boot.*,
-// persist.sys.*. Note the allowlist is a ceiling, not a promise: today the
-// Java resolver only returns values for the 14 keys the Pine hook fakes
-// (8 ro.* + 6 gsm.*); every other allowlisted key passes through to the
-// real value until a data slice exists for it (ro.hardware / ro.soc.* /
-// ro.build.version.* have no VirtualUserSettings source yet).
+// .fingerprint / .version.release / .version.sdk / .version.incremental /
+// .tags / .type, ro.hardware, ro.soc.*, ro.serialno, ro.boot.serialno and
+// gsm.* are ever considered. NEVER faked: ro.secure, ro.debuggable,
+// ro.boot.* (other than ro.boot.serialno), persist.sys.*. Note the
+// allowlist is a ceiling, not a promise: today the Java resolver only
+// returns values for the 21 keys the Pine hook fakes (15 ro.* + 6 gsm.*);
+// every other allowlisted key passes through to the real value until a
+// data slice exists for it (ro.soc.* has no VirtualUserSettings source
+// yet). Patch 60: ro.build.version.sdk and ro.boot.serialno joined the
+// faked set (their effective* sources exist now).
 //
 // Fail-open: any exception / JNI failure inside a proxy returns the REAL
 // value through BYTEHOOK_CALL_PREV — a hook must never crash the clone.

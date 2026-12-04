@@ -194,8 +194,11 @@ public final class PersonaConsistency {
 
     /**
      * First line of a small file, or null when it cannot be read.
-     * Java IO bypasses the native GOT hooks, so reading /proc/version
-     * here always sees the real host file (same pattern as
+     * Patch 60: Java IO does NOT bypass the native GOT hooks — OsStub
+     * rewrites libcore Os path args through IOCore.redirectPath(), so
+     * Java IO goes through the same rule table as native. Reading
+     * /proc/version here sees the real host file only because no
+     * rule matching it exists yet at this point (same pattern as
      * BActivityThread.readSmallFile, which is private to that class).
      */
     private static String readFirstLine(File file) {
@@ -858,6 +861,57 @@ public final class PersonaConsistency {
         }
         totalCount++;
 
+        // ---- ro.* version (Patch 60): the seven keys added to the
+        // hook resolver — the property channel vs the effective*
+        // getters, same pattern as Model/Build above. The resolver
+        // maps a null getter to "" (never the real value), so the
+        // expected side is normalised the same way; otherwise a
+        // model with no table row (effectiveHardware() null) would
+        // MISMATCH even though the hook is working as designed.
+        // The native property hook calls the same resolver
+        // (BActivityThread.fakeSystemProperty), so no separate
+        // check. This is the check the review asked for: before
+        // Patch 60 these keys returned REAL host values while
+        // Build.* said profile values.
+        String roRelease = BActivityThread.fakeSystemProperty("ro.build.version.release");
+        String roSdk = BActivityThread.fakeSystemProperty("ro.build.version.sdk");
+        String roIncremental =
+                BActivityThread.fakeSystemProperty("ro.build.version.incremental");
+        String roTags = BActivityThread.fakeSystemProperty("ro.build.tags");
+        String roType = BActivityThread.fakeSystemProperty("ro.build.type");
+        String roHardware = BActivityThread.fakeSystemProperty("ro.hardware");
+        String roBootSerial = BActivityThread.fakeSystemProperty("ro.boot.serialno");
+        String expRelease = VirtualUserSettings.effectiveAndroidVersion();
+        Integer expSdkInt = VirtualUserSettings.effectiveSdkInt();
+        String expSdk = expSdkInt == null ? "" : String.valueOf(expSdkInt.intValue());
+        String expIncremental = VirtualUserSettings.effectiveIncremental();
+        String expTags = VirtualUserSettings.effectiveBuildTags();
+        String expType = VirtualUserSettings.effectiveBuildType();
+        String expHardware = VirtualUserSettings.effectiveHardware();
+        String expBootSerial = VirtualUserSettings.effectiveSerial();
+        boolean roVersionMatch = eq(roRelease, expRelease == null ? "" : expRelease)
+                && eq(roSdk, expSdk)
+                && eq(roIncremental, expIncremental == null ? "" : expIncremental)
+                && eq(roTags, expTags == null ? "" : expTags)
+                && eq(roType, expType == null ? "" : expType)
+                && eq(roHardware, expHardware == null ? "" : expHardware)
+                && eq(roBootSerial, expBootSerial == null ? "" : expBootSerial);
+        out.append("ro.* version: ").append(roVersionMatch ? "MATCH" : "MISMATCH")
+                .append(" — ro.build.version.release=").append(roRelease)
+                .append(" | ro.build.version.sdk=").append(roSdk)
+                .append(" | ro.build.version.incremental=").append(roIncremental)
+                .append(" | ro.build.tags=").append(roTags)
+                .append(" | ro.build.type=").append(roType)
+                .append(" | ro.hardware=").append(roHardware)
+                .append(" | ro.boot.serialno=").append(roBootSerial)
+                .append("\n");
+        if (roVersionMatch) {
+            matchCount++;
+        } else {
+            appendName(mismatchNames, "ro.* version");
+        }
+        totalCount++;
+
         // ---- Serial: effectiveSerial vs ro.serialno (hook resolver) vs
         // /proc/cpuinfo Serial vs /sys serial vs getSerialForPackage.
         // The cpuinfo / sys / getSerialForPackage channels are all built
@@ -886,8 +940,10 @@ public final class PersonaConsistency {
         totalCount++;
 
         // ---- /proc/version: recomputed, NOT read back. The host's
-        // real /proc/version is read (Java IO sees the real file),
-        // the kernel token is taken, and the expected fake string is
+        // real /proc/version is read (Java IO sees the real file
+        // only because no rule matching /proc/version exists yet at
+        // this point — OsStub sends Java IO through the same rule
+        // table as native), the kernel token is taken, and the
         // rebuilt with the same rule redirectProcVersion uses
         // ("Linux version " + kernel + " (builder@buildhost) #1 SMP
         // PREEMPT"). The kernel token stays REAL by design (same for

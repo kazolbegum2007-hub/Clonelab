@@ -38,14 +38,14 @@ import top.niunaijun.blackbox.core.env.AppSystemEnv;
  * section.
  *
  * Why resolve-then-read instead of opening the original path:
- * Java IO bypasses the native GOT hooks (see BActivityThread's
- * readSmallFile comment), so a plain Java open of /proc/meminfo
- * would read the REAL file, not the fake. Resolving through
- * IOCore.redirectPath and reading the fake file shows exactly
- * the content a native open returns through the redirect —
- * and LiveTrace's NATIVE-REDIRECTED lines prove native opens
- * hit the same rules. A missing redirect reads SKIPPED (never
- * conjured). Patch 59: an unreadable fake reads FAIL only when
+ * Patch 60: Java IO does NOT bypass the native GOT hooks — OsStub
+ * rewrites libcore Os path args through IOCore.redirectPath(), so a
+ * plain Java open of /proc/meminfo goes through the same rule table
+ * as native. Resolving through IOCore.redirectPath and reading the
+ * fake file shows exactly the content a native open returns through
+ * the redirect — and LiveTrace's NATIVE-REDIRECTED lines prove
+ * native opens hit the same rules. A missing redirect reads SKIPPED
+ * (never conjured). Patch 59: an unreadable fake reads FAIL only when
  * an EXACT redirect exists for the path (IOCore.hasRedirect) —
  * a prefix-resolved path with no exact redirect means the loop
  * legitimately skipped the file, which reads SKIPPED.
@@ -123,7 +123,8 @@ public final class ProfileFakeCheck {
                     .append("Each line shows the GENERATED fake value that a reader of that path/package gets — ")
                     .append("not the install summary. PROFILE = profile fake, SKIPPED = no redirect / no record, ")
                     .append("FAIL = an installed fake file could not be read, REAL = host fall-through (would leak). ")
-                    .append("Java IO bypasses the native GOT hook, so file values are read by resolving the ")
+                    .append("Patch 60: Java IO does NOT bypass the native GOT hook — OsStub sends it through the ")
+                    .append("same rule table as native, so file values are read by resolving the ")
                     .append("redirect (IOCore.redirectPath — the same rule table the native hook uses) and ")
                     .append("reading the fake file; native opens hitting the same rules log NATIVE-REDIRECTED ")
                     .append("in LiveTrace.\n");
