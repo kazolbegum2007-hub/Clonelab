@@ -5,6 +5,33 @@
 একটাই জিপ। রেপো রুটে আনজিপ করলেই Replace / Add হয়ে যাবে। ভেতরে
 `Clonelab-main/Clonelab-main/` নেস্টেড ফোল্ডার নেই।
 
+## Patch 63 — P62-র watcher libapp.so খুঁজেই পেত না: dlopen(RTLD_NOLOAD) বদলে xdl_open poll (2026-12-04)
+
+## কেন
+- **Diagnostics #39 প্রমাণ করেছে P62-র watcher কখনো সফল হতে পারে না:** `mako.Gate.install` OK ("watcher started"), কিন্তু `mako.Gate.libapp` SKIPPED ("not attempted yet"), `mako.Gate.hooks` SKIPPED ("not attempted yet"), Live Trace-এ একটাও `[MAKO-GATE]` ইভেন্ট লাইন নেই (শুধু HEADER-এর ডক লাইন)। Toast ২ বার ফায়ার করেছে, অথচ গেট-হুক একবারও বসেনি।
+- **কারণ — libapp.so-র DT_SONAME নেই।** `~/workspace/mako-apk/lib/libapp.so`-র ওপর `readelf -d` দেখিয়েছে ৬টা dynamic এন্ট্রি, SONAME একটাও নয়; Flutter engine libapp.so-কে full path দিয়ে লোড করে। bionic-র `dlopen("libapp.so", RTLD_NOLOAD)` bare-name lookup তাই কখনো ম্যাচ করে না — watcher ১২০০ বার poll করেও চিরকাল খালি হাতে ফেরে।
+- **Diagnostics লগ ছোট বলে আগের লাইন মুছে যেত:** ব্যবহারকারীর অনুরোধ (2026-12-04 ~17:30 EET) — Diagnostics এক্সপোর্টে Live Trace লাইন মাত্র ৫০০টা দেখাত (৫০৫ = ৫০০ লাইন + হেডার), Chamet-এর মতো flood হলে Machat-এর লাইন হারিয়ে যেত। তিনটে আলাদা cap বেঁধে রেখেছিল: এক্সপোর্টের `takeLast(500)`, native cap ২০০০/process, ring ২০০০ লাইন।
+- **বদলটা vendored xdl-র suffix-match — নতুন dependency নয়।** `xdl.c`-র `xdl_find_iterate_cb` নিজে পড়ে যাচাই করা: নামে leading `/` না থাকলে আর `dlpi_name` `/` দিয়ে শুরু হলে `xdl_util_ends_with(info->dlpi_name, filename)` চলে — তাই `"libapp.so"` ম্যাচ করে `".../lib/arm64/libapp.so"`-কে। `XDL_DEFAULT` = 0x00 মানে শুধু খোঁজা (force-load নয় — `xdl_open` flags-এ force বিট না থাকলে শুধু `xdl_find` চলে)।
+
+## কী বদলানো হয়েছে (file:line)
+- **`Bcore/src/main/cpp/Hook/MakoGateHook.cpp` — শুধু `watcherMain()`-র poll ব্লক:** `dlopen("libapp.so", RTLD_NOLOAD)` poll-এর জায়গায় `xdl_open("libapp.so", XDL_DEFAULT)` poll — একই ৫০০ ms cadence, একই ১২০০ try / ১০-মিনিট timeout, একই timeout লগ লাইন (`[MAKO-GATE] libapp.so not found after 10 min, watcher exiting` + `mako.Gate.libapp` FAILED "libapp.so not found after 10 min")। Poll-এ পাওয়া handle-ই `xdl_info(handle, XDL_DI_DLINFO, &info)`-তে reuse হয় — দ্বিতীয় `xdl_open` নেই। `xdl_info != 0` হলে আগের মতোই fail-safe: `xdl_close` + একই `[MAKO-GATE] libapp.so dlinfo failed, not hooking` লাইন + `mako.Gate.libapp` FAILED ("dlinfo failed")। Success path-এ একটাই `xdl_close` আগের জায়গাতেই আছে (`xdl_info` সফলের পর, `base`/`path` পড়ার আগে)। এর নিচের সবকিছু (null/empty চেক, `verifyLibappBuild(path)`, `installHooks(base)`, প্রতিটা log লাইন, প্রতিটা HookHealth key) হুবহু আগের মতো। `dlopen` কোডে আর কোথাও নেই (শুধু Patch 63 ব্যাখ্যার কমেন্টে নামটা আছে); `dlopen`-ই ছিল `<dlfcn.h>`-র একমাত্র ব্যবহার, তাই ওই include-টাও সরানো হয়েছে।
+- **Live Trace cap তিনটেই ৫০০০ (শুধু capacity, sampling-এ হাত নেই — 1/sec sampling হুবহু আগের মতো):**
+  - **`app/.../LogsActivity.kt` — এক্সপোর্ট cap ৫০০ → ৫০০০ (আসল bottleneck):** `HOOK_AUDIT_MAX_LINES = 5000`; `readLiveTraceLines()` এখন `live-trace.log`-এর শেষ ৫০০০ লাইন দেখায় (আগে ৫০০)। একই কনস্ট্যান্ট hook-audit view-ও ব্যবহার করে, তাই সেটাও ৫০০০ লাইন দেখাবে। cap-টা বলা কমেন্টগুলোও আপডেট করা হয়েছে।
+  - **`Bcore/.../NativeIOHook.cpp` — native cap ২০০০ → ৫০০০:** `kNativeTraceCap = 5000`; `emitNativeTrace()` এখন process-প্রতি ৫০০০ native লাইনের পরেই ফেলতে শুরু করে (আগে ২০০০)। cap-টা বলা কমেন্টগুলো (৫ জায়গা) ৫০০০-এ আপডেট করা হয়েছে; সংখ্যা ছাড়া কমেন্ট (~১৬৮ লাইন) যেমন ছিল তেমনই আছে।
+  - **`Bcore/.../LiveTrace.java` — ring ২০০০ → ৫০০০:** `MAX_RING_LINES = 5000` (in-memory ring; এক্সপোর্ট ফাইল পড়ে, ring নয় — `snapshot()`-এর কোনো caller নেই — তবু সামঞ্জস্যের জন্য বাড়ানো, মেমরি ~১ MB)। ক্লাস-কমেন্ট আর trace ফাইলের HEADER-এ cap-টা বলা লাইনগুলোও ৫০০০-এ আপডেট করা হয়েছে।
+  - **ছোঁয়া হয়নি:** `LogcatReader.MAX_LINES = 500` (system-logcat view, scope-র বাইরে), `MAX_BYTES = 2 MB` (ফাইল rotation — ৫০০০ লাইন × ~২০০ B ≈ ১ MB < ২ MB, তাই বাঁধে না), `SAMPLE_WINDOW_MS` / `sampleFold` (1/sec sampling)।
+- অন্য কোনো ফাইল, অন্য কোনো ফাংশন ছোঁয়া হয়নি।
+
+## এই প্যাচ যা স্পষ্ট করে বলে
+- এখানে কম্পাইল করা হয়নি — প্রমাণ শুধু পরের সবুজ **extract-triggered** GitHub Actions বিল্ড + toast-এর পরপরই নেওয়া fresh Diagnostics এক্সপোর্ট।
+
+## Patch 63 টেস্ট করার তালিকা (ফোনে — toast-এর পরপরই নেওয়া Diagnostics)
+1. **সঠিক রানের APK ইনস্টল করতে হবে:** extract-triggered রান সবুজ হলে তার Artifact `CloneLab-debug-apk` ডাউনলোড করে ইনস্টল করবেন (upload-triggered রান পুরোনো কোড বানায় — P46-র শিক্ষা)। Mirror-সমস্যা (আগেরবারের 502-র মতো) হলে "Re-run failed jobs" চাপবেন — কোডের এরর নয়।
+2. Live Trace চালু করে Machat খুলুন। Email login (বা Skip) চাপুন যতক্ষণ "Network not stable" toast না আসে — **toast আসার পরপরই** Diagnostics export নিন।
+3. Hook Health-এ `mako.Gate.libapp` আর `mako.Gate.hooks` দেখুন: P63 সফল হলে `libapp` আর SKIPPED থাকবে না — OK ("build-id verified" বা "snapshot-hash verified") বা FAILED (reason-সহ) হবে, আর `hooks` OK ("6/6 intercepts installed") বা FAILED হবে। `libapp` এখনো SKIPPED থাকলে watcher এখনো libapp.so খুঁজে পায়নি — সেটাই পরের তথ্য।
+4. Live Trace-এ `[MAKO-GATE]` লাইন খুঁজুন — কোন throw-সাইট লাইন আছে (PROCEED-COLLAPSE / GATE-1 / BUSINESS-STATUS / CATCH-ALL), সেটাই মোড (P61-র টেবিল দেখুন)।
+5. **Cap চেক:** এক্সপোর্টের Live Trace সেকশনে এখন শেষ ৫০০০ লাইন পর্যন্ত থাকবে (আগে ৫০০) — flood হলেও আগের লাইন মুছবে না। লাইনের সংখ্যা দেখে বুঝবেন (৫০০-র বেশি লাইন থাকলেই cap কাজ করছে)।
+
 ## Patch 62 — P61-র একটাই বিল্ড-এরর সারানো: bionic-এ dlinfo(RTLD_DI_LINKMAP) নেই, xdl দিয়ে বদল (2026-12-04)
 
 ## কেন

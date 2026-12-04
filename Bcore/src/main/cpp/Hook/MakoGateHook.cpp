@@ -56,7 +56,6 @@
 #include <string>
 #include <thread>
 
-#include <dlfcn.h>
 #include <elf.h>
 #include <fcntl.h>
 #include <link.h>
@@ -938,14 +937,24 @@ static void installHooks(uintptr_t base) {
 // log line if libapp.so never appeared (e.g. Mako is not installed in
 // this virtual user — the common case, not an error).
 static void watcherMain() {
-    void *handle = nullptr;
+    // Patch 63: the watcher polls with xdl_open, not dlopen(RTLD_NOLOAD).
+    // Diagnostics #39 proved dlopen can never match: libapp.so has no
+    // DT_SONAME (readelf -d shows 6 dynamic entries, no SONAME) and the
+    // Flutter engine loads it by full path, so bionic's bare-name lookup
+    // never finds it. xdl_find (xdl.c: xdl_find_iterate_cb) suffix-matches
+    // the requested name against each loaded object's dlpi_name
+    // (xdl_util_ends_with), so "libapp.so" matches
+    // ".../lib/arm64/libapp.so". XDL_DEFAULT = 0x00 means find-only
+    // (no force-load). The handle from the successful poll is reused
+    // for xdl_info below — no second open.
+    void *xdlHandle = nullptr;
     for (int i = 0; i < kWatcherTries; ++i) {
-        handle = dlopen("libapp.so", RTLD_NOLOAD);
-        if (handle != nullptr) break;
+        xdlHandle = xdl_open("libapp.so", XDL_DEFAULT);
+        if (xdlHandle != nullptr) break;
         std::this_thread::sleep_for(
             std::chrono::milliseconds(kWatcherPollMs));
     }
-    if (handle == nullptr) {
+    if (xdlHandle == nullptr) {
         emitMakoTrace("Mako.Gate.install", "BY_DESIGN",
                       "[MAKO-GATE] libapp.so not found after 10 min, "
                       "watcher exiting",
@@ -954,20 +963,17 @@ static void watcherMain() {
                          "libapp.so not found after 10 min");
         return;
     }
-    // NOTE: no dlclose — RTLD_NOLOAD does not take a reference, and
-    // the handle is only used to detect that libapp.so is loaded.
     // Patch 62: bionic has no dlinfo(RTLD_DI_LINKMAP) (glibc-only —
     // the P61 extract-triggered build failed on exactly this line),
     // so the load base + pathname come from the vendored xdl
     // (ShadowHook's dependency, already compiled into the build).
-    // xdl_open with XDL_DEFAULT finds the already-loaded object
-    // (no force-load); xdl_info(XDL_DI_DLINFO) fills dli_fbase
-    // (== link_map l_addr) and dli_fname (== link_map l_name).
+    // xdl_info(XDL_DI_DLINFO) fills dli_fbase (== link_map l_addr)
+    // and dli_fname (== link_map l_name). The handle is the one from
+    // the poll above (Patch 63) — it is already open, so xdl_info
+    // is called on it directly.
     xdl_info_t info;
-    void *xdlHandle = xdl_open("libapp.so", XDL_DEFAULT);
-    if (xdlHandle == nullptr ||
-        xdl_info(xdlHandle, XDL_DI_DLINFO, &info) != 0) {
-        if (xdlHandle != nullptr) xdl_close(xdlHandle);
+    if (xdl_info(xdlHandle, XDL_DI_DLINFO, &info) != 0) {
+        xdl_close(xdlHandle);
         emitMakoTrace("Mako.Gate.install", "BY_DESIGN",
                       "[MAKO-GATE] libapp.so dlinfo failed, not hooking",
                       false, "dlinfo failed", nullptr);
