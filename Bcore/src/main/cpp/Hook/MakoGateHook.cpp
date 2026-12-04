@@ -44,40 +44,6 @@
 // callback only (intercept, NOT replace). After the callback returns,
 // execution continues at the hooked instruction with registers and
 // memory untouched — the callbacks below never modify ctx.
-//
-// Patch 64: log the ORIGINAL exception Api.proceed's catch-all
-// swallows (MEASUREMENT ONLY — same channel, no behaviour change).
-// Diagnostics #40 PROVED mode 1 (Dio post() threw) but the exact
-// error is still hidden, because proceed's catch discards the
-// original exception and replaces it with ApiException(-1, toast).
-// Two new intercepts (hook count 6 -> 8):
-//   A' 0x65a2e0  catch-handler entry of Api.proceed — on entry x0 is
-//       the original exception (tagged pointer), x1 the stack trace.
-//       Proven by 3 independent catch handlers in the Blutter asm
-//       (handleResponse catch 0x66427c, IOHttpClientAdapter._fetch
-//       catch 0x6b2604, CryptoWorker._isolateMain catch 0x9e8234),
-//       all of which read the exception from x0 on handler entry.
-//       The existing 0x65a324 hook CANNOT see it: the catch block
-//       never saves the exception, and by 0x65a324 x0 is the new
-//       ApiException only. This hook fires for EVERY failure mode
-//       (modes 1-4), because handleResponse's ApiException is also
-//       caught by proceed's catch-all — so its decoder handles
-//       cid 431 (ApiException) as well as cid 2793 (DioException).
-//   B  0x6a7bdc  DioException::DioException constructor — on entry
-//       x1 is `this`, x2 is `error`, x3 is `requestOptions`. Proven
-//       by the call sites (assureDioException 0x6a8740, the
-//       connectionError factory 0x6a7aac, the connectionTimeout
-//       factory 0x6b27d0). It fires for EVERY DioException
-//       construction anywhere in the app, not just login — its lines
-//       must be correlated with the PROCEED-COLLAPSE line (the last
-//       constructor hit before a collapse is the relevant one).
-//       Coverage gap (honest): a raw HandshakeException rethrown by
-//       the adapter never passes the constructor (the fetch ->
-//       assureDioException link is not verifiable in this Blutter
-//       output) — which is exactly why the 0x65a2e0 hook is primary.
-//   NOT decoded: DioException.type from the constructor's Dart stack
-//       (the named-arg slot formula is unverified) — type is decoded
-//       from the constructed object's fields only.
 
 #include "MakoGateHook.h"
 
@@ -90,6 +56,7 @@
 #include <string>
 #include <thread>
 
+#include <dlfcn.h>
 #include <elf.h>
 #include <fcntl.h>
 #include <link.h>
@@ -121,49 +88,12 @@ static const uintptr_t kGate1 = 0x664398;
 static const uintptr_t kBusinessStatus = 0x664274;
 static const uintptr_t kCatchAll = 0x6642cc;
 
-// Patch 64: the original exception Api.proceed's catch-all swallows.
-//   0x65a2e0  catch-handler entry of Api.proceed (x0 = original
-//             exception, x1 = stack trace on entry).
-//   0x6a7bdc  DioException::DioException constructor (x1 = this,
-//             x2 = error, x3 = requestOptions on entry).
-static const uintptr_t kDioErrorEntry = 0x65a2e0;
-static const uintptr_t kDioExceptionCtor = 0x6a7bdc;
-
 // Dart class ids (Blutter Classes table for this snapshot).
 static const uint32_t kCidApiException = 431;   // {fbitmap:12, sid:45, size:20}
 static const uint32_t kCidResponse = 2778;      // {fbitmap:0, size:44}
 static const uint32_t kCidOneByteString = 94;   // {lenOffset:8, dataOffset:16}
 static const uint32_t kCidTwoByteString = 95;   // {lenOffset:8, dataOffset:16}
 static const uint32_t kCidNull = 172;
-
-// Patch 64 class ids (Blutter Classes table for this snapshot).
-static const uint32_t kCidDioException = 2793;          // size 36
-static const uint32_t kCidDioExceptionType = 7132;
-static const uint32_t kCidSocketException = 5898;
-static const uint32_t kCidHandshakeException = 5911;
-static const uint32_t kCidTlsException = 5909;
-static const uint32_t kCidCertificateException = 5910;
-static const uint32_t kCidOSError = 5964;
-static const uint32_t kCidClientSocketException = 1643;
-
-// DioException layout (size 36, field offset 8, all fields 4-byte
-// compressed object pointers):
-//   requestOptions @8, response @12 (nullable), type @16 (ptr to
-//   DioExceptionType, never null), error @20 (nullable),
-//   stackTrace @24 (nullable), message @28 (nullable String ptr).
-static const size_t kDioTypeOff = 16;
-static const size_t kDioErrorOff = 20;
-static const size_t kDioMsgOff = 28;
-// DioExceptionType layout: index raw int64 at real 8 (NO Smi shift),
-// name compressed String ptr at real 16.
-static const size_t kDioTypeIndexOff = 8;
-static const size_t kDioTypeNameOff = 16;
-// Underlying error objects: message compressed String ptr at real 8
-// (SocketException proven by the objs.txt const instance; the rest by
-// SDK field order, decoded defensively with a String-cid check).
-// OSError.errorCode is a raw int64 at real 12 (no shift).
-static const size_t kUnderlyingMsgOff = 8;
-static const size_t kOSErrorCodeOff = 12;
 
 // ApiException layout (size 0x14 = 20 bytes):
 //   code    real offset 8,  raw int64 (NO Smi shift — see header comment)
@@ -665,195 +595,6 @@ static bool decodeApiException(uint64_t x0, uint64_t heapBase,
 }
 
 // ---------------------------------------------------------------------------
-// Patch 64: DioException decoding. Same guarded-read discipline as
-// above (msync page check before every dereference, cid verified
-// before any field is read). On ANY decode failure the caller logs
-// the failure and continues — a hook must never crash the clone.
-// ---------------------------------------------------------------------------
-
-// Class id of a tagged Dart pointer, without decoding the object.
-static bool peekCid(uint64_t tagged, uint64_t heapBase, uint32_t &cidOut) {
-    uint64_t real = 0;
-    if (!decompressTagged(tagged, heapBase, real)) return false;
-    return getCid(real, cidOut);
-}
-
-// Read a compressed-pointer String field at real+off. Returns true
-// and sets out when a String decoded (possibly empty); returns false
-// when the field is null (isNull=true), unreadable, or not a String
-// (decodeDartString itself checks the String cid 94/95).
-static bool decodeFieldString(uint64_t real, size_t off, uint64_t heapBase,
-                              std::string &out, size_t maxChars,
-                              bool &isNull) {
-    isNull = false;
-    uint32_t compressed = 0;
-    if (!readU32(real + off, compressed)) return false;
-    if (compressed == 0) {
-        isNull = true;
-        return false;
-    }
-    uint64_t tagged = heapBase + (int64_t)(int32_t) compressed;
-    return decodeDartString(tagged, heapBase, out, maxChars);
-}
-
-// DioExceptionType index -> name (Dio's own enum order).
-static const char *dioTypeName(int64_t index) {
-    switch (index) {
-        case 0: return "connectionTimeout";
-        case 1: return "sendTimeout";
-        case 2: return "receiveTimeout";
-        case 3: return "badCertificate";
-        case 4: return "badResponse";
-        case 5: return "cancel";
-        case 6: return "connectionError";
-        case 7: return "unknown";
-        default: return "invalid-index";
-    }
-}
-
-// Underlying error object cid -> display name. Any other cid is
-// reported as its number — never guessed.
-static std::string underlyingErrorName(uint32_t cid) {
-    switch (cid) {
-        case kCidSocketException: return "SocketException";
-        case kCidHandshakeException: return "HandshakeException";
-        case kCidTlsException: return "TlsException";
-        case kCidCertificateException: return "CertificateException";
-        case kCidOSError: return "OSError";
-        case kCidClientSocketException: return "_ClientSocketException";
-        default: return "cid=" + std::to_string(cid);
-    }
-}
-
-// Describe the underlying `error` object (one level only, cid-checked):
-// "<Type>: <message>" with a best-effort message @8 (String-cid
-// checked); OSError also carries " errorCode=<n>". Null -> "none".
-static void describeUnderlyingError(uint64_t tagged, uint64_t heapBase,
-                                    std::string &out) {
-    if (tagged == 0) {
-        out = "none";
-        return;
-    }
-    if ((tagged & 1) == 0) {
-        out = "(error-not-an-object)";
-        return;
-    }
-    uint64_t real = 0;
-    if (!decompressTagged(tagged, heapBase, real)) {
-        out = "(error-unreadable)";
-        return;
-    }
-    uint32_t cid = 0;
-    if (!getCid(real, cid)) {
-        out = "(error-cid-unreadable)";
-        return;
-    }
-    if (cid == kCidNull) {
-        out = "none";
-        return;
-    }
-    std::string name = underlyingErrorName(cid);
-    bool msgNull = false;
-    std::string msg;
-    if (decodeFieldString(real, kUnderlyingMsgOff, heapBase, msg, 40,
-                          msgNull)) {
-        out = name + ": " + msg;
-    } else if (msgNull) {
-        out = name + " (message-null)";
-    } else {
-        out = name + " (message-undecoded)";
-    }
-    // OSError also carries a raw int64 errorCode @12 (no Smi shift —
-    // fbitmap-proven native field, like ApiException.code).
-    if (cid == kCidOSError) {
-        int64_t code = 0;
-        if (readI64(real + kOSErrorCodeOff, code)) {
-            out += " errorCode=" + std::to_string(code);
-        }
-    }
-}
-
-// Decode a DioException (cid 2793) from a tagged pointer. typeOut is
-// the DioExceptionType name (the object's own name string when it
-// decodes, else the index table), typeIndexOut the raw index,
-// msgOut the Dio message ("-" when null/empty), errorOut the
-// one-level underlying-error description. Returns false with failOut
-// naming the problem when the exception itself cannot be decoded.
-static bool decodeDioException(uint64_t tagged, uint64_t heapBase,
-                               std::string &typeOut, int64_t &typeIndexOut,
-                               std::string &msgOut, std::string &errorOut,
-                               std::string &failOut) {
-    uint64_t real = 0;
-    if (!decompressTagged(tagged, heapBase, real)) {
-        failOut = "(DioException unreadable)";
-        return false;
-    }
-    uint32_t cid = 0;
-    if (!getCid(real, cid)) {
-        failOut = "(cid unreadable)";
-        return false;
-    }
-    if (cid != kCidDioException) {
-        failOut = "(cid!=2793)";
-        return false;
-    }
-    // type @16: compressed ptr to DioExceptionType (never null).
-    uint32_t typeCompressed = 0;
-    if (!readU32(real + kDioTypeOff, typeCompressed) ||
-        typeCompressed == 0) {
-        failOut = "(type unreadable)";
-        return false;
-    }
-    uint64_t typeTagged = heapBase + (int64_t)(int32_t) typeCompressed;
-    uint64_t typeReal = 0;
-    if (!decompressTagged(typeTagged, heapBase, typeReal)) {
-        failOut = "(type unreadable)";
-        return false;
-    }
-    uint32_t typeCid = 0;
-    if (!getCid(typeReal, typeCid) || typeCid != kCidDioExceptionType) {
-        failOut = "(type cid!=7132)";
-        return false;
-    }
-    // index at real+8: RAW int64 — the enum stores the already-decoded
-    // int, like ApiException.code. Do NOT shift.
-    int64_t index = 0;
-    if (!readI64(typeReal + kDioTypeIndexOff, index)) {
-        failOut = "(type index unreadable)";
-        return false;
-    }
-    typeIndexOut = index;
-    // name @16 (compressed String ptr); fall back to the index table.
-    bool nameNull = false;
-    std::string name;
-    if (decodeFieldString(typeReal, kDioTypeNameOff, heapBase, name, 40,
-                          nameNull) && !name.empty()) {
-        typeOut = name;
-    } else {
-        typeOut = dioTypeName(index);
-    }
-    // message @28 (nullable String ptr).
-    bool msgNull = false;
-    std::string m;
-    if (decodeFieldString(real, kDioMsgOff, heapBase, m, 40, msgNull)) {
-        msgOut = m.empty() ? "-" : m;
-    } else {
-        msgOut = msgNull ? "-" : "(message-undecoded)";
-    }
-    // error @20 (nullable): recurse one level, cid-checked.
-    uint32_t errCompressed = 0;
-    if (!readU32(real + kDioErrorOff, errCompressed)) {
-        errorOut = "(error-unreadable)";
-    } else if (errCompressed == 0) {
-        errorOut = "none";
-    } else {
-        uint64_t errTagged = heapBase + (int64_t)(int32_t) errCompressed;
-        describeUnderlyingError(errTagged, heapBase, errorOut);
-    }
-    return true;
-}
-
-// ---------------------------------------------------------------------------
 // Patch 61: interceptors (pre callbacks). Execution continues at the
 // hooked instruction automatically after the callback returns — the
 // callbacks NEVER modify registers or memory. Each body is wrapped in
@@ -992,113 +733,6 @@ static void onThrowSite(shadowhook_cpu_context_t *ctx, void *data) {
                 break;
         }
     } catch (...) { /* never escape into Dart */ }
-    errno = savedErrno;
-}
-
-// Patch 64 (primary): catch-handler entry of Api.proceed, 0x65a2e0.
-// On entry x0 is the ORIGINAL exception the catch-all swallows
-// (x1 is the stack trace) — the 0x65a324 PROCEED-COLLAPSE line only
-// ever shows the NEW ApiException(-1, toast). Fires for EVERY
-// failure mode (modes 1-4): handleResponse's ApiException is also
-// caught by proceed's catch-all, so an ApiException here is decoded
-// with the existing decoder. Never modifies x0/x1 or any register.
-static void doDioError(shadowhook_cpu_context_t *ctx) {
-    if (ctx == nullptr) return;
-    uint64_t heapBase = heapBaseFrom(ctx);
-    if (heapBase == 0) return;
-    uint64_t x0 = ctx->regs[0];
-    std::string value;
-    if ((x0 & 1) == 0) {
-        value = "[MAKO-GATE] DIO-ERROR (x0 not a tagged object)";
-        emitMakoTrace("Mako.Gate.DIO-ERROR", "BY_DESIGN", value, true,
-                      "ok", nullptr);
-        return;
-    }
-    uint32_t cid = 0;
-    if (!peekCid(x0, heapBase, cid)) {
-        value = "[MAKO-GATE] DIO-ERROR (x0 unreadable)";
-        emitMakoTrace("Mako.Gate.DIO-ERROR", "BY_DESIGN", value, true,
-                      "ok", nullptr);
-        return;
-    }
-    if (cid == kCidApiException) {
-        // Modes 2-4: the original exception IS an ApiException
-        // (thrown by handleResponse, re-caught here).
-        int64_t code = 0;
-        std::string msg;
-        std::string fail;
-        if (decodeApiException(x0, heapBase, code, msg, fail)) {
-            value = "[MAKO-GATE] DIO-ERROR type=ApiException code=" +
-                    std::to_string(code) + " msg=" + msg;
-        } else {
-            value = "[MAKO-GATE] DIO-ERROR type=ApiException " + fail;
-        }
-        emitMakoTrace("Mako.Gate.DIO-ERROR", "BY_DESIGN", value, true,
-                      "ok", nullptr);
-        return;
-    }
-    if (cid != kCidDioException) {
-        value = "[MAKO-GATE] DIO-ERROR type=cid=" +
-                std::to_string(cid) + " (not DioException/ApiException)";
-        emitMakoTrace("Mako.Gate.DIO-ERROR", "BY_DESIGN", value, true,
-                      "ok", nullptr);
-        return;
-    }
-    std::string typeName;
-    int64_t typeIndex = -1;
-    std::string dioMsg;
-    std::string errorDesc;
-    std::string fail;
-    if (!decodeDioException(x0, heapBase, typeName, typeIndex, dioMsg,
-                            errorDesc, fail)) {
-        value = "[MAKO-GATE] DIO-ERROR type=DioException " + fail;
-        emitMakoTrace("Mako.Gate.DIO-ERROR", "BY_DESIGN", value, true,
-                      "ok", nullptr);
-        return;
-    }
-    // One line: type name + index, Dio message, underlying error
-    // type + message. The 120-char native cap (emitMakoTrace) may
-    // truncate the tail of a long error message — the type, which is
-    // the decisive part, comes first.
-    value = "[MAKO-GATE] DIO-ERROR type=DioException " + typeName +
-            "(" + std::to_string(typeIndex) + ") msg=" + dioMsg +
-            " error=" + errorDesc;
-    emitMakoTrace("Mako.Gate.DIO-ERROR", "BY_DESIGN", value, true,
-                  "ok", nullptr);
-}
-
-// Patch 64 (complement): DioException::DioException constructor,
-// 0x6a7bdc. On entry x1 is `this`, x2 is `error`, x3 is
-// `requestOptions`. Only the error (x2) is logged, decoded the same
-// way as above — DioException.type is NEVER decoded from the
-// constructor's Dart stack (the named-arg slot formula is
-// unverified); it is decoded from the constructed object's fields
-// only, by the 0x65a2e0 hook. This fires for EVERY DioException
-// construction anywhere in the app, not just login — correlate with
-// the following PROCEED-COLLAPSE line (the last DIO-CTOR before a
-// collapse is the relevant one). Never modifies any register.
-static void doDioCtor(shadowhook_cpu_context_t *ctx) {
-    if (ctx == nullptr) return;
-    uint64_t heapBase = heapBaseFrom(ctx);
-    if (heapBase == 0) return;
-    std::string errorDesc;
-    describeUnderlyingError(ctx->regs[2], heapBase, errorDesc);
-    std::string value = "[MAKO-GATE] DIO-CTOR error=" + errorDesc;
-    emitMakoTrace("Mako.Gate.DIO-CTOR", "BY_DESIGN", value, true,
-                  "ok", nullptr);
-}
-
-static void onDioError(shadowhook_cpu_context_t *ctx, void *data) {
-    (void) data;
-    int savedErrno = errno;
-    try { doDioError(ctx); } catch (...) { /* never escape into Dart */ }
-    errno = savedErrno;
-}
-
-static void onDioCtor(shadowhook_cpu_context_t *ctx, void *data) {
-    (void) data;
-    int savedErrno = errno;
-    try { doDioCtor(ctx); } catch (...) { /* never escape into Dart */ }
     errno = savedErrno;
 }
 
@@ -1262,10 +896,6 @@ static void installHooks(uintptr_t base) {
          (void *) (uintptr_t) kSiteBusinessStatus, "BUSINESS-STATUS"},
         {kCatchAll, &onThrowSite,
          (void *) (uintptr_t) kSiteCatchAll, "CATCH-ALL"},
-        // Patch 64: the original exception (catch-handler entry) and
-        // the DioException constructor (underlying error).
-        {kDioErrorEntry, &onDioError, nullptr, "DIO-ERROR"},
-        {kDioExceptionCtor, &onDioCtor, nullptr, "DIO-CTOR"},
     };
     int okCount = 0;
     std::string failed;
@@ -1282,50 +912,40 @@ static void installHooks(uintptr_t base) {
             failed += kSites[i].name;
         }
     }
-    if (okCount == 8) {
+    if (okCount == 6) {
         emitMakoTrace("Mako.Gate.install", "BY_DESIGN",
-                      "[MAKO-GATE] 8/8 hooks installed",
+                      "[MAKO-GATE] 6/6 hooks installed",
                       true, "ok", nullptr);
         recordHookHealth(getTraceEnv(), "mako.Gate.hooks", "OK",
-                         "8/8 intercepts installed");
-        ALOGD("MakoGateHook: 8/8 intercepts installed");
+                         "6/6 intercepts installed");
+        ALOGD("MakoGateHook: 6/6 intercepts installed");
     } else {
         std::string reason = "failed: " + failed;
         emitMakoTrace("Mako.Gate.install", "BY_DESIGN",
                       "[MAKO-GATE] hooks partial " +
-                      std::to_string(okCount) + "/8 failed: " + failed,
+                      std::to_string(okCount) + "/6 failed: " + failed,
                       false, reason.c_str(), nullptr);
         recordHookHealth(getTraceEnv(), "mako.Gate.hooks", "FAILED",
                          reason.c_str());
-        ALOGD("MakoGateHook: %d/8 intercepts installed, failed: %s",
+        ALOGD("MakoGateHook: %d/6 intercepts installed, failed: %s",
               okCount, failed.c_str());
     }
 }
 
 // Watcher thread: polls for libapp.so (Mako loads it lazily via the
 // Flutter engine, after CloneLab's own init), verifies the build, then
-// installs the 8 intercepts. Exits after the 10-minute timeout with a
+// installs the 6 intercepts. Exits after the 10-minute timeout with a
 // log line if libapp.so never appeared (e.g. Mako is not installed in
 // this virtual user — the common case, not an error).
 static void watcherMain() {
-    // Patch 63: the watcher polls with xdl_open, not dlopen(RTLD_NOLOAD).
-    // Diagnostics #39 proved dlopen can never match: libapp.so has no
-    // DT_SONAME (readelf -d shows 6 dynamic entries, no SONAME) and the
-    // Flutter engine loads it by full path, so bionic's bare-name lookup
-    // never finds it. xdl_find (xdl.c: xdl_find_iterate_cb) suffix-matches
-    // the requested name against each loaded object's dlpi_name
-    // (xdl_util_ends_with), so "libapp.so" matches
-    // ".../lib/arm64/libapp.so". XDL_DEFAULT = 0x00 means find-only
-    // (no force-load). The handle from the successful poll is reused
-    // for xdl_info below — no second open.
-    void *xdlHandle = nullptr;
+    void *handle = nullptr;
     for (int i = 0; i < kWatcherTries; ++i) {
-        xdlHandle = xdl_open("libapp.so", XDL_DEFAULT);
-        if (xdlHandle != nullptr) break;
+        handle = dlopen("libapp.so", RTLD_NOLOAD);
+        if (handle != nullptr) break;
         std::this_thread::sleep_for(
             std::chrono::milliseconds(kWatcherPollMs));
     }
-    if (xdlHandle == nullptr) {
+    if (handle == nullptr) {
         emitMakoTrace("Mako.Gate.install", "BY_DESIGN",
                       "[MAKO-GATE] libapp.so not found after 10 min, "
                       "watcher exiting",
@@ -1334,17 +954,20 @@ static void watcherMain() {
                          "libapp.so not found after 10 min");
         return;
     }
+    // NOTE: no dlclose — RTLD_NOLOAD does not take a reference, and
+    // the handle is only used to detect that libapp.so is loaded.
     // Patch 62: bionic has no dlinfo(RTLD_DI_LINKMAP) (glibc-only —
     // the P61 extract-triggered build failed on exactly this line),
     // so the load base + pathname come from the vendored xdl
     // (ShadowHook's dependency, already compiled into the build).
-    // xdl_info(XDL_DI_DLINFO) fills dli_fbase (== link_map l_addr)
-    // and dli_fname (== link_map l_name). The handle is the one from
-    // the poll above (Patch 63) — it is already open, so xdl_info
-    // is called on it directly.
+    // xdl_open with XDL_DEFAULT finds the already-loaded object
+    // (no force-load); xdl_info(XDL_DI_DLINFO) fills dli_fbase
+    // (== link_map l_addr) and dli_fname (== link_map l_name).
     xdl_info_t info;
-    if (xdl_info(xdlHandle, XDL_DI_DLINFO, &info) != 0) {
-        xdl_close(xdlHandle);
+    void *xdlHandle = xdl_open("libapp.so", XDL_DEFAULT);
+    if (xdlHandle == nullptr ||
+        xdl_info(xdlHandle, XDL_DI_DLINFO, &info) != 0) {
+        if (xdlHandle != nullptr) xdl_close(xdlHandle);
         emitMakoTrace("Mako.Gate.install", "BY_DESIGN",
                       "[MAKO-GATE] libapp.so dlinfo failed, not hooking",
                       false, "dlinfo failed", nullptr);

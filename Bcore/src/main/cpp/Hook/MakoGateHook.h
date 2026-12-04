@@ -15,21 +15,11 @@
 //       function of the server's timestamp header)
 //   (4) server business "status" != 200
 //
-// This file hooks the 8 proven addresses in Mako's libapp.so with
+// This file hooks the 6 proven addresses in Mako's libapp.so with
 // ShadowHook (intercept, NOT replace: the pre-callback runs and the
 // original instruction then executes untouched) and logs which mode
 // fires through the existing Diagnostics channel (LiveTrace +
 // HookHealth). Log only — no behaviour change, no faking, no fix.
-//
-// Patch 64 adds two more intercepts (same channel, still log-only):
-//   0x65a2e0  Api.proceed catch-handler entry — x0 is the ORIGINAL
-//             exception the catch-all swallows (DioException or
-//             ApiException); logged as Mako.Gate.DIO-ERROR.
-//   0x6a7bdc  DioException::DioException constructor — x2 is the
-//             underlying error; logged as Mako.Gate.DIO-CTOR. It fires
-//             for every DioException construction in the app, so a
-//             DIO-CTOR line is only meaningful next to the
-//             PROCEED-COLLAPSE that follows it.
 //
 // How to read the log (lines appear in order):
 //   only PROCEED-COLLAPSE                  -> mode 1

@@ -177,7 +177,7 @@ inline void logDenied(const char *symbol, const char *path) {
 thread_local bool s_inNativeLog = false;
 static std::atomic<int> s_nativeEmitted{0};
 static std::atomic<int> s_nativeSuppressed{0};
-static const int kNativeTraceCap = 5000;  // max native lines per process lifetime
+static const int kNativeTraceCap = 2000;  // max native lines per process lifetime
 // Patch 55: must match LiveTrace.PREVIEW_MAX_NATIVE (120) — the
 // value cap recordSampled applies on the Java side. The
 // redirectTarget line is cut to this length HERE (tail kept, see
@@ -380,7 +380,7 @@ static std::string tracePathValue(const char *orig, const char *redir,
 // of what it is given and would otherwise eat the suffix.
 // Own sample key (per orig path, distinct from the original line's
 // key) so this line is never folded into the original; it counts
-// against the same 5000/process native cap. Only called for failed
+// against the same 2000/process native cap. Only called for failed
 // redirected opens (rare). If either path is null, logs nothing
 // extra — the original NATIVE-ERROR line still stands.
 static void traceRedirectTarget(const char *orig, const char *redir, int savedErrno) {
@@ -1504,7 +1504,7 @@ static bool isNetlinkRouteSocket(int fd) {
 // One LiveTrace line for a netlink send/recv. Sample key is per
 // (api, message type) — 1/sec, like the ioctl lines; the value
 // carries the last ifindex + folded count. Counts toward the same
-// 5000/process native cap (emitNativeTrace). A failed send still
+// 2000/process native cap (emitNativeTrace). A failed send still
 // logs (the request type is the evidence); a failed recv has no
 // reply to decode, so the recv wrappers only call this when bytes
 // were actually received.
@@ -1604,7 +1604,7 @@ ssize_t my_recv(int fd, void *buf, size_t len, int flags) {
 
 // Patch 52: connect() destination logging — MEASUREMENT ONLY (log,
 // fakes nothing, blocks nothing). One LiveTrace line per (ip, port),
-// 1/sec, via the same emitNativeTrace cap (5000/process) as the
+// 1/sec, via the same emitNativeTrace cap (2000/process) as the
 // other native lines. Only AF_INET/AF_INET6: AF_UNIX (local IPC) and
 // other families carry no network destination and never log. The
 // value is tcp/udp + IP:port ONLY — no payload, no hostname lookup
@@ -1689,7 +1689,7 @@ int my_connect(int sockfd, const struct sockaddr *addr, socklen_t addrlen) {
 
 // Patch 55: getaddrinfo() DNS logging — MEASUREMENT ONLY (log,
 // fakes nothing, blocks nothing). One LiveTrace line per hostname,
-// 1/sec, via the same emitNativeTrace cap (5000/process) as the
+// 1/sec, via the same emitNativeTrace cap (2000/process) as the
 // other native lines. The value is hostname + " -> " + first
 // resolved IP ONLY — no payloads, no other fields. On failure the
 // value is hostname + " EAI_<name>" (EAI_SYSTEM also carries the
@@ -2338,7 +2338,7 @@ std::mutex g_installMutex;
 
 // Patch 50: one NativeIO.coverage Live Trace line carrying the
 // cumulative totals. Same JNI up-call as emitNativeTrace, but it does
-// NOT count against the 5000-line native cap (it is a handful of
+// NOT count against the 2000-line native cap (it is a handful of
 // summary lines per process, not per-call traffic) and it bypasses
 // sampling: the sample key is null, so recordSampled always writes.
 // Returns true iff the JNI up-call actually ran (false when tracing

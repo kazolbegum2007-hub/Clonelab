@@ -36,11 +36,8 @@ class LogsActivity : AppCompatActivity() {
     private val createDocument = 4107
 
     companion object {
-        // Patch 63: 5000 lines (was 500) — the Diagnostics export
-        // shows the last 5000 Live Trace / hook-audit lines so earlier
-        // logs survive a flood. No longer the same cap as the system
-        // log view (LogcatReader.MAX_LINES stays 500 — out of scope).
-        private const val HOOK_AUDIT_MAX_LINES = 5000
+        // Same line cap as the system log view (LogcatReader.MAX_LINES).
+        private const val HOOK_AUDIT_MAX_LINES = 500
     }
 
     // 0 = App log, 1 = System logcat, 2 = Identity (what clones see), 3 = Hook audit, 4 = Persona check, 5 = Hook health, 6 = Live trace.
@@ -248,8 +245,8 @@ class LogsActivity : AppCompatActivity() {
     }
 
     /**
-     * Hook-audit lines, newest first, capped at 5000 lines (Patch 63,
-     * was 500). The file lives next to the App log
+     * Hook-audit lines, newest first, capped at the same 500 lines the
+     * system log view keeps. The file lives next to the App log
      * (filesDir/diagnostics/hook-audit.log) and is written by the hook
      * dispatcher; it may not exist yet when no hook call has been
      * recorded. Returns null when there is nothing to show, so callers
@@ -267,9 +264,8 @@ class LogsActivity : AppCompatActivity() {
     }
 
     /**
-     * Patch 46: live-trace lines, newest first, capped at 5000 lines
-     * (Patch 63, was 500 — same HOOK_AUDIT_MAX_LINES as the hook-audit
-     * view). The file lives next to
+     * Patch 46: live-trace lines, newest first, capped at the same
+     * 500 lines the hook-audit view keeps. The file lives next to
      * the App log (filesDir/diagnostics/live-trace.log) and is
      * written by the clone processes while tracing is ON; the host
      * Diagnostics process only reads it (its own ring buffer is
