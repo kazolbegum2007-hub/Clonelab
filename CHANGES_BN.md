@@ -5,6 +5,38 @@
 একটাই জিপ। রেপো রুটে আনজিপ করলেই Replace / Add হয়ে যাবে। ভেতরে
 `Clonelab-main/Clonelab-main/` নেস্টেড ফোল্ডার নেই।
 
+## Patch 59 — Chamet :356 null-PackageInfo ফিক্স + core_siblings_list দুই-ধাপ ফিক্স + classloader probe (2026-12-04)
+
+## কেন
+- **Chamet ক্র্যাশ করে।** Diagnostics #34 (P58 বিল্ড, 12:02:39): FATAL EXCEPTION main — `RuntimeException: Unable to bind to service ProxyService$P3` ← `NullPointerException: PackageInfo.applicationInfo on a null object reference`, BActivityThread.handleBindApplication:356-এ। কোড: :355-এ `getBPackageManager().getPackageInfo(packageName, GET_PROVIDERS, userId)` null ফেরে, আর :356 তা না-চেক করে `packageInfo.applicationInfo` পড়ে। GMS ক্র্যাশের একই পরিবার (null PackageInfo/Application)। আমাদের প্যাচের দোষ নয় — ক্র্যাশ :356-এ, আমাদের হুক বসে :442-এ, তার আগেই মরে যায়। কোন প্যাকেজের info null হলো, লগে নেই — সেটা ধরতে হবে। আর MochiCloner-এ mako অ্যাপ কোনো সমস্যা ছাড়াই ক্লোন হয়েছে — পথটা কাজ করে, আমাদের বাগগুলো খুঁটিনাটিতে।
+- **core_siblings_list-এর skip-এর আসল কারণ পাওয়া গেছে।** P58-তে summary ছিল files=40 skipped=8, আর self-check FAIL — প্রথমে মনে হয়েছিল আসল ফাইল ফোনে নেই। Termux-এ আসল ফোনে চেক করে দেখা গেল ফাইলটা আছে (`ls /sys/devices/system/cpu/cpu0/topology/`-এ core_siblings_list আছে)। আসল কারণ: এক-ধাপ লুপে mask ফাইলের redirect আগে বসে যেত, আর prefix-রুল _list-এর exists() চেকটাকে তখনো-না-বানানো ফেক ফাইলের দিকে ঘুরিয়ে দিত — exists() false দিত, skip হতো। (আর /proc/tty/drivers আসল ফোনেও Permission denied — ক্লোনের EACCES মিলে যায়, ওটা সিগন্যাল নয়।)
+- **callbacks-এর forName ফেলের কারণ এখনো অজানা।** #34-এ ৮ বার, #35-এ ১ বার: `Class.forName("android.net.NetworkCallback")` runtime-এ ClassNotFoundException দেয় — অথচ ক্লাসটা public API, Android 15/16-এ থাকার কথা। classloader-ই সমস্যা, নাকি শুধু এই ক্লাসটা নেই — জানা নেই।
+
+## কী বদলানো হয়েছে (file:line)
+- **`BActivityThread.java` — `redirectCpuFreqFiles()` (দুই ধাপ, একমাত্র আসল আচরণ-বদল):** ধাপ ১ — প্রতিটা ফাইলের আসল পাথের exists() চেক + ফেক ফাইল লেখা + ডিস্কে যাচাই, কোনো redirect বসানো হয় না; ধাপ ২ — ধাপ ১-এ প্রমাণিত ফাইলগুলোর redirect বসানো। ধাপ ১-এ কিছু বসানো হয় না বলে কোনো prefix-রুল exists() চেক বিষাতে পারে না। আসল ফাইল না থাকলে আগের মতোই skip (fail-open) — কিছু conjure করা হয় না। Retry-তে শুধু লেখা আবার করা হয়, addRedirect নয়। summary ফরম্যাট একই (`cpus=N files=M skipped=K failed=F`); ৮ CPU-তে এখন `files=48 skipped=0` হওয়ার কথা। আগের ৫ ফাইলের কনটেন্ট একই; native prefix-match লজিক ছোঁয়া হয়নি।
+- **`BActivityThread.java` — `handleBindApplication()` :355-356 null-গার্ড (নতুন):** `getPackageInfo` null ফেরলে HookAudit ERROR লাইন লেখে (package + process + user — পরের এক্সপোর্টে কোন প্যাকেজ তা জানা যাবে) আর return করে — ApplicationInfo ছাড়া এগোনোর কিছু নেই। ফেক PackageInfo বানানো হয় না — অনুপস্থিত প্যাকেজ অনুপস্থিতই থাকবে, জোরে জানিয়ে।
+- **`BActivityThread.java` — `createService()` + `createJobService()` isInit গার্ড (নতুন):** bind-এর পরেও `!isInit()` থাকলে Slog.e + HookAudit ERROR (service-এর package/name) লিখে null ফেরায় — null ফেরানো এখানে পুরোনো ব্যর্থতার পথ (instantiation ফেল করলেও null ফেরে), আর AppServiceDispatcher.getOrCreateService/onBind null service-কে ফেল করা bind (null binder) ধরে — প্রসেস মরে না।
+- **`IOCore.java` — `hasRedirect(String)` (নতুন):** ঠিক এই পাথের EXACT redirect আছে কিনা জানায় (mRedirectMap-এ key আছে কিনা)। redirectPath() prefix-ম্যাচের কারণে exact আর prefix আলাদা করতে পারে না।
+- **`ProfileFakeCheck.java` — `checkFilePath()` (সেলফ-চেক লেবেল ফিক্স):** ফেক ফাইল পড়া না গেলে এখন আগে দেখে exact redirect আছে কিনা — না থাকলে SKIPPED ("no redirect installed for this file"), থাকলে FAIL। লুপ legitimately skip করেছে এমন ফাইল (আসল ফাইল ফোনে নেই) আর FAIL হবে না। _list-এর FAIL দুই-ধাপ ফিক্সে এমনিতেই যাবে (ফাইলটা এখন বানানো হবে), কিন্তু আসলেই অনুপস্থিত ফাইলের জন্য এই নিয়ম দরকার।
+- **`BActivityThread.java` — `installPatch55NetworkCallbackHooks()` classloader probe (log-only, নতুন):** forName ফেল করলে এখন HookAudit ERROR লাইনে classloader chain (ক্লাসের নাম শুধু) + control forName `android.net.ConnectivityManager`-এর ফল (found / failed) লেখে। control-ও ফেল করলে loader-ই সমস্যা; control মিললে শুধু NetworkCallback নেই। probe কখনো throw করে না, SKIPPED শাখা একই আছে, আচরণ বদলায় না।
+
+## এই প্যাচ যা স্পষ্ট করে বলে
+- **এক-ধাপ লুপে exists() চেক বিষিয়ে যেত।** OsStub libcore-র stat হুক করে আর IOCore.redirectPath prefix-ম্যাচ করে — mask-এর redirect বসার পর _list-এর চেক ফেক ফাইলের দিকে ঘুরত। দুই ধাপে চেক আর বসানো আলাদা করলেই মিলে গেল। P54-র "Java IO hook বাইপাস করে" কমেন্টটা এই ক্ষেত্রে ভুল ছিল — OsStub Java stat-ও redirect করে।
+- **null PackageInfo-তে আর NPE ক্র্যাশ নয়।** bind শান্তভাবে ফেল করবে (null binder) আর লগে প্যাকেজের নাম থাকবে — পরের এক্সপোর্টে জানা যাবে Chamet কোন প্যাকেজের জন্য null পেয়েছিল।
+- **self-check আর skip করা ফাইলকে FAIL বলবে না।** exact redirect ছাড়া unreadable ফেক = SKIPPED; exact redirect থাকলে unreadable = FAIL (আসল ডিফেক্ট)।
+
+- মার্কার: `pending.add(new String[]` + `// Patch 59: pass 2` redirectCpuFreqFiles-এ; `getPackageInfo returned null — bind skipped` + `bind failed, service not created` + `bind failed, JobService not created` BActivityThread.java-তে; `hasRedirect` IOCore.java + ProfileFakeCheck.java-তে; `Patch 59 probe: classloader chain` + `control forName(android.net.ConnectivityManager)` BActivityThread.java-তে।
+- বন্ধনী-ব্যালান্স (string/comment বাদ দিয়ে, সঠিক lexer): ছোঁয়া ফাইলে `{}`/`()`/`[]` সমান।
+- strings.xml apostrophe স্ক্যান: P59-তে strings.xml ছোঁয়া হয়নি (স্ক্যান প্রযোজ্য নয়)। Kotlin ফাইল ছোঁয়া হয়নি (Kotlin ≤1.4 স্ক্যান প্রযোজ্য নয়)। নতুন direct hidden-API কল ০ (public API + `Class.forName` শুধু — NetworkCallback-এর import কোথাও নেই)।
+- এখানে কম্পাইল করা হয়নি — প্রমাণ শুধু পরের সবুজ **extract-triggered** GitHub Actions বিল্ড + Diagnostics #36।
+
+## Patch 59 টেস্ট করার তালিকা (ফোনে — Diagnostics #36)
+1. **সঠিক রানের APK ইনস্টল করতে হবে:** extract-triggered রান সবুজ হলে তার Artifact `CloneLab-debug-apk` ডাউনলোড করে ইনস্টল করবেন (upload-triggered রান পুরোনো কোড বানায় — P46-র শিক্ষা)।
+2. Chamet খুলুন (user 1)। আগের মতো বারবার লঞ্চ/ক্র্যাশ লুপ আর হওয়া যাবে না — :356-এ FATAL EXCEPTION আসা যাবে না। bind ফেল করলেও HookAudit-এ `BActivityThread.handleBindApplication | ERROR | getPackageInfo returned null — bind skipped: package=...` লাইন থাকবে (কোন প্যাকেজ তা জানা যাবে), আর `BActivityThread.createService | ERROR | bind failed, service not created: <package>/<service>` লাইনে সার্ভিসের নাম থাকবে।
+3. Machat খুলে Diagnostics নিন: Hook audit-এ CPU summary `cpus=8 files=48 skipped=0 failed=0` হতে হবে; PROFILE FAKE CHECK-এ `core_siblings_list` লাইন PROFILE হতে হবে (মান "0"); Live Trace-এ core_siblings_list-এর NATIVE-ERROR ENOENT আর আসা যাবে না।
+4. HookAudit-এ callbacks-এর ERROR লাইনে এখন classloader chain + control ফল থাকবে (`Patch 59 probe: classloader chain: ... | control forName(android.net.ConnectivityManager): found/failed`) — ওটা দেখে বোঝা যাবে loader-ই সমস্যা নাকি শুধু NetworkCallback নেই।
+5. Machat-এর toast-এর জন্য আলাদা করে কিছু বদলায়নি এই প্যাচে (toast-এর টেক্সট আগেই স্ক্রিনশটে জানা) — toast দেখলে আগের মতোই toast-এর পরপরই এক্সপোর্ট নিন।
+
 ## Patch 58 — toast-এর টেক্সট ধরা + core_siblings_list ফিক্স + callbacks-এর ফেল-ধাপ লগ (2026-12-04)
 
 ## কেন

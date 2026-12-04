@@ -45,7 +45,10 @@ import top.niunaijun.blackbox.core.env.AppSystemEnv;
  * the content a native open returns through the redirect —
  * and LiveTrace's NATIVE-REDIRECTED lines prove native opens
  * hit the same rules. A missing redirect reads SKIPPED (never
- * conjured), an unreadable fake reads FAIL.
+ * conjured). Patch 59: an unreadable fake reads FAIL only when
+ * an EXACT redirect exists for the path (IOCore.hasRedirect) —
+ * a prefix-resolved path with no exact redirect means the loop
+ * legitimately skipped the file, which reads SKIPPED.
  *
  * Read-only and fail-open: every check is try/caught on its
  * own, runAndWrite never throws, and a failed check is a
@@ -119,7 +122,7 @@ public final class ProfileFakeCheck {
             out.append("Patch 54 self-check, run in the clone process at clone start. ")
                     .append("Each line shows the GENERATED fake value that a reader of that path/package gets — ")
                     .append("not the install summary. PROFILE = profile fake, SKIPPED = no redirect / no record, ")
-                    .append("FAIL = the fake file could not be read, REAL = host fall-through (would leak). ")
+                    .append("FAIL = an installed fake file could not be read, REAL = host fall-through (would leak). ")
                     .append("Java IO bypasses the native GOT hook, so file values are read by resolving the ")
                     .append("redirect (IOCore.redirectPath — the same rule table the native hook uses) and ")
                     .append("reading the fake file; native opens hitting the same rules log NATIVE-REDIRECTED ")
@@ -166,6 +169,27 @@ public final class ProfileFakeCheck {
             }
             if (resolved == null || resolved.equals(path)) {
                 out.append("SKIPPED | ").append(path).append(" | no redirect installed\n");
+                return;
+            }
+            // Patch 59: a prefix rule can resolve a path the loop
+            // legitimately skipped (real file absent on this phone)
+            // — the sibling's rule prefix-matches, so redirectPath
+            // returns a fake path for a file that was never created.
+            // That is a SKIP, not a FAIL: only an EXACT redirect
+            // means the loop installed THIS file, so only then is
+            // an unreadable fake a real defect. (#34/#35's _list
+            // FAIL was this shape — the two-pass fix in
+            // redirectCpuFreqFiles now installs the file, but a
+            // genuinely absent file must still read SKIPPED.)
+            boolean exact;
+            try {
+                exact = IOCore.get().hasRedirect(path);
+            } catch (Throwable ignored) {
+                exact = false;
+            }
+            if (!exact) {
+                out.append("SKIPPED | ").append(path)
+                        .append(" | no redirect installed for this file (real file absent or install skipped)\n");
                 return;
             }
             String content = readSmallFile(new File(resolved));

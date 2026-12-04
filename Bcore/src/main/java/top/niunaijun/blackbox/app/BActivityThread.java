@@ -250,6 +250,24 @@ public class BActivityThread extends IBActivityThread.Stub {
         if (!BActivityThread.currentActivityThread().isInit()) {
             BActivityThread.currentActivityThread().bindApplication(serviceInfo.packageName, serviceInfo.processName);
         }
+        // Patch 59: handleBindApplication may have bailed early
+        // (packageInfo null — its HookAudit ERROR line names the
+        // package). mBoundApplication is then still null, and the
+        // next line would NPE on mBoundApplication.info — the same
+        // crash, one line later. Return null instead: returning null
+        // is the established failure path here (instantiation
+        // failure below does the same), and AppServiceDispatcher
+        // .getOrCreateService/onBind treat a null service as a
+        // failed bind (null binder) instead of killing the process.
+        if (!BActivityThread.currentActivityThread().isInit()) {
+            Slog.e(TAG, "Unable to create service " + serviceInfo.name
+                    + ": bind failed, package not installed in this virtual user: "
+                    + serviceInfo.packageName);
+            HookAudit.recordPine("BActivityThread.createService", "ERROR",
+                    "bind failed, service not created: " + serviceInfo.packageName
+                            + "/" + serviceInfo.name);
+            return null;
+        }
         ClassLoader classLoader = BRLoadedApk.get(mBoundApplication.info).getClassLoader();
         Service service;
         try {
@@ -288,6 +306,19 @@ public class BActivityThread extends IBActivityThread.Stub {
     public JobService createJobService(ServiceInfo serviceInfo) {
         if (!BActivityThread.currentActivityThread().isInit()) {
             BActivityThread.currentActivityThread().bindApplication(serviceInfo.packageName, serviceInfo.processName);
+        }
+        // Patch 59: same guard as createService above — a bailed
+        // handleBindApplication leaves mBoundApplication null, and
+        // the next line would NPE on mBoundApplication.info.
+        // Returning null is the established failure path.
+        if (!BActivityThread.currentActivityThread().isInit()) {
+            Slog.e(TAG, "Unable to create JobService " + serviceInfo.name
+                    + ": bind failed, package not installed in this virtual user: "
+                    + serviceInfo.packageName);
+            HookAudit.recordPine("BActivityThread.createJobService", "ERROR",
+                    "bind failed, JobService not created: " + serviceInfo.packageName
+                            + "/" + serviceInfo.name);
+            return null;
         }
         ClassLoader classLoader = BRLoadedApk.get(mBoundApplication.info).getClassLoader();
         JobService service;
@@ -353,6 +384,26 @@ public class BActivityThread extends IBActivityThread.Stub {
         }
 
         PackageInfo packageInfo = BlackBoxCore.getBPackageManager().getPackageInfo(packageName, PackageManager.GET_PROVIDERS, BActivityThread.getUserId());
+        // Patch 59: getPackageInfo CAN return null — Diagnostics #34
+        // (Chamet, 12:02:39) crashed here with an NPE because :356
+        // dereferenced it unguarded ("PackageInfo.applicationInfo on
+        // a null object reference", bind to ProxyService$P3). Log the
+        // missing package (name + process + user) so the next export
+        // names it, and return early: without an ApplicationInfo
+        // there is no package context to build, no providers to
+        // register, nothing further this method can do. The bind
+        // itself then fails gracefully in createService /
+        // createJobService (they return null when !isInit() — the
+        // dispatcher treats a null service as a failed bind, null
+        // binder, instead of killing the process). Do NOT invent a
+        // fake PackageInfo here — a missing package must stay
+        // missing, loudly.
+        if (packageInfo == null) {
+            HookAudit.recordPine("BActivityThread.handleBindApplication", "ERROR",
+                    "getPackageInfo returned null — bind skipped: package=" + packageName
+                            + " process=" + processName + " user=" + BActivityThread.getUserId());
+            return;
+        }
         ApplicationInfo applicationInfo = packageInfo.applicationInfo;
         if (packageInfo.providers == null) {
             packageInfo.providers = new ProviderInfo[]{};
@@ -1557,6 +1608,12 @@ public class BActivityThread extends IBActivityThread.Stub {
      * (forName vs getMethod, with the exception's simple name) —
      * Diagnostics #33 recorded SKIPPED with no way to tell which
      * step failed. The SKIPPED behavior is unchanged.
+     * Patch 59: when forName throws, a log-only probe records the
+     * classloader chain (class names only) and a control forName
+     * of android.net.ConnectivityManager, so the next export shows
+     * whether the loader cannot see framework classes at all or
+     * only NetworkCallback is missing. The probe never throws and
+     * changes no behavior.
      */
     private void installPatch55NetworkCallbackHooks() {
         Class<?> networkCallbackClass = null;
@@ -1568,6 +1625,41 @@ public class BActivityThread extends IBActivityThread.Stub {
             HookAudit.recordPine("Pine.ConnectivityManager.callbacks",
                     "ERROR", "Class.forName(android.net.NetworkCallback) failed: "
                     + e.getClass().getSimpleName());
+            // Patch 59: probe WHY forName fails (proven 8x in #34
+            // Chamet, 1x in #35 Machat — the class is public API and
+            // exists at runtime on Android 15/16, so a
+            // ClassNotFoundException here means the clone process's
+            // classloader cannot see framework classes, or this
+            // device's framework lacks the class). Log-only: the
+            // classloader chain (class names only, no objects) and
+            // a control forName of another framework class. If the
+            // control also fails, the loader is the problem; if it
+            // succeeds, only NetworkCallback is missing. The probe
+            // never throws — it must not break the installer — and
+            // the SKIPPED branch below is unchanged.
+            try {
+                StringBuilder chain = new StringBuilder();
+                ClassLoader cl = BActivityThread.class.getClassLoader();
+                while (cl != null) {
+                    if (chain.length() > 0) {
+                        chain.append(" <- ");
+                    }
+                    chain.append(cl.getClass().getName());
+                    cl = cl.getParent();
+                }
+                String control;
+                try {
+                    Class.forName("android.net.ConnectivityManager");
+                    control = "found";
+                } catch (Throwable e2) {
+                    control = "failed: " + e2.getClass().getSimpleName();
+                }
+                HookAudit.recordPine("Pine.ConnectivityManager.callbacks",
+                        "ERROR", "Patch 59 probe: classloader chain: " + chain
+                        + " | control forName(android.net.ConnectivityManager): " + control);
+            } catch (Throwable ignored) {
+                // Probe failure must never break the installer.
+            }
             // stays null -> the existing SKIPPED branch below runs
         }
         int hooked = 0;
@@ -2421,6 +2513,18 @@ public class BActivityThread extends IBActivityThread.Stub {
      * were "character-for-character the same string" was wrong —
      * it compared the mask file; the phone's redirectTarget lines
      * prove the _list suffix.
+     * Patch 59: TWO passes. The P58 single-pass loop was poisoned:
+     * when _list was checked, the mask file's redirect was already
+     * installed, and the prefix rule sent the _list stat through
+     * OsStub's libcore stat hook to the not-yet-created fake file
+     * — exists() returned false, so _list was skipped (files=40
+     * skipped=8, #34/#35) even though Termux proved the real file
+     * exists on the phone. Pass 1 now checks every real path and
+     * writes every fake file WITHOUT installing any redirect; pass
+     * 2 installs all redirects for the files pass 1 proved on
+     * disk. A genuinely absent real file is still skipped, never
+     * conjured. Summary becomes files=48 for 8 CPUs when all
+     * present.
      */
     private void redirectCpuFreqFiles(int userId) throws Throwable {
         int count = VirtualUserSettings.effectiveCpuCount();
@@ -2433,6 +2537,14 @@ public class BActivityThread extends IBActivityThread.Stub {
         int installed = 0;
         int skipped = 0;
         int failed = 0;
+        // Patch 59: pass 1 — existence checks + fake-file writes
+        // ONLY. No addRedirect call may happen here: a redirect
+        // installed for one file can poison the exists() check of
+        // a later file whose real path shares the same prefix (the
+        // native rule and IOCore's TrieTree both prefix-match),
+        // which is exactly how core_siblings_list was skipped in
+        // P58. Files proved on disk go on the pending list.
+        List<String[]> pending = new ArrayList<>();
         for (int cpu = 0; cpu < count; cpu++) {
             int maxFreq = VirtualUserSettings.effectiveCpuMaxFreqKHz(cpu);
             if (maxFreq < 0) {
@@ -2458,7 +2570,6 @@ public class BActivityThread extends IBActivityThread.Stub {
                     String name = "fake_sys_cpu" + cpu + "_" + files[i][0].replace('/', '_');
                     File fakeFile = new File(BEnvironment.getUserDir(userId), name);
                     writeFakeFile(fakeFile, files[i][1]);
-                    IOCore.get().addRedirect(realPath, fakeFile.getAbsolutePath());
                     // Patch 54: a file counts as installed ONLY when
                     // it is verifiably on disk afterwards (exists +
                     // non-empty). Diagnostics #29 proved the old
@@ -2470,20 +2581,19 @@ public class BActivityThread extends IBActivityThread.Stub {
                     // second — and the summary still said files=40
                     // skipped=0, because write+register never
                     // threw. The loop never checked the disk, so
-                    // the absence was invisible to it. Retry once,
-                    // then count as failed (never as installed)
-                    // with an ERROR line naming the exact fake
-                    // path, so the next export proves the outcome.
+                    // the absence was invisible to it. Retry the
+                    // WRITE once — never an addRedirect here, or
+                    // the retry would poison the next file's
+                    // exists() check the same way pass 1 avoids.
                     if (!fakeFileOnDisk(fakeFile)) {
                         try {
                             writeFakeFile(fakeFile, files[i][1]);
-                            IOCore.get().addRedirect(realPath, fakeFile.getAbsolutePath());
                         } catch (Throwable ignored) {
                             // Falls through to the failed branch below.
                         }
                     }
                     if (fakeFileOnDisk(fakeFile)) {
-                        installed++;
+                        pending.add(new String[]{realPath, fakeFile.getAbsolutePath()});
                     } else {
                         failed++;
                         HookAudit.recordPine("IOCore.addRedirect(" + realPath + ")", "ERROR",
@@ -2492,6 +2602,18 @@ public class BActivityThread extends IBActivityThread.Stub {
                 } catch (Throwable ignored) {
                     skipped++;
                 }
+            }
+        }
+        // Patch 59: pass 2 — install every redirect pass 1 proved
+        // on disk. installed counts only registered redirects.
+        for (String[] entry : pending) {
+            try {
+                IOCore.get().addRedirect(entry[0], entry[1]);
+                installed++;
+            } catch (Throwable e) {
+                failed++;
+                HookAudit.recordPine("IOCore.addRedirect(" + entry[0] + ")", "ERROR",
+                        "redirect install failed: " + e);
             }
         }
         HookAudit.recordPine("IOCore.addRedirect(/sys/devices/system/cpu/cpu*/cpufreq/*)", "PROFILE",

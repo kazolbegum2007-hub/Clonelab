@@ -75,6 +75,24 @@ public class IOCore {
         NativeCore.addIORule(origPath, redirectPath);
     }
 
+    /**
+     * Patch 59: does an EXACT redirect exist for this path — i.e.
+     * did an installer register this exact path, as opposed to a
+     * sibling's rule prefix-matching it? redirectPath() cannot tell
+     * the two apart (the TrieTree returns the first isEnd prefix),
+     * and that matters for the self-check: a prefix-resolved path
+     * whose fake file was never created reads FAIL even when the
+     * loop legitimately skipped the file (real file absent on this
+     * phone). ProfileFakeCheck uses this to report SKIPPED for
+     * such files instead of FAIL.
+     */
+    public boolean hasRedirect(String path) {
+        if (TextUtils.isEmpty(path)) {
+            return false;
+        }
+        return mRedirectMap.containsKey(path);
+    }
+
     public void addBlackRedirect(String path) {
         if (TextUtils.isEmpty(path))
             return;

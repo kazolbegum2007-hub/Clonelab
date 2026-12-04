@@ -571,6 +571,16 @@ Hook audit-এ ইচ্ছা করে নেওয়া হয়নি:
 - **xCam / C Lab — HALTED, কখনো নয়।**
 - **ফোন-টেস্টে যাচাই বাকি** — বিল্ড সবুজ; #33-তে toast-এর মুহূর্তে `Toast.show` লাইন + তার আগের DNS/Socket/ConnectivityManager লাইন, Hook Health-এ `net.ConnectivityManager.callbacks` OK, coverage-এ `dns=N > 0`।
 
+## Patch 59-এ নেই (2026-12-04)
+- **এখানে কম্পাইল করা হয়নি; প্রমাণ শুধু পরের সবুজ extract-triggered GitHub Actions বিল্ড + Diagnostics #36।** মার্কার, brace balance, দুই-ধাপ/null-গার্ড/classloader-probe স্ক্যান সব পাস — কিন্তু এটা কোড-পড়া যাচাই, কম্পাইল-প্রমাণ নয়। Upload-triggered রানের সবুজ বিল্ড প্রমাণ নয় (ওটা পুরোনো কোড বানায়)।
+- **কোন প্যাকেজের getPackageInfo null ফেরে, তা এখনো জানা নেই — পরের এক্সপোর্টে জানা যাবে।** P59 শুধু null-টা ধরে (ডায়াগনস্টিক + graceful bind-fail); কেন null (প্যাকেজ ভার্চুয়াল ইউজারে নেই? রেস? PM-এর বাগ?) — তার উত্তর HookAudit-এর package নাম দেখে মিলবে।
+- **GMS onException / null-check ডায়াগনস্টিক — এই প্যাচেও নেই (deferred)।** GMS এখন বন্ধ; toast-ই সমস্যা — GMS null-Application রহস্যের ডায়াগনস্টিক পরের প্যাচের প্রার্থী।
+- **native prefix-match লজিক বদলানো হয়নি।** ফিক্সটা শুধু দুই ধাপে চেক আর বসানো আলাদা করা — native রুল আর IOCore TrieTree আগের মতোই prefix-ম্যাচ করে; prefix-ম্যাচ নিজে বদলালে অন্য redirect-এ প্রভাব পড়ত।
+- **MITM / TLS interception নেই।** লগইন request-এর ভেতরটা (payload) এখনো অদেখা — কখনো লগ হয় না: query value, header, body, টোকেন, কুকি, পাসওয়ার্ড।
+- **Machat toast-এর টেক্সট ধরা হয়নি এই প্যাচে।** Machat কাস্টম view দিয়ে toast বানায় (makeText/setText কিছুই ডাকে না) — টেক্সটটা স্ক্রিনশটেই জানা, তাই setView হুক যোগ করা হয়নি।
+- **xCam / C Lab — HALTED, কখনো নয়।**
+- **ফোন-টেস্টে যাচাই বাকি** — বিল্ড সবুজ; #36-তে Chamet-এ :356 FATAL নেই + HookAudit-এ null প্যাকেজের নাম, CPU summary `cpus=8 files=48 skipped=0 failed=0`, PROFILE FAKE CHECK-এ `core_siblings_list` PROFILE ("0"), callbacks ERROR লাইনে classloader chain + control ফল।
+
 ## Patch 58-এ নেই (2026-12-04)
 - **এখানে কম্পাইল করা হয়নি; প্রমাণ শুধু পরের সবুজ extract-triggered GitHub Actions বিল্ড + toast-এর পরপরই নেওয়া Diagnostics #34।** মার্কার, brace balance, setText/core_siblings_list/callbacks-ধাপ স্ক্যান সব পাস — কিন্তু এটা কোড-পড়া যাচাই, কম্পাইল-প্রমাণ নয়। Upload-triggered রানের সবুজ বিল্ড প্রমাণ নয় (ওটা পুরোনো কোড বানায়)।
 - **GMS onException / null-check ডায়াগনস্টিক — এই প্যাচেও নেই (deferred)।** GMS এখন বন্ধ, toast-ই সমস্যা — GMS null-Application রহস্যের ডায়াগনস্টিক পরের প্যাচের প্রার্থী।
