@@ -1494,11 +1494,11 @@ public class BActivityThread extends IBActivityThread.Stub {
      * branch below.
      */
     private void installPatch55NetworkCallbackHooks() {
-        final Class<?> networkCallbackClass;
+        Class<?> networkCallbackClass = null;
         try {
             networkCallbackClass = Class.forName("android.net.NetworkCallback");
         } catch (Throwable ignored) {
-            networkCallbackClass = null;
+            // stays null -> the existing SKIPPED branch below runs
         }
         int hooked = 0;
         if (networkCallbackClass != null) {

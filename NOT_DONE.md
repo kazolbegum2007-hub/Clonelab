@@ -564,3 +564,9 @@ Hook audit-এ ইচ্ছা করে নেওয়া হয়নি:
 - **stub jar-এ NetworkCallback কেন নেই, সেটা প্রমাণ হয়নি।** শুধু এটুকু যাচাই করা: SDK 28 android.jar javac-কে ক্লাসটা দেয় না, NetworkRequest দেয় — কারণ বানানো হয়নি।
 - **xCam / C Lab — HALTED, কখনো নয়।**
 - **ফোন-টেস্টে যাচাই বাকি** — বিল্ড সবুজ; #33-তে toast-এর মুহূর্তে `Toast.show` লাইন + তার আগের DNS/Socket/ConnectivityManager লাইন, Hook Health-এ `net.ConnectivityManager.callbacks` OK, coverage-এ `dns=N > 0`।
+
+## Patch 57-এ নেই (2026-12-04)
+- **এখানে কম্পাইল করা হয়নি; প্রমাণ শুধু পরের সবুজ extract-triggered GitHub Actions বিল্ড + toast-এর পরপরই নেওয়া Diagnostics #33।** মার্কার, brace balance, final-ঘোষণা-অনুপস্থিতি স্ক্যান সব পাস — কিন্তু এটা কোড-পড়া যাচাই, কম্পাইল-প্রমাণ নয়। Upload-triggered রানের সবুজ বিল্ড প্রমাণ নয় (ওটা পুরোনো কোড বানায়)।
+- **P55/P56-র আর কোনো আচরণ বদলানো হয়নি — ইচ্ছা করেই।** এটা শুধু বিল্ড-ফিক্স: একটা ভেরিয়েবল ঘোষণার প্যাটার্ন বদলানো হয়েছে, হুকের লজিক/লগিং একই আছে। নতুন ডায়াগনস্টিক নেই, GMS নেই, core_siblings ফিক্স নেই, vcam ফিক্স নেই।
+- **xCam / C Lab — HALTED, কখনো নয়।**
+- **ফোন-টেস্টে যাচাই বাকি** — বিল্ড সবুজ; #33-তে toast-এর মুহূর্তে `Toast.show` লাইন + তার আগের DNS/Socket/ConnectivityManager লাইন, Hook Health-এ `net.ConnectivityManager.callbacks` OK, coverage-এ `dns=N > 0`।

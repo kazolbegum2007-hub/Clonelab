@@ -5,6 +5,32 @@
 একটাই জিপ। রেপো রুটে আনজিপ করলেই Replace / Add হয়ে যাবে। ভেতরে
 `Clonelab-main/Clonelab-main/` নেস্টেড ফোল্ডার নেই।
 
+## Patch 57 — P56-র বিল্ড-ফিক্স: final ভেরিয়েবলের definite-assignment ভুল (2026-12-04)
+
+## কেন
+P56-র extract-triggered বিল্ড ফেল করেছে — `:Bcore:compileDebugJavaWithJavac`, ঠিক ১টা error, আর কিছু নয়: `BActivityThread.java:1501: error: variable networkCallbackClass might already have been assigned` (caret ধরেছে catch ব্লকের `= null` লাইনে)। `BUILD FAILED in 2m 34s`। কারণ: P56-তে ভেরিয়েবলটা `final` দিয়ে ঘোষণা করা হয়েছিল, আর try ব্লকে একবার আর catch ব্লকে আরেকবার মান দেওয়া হয়েছিল — javac-এর definite-assignment নিয়মে একটা `final` লোকাল ভেরিয়েবলে সব পথ মিলিয়ে ঠিক একবারই মান দেওয়া যায়, try-তে সফল হলে catch-এর মান-দেওয়াটা দ্বিতীয়বার হয়ে যায়। আর এই রান P56 কোডেই ফেল করেছে, তাই এটাই আসল extract-triggered রান (upload-triggered রান পুরোনো P55 কোড বানিয়ে সবুজ হতো — বিভ্রান্তিকর, আগের মতোই)। ভালো খবর: P55-র ৫টা import error আর নেই — reflection-পথ কাজ করেছে, শুধু এই একটা নতুন ভুলই বাকি ছিল।
+
+## কী বদলানো হয়েছে (file:line)
+- **`BActivityThread.java` — শুধু এই এক ফাইল, `installPatch55NetworkCallbackHooks()`-এর ঘোষণা-অংশটুকু:**
+  - `final` বাদ দিয়ে ভেরিয়েবলটা সরাসরি `null` দিয়ে শুরু করা হয়েছে (`Class<?> networkCallbackClass = null;`), তারপর try ব্লকে `Class.forName("android.net.NetworkCallback")` দিয়ে নেওয়া হয়, আর catch ব্লক খালি (কমেন্ট: null-ই থাকে, তাই নিচের আগের SKIPPED শাখাটাই চলে)।
+  - বাকি সব হুবহু একই আছে: ৪টা overload-এর হুক, `null` হলে হুক না বসিয়ে আগের `HookHealth.recordSkipped("net.ConnectivityManager.callbacks", ...)` শাখা, `NetworkRequest` import, লগিং — কিছুই বদলায়নি।
+- **ছোঁয়া হয়নি:** P55/P56-র আর কোনো আচরণ নয়, নতুন ডায়াগনস্টিক নয়, GMS নয়, core_siblings ফিক্স নয়, build.yml নয়, xCam / C Lab নয়।
+
+## এই প্যাচ যা স্পষ্ট করে বলে
+- **Java definite-assignment নিয়ম:** `final` লোকাল ভেরিয়েবলে সব পথ মিলিয়ে ঠিক একবারই মান দেওয়া যায় — try ব্লকে আর catch ব্লকে দুবার মান দেওয়া যায় না। try/catch-এ ঘোষণা করতে হলে `final` ছাড়া `null` দিয়ে শুরু করাই স্ট্যান্ডার্ড প্যাটার্ন।
+- **P56-র reflection-ফিক্স ঠিক ছিল।** শুধু ভেরিয়েবল ঘোষণার ধরনটাই ভুল ছিল — ক্লাস খোঁজার পদ্ধতি, হুক, SKIPPED শাখা সব ঠিক আছে।
+
+- মার্কার: `Class<?> networkCallbackClass = null;` BActivityThread.java-তে; আগের final-ঘোষণা প্যাটার্ন কোডে কোথাও নেই (পুরো zip-এ grep-যাচাই); `Class.forName("android.net.NetworkCallback")` এখনো আছে; NetworkCallback-এর import কোডে কোথাও নেই (পুরো zip-এ grep-যাচাই)।
+- বন্ধনী-ব্যালান্স (string/comment বাদ দিয়ে, সঠিক lexer): ছোঁয়া ফাইলে `{}`/`()`/`[]` সমান।
+- strings.xml apostrophe স্ক্যান: P57-তে strings.xml ছোঁয়া হয়নি (স্ক্যান প্রযোজ্য নয়)। Kotlin ফাইল ছোঁয়া হয়নি (Kotlin ≤1.4 স্ক্যান প্রযোজ্য নয়)।
+- এখানে কম্পাইল করা হয়নি — প্রমাণ শুধু পরের সবুজ **extract-triggered** GitHub Actions বিল্ড + toast-এর পরপরই নেওয়া Diagnostics #33।
+
+## Patch 57 টেস্ট করার তালিকা (ফোনে — Diagnostics #33, P55/P56-রটাই)
+1. **সঠিক রানের APK ইনস্টল করতে হবে:** extract-triggered রান সবুজ হলে তার Artifact `CloneLab-debug-apk` ডাউনলোড করে ইনস্টল করবেন (upload-triggered রান পুরোনো কোড বানায় — P46-র শিক্ষা)।
+2. Live Trace চালু করে Machat খুলুন। Email login (বা Skip) চাপুন যতক্ষণ "Network not stable" toast না আসে — **toast আসার পরপরই** Diagnostics export নিন (দেরি করলে ring buffer থেকে মুহূর্তটা হারিয়ে যাবে — #31-র শিক্ষা)।
+3. Live Trace-এ `Toast.show` লাইন খুঁজুন (toast-এর text + সময়) — তার **ঠিক আগের ১০–২০ লাইনই** কারণ (বিস্তারিত: Patch 55-র টেস্ট তালিকা দেখুন)।
+4. Hook Health-এ `net.ConnectivityManager.callbacks` OK হতে হবে (Android 15/16-এ ক্লাস আছে) — SKIPPED হলে `Class.forName` ফেল করেছে, তখন তার ERROR লাইনে কারণ দেখুন। Coverage লাইনে `dns=N` দেখুন (N > 0 হতে হবে)।
+
 ## Patch 56 — P55-র বিল্ড-ফিক্স: NetworkCallback import → reflection (2026-12-04)
 
 ## কেন
