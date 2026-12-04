@@ -20,6 +20,7 @@ import top.niunaijun.blackbox.core.system.accounts.BAccountManagerService
 import top.niunaijun.blackbox.app.HookHealth
 import top.niunaijun.blackbox.app.LiveTrace
 import top.niunaijun.blackbox.app.PersonaConsistency
+import top.niunaijun.blackbox.app.ProfileFakeCheck
 import top.niunaijun.blackbox.app.VirtualUserSettings
 
 class LogsActivity : AppCompatActivity() {
@@ -352,6 +353,54 @@ class LogsActivity : AppCompatActivity() {
     private fun readHookHealthFile(userId: Int): String? {
         val file = try {
             HookHealth.healthFile(this, userId)
+        } catch (e: Throwable) {
+            null
+        } ?: return null
+        if (!file.exists()) return null
+        val text = try {
+            file.readText(Charsets.UTF_8)
+        } catch (e: Exception) {
+            return null
+        }
+        return text.takeIf { it.isNotBlank() }
+    }
+
+    /**
+     * Patch 54: the "Profile fake check" block — the generated fake
+     * values, read back in the clone process at clone start by
+     * ProfileFakeCheck (filesDir/diagnostics/profile-fake-check-<userId>.txt).
+     * Same shape as buildHookHealthText: concatenate the per-user files,
+     * never reorder or filter. A missing file means that user has no clone
+     * start yet (the check runs at clone start, right after the fake
+     * files are installed). No getString() calls: the export thread calls
+     * this too.
+     */
+    private fun buildProfileFakeCheckText(): String {
+        val out = StringBuilder()
+        out.append("=== PROFILE FAKE CHECK — generated fake values, read back ===\n")
+        out.append("Patch 54: the clone-start self-check reads the redirected files and queries the faked packages IN the clone process and writes the generated values here — not the install summaries. PROFILE = the value came from the profile fake. SKIPPED = no redirect installed / no clone started yet for this user. FAIL = the fake file could not be read. REAL = host fall-through (would leak).\n\n")
+        val userIds = try {
+            BlackBoxCore.get().getUsers().map { it.id }.sorted()
+        } catch (e: Throwable) {
+            emptyList()
+        }.takeIf { it.isNotEmpty() } ?: listOf(0)
+        for (userId in userIds) {
+            out.append("--- User ").append(userId).append(" ---\n")
+            val text = readProfileFakeCheckFile(userId)
+            if (text == null) {
+                out.append("Profile fake check: no data — no clone started yet for this user (open a cloned app first, then tap Refresh)\n")
+            } else {
+                out.append(text).append("\n")
+            }
+            out.append("\n")
+        }
+        return out.toString()
+    }
+
+    /** One user's fake-check file as written by ProfileFakeCheck, or null when there is none. */
+    private fun readProfileFakeCheckFile(userId: Int): String? {
+        val file = try {
+            ProfileFakeCheck.checkFile(this, userId)
         } catch (e: Throwable) {
             null
         } ?: return null
@@ -951,6 +1000,12 @@ class LogsActivity : AppCompatActivity() {
                     if (file.name.startsWith(HookHealth.FILE_PREFIX) && file.name.endsWith(HookHealth.FILE_SUFFIX)) {
                         file.delete()
                     }
+                    // Patch 54: the fake-check files are per-user plain
+                    // files like the health files — delete them too, so
+                    // the next clone start writes fresh ones.
+                    if (file.name.startsWith(ProfileFakeCheck.FILE_PREFIX) && file.name.endsWith(ProfileFakeCheck.FILE_SUFFIX)) {
+                        file.delete()
+                    }
                 }
             }
             refreshLogs()
@@ -978,6 +1033,7 @@ class LogsActivity : AppCompatActivity() {
             val hookHealth = buildHookHealthText()
             val hookAuditLines = readHookAuditLines()
             val hookAudit = if (hookAuditLines == null) hookAuditEmpty else hookAuditHeader + "\n\n" + hookAuditLines
+            val profileFakeCheck = buildProfileFakeCheckText()
             val liveTrace = buildLiveTraceText()
             val appLog = AppLogger.exportText(this@LogsActivity)
             val systemResult = LogcatReader.read()
@@ -986,7 +1042,7 @@ class LogsActivity : AppCompatActivity() {
             } else {
                 systemResult.text
             }
-            val text = "$identity\n=== PERSONA CHECK ===\n$persona\n\n=== HOOK HEALTH ===\n$hookHealth\n=== HOOK AUDIT ===\n$hookAudit\n\n=== LIVE TRACE ===\n$liveTrace\n\n=== CLONELAB APP LOG ===\n$appLog\n\n=== SYSTEM LOGCAT (this app's UID only) ===\n$systemLog\n"
+            val text = "$identity\n=== PERSONA CHECK ===\n$persona\n\n=== HOOK HEALTH ===\n$hookHealth\n=== HOOK AUDIT ===\n$hookAudit\n\n=== PROFILE FAKE CHECK ===\n$profileFakeCheck\n=== LIVE TRACE ===\n$liveTrace\n\n=== CLONELAB APP LOG ===\n$appLog\n\n=== SYSTEM LOGCAT (this app's UID only) ===\n$systemLog\n"
             runOnUiThread {
                 pendingExportText = text
                 val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {

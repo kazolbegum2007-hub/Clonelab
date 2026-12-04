@@ -5,6 +5,61 @@
 একটাই জিপ। রেপো রুটে আনজিপ করলেই Replace / Add হয়ে যাবে। ভেতরে
 `Clonelab-main/Clonelab-main/` নেস্টেড ফোল্ডার নেই।
 
+## Patch 54 — core_siblings ফিক্স + getPackageInfo-তে আর কখনো EMPTY নয় + PROFILE FAKE CHECK সেলফ-চেক (2026-12-04)
+
+## কেন
+Diagnostics #29 (P53 বিল্ড, Machat ৩ ইউজারে) — তিনটে সমস্যা:
+- **core_siblings ভাঙা:** `topology/physical_package_id` ৫০ বার NATIVE-REDIRECTED, কিন্তু `topology/core_siblings` ১৬ বার NATIVE-ERROR ENOENT (৮ CPU × ইউজার ১+২) — ফেক ফাইল নেই, অথচ ইনস্টল summary-তে `cpus=8 files=40 skipped=0` (সব ঠিক আছে বলে দাবি)।
+- **getPackageInfo অসঙ্গত:** নিজের প্যাকেজ একই audit-এ PROFILE ৭ বার / EMPTY ৩ বার / REAL ১ বার — flag-ভেদে virtual PM-এর উত্তর বদলায়। আর আগের ফোন-২ export-এ Machat vending/gms/facebook ৭১ বার চেয়ে EMPTY পেয়েছে — ওই query-গুলো startup-এ নয়, পরে আসে।
+- **ফেকের মান দেখা যায়নি:** P53-র redirect রেজিস্ট্রি হয়েছে (PROFILE লাইন), কিন্তু Machat ওই উইন্ডোতে ফাইলগুলো পড়েনি আর webview/vending/gms চায়নি — তাই generate করা মানগুলো export-এ কোথাও দেখা যায়নি ("generate+modify তো আসলোই না")।
+ব্যবহারকারীর নিয়ম (2026-12-04): আর কোনো কিছু ফাঁকা (EMPTY) রাখা যাবে না; নতুন হুকগুলোর generate করা মান প্রোফাইলে দেখাতে হবে।
+
+## core_siblings-এর মূল কারণ (যাচাই করে যা পাওয়া গেছে)
+- রেজিস্ট্রি কোড ৫ ফাইলের জন্য হুবহু এক — একই লুপ, একই `writeFakeFile` + `addRedirect`, একই সেকেন্ডে; summary `files=40 skipped=0` মানে লেখা+রেজিস্ট্রি ৪০ বারই throw ছাড়া শেষ হয়েছে।
+- Redirect ম্যাচিং যাচাই করা হয়েছে: native `IO::redirectPath` (strstr first-match, রেজিস্ট্রি ক্রমে) আর Java `TrieTree.search` (first-prefix-match) — পুরো rule-তালিকা ধরে হাঁটলে `core_siblings` পাথে শুধু হুবহু ওই rule-ই মেলে; ভুল rule-এ যাওয়ার কোনো পথ নেই। `writeFakeFile`-এর পাথেও কোনো redirect key prefix নয় (fake ফাইলের পাথ `/data/user/0/com.clonelab.app/blackbox/...` — enableRedirect-এর rule-গুলো ক্লোনের প্যাকেজ নামে, হোস্টের নামে নয়)।
+- তাহলে ফাইল লেখা+রেজিস্ট্রি ঠিক, কিন্তু প্রথম native open-এ ফাইল নেই — লুপ কখনো ডিস্কে আছে কিনা যাচাই করেনি, তাই অনুপস্থিতিটা তার কাছে অদৃশ্য ছিল। কোডে একটাই নীরব-ক্ষতির পথ আছে: `IOCore.addRedirect`-এর `FileUtils.mkdirs(redirectPath)` fallback — redirect target ফাইলটি না থাকলে ওটা ফাইলের পাথেই একটা DIRECTORY বানিয়ে ফেলে; তারপর ওই পাথে ফাইল আর কখনো বানানো যায় না, প্রতিটা open ENOENT ফেলে, আর কোথাও exception ওঠে না (লুপ তখনো installed গোনে)। এই মেকানিজমটাই ঠিক এই লক্ষণ বানায় — একটা নির্দিষ্ট ফাইল নীরবে হারিয়ে যাওয়া, বাকিরা ঠিক থাকা।
+- সৎ সীমা: স্ট্যাটিক কোড-পড়ায় ঠিক কোন ধাপে ফাইলটা হারিয়েছে তা প্রমাণ করা যায়নি (ফোনে reproduce ছাড়া); তাই P54 ওই hazard-টা তুলে দেয় (parent-only mkdirs) + প্রতিটা ফাইল ডিস্কে যাচাই করে (retry + ERROR লাইন + failed কাউন্টার) + সেলফ-চেক দিয়ে ফোনেই খুলে দেখায় — #30-তে ফলাফল প্রমাণ হবে, কারণ-অনুমান নয়।
+
+## কী বদলানো হয়েছে (file:line)
+- **`BActivityThread.java` — `redirectCpuFreqFiles` + `fakeFileOnDisk` + সেলফ-চেক কল:** প্রতিটা CPU ফাইল লেখা+রেজিস্ট্রির পর ডিস্কে আছে কিনা যাচাই (exists + length > 0); না থাকলে একবার retry, তারপরও না থাকলে `failed++` + ERROR লাইন (`IOCore.addRedirect(<realPath>)`, value-তে হুবহু fake পাথ) — installed-এ গোনা হয় না। Summary এখন `cpus=8 files=40 skipped=0 failed=0` — `files=` মানে VERIFIED ফাইল (আগে শুধু লেখা+রেজিস্ট্রি কল গুনত)। `fakeFileOnDisk` helper — fake পাথে কোনো redirect key prefix নয়, তাই hooked exists() আসল ফাইলই stat করে। `handleBindApplication`-এ `fakeProcIdentityFiles()`-এর পরেই `ProfileFakeCheck.runAndWrite(getUserId(), packageName)` — fail-open try/catch (সেলফ-চেক ফেল করলে clone start ভাঙে না)।
+- **`IOCore.java` — `addRedirect`:** `FileUtils.mkdirs(redirectPath)` → শুধু parent-এর mkdirs। ফাইলের পাথে আর কখনো directory বানানো হবে না। Directory target-গুলো (base enableRedirect rule) আগেই থাকে, তাই তাদের জন্য no-op।
+- **`IO.cpp` — `replace()`:** `memset(result, 0, strlen(result))` → `memset(result, 0, result_len)` — আগেরটা fresh malloc-এর uninitialised মেমরি পড়ত (undefined behaviour; reuse করা chunk-এ লম্বা পুরোনো স্ট্রিং থাকলে allocation-এর বাইরে zero লিখত)। redirect machinery-র hardening, core_siblings-এর কারণ হিসেবে দাবি করা হয়নি।
+- **`FakeSystemPackages.java` — নতুন `getGenericFakePackageInfo` + `stableHash`:** যেকোনো প্যাকেজ নামের জন্য deterministic plausible PackageInfo — versionCode `10000 + (hash % 90000)`, versionName `1.<a>.<b>`, sourceDir `/data/app/<pkg>-<hash8>/base.apk` (AOSP installed layout), flags=0 (সাধারণ ইনস্টলড অ্যাপ — FLAG_SYSTEM শুধু তিন known ফেকের)। hash = `(packageName + "|" + profile serial).hashCode()` — একই ইউজারে একই প্যাকেজ সবসময় একই ভার্সন পায়, তাই hook, HookAudit আর সেলফ-চেক একমত থাকে। `isFakePackageVersion` এখন generic ফেকও চেনে (exact match → PROFILE)। `build()`-এ flags প্যারামিটার যোগ (৩ known ফেক FLAG_SYSTEM আগের মতো)।
+- **`IPackageManagerProxy.java` — GetPackageInfo:** (1) virtual PM null + flag != 0 হলে flag 0 দিয়ে retry — #29-র own-package PROFILE/EMPTY/REAL ফ্লিপের ফিক্স (signatures null থাকে retried রেকর্ডে — PackageManagerCompat শুধু চাওয়া হলেই signature ভরে; null signature-সহ রেকর্ড দেওয়া null (ক্র্যাশ) বা host REAL-এর চেয়ে ভালো)। (2) শেষে generic fake — host-visible fall-through-এর পরেও null হলে `getGenericFakePackageInfo` ফেরে; শুধু null/খালি প্যাকেজ নামেই null ফেরে। ক্রম: virtual PM (flag-0 retry সহ) → known ফেক → host-visible → generic ফেক → null।
+- **নতুন `ProfileFakeCheck.java` (`Bcore/.../app/`, পুরো ফাইল):** ক্লোন প্রসেসে clone start-এ চলে — `runAndWrite(userId, ownPackage)`। ফাইল চেক ৮টি: /proc/cpuinfo (Hardware লাইন), /proc/meminfo (MemTotal), /proc/version (প্রথম লাইন), /proc/net/tcp (প্রথম ডেটা লাইন), /system/build.prop (ro.build.fingerprint), cpu0 scaling_cur_freq, cpu0 core_siblings, cpu0 physical_package_id — প্রতিটা `IOCore.redirectPath` দিয়ে resolve করে fake ফাইল পড়ে (Java IO native GOT হুক bypass করে, তাই আসল পাথ খুললে আসল ফাইল পড়ত — resolve+read-ই সঠিক পথ; native open-এর প্রমাণ LiveTrace-র NATIVE-REDIRECTED লাইন)। প্যাকেজ চেক: webview/vending/gms + নিজের প্যাকেজ flags=0 আর flags=64 (GET_SIGNATURES — দুটোই লগ হয়, যাতে flag-ফ্লিপ ধরা পড়ে) — hook-এর হুবহু সিদ্ধান্ত-ক্রম (virtual record → known ফেক → host-visible REAL → generic ফেক → EMPTY)। ফল লেখে `filesDir/diagnostics/profile-fake-check-<userId>.txt` (HookHealth-এর আদলে)। প্রতিটা চেক আলাদা try/catch — কোনো চেক ফেল করলে SKIPPED/FAIL লাইন, কখনো throw নয়।
+- **`LogsActivity.kt` — নতুন `buildProfileFakeCheckText()` + `readProfileFakeCheckFile()`:** export-এ নতুন সেকশন `=== PROFILE FAKE CHECK ===` (HOOK AUDIT-এর পর, LIVE TRACE-এর আগে) — প্রতি ইউজারের `profile-fake-check-<userId>.txt` হুবহু জোড়া হয় (buildHookHealthText-এর আদলে); ফাইল না থাকলে "no clone started yet" লাইন। Clear-এ hook-health ফাইলের পাশাপাশি fake-check ফাইলও মোছা হয় (পরের clone start-এ নতুন লেখা হয়)।
+- **`LiveTrace.java` — HEADER:** Patch 54 লাইন — verify করা install summary, never-EMPTY getPackageInfo, PROFILE FAKE CHECK সেকশন।
+
+## এই প্যাচ যা স্পষ্ট করে বলে
+- **generic ফেক "ইনস্টল আছে" বলে — এটাই ব্যবহারকারীর আদেশের trade-off।** "is X installed?" ব্রাঞ্চ করা অ্যাপ এখন সব X-কেই ইনস্টলড দেখবে (katana-সহ)। P53-তে katana ইচ্ছা করে EMPTY রাখা হয়েছিল; P54-তে ব্যবহারকারী স্পষ্ট নিয়ম দিয়েছেন (কিছুই ফাঁকা নয়), তাই generic ফেকই সঠিক — কিন্তু এটা জেনে রাখা দরকার: ফেক ইনস্টলড-তালিকা নয়, শুধু getPackageInfo-র উত্তর।
+- **flag-0 retry-তে signatures null থাকে।** GET_SIGNATURES চেয়ে null signature-সহ PackageInfo পাওয়া — null PackageInfo (ক্র্যাশ) বা host REAL-এর চেয়ে ভালো, কিন্তু signature-নির্ভর অ্যাপের কাছে ধরা পড়তে পারে।
+- **generic ফেকের versionName/versionCode (যেমন `1.3.42` / 5-অঙ্কের code) আসল রিলিজের নয়।** (packageName + profile serial)-এর hash থেকে বানানো — শুধু স্থিতিশীলতা আর plausibility-র জন্য। নিজের প্যাকেজে flag-0 virtual lookup সফল হলে আসল ভার্সনই ফেরে; generic শুধু শেষ উপায়।
+- **OsStub.stat .prof EMPTY-ই থাকে — ইচ্ছা করেই।** #29-তে ১১ বার .prof ফাইল stat EMPTY — ওই ফাইল virtual space-এ আসলেই নেই; না-থাকা ফাইলকে "আছে" বানালে পরের read-ই ভাঙত (stat true → open ENOENT — আরও খারাপ অসঙ্গতি)। getPackageInfo-র মতো ফেক করা যায় না, কারণ stat-এর উত্তর ফাইলের অস্তিত্বের সত্য — তাই এই একটা জায়গায় EMPTY সঠিক থাকে (NOT_DONE.md Patch 54 দেখুন)।
+- **সেলফ-চেক Java IO দিয়ে fake ফাইল পড়ে — native open দিয়ে নয়।** Java IO GOT হুক bypass করে (BActivityThread-এর readSmallFile কমেন্ট), তাই আসল পাথ খুললে আসল ফাইল পড়ত। resolve (IOCore.redirectPath — native হুকেরই rule table) + fake ফাইল পড়া — এই জোড়াই দেখায় native open কী পায়; আর LiveTrace-র NATIVE-REDIRECTED লাইন native দিকের প্রমাণ।
+- **ছোঁয়া হয়নি:** vcam provider UID-চেক ফিক্স, DNS/getaddrinfo লগিং, /proc/self/maps, /proc/self/auxv, পাবলিক IP, /dev/__properties__ redirect, LinkProperties, build.yml, xCam / C Lab, NewsBot, Live Trace sampling/cap।
+
+## নতুন লগ লাইনের উদাহরণ (export-এ যেমন দেখাবে)
+- `=== PROFILE FAKE CHECK ===` সেকশনে, প্রতি ইউজারে: `PROFILE | /proc/meminfo | MemTotal: 8126464 kB` — meminfo-র generate করা মান (আগে শুধু install লাইন ছিল)।
+- `PROFILE | /sys/devices/system/cpu/cpu0/topology/core_siblings | 01` — core_siblings-এর মান (আগে ENOENT ছিল)।
+- `PROFILE | getPackageInfo com.google.android.webview flags=0 | versionName=124.0.6562.72 versionCode=656207230 (profile fake)` — WebView ফেকের মান।
+- `PROFILE | getPackageInfo com.matchu.machat flags=0 | versionName=... versionCode=... (virtual record)` আর `flags=64` লাইনেও একই ভার্সন — flag-ফ্লিপ ঠিক হয়েছে।
+- `PROFILE | getPackageInfo com.facebook.katana flags=0 | versionName=1.x.xx versionCode=xxxxx (generic fake (never EMPTY))` — katana আর EMPTY নয়।
+- Hook audit-এ: `IOCore.addRedirect(/sys/devices/system/cpu/cpu*/cpufreq/*) | PROFILE | cpus=8 files=40 skipped=0 failed=0` — `files=` এখন VERIFIED ফাইল। কোনো ফাইল ভেরিফাই না হলে আলাদা ERROR লাইন: `IOCore.addRedirect(/sys/.../core_siblings) | ERROR | fake file missing after write+retry: /data/.../fake_sys_cpu7_topology_core_siblings`।
+
+## যাচাই (এখানে — কম্পাইল নয়)
+- মার্কার: `fakeFileOnDisk` / `failed=` / `ProfileFakeCheck.runAndWrite` BActivityThread.java-তে, parent-only mkdirs IOCore.java-তে, `memset(result, 0, result_len)` IO.cpp-তে, `getGenericFakePackageInfo` / `stableHash` FakeSystemPackages.java-তে, flag-0 retry + generic fallback IPackageManagerProxy.java-তে, `ProfileFakeCheck.java` নতুন ফাইল, `buildProfileFakeCheckText` / `PROFILE FAKE CHECK` LogsActivity.kt-তে, Patch 54 লাইন LiveTrace HEADER-এ, CHANGES/NOT_DONE Patch 54 সেকশন আছে।
+- বন্ধনী-ব্যালান্স (string/comment বাদ দিয়ে): ছোঁয়া ফাইলগুলোতে `{}`/`()`/`[]` সমান — নিচে স্ক্যান ফল দেখুন।
+- Hidden API স্ক্যান: নতুন direct hidden কল **০** — Java-তে শুধু public API + নিজেদের ক্লাস (PackageInfo/ApplicationInfo, File IO, IOCore/BlackBoxCore/BPackageManager — HookAudit-ই আগে ব্যবহার করে); Kotlin-এ শুধু StringBuilder/loop/try-catch (≤1.4); strings.xml ছোঁয়া হয়নি (apostrophe স্ক্যান প্রযোজ্য নয়)।
+- এখানে কম্পাইল করা হয়নি — প্রমাণ শুধু পরের সবুজ **extract-triggered** GitHub Actions বিল্ড + Diagnostics #30।
+
+## Patch 54 টেস্ট করার তালিকা (ফোনে — Diagnostics #30)
+1. **সঠিক রানের APK ইনস্টল করতে হবে:** extract-triggered রান সবুজ হলে তার Artifact `CloneLab-debug-apk` ডাউনলোড করে ইনস্টল করবেন (upload-triggered রান পুরোনো কোড বানায় — P46-র শিক্ষা)।
+2. যেকোনো ক্লোন অ্যাপ (যেমন Machat) খুলুন — সেলফ-চেক clone start-এ চলে। তারপর Diagnostics export নিন।
+3. নতুন `=== PROFILE FAKE CHECK ===` সেকশন খুঁজুন (HOOK AUDIT-এর পর): প্রতি ইউজারে ৮ ফাইল লাইন + ৫ প্যাকেজ লাইন, সব PROFILE হতে হবে — বিশেষ করে `core_siblings | 01` (cpu0-র mask) আর `getPackageInfo com.facebook.katana ... (generic fake (never EMPTY))`। কোনো লাইনে EMPTY থাকলে সেটাই বাগ।
+4. Hook audit-এ CPU summary: `cpus=8 files=40 skipped=0 failed=0` — `failed=0` হতে হবে; failed > 0 হলে তার ERROR লাইনে হুবহু fake পাথ দেখুন।
+5. Live Trace-এ `topology/core_siblings` এখন **NATIVE-REDIRECTED** (আগে NATIVE-ERROR ENOENT) হতে হবে; `IPackageManagerProxy.getPackageInfo` নিজের প্যাকেজে আর EMPTY/REAL ফ্লিপ করবে না (সব PROFILE)।
+6. **শূন্য/ব্যতিক্রম পড়ার নিয়ম:** PROFILE FAKE CHECK সেকশনে "no data — no clone started yet" থাকলে ওই ইউজারে এখনো ক্লোন খোলা হয়নি — আগে ক্লোন খুলুন, তারপর Refresh। কোনো ফাইল লাইনে SKIPPED + "no redirect installed" থাকলে ওই redirect ইনস্টল হয়নি (যেমন টেবিলের বাইরে মডেল) — সেলফ-চেকের দোষ নয়, ইনস্টলের তথ্য।
+
 ## Patch 53 — প্রোফাইল-সঙ্গত ফেক: WebView/PackageInfo + CPU ফাইল + meminfo + build.prop/version/tcp (ফেক প্যাচ) (2026-12-04)
 
 ## কেন

@@ -53,9 +53,24 @@ public class IOCore {
         //Add the key to TrieTree
         mTrieTree.add(origPath);
         mRedirectMap.put(origPath, redirectPath);
+        // Patch 54: only the PARENT may be created here. The old
+        // code called FileUtils.mkdirs(redirectPath) itself — when
+        // the redirect target is a FILE that does not exist yet,
+        // that creates a DIRECTORY at the file's path, after which
+        // the file can never be created there and every open
+        // fails ENOENT with no exception anywhere (Diagnostics
+        // #29's core_siblings: 16x ENOENT while the install
+        // summary still said files=40 skipped=0 — the one
+        // in-code mechanism that can silently lose a registered
+        // fake file). Directory targets (the base enableRedirect
+        // rules) already exist, so parent-only mkdirs is a no-op
+        // for them.
         File redirectFile = new File(redirectPath);
         if (!redirectFile.exists()) {
-            FileUtils.mkdirs(redirectPath);
+            File parent = redirectFile.getParentFile();
+            if (parent != null) {
+                FileUtils.mkdirs(parent);
+            }
         }
         NativeCore.addIORule(origPath, redirectPath);
     }

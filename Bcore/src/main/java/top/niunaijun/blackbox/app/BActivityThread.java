@@ -565,6 +565,18 @@ public class BActivityThread extends IBActivityThread.Stub {
             } catch (Throwable e) {
                 HookHealth.recordFailed("fake.fakeProcIdentityFiles", e);
             }
+            // Patch 54: prove the fakes work in THIS clone process —
+            // read the redirected files back and query the faked
+            // packages, and write the generated values to the
+            // per-user profile-fake-check file Diagnostics exports.
+            // Same fail-open shape: a failed self-check logs
+            // SKIPPED lines in its file, never breaks the clone
+            // start.
+            try {
+                ProfileFakeCheck.runAndWrite(getUserId(), packageName);
+            } catch (Throwable e) {
+                Slog.e(TAG, "profile fake check failed", e);
+            }
             // 业务类尚未加载，把补丁 dex 前插到应用类加载器的 dexElements 头部
             if (packageContext != null) {
                 HotfixManager.inject(packageContext.getClassLoader(), packageName, BActivityThread.getUserId());
@@ -1737,6 +1749,7 @@ public class BActivityThread extends IBActivityThread.Stub {
         }
         int installed = 0;
         int skipped = 0;
+        int failed = 0;
         for (int cpu = 0; cpu < count; cpu++) {
             int maxFreq = VirtualUserSettings.effectiveCpuMaxFreqKHz(cpu);
             if (maxFreq < 0) {
@@ -1762,14 +1775,43 @@ public class BActivityThread extends IBActivityThread.Stub {
                     File fakeFile = new File(BEnvironment.getUserDir(userId), name);
                     writeFakeFile(fakeFile, files[i][1]);
                     IOCore.get().addRedirect(realPath, fakeFile.getAbsolutePath());
-                    installed++;
+                    // Patch 54: a file counts as installed ONLY when
+                    // it is verifiably on disk afterwards (exists +
+                    // non-empty). Diagnostics #29 proved the old
+                    // code could report success while the file was
+                    // absent: topology/core_siblings opened
+                    // NATIVE-ERROR ENOENT 16x (all 8 CPUs, users
+                    // 1+2) while its four siblings from the same
+                    // loop opened NATIVE-REDIRECTED in the same
+                    // second — and the summary still said files=40
+                    // skipped=0, because write+register never
+                    // threw. The loop never checked the disk, so
+                    // the absence was invisible to it. Retry once,
+                    // then count as failed (never as installed)
+                    // with an ERROR line naming the exact fake
+                    // path, so the next export proves the outcome.
+                    if (!fakeFileOnDisk(fakeFile)) {
+                        try {
+                            writeFakeFile(fakeFile, files[i][1]);
+                            IOCore.get().addRedirect(realPath, fakeFile.getAbsolutePath());
+                        } catch (Throwable ignored) {
+                            // Falls through to the failed branch below.
+                        }
+                    }
+                    if (fakeFileOnDisk(fakeFile)) {
+                        installed++;
+                    } else {
+                        failed++;
+                        HookAudit.recordPine("IOCore.addRedirect(" + realPath + ")", "ERROR",
+                                "fake file missing after write+retry: " + fakeFile.getAbsolutePath());
+                    }
                 } catch (Throwable ignored) {
                     skipped++;
                 }
             }
         }
         HookAudit.recordPine("IOCore.addRedirect(/sys/devices/system/cpu/cpu*/cpufreq/*)", "PROFILE",
-                "cpus=" + count + " files=" + installed + " skipped=" + skipped);
+                "cpus=" + count + " files=" + installed + " skipped=" + skipped + " failed=" + failed);
     }
 
     /**
@@ -1831,6 +1873,22 @@ public class BActivityThread extends IBActivityThread.Stub {
                 } catch (Throwable ignored) {
                 }
             }
+        }
+    }
+
+    /**
+     * Patch 54: a fake file counts as installed only when it is
+     * actually on disk (exists + non-empty). The check reads the
+     * absolute fake path directly — no redirect key prefixes
+     * that path, so the hooked exists() still stats the real
+     * file (verified by walking the full redirect rule list
+     * against it). Never throws.
+     */
+    private static boolean fakeFileOnDisk(File fakeFile) {
+        try {
+            return fakeFile != null && fakeFile.isFile() && fakeFile.length() > 0;
+        } catch (Throwable ignored) {
+            return false;
         }
     }
 

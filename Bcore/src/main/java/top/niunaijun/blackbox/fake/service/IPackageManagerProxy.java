@@ -201,6 +201,25 @@ public class IPackageManagerProxy extends BinderInvocationStub {
 //                packageName = BlackBoxCore.getHostPkg();
 //            }
             PackageInfo packageInfo = BlackBoxCore.getBPackageManager().getPackageInfo(packageName, flag, BActivityThread.getUserId());
+            if (packageInfo == null && flag != 0) {
+                // Patch 54: flag-dependent miss — the virtual
+                // record exists but this flag variant (e.g.
+                // GET_SIGNATURES) does not resolve it, which is
+                // how Diagnostics #29's own package read PROFILE
+                // 7x / EMPTY 3x / REAL 1x in one audit. Retry
+                // with flag 0 so the answer is the same virtual
+                // record, not EMPTY/REAL. Signatures stay null
+                // on the retried record (PackageManagerCompat
+                // only populates them when requested) — the
+                // caller asked for them and gets none, which is
+                // still better than null (a crash) or the host's
+                // real record.
+                try {
+                    packageInfo = BlackBoxCore.getBPackageManager().getPackageInfo(packageName, 0, BActivityThread.getUserId());
+                } catch (Throwable ignored) {
+                    // Fall through to the fakes below.
+                }
+            }
             if (packageInfo != null) {
                 return packageInfo;
             }
@@ -218,6 +237,17 @@ public class IPackageManagerProxy extends BinderInvocationStub {
             }
             if (AppSystemEnv.isHostVisiblePackage(packageName)) {
                 return method.invoke(who, args);
+            }
+            // Patch 54: never EMPTY — the deterministic generic
+            // fake (see FakeSystemPackages) answers every other
+            // package, including the own package when even the
+            // flag-0 virtual lookup misses. Only a null/empty
+            // name still returns null (there is nothing to fake).
+            if (packageName != null && !packageName.isEmpty()) {
+                PackageInfo generic = FakeSystemPackages.getGenericFakePackageInfo(packageName);
+                if (generic != null) {
+                    return generic;
+                }
             }
             return null;
         }

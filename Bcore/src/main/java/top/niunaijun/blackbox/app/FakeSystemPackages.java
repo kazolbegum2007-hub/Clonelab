@@ -3,6 +3,8 @@ package top.niunaijun.blackbox.app;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInfo;
 
+import java.util.Locale;
+
 /**
  * Patch 53: faked PackageInfo records for the system packages a
  * profile implies — so getPackageInfo agrees with the rest of
@@ -38,10 +40,12 @@ import android.content.pm.PackageInfo;
  *   verified against apk.now: 24.20.13 (040400-633713831),
  *   versionCode 242013013.
  *
- * What is NOT faked: com.facebook.katana (a user app, not a
- * system component — the profile implies nothing about it, so
- * it stays EMPTY as today) and every other package (BPackage
- * Manager / host fall-through decide those as before).
+ * What is NOT faked by getFakePackageInfo: com.facebook.katana
+ * (a user app, not a system component — the profile implies
+ * nothing about it) and every other package (BPackage Manager /
+ * host fall-through decide those as before). Patch 54 adds the
+ * catch-all getGenericFakePackageInfo for exactly those other
+ * packages, so the hook never answers EMPTY — see that method.
  *
  * The records are minimal but well-formed: packageName,
  * versionName, versionCode and an ApplicationInfo (FLAG_SYSTEM,
@@ -90,11 +94,13 @@ public final class FakeSystemPackages {
                         ? webViewVersionCode(6562, 72)
                         : webViewVersionCode(parts[2], parts[3]);
                 return build(packageName, version, versionCode,
-                        "/system/app/WebViewGoogle/WebViewGoogle.apk");
+                        "/system/app/WebViewGoogle/WebViewGoogle.apk",
+                        ApplicationInfo.FLAG_SYSTEM);
             }
             if (VENDING_PACKAGE.equals(packageName)) {
                 return build(packageName, VENDING_VERSION_NAME, VENDING_VERSION_CODE,
-                        "/system/priv-app/Phonesky/Phonesky.apk");
+                        "/system/priv-app/Phonesky/Phonesky.apk",
+                        ApplicationInfo.FLAG_SYSTEM);
             }
             if (GMS_PACKAGE.equals(packageName)) {
                 // GMS only for a known table model — every table
@@ -104,12 +110,69 @@ public final class FakeSystemPackages {
                     return null;
                 }
                 return build(packageName, GMS_VERSION_NAME, GMS_VERSION_CODE,
-                        "/system/priv-app/PrebuiltGmsCore/PrebuiltGmsCore.apk");
+                        "/system/priv-app/PrebuiltGmsCore/PrebuiltGmsCore.apk",
+                        ApplicationInfo.FLAG_SYSTEM);
             }
             return null;
         } catch (Throwable ignored) {
             return null;
         }
+    }
+
+    /**
+     * Patch 54 — the catch-all: a deterministic plausible
+     * PackageInfo for ANY package name, so getPackageInfo never
+     * answers EMPTY again (user rule, Diagnostics #29: the own
+     * package read PROFILE 7x / EMPTY 3x / REAL 1x in one
+     * audit, and vending/gms/katana read EMPTY 71x in the
+     * phone-2 export). Only reached when the virtual PM has no
+     * record, the three known fakes do not apply, and the
+     * package is not host-visible — i.e. exactly the cases that
+     * used to return null. Deterministic from (package name +
+     * profile serial): the same package in the same user always
+     * gets the same version, so the hook, HookAudit's
+     * fake-match and the self-check all agree. NOT a claim the
+     * app is really installed — it is the profile-consistent
+     * answer the user ordered ("nothing may be left EMPTY"),
+     * and the trade-off is in CHANGES_BN.md: an app that
+     * branches on "is X installed?" will now always see X as
+     * installed. flags=0 (a regular installed app, NOT a
+     * system app — only the three known fakes carry
+     * FLAG_SYSTEM), sourceDir in the standard AOSP installed
+     * layout /data/app/&lt;pkg&gt;-&lt;hash&gt;/base.apk. Never throws.
+     */
+    public static PackageInfo getGenericFakePackageInfo(String packageName) {
+        try {
+            if (packageName == null || packageName.isEmpty()) {
+                return null;
+            }
+            int h = stableHash(packageName);
+            int versionCode = 10000 + (h % 90000);
+            String versionName = "1." + (h % 10) + "." + ((h / 10) % 100);
+            String hash8 = String.format(Locale.US, "%08x", h);
+            return build(packageName, versionName, versionCode,
+                    "/data/app/" + packageName + "-" + hash8 + "/base.apk", 0);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    /** Stable non-negative hash of (package name + profile serial). */
+    private static int stableHash(String packageName) {
+        String serial = null;
+        try {
+            serial = VirtualUserSettings.effectiveSerial();
+        } catch (Throwable ignored) {
+            serial = null;
+        }
+        if (serial == null) {
+            serial = "";
+        }
+        int h = (packageName + "|" + serial).hashCode();
+        if (h == Integer.MIN_VALUE) {
+            h = 0;
+        }
+        return Math.abs(h);
     }
 
     /**
@@ -125,6 +188,12 @@ public final class FakeSystemPackages {
                 return false;
             }
             PackageInfo expected = getFakePackageInfo(info.packageName);
+            if (expected == null) {
+                // Patch 54: the generic catch-all fake (any other
+                // package) is also an expected value — an exact
+                // match reads PROFILE, anything else still REAL.
+                expected = getGenericFakePackageInfo(info.packageName);
+            }
             if (expected == null) {
                 return false;
             }
@@ -205,14 +274,14 @@ public final class FakeSystemPackages {
     }
 
     private static PackageInfo build(String packageName, String versionName,
-            int versionCode, String sourceDir) {
+            int versionCode, String sourceDir, int flags) {
         PackageInfo info = new PackageInfo();
         info.packageName = packageName;
         info.versionName = versionName;
         info.versionCode = versionCode;
         ApplicationInfo appInfo = new ApplicationInfo();
         appInfo.packageName = packageName;
-        appInfo.flags = ApplicationInfo.FLAG_SYSTEM;
+        appInfo.flags = flags;
         appInfo.enabled = true;
         appInfo.sourceDir = sourceDir;
         info.applicationInfo = appInfo;

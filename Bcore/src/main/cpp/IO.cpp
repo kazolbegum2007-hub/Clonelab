@@ -19,7 +19,12 @@ char *replace(const char *str, const char *src, const char *dst) {
 
     size_t result_len = strlen(str) + (strlen(dst) - strlen(src)) * count + 1;
     char *result = (char *) malloc(result_len);
-    memset(result, 0, strlen(result));
+    // Patch 54: the old code read strlen() of the fresh malloc
+    // (uninitialised memory) as the memset length — undefined
+    // behaviour that could zero past the allocation when the
+    // reused chunk held a longer string. Zero the whole
+    // allocation, which is the length this function owns.
+    memset(result, 0, result_len);
 
     const char *left = str;
     const char *right = nullptr;
