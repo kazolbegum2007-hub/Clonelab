@@ -570,3 +570,12 @@ Hook audit-এ ইচ্ছা করে নেওয়া হয়নি:
 - **P55/P56-র আর কোনো আচরণ বদলানো হয়নি — ইচ্ছা করেই।** এটা শুধু বিল্ড-ফিক্স: একটা ভেরিয়েবল ঘোষণার প্যাটার্ন বদলানো হয়েছে, হুকের লজিক/লগিং একই আছে। নতুন ডায়াগনস্টিক নেই, GMS নেই, core_siblings ফিক্স নেই, vcam ফিক্স নেই।
 - **xCam / C Lab — HALTED, কখনো নয়।**
 - **ফোন-টেস্টে যাচাই বাকি** — বিল্ড সবুজ; #33-তে toast-এর মুহূর্তে `Toast.show` লাইন + তার আগের DNS/Socket/ConnectivityManager লাইন, Hook Health-এ `net.ConnectivityManager.callbacks` OK, coverage-এ `dns=N > 0`।
+
+## Patch 58-এ নেই (2026-12-04)
+- **এখানে কম্পাইল করা হয়নি; প্রমাণ শুধু পরের সবুজ extract-triggered GitHub Actions বিল্ড + toast-এর পরপরই নেওয়া Diagnostics #34।** মার্কার, brace balance, setText/core_siblings_list/callbacks-ধাপ স্ক্যান সব পাস — কিন্তু এটা কোড-পড়া যাচাই, কম্পাইল-প্রমাণ নয়। Upload-triggered রানের সবুজ বিল্ড প্রমাণ নয় (ওটা পুরোনো কোড বানায়)।
+- **GMS onException / null-check ডায়াগনস্টিক — এই প্যাচেও নেই (deferred)।** GMS এখন বন্ধ, toast-ই সমস্যা — GMS null-Application রহস্যের ডায়াগনস্টিক পরের প্যাচের প্রার্থী।
+- **core_siblings-এর native prefix-match লজিক বদলানো হয়নি।** ফিক্সটা শুধু _list ফাইল যোগ করা — native রুল আগের মতোই prefix-ম্যাচ করে target বানায়; এখন target ফাইলটা ডিস্কে থাকে বলে ENOENT যাবে। prefix-ম্যাচ নিজে বদলালে অন্য redirect-এ প্রভাব পড়ত।
+- **MITM / TLS interception নেই।** লগইন request-এর ভেতরটা (payload) এখনো অদেখা — কখনো লগ হয় না: query value, header, body, টোকেন, কুকি, পাসওয়ার্ড। Hostname + IP + host:port + validated flag + toast টেক্সট — এই সীমাটুকুই মাপা হয়। Toast.setText-এ শুধু toast-এর টেক্সটই লগ হয়।
+- **NetworkCallback wrap করা হয়নি — ইচ্ছা করেই।** Callback wrap করলে unregister মিলত না — আচরণ বদলাত। শুধু registration-এর ঘটনা আর ফেল-ধাপ লগ হয়।
+- **xCam / C Lab — HALTED, কখনো নয়।**
+- **ফোন-টেস্টে যাচাই বাকি** — বিল্ড সবুজ; #34-তে Live Trace-এ `Toast.setText` লাইনে toast-এর আসল টেক্সট, PROFILE FAKE CHECK-এ `core_siblings_list` PROFILE ("0"), Hook audit-এ CPU summary `cpus=8 files=48 skipped=0 failed=0`, Live Trace-এ core_siblings_list-এর NATIVE-ERROR ENOENT আর নেই, Hook Health-এ `net.Toast.setText` OK আর callbacks SKIPPED হলে ERROR লাইনে ধাপের নাম।

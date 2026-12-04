@@ -208,6 +208,7 @@ public final class HookHealth {
             {"Network", "net.Patch55Diagnostics", "not attempted yet"},
             {"Network", "net.Toast.show", "not attempted yet"},
             {"Network", "net.Toast.makeText", "not attempted yet"},
+            {"Network", "net.Toast.setText", "not attempted yet"},
             {"Network", "net.Socket.connect", "not attempted yet"},
             {"Network", "net.SocketChannel.connect", "not attempted yet"},
             {"Network", "net.ConnectivityManager.getActiveNetwork", "not attempted yet"},

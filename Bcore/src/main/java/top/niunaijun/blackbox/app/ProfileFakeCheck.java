@@ -65,6 +65,10 @@ public final class ProfileFakeCheck {
         "/system/build.prop",
         "/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq",
         "/sys/devices/system/cpu/cpu0/topology/core_siblings",
+        // Patch 58: the app opens core_siblings_list, not the mask
+        // (#33) — the list file was never created, so it must be
+        // proven here too (expected content: "0" for cpu0).
+        "/sys/devices/system/cpu/cpu0/topology/core_siblings_list",
         "/sys/devices/system/cpu/cpu0/topology/physical_package_id",
     };
 

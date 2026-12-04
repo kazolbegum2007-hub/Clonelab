@@ -5,6 +5,40 @@
 একটাই জিপ। রেপো রুটে আনজিপ করলেই Replace / Add হয়ে যাবে। ভেতরে
 `Clonelab-main/Clonelab-main/` নেস্টেড ফোল্ডার নেই।
 
+## Patch 58 — toast-এর টেক্সট ধরা + core_siblings_list ফিক্স + callbacks-এর ফেল-ধাপ লগ (2026-12-04)
+
+## কেন
+Diagnostics #33 (P57 বিল্ড, Machat ২ ইউজারে) তিনটে ফাঁক দেখিয়েছে, আর আসল ফোনে লগইন ঠিক আছে বলে প্রমাণ হয়েছে সমস্যাটা ক্লোন-নির্দিষ্ট (2026-12-04 ~11:46 EET):
+- **toast-এর টেক্সট ধরা পড়েনি।** P55 `Toast.show` + `Toast.makeText` হুক করেছিল, কিন্তু Machat toast বানায় `new Toast()` + `setText()` দিয়ে, makeText দিয়ে নয় — #33-তে makeText লাইন একটাও নেই, আর show()-এর `mText` reflection দুবারই `text-unavailable` পড়েছে। তাই দুটো `Toast.show` লাইন (user 1, 14:35:17.280 + 14:35:24.072) কখন toast দেখালো তা জানা গেলেও, ওটা "Network not stable" ছিল কিনা প্রমাণ হয়নি।
+- **callbacks SKIPPED-এর কারণ অদৃশ্য।** `net.ConnectivityManager.callbacks` SKIPPED ("no register*NetworkCallback overload found") — অথচ ক্লাস runtime-এ আছে। `Class.forName` ফেল করেছে নাকি `getMethod` ফেল করেছে, দুটো পথই নীরবে 0 ফেরে — কোন ধাপ ফেল করলো লগে নেই। P57-র রিপোর্টে "Android 15/16-এ OK হতেই হবে" বলা হয়েছিল — ভুল প্রমাণিত হয়েছে।
+- **core_siblings-এর আসল কারণ পাওয়া গেছে।** অ্যাপ `topology/core_siblings_list` খোলে, `core_siblings` নয় — native রুল prefix-ম্যাচ করে target বানায় `..._core_siblings_list`, কিন্তু Java দিক শুধু mask ফাইল `fake_sys_cpuN_topology_core_siblings` বানায় (BActivityThread.java:2359)। _list ফাইলটা কখনো বানানোই হয়নি, তাই ৮ বার ENOENT (user 1), অথচ Java সেলফ-চেক mask পড়ে 01 PROFILE বলে। P55-র স্ট্যাটিক দাবি (native আর Java পাথ "হুবহু একই স্ট্রিং") ভুল ছিল — ফোনের `redirectTarget` লাইন `_list` suffix প্রমাণ করে। আসল ফোনে ওই ফাইল আছে, ক্লোনে ENOENT — অ্যাপের চোখে এটা একটা কংক্রিট পার্থক্য।
+
+## কী বদলানো হয়েছে (file:line)
+- **`BActivityThread.java` — `installPatch55ToastHooks()` + `logPatch58SetText()` (নতুন):** `Toast.setText(CharSequence)` আর `Toast.setText(int)` — দুটো overload-ই Pine হুক (afterCall, log-only), makeText-এর মতোই প্যাটার্ন। CharSequence হলে টেক্সট, int হলে `resId=N` (স্ট্রিং কখনো resolve করা হয় না)। Live Trace-এ `api=Toast.setText`, `source=BY_DESIGN`, সঙ্গে timestamp; setText নিজে throw করলে `ok=false` + exception-এর simple নাম। নতুন HookHealth কী `net.Toast.setText` (OK/FAILED, makeText/show-এর মতোই)। শুধু toast-এর টেক্সটই লগ হয় — আর কিছু নয়।
+- **`BActivityThread.java` — `installPatch55NetworkCallbackHooks()` + `hookPatch55CallbackRegistration()`:** প্রতিটা ফেল-ধাপ এখন আলাদা HookAudit ERROR লাইন লেখে (ধাপের নাম + exception-এর simple নাম): (a) `Class.forName("android.net.NetworkCallback")` ফেল করলে `Pine.ConnectivityManager.callbacks | ERROR | Class.forName(android.net.NetworkCallback) failed: <SimpleName>`; (b) `ConnectivityManager.getMethod(<overload>)` ফেল করলে `Pine.ConnectivityManager.<methodName> | ERROR | getMethod failed: <SimpleName>`। SKIPPED আচরণ একই আছে (একই HookHealth শাখা, একই মেসেজ), callback কখনো wrap করা হয় না।
+- **`BActivityThread.java` — `redirectCpuFreqFiles()` (একমাত্র আচরণ-বদল, শুধু যোগ করা):** প্রতি CPU-তে ৬ষ্ঠ ফাইল `{"topology/core_siblings_list", String.valueOf(cpu) + "\n"}` — no-SMT কোরের sibling list শুধু নিজের নম্বর (cpu0 → "0", cpu7 → "7")। ফেক ফাইলের নাম `fake_sys_cpuN_topology_core_siblings_list` — native রুল আগে থেকেই এই target-ই ধরত, এখন ফাইলটা সত্যিই থাকবে। `skipped += 5` → `skipped += 6` (maxFreq < 0 হলে পুরো CPU skip); summary এখন ৮ CPU-তে `files=48`। আসল ফাইল ফোনে না থাকলে আগের মতোই skip (fail-open) — কিছু conjure করা হয় না। আগের ৫ ফাইলের আচরণ একই আছে; native prefix-match লজিক ছোঁয়া হয়নি।
+- **`ProfileFakeCheck.java` — `FILE_CHECKS`:** `"/sys/devices/system/cpu/cpu0/topology/core_siblings_list"` যোগ (cpu0-র জন্য প্রত্যাশিত মান "0") — PROFILE FAKE CHECK-এ এখন _list ফাইলের generated মানও দেখা যাবে।
+- **`HookHealth.java`:** নতুন EXPECTED রো `{"Network", "net.Toast.setText", "not attempted yet"}` (net.Toast.makeText-এর পরেই)।
+- **`LiveTrace.java`:** Patch 55 ডক-স্ট্রিংয়ে Patch 58 বাক্য — Toast.setText-এর api/মান/সীমা (শুধু toast টেক্সট, আর কিছু নয়)।
+
+## এই প্যাচ যা স্পষ্ট করে বলে
+- **Machat makeText ব্যবহার করে না — setText করে।** #33-তে makeText লাইন শূন্য আর show()-এ text-unavailable — এখন setText লাইনেই toast-এর আসল টেক্সট থাকবে, তখনই প্রমাণ হবে দুটো toast "Network not stable" ছিল কিনা।
+- **SKIPPED মানে এখন কোন ধাপ ফেল করেছে তা জানা যাবে।** forName না getMethod — ERROR লাইনে ধাপের নাম থাকবে; P57-র "OK হতেই হবে" প্রতিশ্রুতি ভুল ছিল, এখন আর অনুমান নয়।
+- **core_siblings_list-এর ENOENT নাম-অমিল ছিল, পাথ-অমিল নয়।** Java mask ফাইল বানাত, native _list ফাইল চাইত — একটা ফাইল যোগ করলেই মিলে গেল। P55-র স্ট্যাটিক পাথ-তুলনা ভুল ফাইল মিলিয়েছিল (mask বনাম _list)।
+- **এই প্যাচের একমাত্র আচরণ-বদল core_siblings_list ফাইল যোগ করা।** বাকি সব log-only — কোনো হুক/ফেক/ফিচার বন্ধ করা হয়নি, কিছু সরানো হয়নি।
+
+- মার্কার: `logPatch58SetText` + `Toast.setText` হুক BActivityThread.java-তে; `core_siblings_list` BActivityThread.java + ProfileFakeCheck.java-তে; `Class.forName(android.net.NetworkCallback) failed:` + `getMethod failed:` স্ট্রিং; `skipped += 6` + `files=48` summary (computed, হার্ডকোড নয়)।
+- বন্ধনী-ব্যালান্স (string/comment বাদ দিয়ে, সঠিক lexer): ছোঁয়া ফাইলে `{}`/`()`/`[]` সমান।
+- strings.xml apostrophe স্ক্যান: P58-তে strings.xml ছোঁয়া হয়নি (স্ক্যান প্রযোজ্য নয়)। Kotlin ফাইল ছোঁয়া হয়নি (Kotlin ≤1.4 স্ক্যান প্রযোজ্য নয়)। নতুন direct hidden-API কল ০ (public API + `Class.forName` শুধু — NetworkCallback-এর import কোথাও নেই)।
+- এখানে কম্পাইল করা হয়নি — প্রমাণ শুধু পরের সবুজ **extract-triggered** GitHub Actions বিল্ড + toast-এর পরপরই নেওয়া Diagnostics #34।
+
+## Patch 58 টেস্ট করার তালিকা (ফোনে — Diagnostics #34)
+1. **সঠিক রানের APK ইনস্টল করতে হবে:** extract-triggered রান সবুজ হলে তার Artifact `CloneLab-debug-apk` ডাউনলোড করে ইনস্টল করবেন (upload-triggered রান পুরোনো কোড বানায় — P46-র শিক্ষা)।
+2. Live Trace চালু করে Machat খুলুন। Email login (বা Skip) চাপুন যতক্ষণ "Network not stable" toast না আসে — **toast আসার পরপরই** Diagnostics export নিন (দেরি করলে ring buffer থেকে মুহূর্তটা হারিয়ে যাবে — #31-র শিক্ষা)।
+3. Live Trace-এ `Toast.setText` লাইন খুঁজুন — ওই লাইনের টেক্সটই toast-এর আসল টেক্সট (প্রমাণ: "Network not stable" ছিল কিনা)। তার ঠিক আগের ১০–২০ লাইনই কারণ (DNS FAIL / SocketConnect FAIL / validated=false দেখুন)।
+4. PROFILE FAKE CHECK-এ `core_siblings_list` লাইন PROFILE হতে হবে (মান "0") — আর Live Trace-এ core_siblings_list-এর NATIVE-ERROR ENOENT আর আসা যাবে না। Hook audit-এ CPU summary `cpus=8 files=48 skipped=0 failed=0` হতে হবে।
+5. Hook Health-এ `net.Toast.setText` OK হতে হবে; `net.ConnectivityManager.callbacks` এখনো SKIPPED হলে তার HookAudit ERROR লাইনে ধাপের নাম দেখুন (forName না getMethod)।
+
 ## Patch 57 — P56-র বিল্ড-ফিক্স: final ভেরিয়েবলের definite-assignment ভুল (2026-12-04)
 
 ## কেন

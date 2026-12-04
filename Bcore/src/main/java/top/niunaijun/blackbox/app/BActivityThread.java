@@ -991,10 +991,14 @@ public class BActivityThread extends IBActivityThread.Stub {
      * Groups (each with its own HookHealth key; a method absent on
      * this API level is SKIPPED, a Pine.hook throw is FAILED plus a
      * HookAudit ERROR line — never a crash of the install):
-     * (1) Toast.show + Toast.makeText — the toast moment, with the
-     *     text (makeText reads it from the argument; show() reads
-     *     the Toast's mText field by reflection, "text-unavailable"
-     *     where the field does not exist).
+     * (1) Toast.show + Toast.makeText + Toast.setText (Patch 58) —
+     *     the toast moment, with the text (makeText reads it from
+     *     the argument; show() reads the Toast's mText field by
+     *     reflection, "text-unavailable" where the field does not
+     *     exist; setText reads it from its argument — Machat builds
+     *     its toast with new Toast() + setText(), never makeText,
+     *     so #33's makeText lines never appeared and show() read
+     *     "text-unavailable").
      * (2) Socket.connect (both overloads) + the concrete NIO impl's
      *     connect — host:port + success/fail. Pine runs afterCall
      *     even when the original method throws (Pine.java
@@ -1159,6 +1163,12 @@ public class BActivityThread extends IBActivityThread.Stub {
      * line carries ok=false and the exception's simple class name
      * instead of ok=true — the toast never displayed, and that is
      * worth knowing at the toast moment.
+     * Patch 58: both Toast.setText overloads, same afterCall
+     * pattern. Machat builds its toast with new Toast() +
+     * setText(), never makeText — Diagnostics #33 proved it: zero
+     * makeText lines and show() read "text-unavailable" twice, so
+     * setText is the only text source for that toast. The int
+     * overload logs resId=N, never resolved (same as makeText).
      */
     private void installPatch55ToastHooks() {
         try {
@@ -1210,6 +1220,28 @@ public class BActivityThread extends IBActivityThread.Stub {
             HookAudit.recordPine("Pine.Toast.makeText", "ERROR", "install failed: " + e);
             HookHealth.recordFailed("net.Toast.makeText", e);
         }
+        try {
+            Method setText = Toast.class.getMethod("setText", CharSequence.class);
+            Pine.hook(setText, new MethodHook() {
+                @Override
+                public void afterCall(Pine.CallFrame callFrame) {
+                    logPatch58SetText(callFrame);
+                }
+            });
+            Method setTextRes = Toast.class.getMethod("setText", int.class);
+            Pine.hook(setTextRes, new MethodHook() {
+                @Override
+                public void afterCall(Pine.CallFrame callFrame) {
+                    logPatch58SetText(callFrame);
+                }
+            });
+            HookHealth.recordOk("net.Toast.setText",
+                    "Pine hooks installed on both Toast.setText overloads (log-only, toast text + timestamp)");
+        } catch (Throwable e) {
+            Slog.e(TAG, "Patch 58: cannot hook Toast.setText", e);
+            HookAudit.recordPine("Pine.Toast.setText", "ERROR", "install failed: " + e);
+            HookHealth.recordFailed("net.Toast.setText", e);
+        }
     }
 
     /** Shared makeText logging: text from args[1] (CharSequence, or
@@ -1234,6 +1266,35 @@ public class BActivityThread extends IBActivityThread.Stub {
                     thrown == null ? "ok" : thrown.getClass().getSimpleName());
         } catch (Throwable e) {
             LiveTrace.record("Toast.makeText", "ERROR", null, false,
+                    e.getClass().getSimpleName());
+        }
+    }
+
+    /** Patch 58 — shared setText logging: text from args[0]
+     * (CharSequence, or the raw resId number for the (int)
+     * overload — the string is never resolved, same as makeText).
+     * Machat builds its toast with new Toast() + setText(), never
+     * makeText — #33 proved makeText lines never appear and
+     * show()'s mText reflection reads "text-unavailable" on this
+     * phone, so setText is the only text source for that toast. */
+    private static void logPatch58SetText(Pine.CallFrame callFrame) {
+        try {
+            Object[] args = callFrame.args;
+            String text = "text-unavailable";
+            if (args != null && args.length > 0) {
+                Object arg = args[0];
+                if (arg instanceof CharSequence) {
+                    text = arg.toString();
+                } else if (arg instanceof Integer) {
+                    text = "resId=" + arg;
+                }
+            }
+            Throwable thrown = callFrame.getThrowable();
+            LiveTrace.record("Toast.setText", "BY_DESIGN", text,
+                    thrown == null,
+                    thrown == null ? "ok" : thrown.getClass().getSimpleName());
+        } catch (Throwable e) {
+            LiveTrace.record("Toast.setText", "ERROR", null, false,
                     e.getClass().getSimpleName());
         }
     }
@@ -1492,12 +1553,21 @@ public class BActivityThread extends IBActivityThread.Stub {
      * the build (P55, 5 errors). It exists at runtime on Android
      * 15/16; if absent, the hooks are skipped via the same SKIPPED
      * branch below.
+     * Patch 58: each failure step logs its own HookAudit ERROR line
+     * (forName vs getMethod, with the exception's simple name) —
+     * Diagnostics #33 recorded SKIPPED with no way to tell which
+     * step failed. The SKIPPED behavior is unchanged.
      */
     private void installPatch55NetworkCallbackHooks() {
         Class<?> networkCallbackClass = null;
         try {
             networkCallbackClass = Class.forName("android.net.NetworkCallback");
-        } catch (Throwable ignored) {
+        } catch (Throwable e) {
+            // Patch 58: name the failing step — Diagnostics #33's
+            // SKIPPED hid whether forName or getMethod failed.
+            HookAudit.recordPine("Pine.ConnectivityManager.callbacks",
+                    "ERROR", "Class.forName(android.net.NetworkCallback) failed: "
+                    + e.getClass().getSimpleName());
             // stays null -> the existing SKIPPED branch below runs
         }
         int hooked = 0;
@@ -1521,13 +1591,18 @@ public class BActivityThread extends IBActivityThread.Stub {
     }
 
     /** One register*NetworkCallback overload: 1 if hooked, 0 if the
-     * overload is absent (silent skip) or Pine threw (HookAudit
+     * overload is absent (getMethod failure logs a HookAudit ERROR
+     * line naming the step — Patch 58) or Pine threw (HookAudit
      * ERROR line — install failure must be visible, never silent). */
     private int hookPatch55CallbackRegistration(final String methodName, Class<?>[] params) {
         final Method method;
         try {
             method = ConnectivityManager.class.getMethod(methodName, params);
-        } catch (Throwable ignored) {
+        } catch (Throwable e) {
+            // Patch 58: name the failing step — Diagnostics #33's
+            // SKIPPED hid whether forName or getMethod failed.
+            HookAudit.recordPine("Pine.ConnectivityManager." + methodName,
+                    "ERROR", "getMethod failed: " + e.getClass().getSimpleName());
             return 0;
         }
         try {
@@ -2333,6 +2408,19 @@ public class BActivityThread extends IBActivityThread.Stub {
      * at all (fail-open — the real files stay). One summary
      * PROFILE line covers the group, so the HookAudit view is
      * not flooded with one line per file.
+     * Patch 58: topology/core_siblings_list — Diagnostics #33
+     * proved the app opens core_siblings_list, not core_siblings:
+     * the native rule prefix-matches the core_siblings redirect
+     * and targets fake_sys_cpuN_topology_core_siblings_list, a
+     * file this loop never created, so every open failed ENOENT
+     * (8x, user 1) while the Java self-check read the mask and
+     * reported 01 PROFILE. The list file is now a 6th entry
+     * (content = the CPU number alone — a no-SMT core's sibling
+     * list is just itself), so the summary becomes files=48 for
+     * 8 CPUs. P55's static claim that the native and Java paths
+     * were "character-for-character the same string" was wrong —
+     * it compared the mask file; the phone's redirectTarget lines
+     * prove the _list suffix.
      */
     private void redirectCpuFreqFiles(int userId) throws Throwable {
         int count = VirtualUserSettings.effectiveCpuCount();
@@ -2348,7 +2436,7 @@ public class BActivityThread extends IBActivityThread.Stub {
         for (int cpu = 0; cpu < count; cpu++) {
             int maxFreq = VirtualUserSettings.effectiveCpuMaxFreqKHz(cpu);
             if (maxFreq < 0) {
-                skipped += 5;
+                skipped += 6;
                 continue;
             }
             int curFreq = (maxFreq + minFreq) / 2;
@@ -2357,6 +2445,7 @@ public class BActivityThread extends IBActivityThread.Stub {
                 {"cpufreq/cpuinfo_max_freq", String.valueOf(maxFreq) + "\n"},
                 {"cpufreq/cpuinfo_min_freq", String.valueOf(minFreq) + "\n"},
                 {"topology/core_siblings", String.format(Locale.US, "%02x", 1 << cpu) + "\n"},
+                {"topology/core_siblings_list", String.valueOf(cpu) + "\n"},
                 {"topology/physical_package_id", "0\n"},
             };
             for (int i = 0; i < files.length; i++) {
