@@ -611,3 +611,13 @@ Hook audit-এ ইচ্ছা করে নেওয়া হয়নি:
 - **vcam provider UID-চেক ফিক্স এখনো নেই।** Patch 61-র scope নয়; আলাদা প্যাচের প্রার্থী (ব্যবহারকারীর সিদ্ধান্ত অনুযায়ী)।
 - **xCam / C Lab — HALTED, কখনো নয়।**
 - **ফোন-টেস্টে যাচাই বাকি** — বিল্ড সবুজ; toast-এর পরপরই নেওয়া এক্সপোর্টে Live Trace-এ `[MAKO-GATE]` throw-সাইট লাইন (মোড), Hook Health-এ `mako.Gate.install` OK + `mako.Gate.libapp` / `mako.Gate.hooks`-এর status/reason, অন্য অ্যাপে তিনটেই SKIPPED।
+
+## Patch 62-এ নেই (2026-12-04)
+- **এখানে কম্পাইল করা হয়নি; প্রমাণ শুধু পরের সবুজ extract-triggered GitHub Actions বিল্ড + toast-এর পরপরই নেওয়া fresh Diagnostics এক্সপোর্ট।** xdl API-র প্রতিটা বিবরণ xdl.h/xdl.c থেকে পড়ে যাচাই করা হয়েছে (XDL_DEFAULT = 0x00, XDL_DI_DLINFO = 1, xdl_info 0 = success / -1 = failure, dli_fbase = load_bias, dli_fname = pathname), আর diff দেখিয়েছে শুধু dlinfo→xdl ব্লকটাই বদলেছে — কিন্তু এটা কোড-পড়া যাচাই, কম্পাইল-প্রমাণ নয়। Upload-triggered রানের সবুজ বিল্ড প্রমাণ নয় (ওটা পুরোনো কোড বানায়)।
+- **toast-এর কোনো ফিক্স নেই — শুধু মাপা।** Patch 62 শুধু P61-র বিল্ড-এরর সারায়; গেটের মোড-লগিং P61-র মতোই। মোড জানা গেলেই ফিক্সের সিদ্ধান্ত হবে, পরের প্যাচে।
+- **আগের অননুমোদিত P61 আইটেমগুলো (classloader-probe short lines, R13 longest-prefix, R5 HookHealth) এই প্যাচেও নেই।**
+- **MITM / TLS interception নেই।** লগইন request-এর ভেতরটা (payload) এখনো অদেখা — কখনো লগ হয় না: query value, header, body, টোকেন, কুকি, পাসওয়ার্ড। শুধু কোন গেট-মোড ফায়ার করেছে, সেটুকুই মাপা হয়।
+- **Mako আপডেট হলে libapp.so বদলে যাবে — তখন BuildID/snapshot যাচাই হুক বসাবে না, লগ লাইন লিখে ছেড়ে দেবে।** এটা by design, বাগ নয় — ভুল বিল্ডে ভুল অফসেটে হুক বসানো বিপজ্জনক।
+- **vcam provider UID-চেক ফিক্স এখনো নেই।** Patch 62-র scope নয়; আলাদা প্যাচের প্রার্থী (ব্যবহারকারীর সিদ্ধান্ত অনুযায়ী)।
+- **xCam / C Lab — HALTED, কখনো নয়।**
+- **ফোন-টেস্টে যাচাই বাকি** — বিল্ড সবুজ; toast-এর পরপরই নেওয়া এক্সপোর্টে Live Trace-এ `[MAKO-GATE]` throw-সাইট লাইন (মোড), Hook Health-এ `mako.Gate.install` OK + `mako.Gate.libapp` / `mako.Gate.hooks`-এর status/reason, অন্য অ্যাপে তিনটেই SKIPPED।

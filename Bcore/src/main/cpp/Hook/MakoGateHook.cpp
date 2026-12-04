@@ -65,6 +65,7 @@
 #include <unistd.h>
 
 #include "shadowhook.h"
+#include "xdl.h"
 
 #include "../BoxCore.h"
 #include "../Log.h"
@@ -954,9 +955,19 @@ static void watcherMain() {
         return;
     }
     // NOTE: no dlclose — RTLD_NOLOAD does not take a reference, and
-    // the handle is only used for dlinfo below.
-    struct link_map *lm = nullptr;
-    if (dlinfo(handle, RTLD_DI_LINKMAP, &lm) != 0 || lm == nullptr) {
+    // the handle is only used to detect that libapp.so is loaded.
+    // Patch 62: bionic has no dlinfo(RTLD_DI_LINKMAP) (glibc-only —
+    // the P61 extract-triggered build failed on exactly this line),
+    // so the load base + pathname come from the vendored xdl
+    // (ShadowHook's dependency, already compiled into the build).
+    // xdl_open with XDL_DEFAULT finds the already-loaded object
+    // (no force-load); xdl_info(XDL_DI_DLINFO) fills dli_fbase
+    // (== link_map l_addr) and dli_fname (== link_map l_name).
+    xdl_info_t info;
+    void *xdlHandle = xdl_open("libapp.so", XDL_DEFAULT);
+    if (xdlHandle == nullptr ||
+        xdl_info(xdlHandle, XDL_DI_DLINFO, &info) != 0) {
+        if (xdlHandle != nullptr) xdl_close(xdlHandle);
         emitMakoTrace("Mako.Gate.install", "BY_DESIGN",
                       "[MAKO-GATE] libapp.so dlinfo failed, not hooking",
                       false, "dlinfo failed", nullptr);
@@ -964,8 +975,9 @@ static void watcherMain() {
                          "dlinfo failed");
         return;
     }
-    uintptr_t base = (uintptr_t) lm->l_addr;
-    const char *path = lm->l_name;
+    xdl_close(xdlHandle);
+    uintptr_t base = (uintptr_t) info.dli_fbase;
+    const char *path = info.dli_fname;
     if (base == 0 || path == nullptr || path[0] == '\0') {
         emitMakoTrace("Mako.Gate.install", "BY_DESIGN",
                       "[MAKO-GATE] libapp.so has no base/path, not hooking",

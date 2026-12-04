@@ -5,6 +5,26 @@
 একটাই জিপ। রেপো রুটে আনজিপ করলেই Replace / Add হয়ে যাবে। ভেতরে
 `Clonelab-main/Clonelab-main/` নেস্টেড ফোল্ডার নেই।
 
+## Patch 62 — P61-র একটাই বিল্ড-এরর সারানো: bionic-এ dlinfo(RTLD_DI_LINKMAP) নেই, xdl দিয়ে বদল (2026-12-04)
+
+## কেন
+- **P61-র extract-triggered বিল্ড ঠিক একটা এররে ফেল করেছে (৩ বার, ৩টা parallel compile unit-এ):** `Bcore/src/main/cpp/Hook/MakoGateHook.cpp:959:24: error: use of undeclared identifier 'RTLD_DI_LINKMAP'` — `BUILD FAILED in 4m 37s`। অন্য কোনো এরর নেই; `std::thread`-এর ঝুঁকি (P61-র সন্দেহ) সত্যি হয়নি — বিল্ড MakoGateHook.cpp কম্পাইল করতে গিয়ে এই এক লাইনে মরেছে।
+- **RTLD_DI_LINKMAP glibc-র জিনিস, bionic-এ নেই।** Android-র bionic libc-র `<dlfcn.h>`-এ এই কনস্ট্যান্ট নেই, `dlinfo` সীমিত। `watcherMain()`-এ ওই কলটা libapp.so-র load base (`lm->l_addr`) আর pathname (`lm->l_name`) পেতে ব্যবহার হয়েছিল — bionic-এ ওই পথ বন্ধ।
+- **বদলটা vendored xdl — নতুন dependency নয়।** xdl ShadowHook-এর dependency, ইতিমধ্যে বিল্ডে কম্পাইল হচ্ছে (CMakeLists.txt-এ xdl.c আছে, include dir `third_party/shadowhook/third_party/xdl` আগে থেকেই আছে)। `xdl_open("libapp.so", XDL_DEFAULT)` আগে থেকে লোড হওয়া লাইব্রেরি খুঁজে পায় (force-load নয়), `xdl_info(handle, XDL_DI_DLINFO, &info)`-তে `dli_fbase` (= l_addr) আর `dli_fname` (= l_name) পাওয়া যায় — ঠিক যে দুটো মান দরকার ছিল।
+
+## কী বদলানো হয়েছে (file:line)
+- **`Bcore/src/main/cpp/Hook/MakoGateHook.cpp` — শুধু একটা ব্লক:** `#include "xdl.h"` যোগ; `watcherMain()`-এ `dlinfo(handle, RTLD_DI_LINKMAP, &lm)` ব্লকটার জায়গায় `xdl_open("libapp.so", XDL_DEFAULT)` + `xdl_info(xdlHandle, XDL_DI_DLINFO, &info)` — `base = (uintptr_t) info.dli_fbase`, `path = info.dli_fname`; কাজ শেষে `xdl_close(xdlHandle)` (xdl handle ছাড়ে, লাইব্রেরি নয়)। `xdl_open` null দিলে বা `xdl_info` nonzero দিলে আগের মতোই fail-safe: একই `[MAKO-GATE] libapp.so dlinfo failed, not hooking` লাইন + `mako.Gate.libapp` FAILED ("dlinfo failed") লিখে ফেরে — log লাইন, HookHealth key, fail-safe আচরণ — কিছুই বদলায়নি। `watcherMain()`-এর বাকিটা (null/empty চেক, `verifyLibappBuild(path)`, `installHooks(base)`) হুবহু আগের মতো। `RTLD_DI_LINKMAP` / `dlinfo` কল কোডে আর কোথাও নেই।
+- অন্য কোনো ফাইল, অন্য কোনো ফাংশন ছোঁয়া হয়নি — একটাই ব্লক, একটাই ফাইল।
+
+## এই প্যাচ যা স্পষ্ট করে বলে
+- এখানে কম্পাইল করা হয়নি — প্রমাণ শুধু পরের সবুজ **extract-triggered** GitHub Actions বিল্ড + toast-এর পরপরই নেওয়া fresh Diagnostics এক্সপোর্ট।
+
+## Patch 62 টেস্ট করার তালিকা (ফোনে — toast-এর পরপরই নেওয়া Diagnostics)
+1. **সঠিক রানের APK ইনস্টল করতে হবে:** extract-triggered রান সবুজ হলে তার Artifact `CloneLab-debug-apk` ডাউনলোড করে ইনস্টল করবেন (upload-triggered রান পুরোনো কোড বানায় — P46-র শিক্ষা)। Mirror-সমস্যা (আগেরবারের 502-র মতো) হলে "Re-run failed jobs" চাপবেন — কোডের এরর নয়।
+2. Live Trace চালু করে Machat খুলুন। Email login (বা Skip) চাপুন যতক্ষণ "Network not stable" toast না আসে — **toast আসার পরপরই** Diagnostics export নিন।
+3. Live Trace-এ `[MAKO-GATE]` লাইন খুঁজুন — কোন throw-সাইট লাইন আছে (PROCEED-COLLAPSE / GATE-1 / BUSINESS-STATUS / CATCH-ALL), সেটাই মোড (P61-র টেবিল দেখুন)।
+4. Hook Health-এ `mako.Gate.install` OK হতে হবে (Machat-এ); `mako.Gate.libapp` আর `mako.Gate.hooks`-এর status/reason দেখুন। অন্য অ্যাপে (Mako নয়) তিনটেই SKIPPED থাকতে হবে।
+
 ## Patch 61 — Machat "Network not stable" toast: Dart লগইন-গেটে কোন মোড ফায়ার করে, সেটা শুধু মাপা (2026-12-04)
 
 ## কেন
