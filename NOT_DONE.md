@@ -599,3 +599,15 @@ Hook audit-এ ইচ্ছা করে নেওয়া হয়নি:
 - **ro.product.board / ro.product.cpu.abi ফেক করা হয়নি — ইচ্ছা করেই।** এগুলো framework/native কোডের ওপর নির্ভরশীল হার্ডওয়্যার ডেটা, আলাদাভাবে per-phone পরিচয় নয়; P60-র scope-এ ছিল না।
 - **xCam / C Lab — HALTED, কখনো নয়।**
 - **ফোন-টেস্টে যাচাই বাকি** — বিল্ড সবুজ; #36-তে PERSONA CHECK-এ `ro.* version` MATCH (মোট 19/19), PROFILE FAKE CHECK-এ build.prop-এ CloneLab হেডার নেই, Chamet-এ :356/:361/:372 FATAL নেই, Machat লগইনে toast আসে কিনা তার ফল।
+
+## Patch 61-এ নেই (2026-12-04)
+- **এখানে কম্পাইল করা হয়নি; প্রমাণ শুধু পরের সবুজ extract-triggered GitHub Actions বিল্ড + toast-এর পরপরই নেওয়া fresh Diagnostics এক্সপোর্ট।** মার্কার, brace balance, LiveTrace HEADER-এ apostrophe-অনুপস্থিতি স্ক্যান সব পাস — কিন্তু এটা কোড-পড়া যাচাই, কম্পাইল-প্রমাণ নয়। Upload-triggered রানের সবুজ বিল্ড প্রমাণ নয় (ওটা পুরোনো কোড বানায়)। বিশেষ করে নতুন জিনিসগুলো (JNI `installMakoGateHook` রেজিস্ট্রেশন, MakoGateHook.cpp/.h, watcher থ্রেড, ৬টা Dart intercept) বিল্ডেই প্রথমবার প্রমাণ হবে।
+- **আগের অননুমোদিত P61 আইটেমগুলো এই প্যাচে নেই — ইচ্ছা করেই।** Classloader-probe short lines, R13 longest-prefix, R5 HookHealth re-seed — কোনোটাই অন্তর্ভুক্ত নয়; এগুলো আলাদা প্রার্থী, এই প্যাচের scope নয়।
+- **toast-এর কোনো ফিক্স নেই — শুধু মাপা।** এটা measurement-only প্যাচ: মোড জানা গেলেই (PROCEED-COLLAPSE / GATE-1 / BUSINESS-STATUS / CATCH-ALL) ফিক্সের সিদ্ধান্ত হবে, পরের প্যাচে। toast থামবে কিনা এই প্যাচে আশা করা যায় না।
+- **MITM / TLS interception নেই।** লগইন request-এর ভেতরটা (payload) এখনো অদেখা — কখনো লগ হয় না: query value, header, body, টোকেন, কুকি, পাসওয়ার্ড। শুধু কোন গেট-মোড ফায়ার করেছে, সেটুকুই মাপা হয়।
+- **Frida/gadget পথ নেই — ব্যবহারকারীর PC নেই বলে, আর এই প্যাচেই সেই পথ অপ্রয়োজনীয় হয়ে গেছে।** Frida split APK (166 MB) Drive-এ তোলা আছে, কিন্তু Patch 61-র native হুক একই জায়গা (Dart গেট) ক্লোন প্রসেসের ভেতর থেকেই ধরে — gadget/PC/adb ছাড়াই। Split APK-টা আর ইনস্টল করার দরকার নেই।
+- **MicroG/GAID টেস্ট এই প্যাচের অংশ নয়।** ওটা ব্যবহারকারীর আলাদা ফোন-পরীক্ষা (MicroG CloneLab-র ভেতরে ইনস্টল করে GAID চেক + লগইন টেস্ট) — এই প্যাচের কোডের সঙ্গে সম্পর্ক নেই।
+- **Mako আপডেট হলে libapp.so বদলে যাবে — তখন BuildID/snapshot যাচাই হুক বসাবে না, লগ লাইন লিখে ছেড়ে দেবে।** এটা by design, বাগ নয় — ভুল বিল্ডে ভুল অফসেটে হুক বসানো বিপজ্জনক। নতুন Mako ভার্সনে নতুন অফসেট + BuildID লাগবে (নতুন প্যাচ)।
+- **vcam provider UID-চেক ফিক্স এখনো নেই।** Patch 61-র scope নয়; আলাদা প্যাচের প্রার্থী (ব্যবহারকারীর সিদ্ধান্ত অনুযায়ী)।
+- **xCam / C Lab — HALTED, কখনো নয়।**
+- **ফোন-টেস্টে যাচাই বাকি** — বিল্ড সবুজ; toast-এর পরপরই নেওয়া এক্সপোর্টে Live Trace-এ `[MAKO-GATE]` throw-সাইট লাইন (মোড), Hook Health-এ `mako.Gate.install` OK + `mako.Gate.libapp` / `mako.Gate.hooks`-এর status/reason, অন্য অ্যাপে তিনটেই SKIPPED।

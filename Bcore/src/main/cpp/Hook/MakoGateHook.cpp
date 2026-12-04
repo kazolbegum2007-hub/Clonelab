@@ -1,0 +1,1040 @@
+// Patch 61: Mako login-gate discriminator (MEASUREMENT ONLY).
+//
+// Hooks Mako's Dart login-gate functions in libapp.so with ShadowHook
+// and logs which failure mode fires, through the existing Diagnostics
+// channel (LiveTrace + HookHealth). Log only — no behaviour change,
+// no faking, no fix. See MakoGateHook.h for the mode-reading guide.
+//
+// Ground truth (verified against the Blutter asm before writing —
+// ~/workspace/mako-apk/blutter-out/asm/whisper/http/api.dart):
+//   Api.proceed entry          0x65a060
+//   Api.handleResponse entry   0x663938
+//   proceed catch-all throw    0x65a324  (x0 = ApiException being thrown)
+//   Gate 1 throw               0x664398
+//   business-status throw      0x664274
+//   handleResponse catch-all   0x6642cc
+// At every throw site the asm is the same shape: AllocateApiException
+// -> StoreField code -> StoreField message -> mov x0, x1 -> bl Throw.
+//   code:    stur x0, [x1, #7]  -> real offset 8, 8-byte store
+//   message: stur w0, [x1, #0xf] -> real offset 16, 32-bit compressed ptr
+// (x1 is the TAGGED pointer = real address + 1, so #7 / #0xf land at
+// real+8 / real+16.)
+//
+// WHY the code field is read as a RAW int64 (no Smi shift): the asm
+// stores the already-decoded int — proceed/catch-all do `movn x0, #0`
+// (-1), Gate 1 / business-status do `sbfx x0, x1, #1, #0x1f` (Smi
+// decode) and THEN store the raw result. The Frida script's smiToInt()
+// shift on this field is WRONG for positive codes (it would report
+// 202 for a 404) and correct only for -1/0. The statusCode field IS a
+// Smi (Gate 1: `ldur w1, [x0, #0x13]` — tagged+0x13 = real+20 —
+// compared against 0x190 = 200<<1), so THAT one is shifted >> 1.
+//
+// Dart AOT arm64 registers (SDK constants_arm64.h, Dart 3.13.4):
+//   x15 = SPREG (Dart stack pointer — args are uncompressed 64-bit
+//        pointers at [x15 + 8*idx], mirroring the Frida getArg())
+//   x28 = HEAP_BITS = write_barrier_mask << 32 | heap_base >> 32,
+//        so heap_base = (uint64_t)(uint32_t)x28 << 32 (4GB-aligned)
+// A tagged heap pointer has bit 0 set; real address = decompressed - 1.
+// Compressed pointers are 32-bit: heap_base + (int32_t)low32 works for
+// both register values and full 64-bit stack pointers, because the
+// heap base is 4GB-aligned (low 32 bits of a full pointer ARE the
+// compressed offset + tag).
+//
+// ShadowHook note: shadowhook_intercept_instr_addr installs a PRE
+// callback only (intercept, NOT replace). After the callback returns,
+// execution continues at the hooked instruction with registers and
+// memory untouched — the callbacks below never modify ctx.
+
+#include "MakoGateHook.h"
+
+#include <atomic>
+#include <cerrno>
+#include <chrono>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <string>
+#include <thread>
+
+#include <dlfcn.h>
+#include <elf.h>
+#include <fcntl.h>
+#include <link.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include "shadowhook.h"
+
+#include "../BoxCore.h"
+#include "../Log.h"
+
+// ---------------------------------------------------------------------------
+// Patch 61 constants — Mako libapp.so, Dart 3.13.4, v2.4.3 / versionCode 209
+// ---------------------------------------------------------------------------
+
+// BuildID verified against the real libapp.so on 2026-12-04:
+//   readelf -n libapp.so -> Build ID: b204e8b0a140e419200a7a0858e91244
+static const char *kLibappBuildIdHex = "b204e8b0a140e419200a7a0858e91244";
+// Snapshot hash, present as ASCII in .rodata (verified in the same file).
+static const char *kSnapshotHash = "0451907c2eaa8467e848c0067bfe8ed4";
+
+// File offsets in libapp.so (NOT runtime addresses — base is added later).
+static const uintptr_t kProceedEntry = 0x65a060;
+static const uintptr_t kHandleResponseEntry = 0x663938;
+static const uintptr_t kProceedCollapse = 0x65a324;
+static const uintptr_t kGate1 = 0x664398;
+static const uintptr_t kBusinessStatus = 0x664274;
+static const uintptr_t kCatchAll = 0x6642cc;
+
+// Dart class ids (Blutter Classes table for this snapshot).
+static const uint32_t kCidApiException = 431;   // {fbitmap:12, sid:45, size:20}
+static const uint32_t kCidResponse = 2778;      // {fbitmap:0, size:44}
+static const uint32_t kCidOneByteString = 94;   // {lenOffset:8, dataOffset:16}
+static const uint32_t kCidTwoByteString = 95;   // {lenOffset:8, dataOffset:16}
+static const uint32_t kCidNull = 172;
+
+// ApiException layout (size 0x14 = 20 bytes):
+//   code    real offset 8,  raw int64 (NO Smi shift — see header comment)
+//   message real offset 16, 32-bit compressed pointer to a String
+static const size_t kExCodeOff = 8;
+static const size_t kExMsgOff = 16;
+// Response.statusCode: real offset 20, 32-bit Smi (>> 1).
+static const size_t kRespStatusOff = 20;
+// String layout: tag at real+0, len (Smi) at real+8, data at real+16.
+static const size_t kStrLenOff = 8;
+static const size_t kStrDataOff = 16;
+
+// LiveTrace value cap (matches LiveTrace.PREVIEW_MAX_NATIVE = 120).
+static const size_t kValueMax = 120;
+// Per-process cap on Mako-Gate lines (own counter, Patch 61).
+static const int kMakoTraceCap = 500;
+
+// Watcher: poll every 500 ms, up to 10 minutes.
+static const int kWatcherTries = 1200;
+static const int kWatcherPollMs = 500;
+
+// ---------------------------------------------------------------------------
+// Patch 61: HookHealth from native — copy of BoxCore.cpp's
+// recordHookHealth (same fail-silent pattern: fresh FindClass per call,
+// ExceptionClear everywhere). Keys used here: "mako.Gate.libapp" and
+// "mako.Gate.hooks" only.
+// ---------------------------------------------------------------------------
+
+static void recordHookHealth(JNIEnv *env, const char *key,
+                             const char *status, const char *reason) {
+    if (env == nullptr || key == nullptr || status == nullptr) {
+        return;
+    }
+    jclass cls = env->FindClass("top/niunaijun/blackbox/app/HookHealth");
+    if (cls == nullptr) {
+        env->ExceptionClear();
+        return;
+    }
+    jmethodID mid = env->GetStaticMethodID(cls, "record",
+            "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V");
+    if (mid == nullptr) {
+        env->ExceptionClear();
+        env->DeleteLocalRef(cls);
+        return;
+    }
+    jstring jkey = env->NewStringUTF(key);
+    jstring jstatus = env->NewStringUTF(status);
+    jstring jreason = env->NewStringUTF(reason == nullptr ? "" : reason);
+    if (jkey != nullptr && jstatus != nullptr && jreason != nullptr) {
+        env->CallStaticVoidMethod(cls, mid, jkey, jstatus, jreason);
+    }
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+    }
+    if (jkey != nullptr) env->DeleteLocalRef(jkey);
+    if (jstatus != nullptr) env->DeleteLocalRef(jstatus);
+    if (jreason != nullptr) env->DeleteLocalRef(jreason);
+    env->DeleteLocalRef(cls);
+}
+
+#if defined(__aarch64__)
+
+// ---------------------------------------------------------------------------
+// Patch 61: own LiveTrace plumbing — copy of the NativeIOHook pattern
+// (initTrace / emitNativeTrace / getTraceEnv / traceGate), with SEPARATE
+// file-scope globals so the two emitters never share state.
+// ---------------------------------------------------------------------------
+
+thread_local bool s_inMakoLog = false;
+static std::atomic<int> s_makoEmitted{0};
+static std::string g_makoDiagDir;            // <filesDir>/diagnostics
+static std::string g_makoTraceFlagPath;      // <filesDir>/diagnostics/live-trace.enabled
+static std::atomic<long> s_makoTracePollMs{0};
+static std::atomic<bool> s_makoTraceFlagOn{false};
+static std::atomic<bool> s_makoTraceReady{false};
+static jclass g_makoLiveTraceClass = nullptr;  // global ref, set by initTrace
+static jmethodID g_makoRecordSampledMid = nullptr;
+
+// Cheap off-gate: poll the flag file at most once per second (the file
+// itself is the cross-process switch — the host creates/deletes it).
+static bool traceGate() {
+    if (!s_makoTraceReady.load(std::memory_order_acquire)) return false;
+    struct timespec ts{};
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    long nowMs = static_cast<long>(ts.tv_sec) * 1000L + ts.tv_nsec / 1000000L;
+    long last = s_makoTracePollMs.load(std::memory_order_relaxed);
+    if (nowMs - last < 1000) {
+        return s_makoTraceFlagOn.load(std::memory_order_relaxed);
+    }
+    s_makoTracePollMs.store(nowMs, std::memory_order_relaxed);
+    bool on = !g_makoTraceFlagPath.empty() &&
+              ::access(g_makoTraceFlagPath.c_str(), F_OK) == 0;
+    s_makoTraceFlagOn.store(on, std::memory_order_relaxed);
+    return on;
+}
+
+// JNIEnv for the calling thread. Follows BoxCore::ensureEnvCreated's
+// precedent: an unattached native thread is attached and stays attached
+// for the process lifetime (the Dart isolate thread is a native thread
+// not attached to the JVM). Fail-silent: null means "skip this line".
+static JNIEnv *getTraceEnv() {
+    JavaVM *vm = BoxCore::getJavaVM();
+    if (vm == nullptr) return nullptr;
+    JNIEnv *env = nullptr;
+    if (vm->GetEnv(reinterpret_cast<void **>(&env), JNI_VERSION_1_6) == JNI_OK) {
+        return env;
+    }
+    if (vm->AttachCurrentThread(&env, nullptr) == JNI_OK) {
+        return env;
+    }
+    return nullptr;
+}
+
+// One Mako-Gate line into LiveTrace.recordSampled. Never throws, never
+// blocks the hooked Dart call beyond one JNI round-trip. sampleKey may
+// be nullptr (= record every call — LiveTrace.recordInternal skips
+// sampling for a null key); a non-null key folds at 1/sec on the Java
+// side. Source is always "BY_DESIGN": log-only observation, as Patch
+// 55's Toast/Socket lines use.
+static void emitMakoTrace(const char *api, const char *source,
+                          const std::string &value, bool ok,
+                          const char *reason, const char *sampleKey) {
+    if (s_inMakoLog) return;
+    if (!traceGate()) return;
+    if (s_makoEmitted.load(std::memory_order_relaxed) >= kMakoTraceCap) {
+        return;
+    }
+    s_inMakoLog = true;
+    int savedErrno = errno;
+    JNIEnv *env = getTraceEnv();
+    if (env != nullptr && g_makoLiveTraceClass != nullptr &&
+        g_makoRecordSampledMid != nullptr) {
+        // Keep values within the 120-char native preview cap, and strip
+        // NULs (NewStringUTF stops at the first NUL — a Dart string
+        // containing one would otherwise truncate the value silently).
+        std::string v;
+        v.reserve(value.size());
+        for (size_t i = 0; i < value.size() && v.size() < kValueMax; ++i) {
+            if (value[i] != '\0') v.push_back(value[i]);
+        }
+        jstring japi = env->NewStringUTF(api);
+        jstring jsource = env->NewStringUTF(source);
+        jstring jvalue = env->NewStringUTF(v.c_str());
+        jstring jreason = env->NewStringUTF(reason == nullptr ? "ok" : reason);
+        jstring jkey = sampleKey == nullptr ? nullptr
+                                            : env->NewStringUTF(sampleKey);
+        if (japi != nullptr && jsource != nullptr && jvalue != nullptr &&
+            jreason != nullptr && (sampleKey == nullptr || jkey != nullptr)) {
+            env->CallStaticVoidMethod(g_makoLiveTraceClass, g_makoRecordSampledMid,
+                                      japi, jsource, jvalue,
+                                      ok ? JNI_TRUE : JNI_FALSE, jreason, jkey);
+        }
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        if (japi != nullptr) env->DeleteLocalRef(japi);
+        if (jsource != nullptr) env->DeleteLocalRef(jsource);
+        if (jvalue != nullptr) env->DeleteLocalRef(jvalue);
+        if (jreason != nullptr) env->DeleteLocalRef(jreason);
+        if (jkey != nullptr) env->DeleteLocalRef(jkey);
+        s_makoEmitted.fetch_add(1, std::memory_order_relaxed);
+    }
+    errno = savedErrno;
+    s_inMakoLog = false;
+}
+
+// Patch 61: native Live Trace setup — copy of NativeIOHook::initTrace
+// (BlackBoxCore.getContext -> getFilesDir -> diagnostics dir +
+// live-trace.enabled flag path; cache LiveTrace.recordSampled).
+// Every step fail-silent: a null anywhere leaves tracing off
+// (s_makoTraceReady == false) and the hooks still install, with
+// HookHealth as the only channel. The ready flag is set only on full
+// success, so a failed first attempt can be retried by a later
+// install() call.
+static void initTrace(JNIEnv *env) {
+    if (env == nullptr) return;
+    if (s_makoTraceReady.load(std::memory_order_acquire)) return;
+    jclass bbClass = env->FindClass("top/niunaijun/blackbox/BlackBoxCore");
+    if (bbClass == nullptr) {
+        env->ExceptionClear();
+        return;
+    }
+    jmethodID getCtx = env->GetStaticMethodID(bbClass, "getContext",
+                                              "()Landroid/content/Context;");
+    if (getCtx == nullptr) {
+        env->ExceptionClear();
+        env->DeleteLocalRef(bbClass);
+        return;
+    }
+    jobject ctx = env->CallStaticObjectMethod(bbClass, getCtx);
+    if (ctx == nullptr || env->ExceptionCheck()) {
+        env->ExceptionClear();
+        env->DeleteLocalRef(bbClass);
+        return;
+    }
+    jclass ctxClass = env->GetObjectClass(ctx);
+    jmethodID getFilesDir = env->GetMethodID(ctxClass, "getFilesDir",
+                                             "()Ljava/io/File;");
+    jobject dir = nullptr;
+    if (getFilesDir != nullptr) {
+        dir = env->CallObjectMethod(ctx, getFilesDir);
+    }
+    if (dir == nullptr || env->ExceptionCheck()) {
+        env->ExceptionClear();
+        env->DeleteLocalRef(ctx);
+        env->DeleteLocalRef(bbClass);
+        return;
+    }
+    jclass fileClass = env->GetObjectClass(dir);
+    jmethodID getAbs = env->GetMethodID(fileClass, "getAbsolutePath",
+                                        "()Ljava/lang/String;");
+    jstring path = nullptr;
+    if (getAbs != nullptr) {
+        path = (jstring) env->CallObjectMethod(dir, getAbs);
+    }
+    if (path == nullptr || env->ExceptionCheck()) {
+        env->ExceptionClear();
+        env->DeleteLocalRef(dir);
+        env->DeleteLocalRef(ctx);
+        env->DeleteLocalRef(bbClass);
+        return;
+    }
+    const char *chars = env->GetStringUTFChars(path, nullptr);
+    if (chars == nullptr) {
+        env->ExceptionClear();
+        env->DeleteLocalRef(path);
+        env->DeleteLocalRef(dir);
+        env->DeleteLocalRef(ctx);
+        env->DeleteLocalRef(bbClass);
+        return;
+    }
+    g_makoDiagDir = std::string(chars) + "/diagnostics";
+    g_makoTraceFlagPath = g_makoDiagDir + "/live-trace.enabled";
+    env->ReleaseStringUTFChars(path, chars);
+    env->DeleteLocalRef(path);
+    env->DeleteLocalRef(dir);
+    env->DeleteLocalRef(ctx);
+    env->DeleteLocalRef(bbClass);
+    // Cache the up-call (class + method id) now, not per hooked call.
+    // Signature verified against LiveTrace.java:
+    //   recordSampled(String api, String source, String value,
+    //                 boolean ok, String reason, String sampleKey)
+    jclass local = env->FindClass("top/niunaijun/blackbox/app/LiveTrace");
+    if (local == nullptr) {
+        env->ExceptionClear();
+        return;
+    }
+    jmethodID mid = env->GetStaticMethodID(local, "recordSampled",
+            "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZLjava/lang/String;Ljava/lang/String;)V");
+    if (mid == nullptr) {
+        env->ExceptionClear();
+        env->DeleteLocalRef(local);
+        return;
+    }
+    g_makoLiveTraceClass = (jclass) env->NewGlobalRef(local);
+    env->DeleteLocalRef(local);
+    if (g_makoLiveTraceClass == nullptr) {
+        env->ExceptionClear();
+        return;
+    }
+    g_makoRecordSampledMid = mid;
+    s_makoTraceReady.store(true, std::memory_order_release);
+}
+
+// ---------------------------------------------------------------------------
+// Patch 61: guarded Dart-heap reads. A hook must never crash the clone:
+// every dereference goes through these helpers — null check, alignment
+// check, and an msync page check before touching heap memory. On ANY
+// decode failure the caller logs the failure and continues.
+// ---------------------------------------------------------------------------
+
+static long pageSizeCached() {
+    static long ps = 0;
+    if (ps <= 0) {
+        ps = sysconf(_SC_PAGESIZE);
+        if (ps <= 0) ps = 4096;
+    }
+    return ps;
+}
+
+// True iff every byte in [addr, addr+len) sits on a mapped page.
+// msync(MS_ASYNC) touches no data — it only faults the page tables —
+// so a bad address fails here instead of segfaulting the Dart isolate.
+static bool isReadable(uintptr_t addr, size_t len) {
+    if (addr == 0 || len == 0) return false;
+    if (addr + len - 1 < addr) return false;  // wrap
+    long ps = pageSizeCached();
+    uintptr_t firstPage = addr & ~(uintptr_t)(ps - 1);
+    uintptr_t lastPage = (addr + len - 1) & ~(uintptr_t)(ps - 1);
+    if (::msync((void *) firstPage, 1, MS_ASYNC) != 0) return false;
+    if (lastPage != firstPage &&
+        ::msync((void *) lastPage, 1, MS_ASYNC) != 0) return false;
+    return true;
+}
+
+static bool readU32(uintptr_t addr, uint32_t &out) {
+    if (!isReadable(addr, sizeof(uint32_t))) return false;
+    std::memcpy(&out, (const void *) addr, sizeof(out));
+    return true;
+}
+
+static bool readI64(uintptr_t addr, int64_t &out) {
+    if (!isReadable(addr, sizeof(int64_t))) return false;
+    std::memcpy(&out, (const void *) addr, sizeof(out));
+    return true;
+}
+
+// Heap base from the Dart HEAP_BITS register (x28):
+//   HEAP_BITS = write_barrier_mask << 32 | heap_base >> 32
+// The low 32 bits are heap_base >> 32, so the base is recovered by
+// shifting them back up. 0 means "not a Dart thread / not initialised".
+static uint64_t heapBaseFrom(shadowhook_cpu_context_t *ctx) {
+    if (ctx == nullptr) return 0;
+    return ((uint64_t)(uint32_t) ctx->regs[28]) << 32;
+}
+
+// Decompress a tagged Dart pointer to the real object address.
+// tagged: the 64-bit register/stack value. Its low 32 bits are the
+// compressed tagged pointer (bit 0 set for heap objects); adding the
+// 4GB-aligned heap base reconstructs the full address, then the tag
+// bit is removed. Returns false when the value is not a tagged heap
+// object or the object header is unreadable.
+static bool decompressTagged(uint64_t tagged, uint64_t heapBase,
+                             uint64_t &realOut) {
+    if ((tagged & 1) == 0) return false;  // Smi (or null) — not an object
+    if (heapBase == 0) return false;
+    uint64_t decompressed = heapBase + (int64_t)(int32_t)(uint32_t) tagged;
+    if (decompressed == 0) return false;
+    uint64_t real = decompressed - 1;
+    if ((real & 7) != 0) return false;  // Dart objects are 8-byte aligned
+    if (!isReadable(real, 8)) return false;
+    realOut = real;
+    return true;
+}
+
+// Class id from the object tag word: cid = (tag >> 12) & 0xFFFFF.
+static bool getCid(uint64_t real, uint32_t &cidOut) {
+    uint32_t tag = 0;
+    if (!readU32(real, tag)) return false;
+    cidOut = (tag >> 12) & 0xFFFFF;
+    return true;
+}
+
+static void appendUtf8(std::string &out, uint32_t cp) {
+    if (cp < 0x80) {
+        out.push_back((char) cp);
+    } else if (cp < 0x800) {
+        out.push_back((char) (0xC0 | (cp >> 6)));
+        out.push_back((char) (0x80 | (cp & 0x3F)));
+    } else {
+        out.push_back((char) (0xE0 | (cp >> 12)));
+        out.push_back((char) (0x80 | ((cp >> 6) & 0x3F)));
+        out.push_back((char) (0x80 | (cp & 0x3F)));
+    }
+}
+
+// Decode a Dart String (cid 94 OneByteString / 95 TwoByteString) from a
+// tagged pointer. Mirrors the Blutter Frida decoder (getDartString /
+// getDartTwoByteString): len at real+8 is a Smi (>> 1), data at real+16.
+// OneByteString bytes are Latin-1 (converted to UTF-8); TwoByteString
+// units are UTF-16 (BMP converted to UTF-8, surrogates / unpaired
+// units become '?'). len sanity cap 512; at most maxChars code points
+// are copied into the log value. Returns false on any decode failure.
+static bool decodeDartString(uint64_t tagged, uint64_t heapBase,
+                             std::string &out, size_t maxChars) {
+    uint64_t real = 0;
+    if (!decompressTagged(tagged, heapBase, real)) return false;
+    uint32_t cid = 0;
+    if (!getCid(real, cid)) return false;
+    if (cid != kCidOneByteString && cid != kCidTwoByteString) return false;
+    uint32_t lenRaw = 0;
+    if (!readU32(real + kStrLenOff, lenRaw)) return false;
+    uint32_t len = lenRaw >> 1;  // Smi
+    if (len > 512) return false;
+    if (len == 0) {
+        out.clear();
+        return true;
+    }
+    size_t dataBytes = (cid == kCidOneByteString) ? (size_t) len
+                                                  : (size_t) len * 2;
+    if (!isReadable(real + kStrDataOff, dataBytes)) return false;
+    // Copy the data region first, then decode from the local copy.
+    std::string buf(dataBytes, '\0');
+    std::memcpy(&buf[0], (const void *) (real + kStrDataOff), dataBytes);
+    out.clear();
+    size_t chars = 0;
+    if (cid == kCidOneByteString) {
+        for (uint32_t i = 0; i < len && chars < maxChars; ++i, ++chars) {
+            appendUtf8(out, (uint8_t) buf[i]);  // Latin-1 -> UTF-8
+        }
+    } else {
+        uint32_t i = 0;
+        while (i < len && chars < maxChars) {
+            uint16_t u = 0;
+            std::memcpy(&u, buf.data() + (size_t) i * 2, sizeof(u));
+            ++i;
+            ++chars;
+            if (u >= 0xD800 && u <= 0xDBFF && i < len) {
+                // High surrogate: consume a following low surrogate as
+                // one '?' (a lone high surrogate is also '?').
+                uint16_t u2 = 0;
+                std::memcpy(&u2, buf.data() + (size_t) i * 2, sizeof(u2));
+                if (u2 >= 0xDC00 && u2 <= 0xDFFF) ++i;
+                out.push_back('?');
+            } else if (u >= 0xD800 && u <= 0xDFFF) {
+                out.push_back('?');  // lone / unpaired surrogate
+            } else {
+                appendUtf8(out, u);
+            }
+        }
+    }
+    return true;
+}
+
+// Scan Dart-stack args 0-3 (from x15 = SPREG, 8 bytes each) for an
+// object whose cid is in cids[], mirroring the Frida script's
+// findArgByClassName (which tolerates the hidden type-args slot by
+// scanning instead of assuming a fixed slot). Returns the tagged value
+// and real address of the first match.
+static bool findArgByCid(shadowhook_cpu_context_t *ctx, uint64_t heapBase,
+                         const uint32_t *cids, size_t nCids,
+                         uint64_t &taggedOut, uint64_t &realOut) {
+    if (ctx == nullptr || heapBase == 0 || cids == nullptr || nCids == 0) {
+        return false;
+    }
+    uint64_t sp = ctx->regs[15];  // x15 = SPREG
+    if (!isReadable(sp, 8 * 4)) return false;
+    for (int idx = 0; idx < 4; ++idx) {
+        uint64_t arg = 0;
+        std::memcpy(&arg, (const void *) (sp + (uintptr_t) idx * 8),
+                    sizeof(arg));
+        if ((arg & 1) == 0) continue;  // Smi — not an object
+        uint64_t real = 0;
+        if (!decompressTagged(arg, heapBase, real)) continue;
+        uint32_t cid = 0;
+        if (!getCid(real, cid)) continue;
+        for (size_t k = 0; k < nCids; ++k) {
+            if (cid == cids[k]) {
+                taggedOut = arg;
+                realOut = real;
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+// Decode the ApiException in x0 at a throw site. Returns true when the
+// code was read (the message is best-effort: on failure msgOut is
+// "(message-undecoded)" but the code is still valid). Returns false
+// with failOut naming the problem when the exception itself cannot be
+// decoded — the caller logs failOut and continues.
+static bool decodeApiException(uint64_t x0, uint64_t heapBase,
+                               int64_t &codeOut, std::string &msgOut,
+                               std::string &failOut) {
+    if ((x0 & 1) == 0) {
+        failOut = "(x0 not a tagged object)";
+        return false;
+    }
+    uint64_t real = 0;
+    if (!decompressTagged(x0, heapBase, real)) {
+        failOut = "(ApiException unreadable)";
+        return false;
+    }
+    uint32_t cid = 0;
+    if (!getCid(real, cid)) {
+        failOut = "(cid unreadable)";
+        return false;
+    }
+    if (cid != kCidApiException) {
+        failOut = "(cid!=431)";
+        return false;
+    }
+    // code at real+8: RAW int64 — the asm stores the already-decoded
+    // int (see the header comment). Do NOT shift: shifting would turn
+    // a 404 into 202. Only -1/0 survive a shift, and those are raw too.
+    int64_t code = 0;
+    if (!readI64(real + kExCodeOff, code)) {
+        failOut = "(code unreadable)";
+        return false;
+    }
+    codeOut = code;
+    uint32_t msgCompressed = 0;
+    if (!readU32(real + kExMsgOff, msgCompressed)) {
+        msgOut = "(message-undecoded)";
+        return true;
+    }
+    if (msgCompressed == 0) {
+        msgOut = "(message-null)";
+        return true;
+    }
+    // message at real+16: 32-bit compressed pointer to a String.
+    uint64_t msgTagged = heapBase + (int64_t)(int32_t) msgCompressed;
+    std::string msg;
+    if (!decodeDartString(msgTagged, heapBase, msg, 100)) {
+        msgOut = "(message-undecoded)";
+        return true;
+    }
+    msgOut = msg;
+    return true;
+}
+
+// ---------------------------------------------------------------------------
+// Patch 61: interceptors (pre callbacks). Execution continues at the
+// hooked instruction automatically after the callback returns — the
+// callbacks NEVER modify registers or memory. Each body is wrapped in
+// try/catch(...) and saves/restores errno around the JNI up-call, so
+// no C++ exception and no errno clobber can ever escape into Dart.
+// ---------------------------------------------------------------------------
+
+static void doProceedEntry(shadowhook_cpu_context_t *ctx) {
+    uint64_t heapBase = heapBaseFrom(ctx);
+    if (heapBase == 0) return;
+    static const uint32_t kStringCids[] = {kCidOneByteString, kCidTwoByteString};
+    uint64_t tagged = 0, real = 0;
+    if (findArgByCid(ctx, heapBase, kStringCids, 2, tagged, real)) {
+        std::string path;
+        if (!decodeDartString(tagged, heapBase, path, 100)) {
+            emitMakoTrace("Mako.Gate.proceed", "BY_DESIGN",
+                          "[MAKO-GATE] proceed path=(path-undecoded)",
+                          true, "ok", "MakoGate.entry");
+            return;
+        }
+        // Mako makes many non-login API calls — only login paths are
+        // logged, to keep the ring buffer for the toast moment.
+        if (path.find("login") == std::string::npos) return;
+        emitMakoTrace("Mako.Gate.proceed", "BY_DESIGN",
+                      "[MAKO-GATE] proceed path=" + path,
+                      true, "ok", "MakoGate.entry");
+    } else {
+        emitMakoTrace("Mako.Gate.proceed", "BY_DESIGN",
+                      "[MAKO-GATE] proceed path=(path-undecoded)",
+                      true, "ok", "MakoGate.entry");
+    }
+}
+
+static void doHandleResponseEntry(shadowhook_cpu_context_t *ctx) {
+    uint64_t heapBase = heapBaseFrom(ctx);
+    if (heapBase == 0) return;
+    static const uint32_t kRespCids[] = {kCidResponse};
+    uint64_t tagged = 0, real = 0;
+    bool hasResp = false;
+    int statusCode = 0;
+    if (findArgByCid(ctx, heapBase, kRespCids, 1, tagged, real)) {
+        uint32_t scRaw = 0;
+        // statusCode at real+20 is a 32-bit Smi (>> 1) — proven by the
+        // Gate-1 check itself: ldur w1, [x0, #0x13] (tagged+0x13 =
+        // real+20) compared against 0x190 = 200<<1.
+        if (readU32(real + kRespStatusOff, scRaw)) {
+            hasResp = true;
+            statusCode = (int32_t) scRaw >> 1;
+        }
+    }
+    if (!hasResp) {
+        emitMakoTrace("Mako.Gate.handleResponse", "BY_DESIGN",
+                      "[MAKO-GATE] handleResponse "
+                      "(Response not found in args 0-3)",
+                      true, "ok", "MakoGate.entry");
+        return;
+    }
+    static const uint32_t kStringCids[] = {kCidOneByteString, kCidTwoByteString};
+    std::string path;
+    bool hasPath = false;
+    if (findArgByCid(ctx, heapBase, kStringCids, 2, tagged, real)) {
+        hasPath = decodeDartString(tagged, heapBase, path, 100);
+    }
+    // Log login calls, plus calls whose path could not be decoded but
+    // which DID carry a Response (the statusCode is still evidence).
+    // A decoded non-login path is skipped (ring-buffer noise).
+    if (hasPath && path.find("login") == std::string::npos) return;
+    std::string value = "[MAKO-GATE] handleResponse statusCode=" +
+                        std::to_string(statusCode) + " path=" +
+                        (hasPath ? path : "(path-undecoded)");
+    emitMakoTrace("Mako.Gate.handleResponse", "BY_DESIGN", value,
+                  true, "ok", "MakoGate.entry");
+}
+
+// tag: short tag for the value ("PROCEED-COLLAPSE", "GATE-1",
+// "BUSINESS-STATUS", "CATCH-ALL"); api: the LiveTrace api name.
+static void doThrowSite(shadowhook_cpu_context_t *ctx,
+                        const char *tag, const char *api) {
+    uint64_t heapBase = heapBaseFrom(ctx);
+    if (heapBase == 0 || ctx == nullptr) return;
+    // x0 holds the ApiException being thrown at every throw site.
+    int64_t code = 0;
+    std::string msg;
+    std::string fail;
+    std::string value;
+    if (decodeApiException(ctx->regs[0], heapBase, code, msg, fail)) {
+        value = std::string("[MAKO-GATE] ") + tag + " code=" +
+                std::to_string(code) + " message=" + msg;
+    } else {
+        value = std::string("[MAKO-GATE] ") + tag + " " + fail;
+    }
+    // Throw sites are rare — record every call (null sampleKey).
+    emitMakoTrace(api, "BY_DESIGN", value, true, "ok", nullptr);
+}
+
+static void onProceedEntry(shadowhook_cpu_context_t *ctx, void *data) {
+    (void) data;
+    int savedErrno = errno;
+    try { doProceedEntry(ctx); } catch (...) { /* never escape into Dart */ }
+    errno = savedErrno;
+}
+
+static void onHandleResponseEntry(shadowhook_cpu_context_t *ctx, void *data) {
+    (void) data;
+    int savedErrno = errno;
+    try { doHandleResponseEntry(ctx); } catch (...) { /* never escape */ }
+    errno = savedErrno;
+}
+
+enum ThrowSite {
+    kSiteProceedCollapse = 0,
+    kSiteGate1 = 1,
+    kSiteBusinessStatus = 2,
+    kSiteCatchAll = 3,
+};
+
+static void onThrowSite(shadowhook_cpu_context_t *ctx, void *data) {
+    int savedErrno = errno;
+    try {
+        switch ((uintptr_t) data) {
+            case kSiteProceedCollapse:
+                doThrowSite(ctx, "PROCEED-COLLAPSE",
+                            "Mako.Gate.PROCEED-COLLAPSE");
+                break;
+            case kSiteGate1:
+                doThrowSite(ctx, "GATE-1", "Mako.Gate.GATE-1");
+                break;
+            case kSiteBusinessStatus:
+                doThrowSite(ctx, "BUSINESS-STATUS",
+                            "Mako.Gate.BUSINESS-STATUS");
+                break;
+            case kSiteCatchAll:
+                doThrowSite(ctx, "CATCH-ALL", "Mako.Gate.CATCH-ALL");
+                break;
+            default:
+                break;
+        }
+    } catch (...) { /* never escape into Dart */ }
+    errno = savedErrno;
+}
+
+// ---------------------------------------------------------------------------
+// Patch 61: libapp.so build verification. A Mako update changes the
+// offsets, so hooking an unverified build could crash the clone —
+// verify BEFORE any intercept is installed.
+//   1. Parse .note.gnu.build-id from the ELF at the loaded path and
+//      compare its hex to the known BuildID.
+//   2. If the file cannot be read as an ELF (or has no build-id note),
+//      fall back to searching the file for the ASCII snapshot hash —
+//      it is in .rodata. This also covers the extractNativeLibs=false
+//      case, where the loaded path may be the APK itself (base.apk)
+//      rather than an extracted .so: the hash is still findable in it.
+// Returns 1 (build-id), 2 (snapshot hash), 0 (neither), -1 (unreadable).
+// ---------------------------------------------------------------------------
+
+static bool hexEncodeLower(const uint8_t *bytes, size_t n,
+                           std::string &out) {
+    static const char kHex[] = "0123456789abcdef";
+    out.clear();
+    out.reserve(n * 2);
+    for (size_t i = 0; i < n; ++i) {
+        out.push_back(kHex[(bytes[i] >> 4) & 0xF]);
+        out.push_back(kHex[bytes[i] & 0xF]);
+    }
+    return true;
+}
+
+static bool elfBuildIdMatches(int fd, const char *wantHex) {
+    if (lseek(fd, 0, SEEK_SET) < 0) return false;
+    Elf64_Ehdr ehdr{};
+    if (::read(fd, &ehdr, sizeof(ehdr)) != (ssize_t) sizeof(ehdr)) {
+        return false;
+    }
+    if (std::memcmp(ehdr.e_ident, ELFMAG, SELFMAG) != 0) return false;
+    if (ehdr.e_ident[EI_CLASS] != ELFCLASS64) return false;
+    if (ehdr.e_phnum == 0 || ehdr.e_phnum > 128) return false;
+    if (lseek(fd, (off_t) ehdr.e_phoff, SEEK_SET) < 0) return false;
+    std::string phdrs(sizeof(Elf64_Phdr) * ehdr.e_phnum, '\0');
+    if (::read(fd, &phdrs[0], phdrs.size()) != (ssize_t) phdrs.size()) {
+        return false;
+    }
+    for (uint16_t i = 0; i < ehdr.e_phnum; ++i) {
+        Elf64_Phdr ph{};
+        std::memcpy(&ph, phdrs.data() + (size_t) i * sizeof(ph),
+                    sizeof(ph));
+        if (ph.p_type != PT_NOTE) continue;
+        if (ph.p_filesz == 0 || ph.p_filesz > 1024 * 1024) continue;
+        if (lseek(fd, (off_t) ph.p_offset, SEEK_SET) < 0) continue;
+        std::string notes((size_t) ph.p_filesz, '\0');
+        if (::read(fd, &notes[0], notes.size()) != (ssize_t) notes.size()) {
+            continue;
+        }
+        // Walk notes: namesz / descsz / type (u32, little-endian —
+        // arm64 is LE), name (4-aligned), desc (4-aligned).
+        size_t off = 0;
+        while (off + 12 <= notes.size()) {
+            uint32_t namesz = 0, descsz = 0, type = 0;
+            std::memcpy(&namesz, notes.data() + off, 4);
+            std::memcpy(&descsz, notes.data() + off + 4, 4);
+            std::memcpy(&type, notes.data() + off + 8, 4);
+            size_t nameOff = off + 12;
+            size_t descOff = nameOff + ((namesz + 3) & ~3u);
+            if (descOff + descsz > notes.size()) break;
+            // NT_GNU_BUILD_ID (3), name "GNU".
+            if (type == NT_GNU_BUILD_ID && namesz >= 4 &&
+                std::memcmp(notes.data() + nameOff, "GNU", 3) == 0) {
+                std::string hex;
+                hexEncodeLower((const uint8_t *) notes.data() + descOff,
+                               descsz, hex);
+                return hex == wantHex;
+            }
+            size_t next = descOff + ((descsz + 3) & ~3u);
+            if (next <= off) break;
+            off = next;
+        }
+    }
+    return false;
+}
+
+static bool fileContainsString(int fd, const char *needle) {
+    size_t nlen = std::strlen(needle);
+    if (nlen == 0) return false;
+    if (lseek(fd, 0, SEEK_SET) < 0) return false;
+    std::string window;
+    char chunk[1024 * 1024];
+    for (;;) {
+        ssize_t r = ::read(fd, chunk, sizeof(chunk));
+        if (r < 0) return false;
+        if (r == 0) return false;
+        window.append(chunk, (size_t) r);
+        if (window.find(needle) != std::string::npos) return true;
+        // Keep only the overlap so a match split across chunks is seen.
+        if (window.size() > nlen - 1) {
+            window.erase(0, window.size() - (nlen - 1));
+        }
+    }
+}
+
+static int verifyLibappBuild(const char *path) {
+    int fd = ::open(path, O_RDONLY);
+    if (fd < 0) return -1;
+    if (elfBuildIdMatches(fd, kLibappBuildIdHex)) {
+        ::close(fd);
+        return 1;
+    }
+    if (fileContainsString(fd, kSnapshotHash)) {
+        ::close(fd);
+        return 2;
+    }
+    ::close(fd);
+    return 0;
+}
+
+// ---------------------------------------------------------------------------
+// Patch 61: hook installation (runs on the watcher thread, after the
+// build check passed).
+// ---------------------------------------------------------------------------
+
+struct SiteDef {
+    uintptr_t offset;
+    shadowhook_interceptor_t pre;
+    void *data;
+    const char *name;
+};
+
+static void installHooks(uintptr_t base) {
+    // ShadowHook must already be initialised: NativePropertyHook::install()
+    // calls shadowhook_init(SHADOWHOOK_MODE_SHARED, false) during
+    // enableIO, which runs before this JNI call. Only initialise here
+    // if it never ran (UNINIT). Any other errno is sticky (a retry
+    // returns the same code) — including the Diagnostics #21
+    // INIT_LINKER failure — so do not retry; fail without hooking.
+    int initErrno = shadowhook_get_init_errno();
+    if (initErrno != SHADOWHOOK_ERRNO_OK) {
+        if (initErrno == SHADOWHOOK_ERRNO_UNINIT) {
+            shadowhook_init(SHADOWHOOK_MODE_SHARED, false);
+            initErrno = shadowhook_get_init_errno();
+        }
+        if (initErrno != SHADOWHOOK_ERRNO_OK) {
+            char buf[96];
+            std::snprintf(buf, sizeof(buf),
+                          "shadowhook init failed, init_errno=%d", initErrno);
+            emitMakoTrace("Mako.Gate.install", "BY_DESIGN",
+                          "[MAKO-GATE] shadowhook not initialised, not hooking",
+                          false, buf, nullptr);
+            recordHookHealth(getTraceEnv(), "mako.Gate.hooks", "FAILED", buf);
+            return;
+        }
+    }
+
+    static const SiteDef kSites[] = {
+        {kProceedEntry, &onProceedEntry, nullptr, "proceed"},
+        {kHandleResponseEntry, &onHandleResponseEntry, nullptr, "handleResponse"},
+        {kProceedCollapse, &onThrowSite,
+         (void *) (uintptr_t) kSiteProceedCollapse, "PROCEED-COLLAPSE"},
+        {kGate1, &onThrowSite,
+         (void *) (uintptr_t) kSiteGate1, "GATE-1"},
+        {kBusinessStatus, &onThrowSite,
+         (void *) (uintptr_t) kSiteBusinessStatus, "BUSINESS-STATUS"},
+        {kCatchAll, &onThrowSite,
+         (void *) (uintptr_t) kSiteCatchAll, "CATCH-ALL"},
+    };
+    int okCount = 0;
+    std::string failed;
+    for (size_t i = 0; i < sizeof(kSites) / sizeof(kSites[0]); ++i) {
+        // Intercept, NOT replace: the pre-callback runs, then the
+        // original instruction executes. Non-null stub = success.
+        void *stub = shadowhook_intercept_instr_addr(
+            (void *) (base + kSites[i].offset), kSites[i].pre,
+            kSites[i].data, SHADOWHOOK_INTERCEPT_DEFAULT);
+        if (stub != nullptr) {
+            ++okCount;
+        } else {
+            if (!failed.empty()) failed += ",";
+            failed += kSites[i].name;
+        }
+    }
+    if (okCount == 6) {
+        emitMakoTrace("Mako.Gate.install", "BY_DESIGN",
+                      "[MAKO-GATE] 6/6 hooks installed",
+                      true, "ok", nullptr);
+        recordHookHealth(getTraceEnv(), "mako.Gate.hooks", "OK",
+                         "6/6 intercepts installed");
+        ALOGD("MakoGateHook: 6/6 intercepts installed");
+    } else {
+        std::string reason = "failed: " + failed;
+        emitMakoTrace("Mako.Gate.install", "BY_DESIGN",
+                      "[MAKO-GATE] hooks partial " +
+                      std::to_string(okCount) + "/6 failed: " + failed,
+                      false, reason.c_str(), nullptr);
+        recordHookHealth(getTraceEnv(), "mako.Gate.hooks", "FAILED",
+                         reason.c_str());
+        ALOGD("MakoGateHook: %d/6 intercepts installed, failed: %s",
+              okCount, failed.c_str());
+    }
+}
+
+// Watcher thread: polls for libapp.so (Mako loads it lazily via the
+// Flutter engine, after CloneLab's own init), verifies the build, then
+// installs the 6 intercepts. Exits after the 10-minute timeout with a
+// log line if libapp.so never appeared (e.g. Mako is not installed in
+// this virtual user — the common case, not an error).
+static void watcherMain() {
+    void *handle = nullptr;
+    for (int i = 0; i < kWatcherTries; ++i) {
+        handle = dlopen("libapp.so", RTLD_NOLOAD);
+        if (handle != nullptr) break;
+        std::this_thread::sleep_for(
+            std::chrono::milliseconds(kWatcherPollMs));
+    }
+    if (handle == nullptr) {
+        emitMakoTrace("Mako.Gate.install", "BY_DESIGN",
+                      "[MAKO-GATE] libapp.so not found after 10 min, "
+                      "watcher exiting",
+                      false, "timeout", nullptr);
+        recordHookHealth(getTraceEnv(), "mako.Gate.libapp", "FAILED",
+                         "libapp.so not found after 10 min");
+        return;
+    }
+    // NOTE: no dlclose — RTLD_NOLOAD does not take a reference, and
+    // the handle is only used for dlinfo below.
+    struct link_map *lm = nullptr;
+    if (dlinfo(handle, RTLD_DI_LINKMAP, &lm) != 0 || lm == nullptr) {
+        emitMakoTrace("Mako.Gate.install", "BY_DESIGN",
+                      "[MAKO-GATE] libapp.so dlinfo failed, not hooking",
+                      false, "dlinfo failed", nullptr);
+        recordHookHealth(getTraceEnv(), "mako.Gate.libapp", "FAILED",
+                         "dlinfo failed");
+        return;
+    }
+    uintptr_t base = (uintptr_t) lm->l_addr;
+    const char *path = lm->l_name;
+    if (base == 0 || path == nullptr || path[0] == '\0') {
+        emitMakoTrace("Mako.Gate.install", "BY_DESIGN",
+                      "[MAKO-GATE] libapp.so has no base/path, not hooking",
+                      false, "no base/path", nullptr);
+        recordHookHealth(getTraceEnv(), "mako.Gate.libapp", "FAILED",
+                         "no base/path");
+        return;
+    }
+    int verified = verifyLibappBuild(path);
+    if (verified <= 0) {
+        emitMakoTrace("Mako.Gate.install", "BY_DESIGN",
+                      "[MAKO-GATE] libapp.so build mismatch, not hooking",
+                      false, "build mismatch", nullptr);
+        recordHookHealth(getTraceEnv(), "mako.Gate.libapp", "FAILED",
+                         "build mismatch");
+        ALOGD("MakoGateHook: build check failed for %s, not hooking", path);
+        return;
+    }
+    emitMakoTrace("Mako.Gate.install", "BY_DESIGN",
+                  std::string("[MAKO-GATE] libapp.so build verified (") +
+                  (verified == 1 ? "build-id" : "snapshot-hash") + ")",
+                  true, "ok", nullptr);
+    recordHookHealth(getTraceEnv(), "mako.Gate.libapp", "OK",
+                     verified == 1 ? "build-id verified"
+                                   : "snapshot-hash verified");
+    ALOGD("MakoGateHook: libapp.so build verified (%s), base=%p",
+          verified == 1 ? "build-id" : "snapshot-hash", (void *) base);
+    installHooks(base);
+}
+
+static std::atomic<bool> s_watcherStarted{false};
+
+void MakoGateHook::install(JNIEnv *env) {
+    if (env != nullptr) initTrace(env);
+    bool expected = false;
+    if (!s_watcherStarted.compare_exchange_strong(expected, true)) {
+        return;  // already started — one watcher per process
+    }
+    try {
+        // No thread primitive exists elsewhere in this codebase (no
+        // std::thread / pthread use outside third_party); std::thread
+        // matches the <mutex> / <atomic> already used here. Detached:
+        // the watcher owns its own lifetime (up to 10 min) and the JNI
+        // caller must never block on it.
+        std::thread(watcherMain).detach();
+    } catch (...) {
+        s_watcherStarted.store(false);
+        if (env != nullptr) {
+            recordHookHealth(env, "mako.Gate.libapp", "FAILED",
+                             "watcher thread spawn failed");
+        }
+    }
+}
+
+#else  // !defined(__aarch64__)
+
+// Non-arm64 (e.g. the armeabi-v7a build): the Dart AOT register layout
+// and the ShadowHook intercept path in this file are arm64-only.
+// Log SKIPPED and return — a hook must never run on the wrong arch.
+void MakoGateHook::install(JNIEnv *env) {
+    if (env != nullptr) {
+        recordHookHealth(env, "mako.Gate.libapp", "SKIPPED", "not arm64");
+    }
+}
+
+#endif  // defined(__aarch64__)
+
+// JNI entry point (see MakoGateHook.h — registered by Worker B).
+void installMakoGateHook(JNIEnv *env, jclass clazz) {
+    (void) clazz;
+    MakoGateHook::install(env);
+}

@@ -232,6 +232,17 @@ public final class HookHealth {
             {"Accounts", "proxy.IAccountManagerProxy", "not attempted yet"},
             // Xposed (Audit D). Per-module lines are dynamic, see recordModule.
             {"Xposed", "xposed.loadXposed", "phase-2 wiring pending (BActivityThread.loadXposed)"},
+            // Mako gate (Patch 61, measurement only): the Dart
+            // login-gate watcher for the Machat "Network not stable"
+            // toast. "mako.Gate.install" is recorded by the Java
+            // side (watcher started / skipped-not-Mako / failed);
+            // "mako.Gate.libapp" and "mako.Gate.hooks" are recorded
+            // from native (libapp.so found + build check, and the
+            // 6 intercepts installed). Mako-only — every other
+            // package stays SKIPPED on all three keys.
+            {"Mako gate", "mako.Gate.install", "not attempted yet"},
+            {"Mako gate", "mako.Gate.libapp", "not attempted yet"},
+            {"Mako gate", "mako.Gate.hooks", "not attempted yet"},
     };
 
     /** Group for one dynamic Xposed module line. */

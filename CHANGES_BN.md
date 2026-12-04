@@ -5,6 +5,43 @@
 একটাই জিপ। রেপো রুটে আনজিপ করলেই Replace / Add হয়ে যাবে। ভেতরে
 `Clonelab-main/Clonelab-main/` নেস্টেড ফোল্ডার নেই।
 
+## Patch 61 — Machat "Network not stable" toast: Dart লগইন-গেটে কোন মোড ফায়ার করে, সেটা শুধু মাপা (2026-12-04)
+
+## কেন
+- **গেটটা প্রমাণিত, কিন্তু কোন মোড ফায়ার করে তা অজানা।** Blutter decompilation প্রমাণ করেছে: `Api.proceed` লগইন POST + `Api.handleResponse`-কে একটা catch-all-এ মুড়ে রাখে — যেকোনো ব্যর্থতাই একই toast ("Network not stable, please check.") হয়ে যায়। তাই toast দেখলেই বোঝা যায় না ব্যর্থতাটা কোথায়: Dio post() throw করেছে (মোড ১), HTTP status 200 নয় (মোড ২), decrypt ফেল করেছে (মোড ৩), নাকি সার্ভারের business status 200 নয় (মোড ৪)। P55-র নেটওয়ার্ক ডায়াগনস্টিক (DNS/Socket/ConnectivityManager) toast-এর মুহূর্তে কোনো ব্যর্থতাই ধরতে পারেনি — ব্যর্থতাটা Dart-এর ভেতরে, Java নেটওয়ার্ক-স্তরে নয়।
+- **PC নেই, তাই Frida পথ বন্ধ।** ব্যবহারকারীর PC নেই ("নাই pc") — Frida hook (PC + adb) চালানো যাবে না। Frida split APK (166 MB) Drive-এ তোলা আছে, কিন্তু এই প্যাচ সেই পথটাকে অপ্রয়োজনীয় করে — একই হুক এখন ক্লোন প্রসেসের ভেতর থেকেই (Pine, native) বসে, কোনো PC/root/gadget ছাড়াই।
+- **আসল ফোনে লগইন ঠিক আছে, MochiCloner-এও ঠিক আছে** — সমস্যাটা ক্লোন-নির্দিষ্ট। মোড জানা গেলেই বোঝা যাবে ফিক্সটা কোথায় লাগবে।
+
+## কী বদলানো হয়েছে (file:line)
+- **`BActivityThread.java` — `installPatch61MakoGateDiagnostics(String packageName)` (নতুন) + `handleBindApplication()`-এ কল:** শুধু `com.matchu.machat` হলেই `NativeCore.installMakoGateHook()` ডাকে; অন্য প্যাকেজে `HookHealth.recordSkipped("mako.Gate.install", "not Mako — Mako-gate hooks are Mako-only")` লিখে ফেরে (native কল হয় না)। Mako হলে OK লাইন: `watcher started (native outcome on mako.Gate.libapp / mako.Gate.hooks and LiveTrace [MAKO-GATE] lines)`; native কল throw করলে FAILED। কল-সাইটের wrapper ইচ্ছা করে success-এ কিছু রেকর্ড করে না — P55-র মতো recordOk করলে non-Mako প্যাকেজের SKIPPED ওভাররাইট হয়ে OK হয়ে যেত। কোনো `final` লোকাল নেই (P57-র definite-assignment শিক্ষা)।
+- **`NativeCore.java` — `public static native void installMakoGateHook();` (নতুন, Patch 61 কমেন্টসহ):** JNI এন্ট্রি, BoxCore.cpp-র gMethods-এ রেজিস্টার।
+- **`BoxCore.cpp` — `#include <Hook/MakoGateHook.h>` + gMethods-এ `{"installMakoGateHook", "()V", (void *) installMakoGateHook},` (enableIO-র পরেই):** শুধু এই দুই লাইন, আর কিছু ছোঁয়া হয়নি।
+- **`Bcore/src/main/cpp/Hook/MakoGateHook.cpp/.h` (নতুন, Worker A):** watcher থ্রেড libapp.so-র জন্য poll করে; Mako v2.4.3 যাচাই করে — BuildID `b204e8b0a140e419200a7a0858e91244`, snapshot hash `0451907c2eaa8467e848c0067bfe8ed4` — মিললেই ৬টা intercept বসায়: `Api.proceed` এন্ট্রি `0x65a060`, `Api.handleResponse` এন্ট্রি `0x663938`, throw সাইট `0x65a324` (proceed catch-all), `0x664398` (Gate 1), `0x664274` (business-status), `0x6642cc` (handleResponse catch-all)। BuildID/snapshot না মিললে হুক বসে না, লগ লাইন লিখে ছেড়ে দেয় (fail-safe, by design)। HookHealth-এ native থেকে `mako.Gate.libapp` (libapp.so পাওয়া গেছে / build-চেকের ফল) আর `mako.Gate.hooks` (৬টা intercept বসেছে / আংশিক / ফেল) রেকর্ড হয়।
+- **`HookHealth.java` — নতুন গ্রুপ `Mako gate` (EXPECTED-এর শেষে, Xposed-এর পরে):** `{"Mako gate", "mako.Gate.install", "not attempted yet"}`, `{"Mako gate", "mako.Gate.libapp", "not attempted yet"}`, `{"Mako gate", "mako.Gate.hooks", "not attempted yet"}`। শেষে রাখা হয়েছে কারণ ক্লাস-কমেন্টের গ্রুপ-অর্ডারটা audit-গুলোর (Telephony … Xposed) সঙ্গে মেলে — Mako gate কোনো audit-এ নেই, তাই নতুন গ্রুপ শেষেই বসে; dynamic Xposed module লাইনগুলো writer static list-এর পরেই append করে, তাই static তালিকায় এটাই শেষ।
+- **`LiveTrace.java` — HEADER-এ এক লাইন:** `Mako.Gate.* (Patch 61, measurement only): [MAKO-GATE] lines from the Mako Dart login-gate hooks — proceed/handleResponse entries (login only) and the 4 throw sites; only PROCEED-COLLAPSE = Dio post() threw, GATE-1 = HTTP status != 200, BUSINESS-STATUS = server business status != 200, CATCH-ALL = decrypt failure.` LiveTrace api নাম: `Mako.Gate.install`, `Mako.Gate.proceed`, `Mako.Gate.handleResponse`, `Mako.Gate.PROCEED-COLLAPSE`, `Mako.Gate.GATE-1`, `Mako.Gate.BUSINESS-STATUS`, `Mako.Gate.CATCH-ALL` — মান সব `[MAKO-GATE] ` দিয়ে শুরু।
+
+## এই প্যাচ যা স্পষ্ট করে বলে
+- **লগ পড়ে মোড চেনা যাবে — toast-এর পরপরই নেওয়া Diagnostics এক্সপোর্টে:**
+  - `Mako.Gate.PROCEED-COLLAPSE` লাইন থাকলে → **মোড ১** — Dio post() নিজেই throw করেছে (নেটওয়ার্ক-স্তরের ব্যর্থতা, Dart-এর ভেতরে)।
+  - `Mako.Gate.GATE-1` লাইন থাকলে → **মোড ২** — HTTP response এসেছে, কিন্তু status 200 নয় (status কোড লাইনে থাকবে)।
+  - `Mako.Gate.CATCH-ALL` লাইন থাকলে → **মোড ৩** — decrypt ফেল করেছে।
+  - `Mako.Gate.BUSINESS-STATUS` লাইন থাকলে → **মোড ৪** — HTTP 200 এসেছে, কিন্তু সার্ভারের business status 200 নয় (status লাইনে থাকবে)।
+  - `Mako.Gate.proceed` / `Mako.Gate.handleResponse` এন্ট্রি লাইন আছে, কিন্তু কোনো throw-সাইট লাইন নেই → গেট ফায়ারই করেনি — toast-এর কারণ গেটের বাইরে (বা লগইন-পথে proceed ডাকাই হয়নি)।
+  - কোনো `[MAKO-GATE]` লাইনই নেই → watcher/libapp/hook-এর ফল Hook Health-এ দেখুন: `mako.Gate.libapp` (libapp.so পাওয়া গেছে কিনা, BuildID মিলেছে কিনা) আর `mako.Gate.hooks` (৬টা intercept বসেছে কিনা)।
+- **এই প্যাচ শুধু মাপে — toast-এর কোনো ফিক্স নেই।** মোড জানা গেলেই ফিক্সের সিদ্ধান্ত হবে (পরের প্যাচ)।
+
+- মার্কার: `installMakoGateHook` NativeCore.java + BoxCore.cpp + BActivityThread.java-তে; `mako.Gate.*` HookHealth.java + BActivityThread.java-তে; `[MAKO-GATE]` LiveTrace.java + MakoGateHook.cpp-তে; `0x65a060` + `0x663938` + `0x65a324` + `0x664398` + `0x664274` + `0x6642cc` BActivityThread.java (কমেন্ট) + MakoGateHook.cpp-তে; `b204e8b0a140e419200a7a0858e91244` + `0451907c2eaa8467e848c0067bfe8ed4` BActivityThread.java (কমেন্ট) + MakoGateHook.cpp-তে; `not Mako — Mako-gate hooks are Mako-only` BActivityThread.java-তে।
+- বন্ধনী-ব্যালান্স (string/comment বাদ দিয়ে, সঠিক lexer): ছোঁয়া ফাইলে `{}`/`()`/`[]` সমান।
+- strings.xml apostrophe স্ক্যান: P61-তে strings.xml ছোঁয়া হয়নি (স্ক্যান প্রযোজ্য নয়)। Kotlin ফাইল ছোঁয়া হয়নি (Kotlin ≤1.4 স্ক্যান প্রযোজ্য নয়)। নতুন direct hidden-API কল ০। LiveTrace HEADER-এর নতুন লাইনে apostrophe ০।
+- এখানে কম্পাইল করা হয়নি — প্রমাণ শুধু পরের সবুজ **extract-triggered** GitHub Actions বিল্ড + toast-এর পরপরই নেওয়া fresh Diagnostics এক্সপোর্ট।
+
+## Patch 61 টেস্ট করার তালিকা (ফোনে — toast-এর পরপরই নেওয়া Diagnostics)
+1. **সঠিক রানের APK ইনস্টল করতে হবে:** extract-triggered রান সবুজ হলে তার Artifact `CloneLab-debug-apk` ডাউনলোড করে ইনস্টল করবেন (upload-triggered রান পুরোনো কোড বানায় — P46-র শিক্ষা)।
+2. Live Trace চালু করে Machat খুলুন। Email login (বা Skip) চাপুন যতক্ষণ "Network not stable" toast না আসে — **toast আসার পরপরই** Diagnostics export নিন (দেরি করলে ring buffer থেকে মুহূর্তটা হারিয়ে যাবে — #31-র শিক্ষা)।
+3. Live Trace-এ `[MAKO-GATE]` লাইন খুঁজুন — কোন throw-সাইট লাইন আছে (PROCEED-COLLAPSE / GATE-1 / BUSINESS-STATUS / CATCH-ALL), সেটাই মোড (উপরের টেবিল দেখুন)। এন্ট্রি লাইন আছে কিন্তু throw-সাইট লাইন নেই, নাকি `[MAKO-GATE]` লাইন একটাও নেই — সেটাও জানাবেন।
+4. Hook Health-এ `mako.Gate.install` OK হতে হবে (Machat-এ); `mako.Gate.libapp` আর `mako.Gate.hooks`-এর status/reason দেখুন — libapp না মিললে বা হুক আংশিক বসলে কারণ ওখানেই থাকবে। অন্য অ্যাপে (Mako নয়) তিনটেই SKIPPED থাকতে হবে ("not Mako")।
+5. Frida split APK আর দরকার নেই এই টেস্টের জন্য — Patch 61-ই Diagnostics-এ মোড লগ করবে। MicroG/GAID টেস্ট আলাদা ফোন-পরীক্ষা, এই প্যাচের অংশ নয়।
+
 ## Patch 60 — ro.* প্রপার্টি ফেক + build.prop-এর CloneLab হেডার মোছা + :361/:372 null-গার্ড + ComponentResolver null-*Info ফিক্স (2026-12-04)
 
 ## কেন

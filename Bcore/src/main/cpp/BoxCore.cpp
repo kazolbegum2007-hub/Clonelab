@@ -15,6 +15,7 @@
 #include <Hook/NativePropertyHook.h>
 #include <Hook/UnityCompatPatch.h>
 #include <Hook/LibXposedNative.h>
+#include <Hook/MakoGateHook.h>
 #include <Hook/BinderHook.h>
 #include <Hook/RuntimeHook.h>
 #include "Utils/HexDump.h"
@@ -548,6 +549,7 @@ static JNINativeMethod gMethods[] = {
         {"addIORule",  "(Ljava/lang/String;Ljava/lang/String;)V", (void *) addIORule},
         {"enableLibcHook", "(Z)V",                                (void *) enableLibcHook},
         {"enableIO",   "()V",                                     (void *) enableIO},
+        {"installMakoGateHook", "()V",                             (void *) installMakoGateHook},
         {"rescanIOHook", "()V",                                   (void *) rescanIOHook},
         {"patchUnityCompat", "(Ljava/lang/String;)Z",             (void *) patchUnityCompat},
         {"addXposedNativeLibs", "([Ljava/lang/String;)V",         (void *) addXposedNativeLibs},

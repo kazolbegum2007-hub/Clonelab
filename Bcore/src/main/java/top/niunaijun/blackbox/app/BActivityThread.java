@@ -522,6 +522,22 @@ public class BActivityThread extends IBActivityThread.Stub {
         } catch (Throwable e) {
             HookHealth.recordFailed("net.Patch55Diagnostics", e);
         }
+        // Patch 61 (measurement only — log-only diagnostics for the
+        // Machat "Network not stable" toast; hooks Mako's Dart
+        // login-gate functions from inside the clone process and
+        // logs which failure mode fires — no behavior change, no
+        // faking, no fix). Unlike Patch 55, the method records its
+        // own mako.Gate.install line (OK / SKIPPED-not-Mako /
+        // FAILED), so this wrapper records nothing on success —
+        // a recordOk here would overwrite the method's SKIPPED
+        // for every non-Mako package. Only a throw out of the
+        // method itself (it catches Throwable internally, so this
+        // should never fire) is recorded FAILED here.
+        try {
+            installPatch61MakoGateDiagnostics(packageName);
+        } catch (Throwable e) {
+            HookHealth.recordFailed("mako.Gate.install", e);
+        }
         try {
             fakeSystemProperties();
             HookHealth.recordOk("fake.fakeSystemProperties",
@@ -1122,6 +1138,40 @@ public class BActivityThread extends IBActivityThread.Stub {
         installPatch55ConnectivityManagerHooks();
         installPatch55NetworkCallbackHooks();
         installPatch55DnsHooks();
+    }
+
+    /**
+     * Patch 61 (measurement only — Mako-only): hooks Mako's Dart
+     * login-gate functions from inside the clone process and logs
+     * which failure mode fires — never setResult, never faking,
+     * never a fix for the "Network not stable" toast. The native
+     * side (MakoGateHook.cpp, Worker A) starts a watcher thread
+     * that polls for libapp.so, verifies it is Mako v2.4.3
+     * (BuildID b204e8b0a140e419200a7a0858e91244, snapshot hash
+     * 0451907c2eaa8467e848c0067bfe8ed4) and only then installs the
+     * 6 intercepts — proceed 0x65a060, handleResponse 0x663938,
+     * throw sites 0x65a324 / 0x664398 / 0x664274 / 0x6642cc.
+     * A build mismatch skips hooking with a log line (fail-safe,
+     * by design, not a bug). All lines are LiveTrace [MAKO-GATE]
+     * lines (api Mako.Gate.*); the native outcome is recorded on
+     * the HookHealth keys mako.Gate.libapp / mako.Gate.hooks.
+     * Mako-only: any other package records SKIPPED and returns
+     * without calling native. No final locals (Patch 57 lesson:
+     * a final local may be assigned exactly once on every path).
+     */
+    private void installPatch61MakoGateDiagnostics(String packageName) {
+        if (!"com.matchu.machat".equals(packageName)) {
+            HookHealth.recordSkipped("mako.Gate.install",
+                    "not Mako — Mako-gate hooks are Mako-only");
+            return;
+        }
+        try {
+            NativeCore.installMakoGateHook();
+            HookHealth.recordOk("mako.Gate.install",
+                    "watcher started (native outcome on mako.Gate.libapp / mako.Gate.hooks and LiveTrace [MAKO-GATE] lines)");
+        } catch (Throwable e) {
+            HookHealth.recordFailed("mako.Gate.install", e);
+        }
     }
 
     /**

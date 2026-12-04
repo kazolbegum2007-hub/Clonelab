@@ -169,6 +169,16 @@ public class NativeCore {
      */
     public static native String getNativeIOHookCoverageStatus(String symbol);
 
+    /**
+     * Patch 61: starts the Mako login-gate watcher (MakoGateHook.cpp).
+     * Mako-only — the Java side gates on the package name before
+     * calling; the native side polls for libapp.so, verifies the
+     * Mako v2.4.3 BuildID/snapshot hash, then installs the 6 Dart
+     * intercepts. Measurement only — logs [MAKO-GATE] lines, never
+     * changes behavior. Registered in BoxCore.cpp gMethods.
+     */
+    public static native void installMakoGateHook();
+
     @Keep
     public static long[] loadEmptyDex() {
         try {
