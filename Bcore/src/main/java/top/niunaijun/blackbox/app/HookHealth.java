@@ -230,6 +230,18 @@ public final class HookHealth {
 
     /** Key whose FAILED reason is enriched from NativeCore (Patch 41). */
     private static final String NATIVE_PROPERTY_HOOK_KEY = "native.NativePropertyHook.install";
+    /** Patch 50: keys whose OK reason is refreshed live from
+     * NativeCore.getNativeIOHookCoverageStatus(String) on every
+     * write — the install-time "N slots patched at install" string
+     * BoxCore recorded is a snapshot, and Diagnostics #25 proved a
+     * snapshot cannot answer whether the hook later landed in a
+     * dlopen-loaded lib (ioctl: 0 at install, 0 lines in the export).
+     * The refresh only rewrites OK entries; a FAILED (real never
+     * resolved) or SKIPPED (hook disabled / wrong arch) entry keeps
+     * its own reason — a live count must never overwrite a failure. */
+    private static final String NATIVE_IO_HOOK_INSTALL_KEY = "native.NativeIOHook.install";
+    private static final String NATIVE_IO_HOOK_IOCTL_KEY = "native.NativeIOHook.ioctl";
+    private static final String NATIVE_IO_HOOK_GETIFADDRS_KEY = "native.NativeIOHook.getifaddrs";
     /**
      * Longer cap for the native step detail — its steps must survive on one line.
      * Patch 46: 300 -> 600. The Patch 46 detail string (errmsg + errno +
@@ -243,6 +255,10 @@ public final class HookHealth {
     /** Reflection handle for NativeCore.getNativePropertyHookStatus() (Worker B, Patch 41). */
     private static volatile Method sNativeStatusMethod = null;
     private static volatile boolean sNativeStatusLookedUp = false;
+
+    /** Reflection handle for NativeCore.getNativeIOHookCoverageStatus(String) (Patch 50). */
+    private static volatile Method sNativeIOCoverageMethod = null;
+    private static volatile boolean sNativeIOCoverageLookedUp = false;
 
     private HookHealth() {
     }
@@ -441,7 +457,16 @@ public final class HookHealth {
         // "shadowhook_init=12 sh_msg=..." and lose the verdict, and
         // the UI short view reads the same stored reason. Every other
         // key keeps the 120 cap.
-        int cap = NATIVE_PROPERTY_HOOK_KEY.equals(key) ? NATIVE_REASON_MAX : REASON_MAX;
+        // Patch 50: the three NativeIOHook keys get the same 600 cap —
+        // the live coverage line ("real resolved; ioctl slots patched:
+        // 5 total (install-time: 0), libs scanned: 47, ...") is ~150
+        // chars and the 120 cap would cut it mid-sentence, hiding
+        // exactly the rescans/skipped totals the reader needs.
+        int cap = (NATIVE_PROPERTY_HOOK_KEY.equals(key)
+                || NATIVE_IO_HOOK_INSTALL_KEY.equals(key)
+                || NATIVE_IO_HOOK_IOCTL_KEY.equals(key)
+                || NATIVE_IO_HOOK_GETIFADDRS_KEY.equals(key))
+                ? NATIVE_REASON_MAX : REASON_MAX;
         sResults.put(key, new Entry(group, status, sanitize(reason, cap)));
     }
 
@@ -450,6 +475,9 @@ public final class HookHealth {
         // Patch 41: enrich the native FAILED reason (if any) before
         // writing, so the step detail lands in the file itself.
         refreshNativePropertyHookLocked();
+        // Patch 50: refresh the live NativeIOHook coverage totals
+        // (install-time snapshot -> current cumulative counts).
+        refreshNativeIOHookLocked();
         File file = null;
         try {
             file = healthFile(sUserId);
@@ -570,6 +598,66 @@ public final class HookHealth {
             }
             sResults.put(NATIVE_PROPERTY_HOOK_KEY,
                     new Entry(e.group, e.status, sanitize(s, NATIVE_REASON_MAX)));
+        } catch (Throwable ignored) {
+            // Never throw out of the health path.
+        }
+    }
+
+    /**
+     * Patch 50: refresh the three NativeIOHook OK reasons with the
+     * LIVE cumulative coverage
+     * (NativeCore.getNativeIOHookCoverageStatus(symbol), looked up by
+     * reflection so this file still compiles when the method is
+     * absent). Only OK entries are touched: a FAILED entry means the
+     * real never resolved (the hook never landed — the live read
+     * would only say NOT_RESOLVED), and a SKIPPED entry means the
+     * hook was disabled or the arch has no GOT patcher (the live
+     * read would say NOT_ATTEMPTED). A "NOT_ATTEMPTED" /
+     * "NOT_RESOLVED" / empty answer never overwrites the recorded
+     * install-time reason — counts are never fabricated. The install
+     * key gets the aggregate line (null symbol); ioctl/getifaddrs
+     * get their per-symbol line. No-op when the method is absent.
+     * Caller holds sLock; never throws.
+     */
+    private static void refreshNativeIOHookLocked() {
+        try {
+            if (!sNativeIOCoverageLookedUp) {
+                sNativeIOCoverageLookedUp = true;
+                try {
+                    Class<?> clazz = Class.forName("top.niunaijun.blackbox.core.NativeCore");
+                    sNativeIOCoverageMethod = clazz.getMethod(
+                            "getNativeIOHookCoverageStatus", String.class);
+                } catch (Throwable ignored) {
+                    sNativeIOCoverageMethod = null;
+                }
+            }
+            if (sNativeIOCoverageMethod == null) {
+                return;
+            }
+            refreshNativeIOHookKeyLocked(NATIVE_IO_HOOK_INSTALL_KEY, null);
+            refreshNativeIOHookKeyLocked(NATIVE_IO_HOOK_IOCTL_KEY, "ioctl");
+            refreshNativeIOHookKeyLocked(NATIVE_IO_HOOK_GETIFADDRS_KEY, "getifaddrs");
+        } catch (Throwable ignored) {
+            // Never throw out of the health path.
+        }
+    }
+
+    private static void refreshNativeIOHookKeyLocked(String key, String symbol) {
+        try {
+            Entry e = sResults.get(key);
+            if (e == null || !STATUS_OK.equals(e.status)) {
+                return;
+            }
+            Object detail = sNativeIOCoverageMethod.invoke(null, symbol);
+            if (!(detail instanceof String)) {
+                return;
+            }
+            String s = (String) detail;
+            if (s == null || s.length() == 0
+                    || "NOT_ATTEMPTED".equals(s) || "NOT_RESOLVED".equals(s)) {
+                return;
+            }
+            sResults.put(key, new Entry(e.group, e.status, sanitize(s, NATIVE_REASON_MAX)));
         } catch (Throwable ignored) {
             // Never throw out of the health path.
         }

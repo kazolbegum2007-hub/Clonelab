@@ -154,6 +154,21 @@ public class NativeCore {
      */
     public static native String getNativePropertyHookStatus();
 
+    /**
+     * Patch 50: cumulative NativeIOHook coverage, live at call time.
+     * Returns "NOT_ATTEMPTED" if install() never ran in this process,
+     * "NOT_RESOLVED" if the symbol's real never resolved, otherwise
+     * e.g. "real resolved; ioctl slots patched: 5 total
+     * (install-time: 0), libs scanned: 47, libs newly patched: 12,
+     * rescans: 2, libs skipped: 0" — or, with a null/empty symbol,
+     * the aggregate line for all symbols. Read by HookHealth on
+     * every file write (reflection, Patch 41 precedent), so the
+     * export shows the live totals, not the install-time snapshot.
+     * Registered in BoxCore.cpp gMethods — no new native file.
+     * Never null, never throws.
+     */
+    public static native String getNativeIOHookCoverageStatus(String symbol);
+
     @Keep
     public static long[] loadEmptyDex() {
         try {

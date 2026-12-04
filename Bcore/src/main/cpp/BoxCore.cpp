@@ -264,6 +264,10 @@ static void recordHookAuditPine(JNIEnv *env, const char *api,
 // FAILED = dlsym found no such symbol, so the GOT patch was never
 // installed (fail-open — the clone still runs, the symbol just is not
 // traced). The count is the install-time count from NativeIOHook.
+// Patch 50: this install-time string is only the first value —
+// HookHealth.refreshNativeIOHookLocked() rewrites it with the live
+// cumulative counts (getNativeIOHookCoverageStatus) on every file
+// write, so the export shows the rescans too.
 static void recordNativeSymbolHealth(JNIEnv *env, const char *key, const char *symbol) {
     if (env == nullptr || key == nullptr || symbol == nullptr) {
         return;
@@ -494,6 +498,26 @@ jstring getNativePropertyHookStatus(JNIEnv *env, jclass clazz) {
     return env->NewStringUTF(NativePropertyHookStatusDetail().c_str());
 }
 
+// Patch 50: JNI for NativeCore.getNativeIOHookCoverageStatus(String).
+// Live cumulative coverage from NativeIOHook::coverageStatus — the
+// same totals the NativeIO.coverage Live Trace line carries. A null
+// or empty symbol returns the aggregate line. Never null, never
+// throws; safe to call from HookHealth at any time.
+jstring getNativeIOHookCoverageStatus(JNIEnv *env, jclass clazz, jstring symbol) {
+    (void) clazz;
+    std::string symStr;
+    const char *sym = nullptr;
+    if (symbol != nullptr) {
+        const char *chars = env->GetStringUTFChars(symbol, nullptr);
+        if (chars != nullptr) {
+            symStr = chars;
+            env->ReleaseStringUTFChars(symbol, chars);
+            sym = symStr.c_str();
+        }
+    }
+    return env->NewStringUTF(NativeIOHook::coverageStatus(sym).c_str());
+}
+
 static JNINativeMethod gMethods[] = {
         {"hideXposed", "()V",                                     (void *) hideXposed},
         {"addIORule",  "(Ljava/lang/String;Ljava/lang/String;)V", (void *) addIORule},
@@ -503,6 +527,7 @@ static JNINativeMethod gMethods[] = {
         {"patchUnityCompat", "(Ljava/lang/String;)Z",             (void *) patchUnityCompat},
         {"addXposedNativeLibs", "([Ljava/lang/String;)V",         (void *) addXposedNativeLibs},
         {"getNativePropertyHookStatus", "()Ljava/lang/String;",   (void *) getNativePropertyHookStatus},
+        {"getNativeIOHookCoverageStatus", "(Ljava/lang/String;)Ljava/lang/String;", (void *) getNativeIOHookCoverageStatus},
         {"setBuildField", "(Ljava/lang/String;Ljava/lang/String;)Z", (void *) setBuildField},
         {"setBuildIntField", "(Ljava/lang/String;I)Z",            (void *) setBuildIntField},
         {"init",       "(I)V",                                    (void *) init},

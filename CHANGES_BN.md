@@ -5,6 +5,44 @@
 একটাই জিপ। রেপো রুটে আনজিপ করলেই Replace / Add হয়ে যাবে। ভেতরে
 `Clonelab-main/Clonelab-main/` নেস্টেড ফোল্ডার নেই।
 
+## Patch 50 — ioctl কভারেজ এখন প্রমাণযোগ্য: লাইভ কাউন্টার + coverage লাইন (শুধু মাপা, কিছু ফেক করা হয়নি) (2026-12-04)
+
+## কেন
+Diagnostics #25 (P49 বিল্ড): native tracing কাজ করে (৩১৫ NativeIO লাইন), LinkProperties ১৮/১৮ PROFILE — কিন্তু ioctl/getifaddrs নিয়ে **কিছুই প্রমাণ করা যায় না**: HookHealth-এ দুটোতেই লেখা "0 GOT slots patched at install", export-এ ioctl/getifaddrs লাইন ০, logcat-এ "scanned N libraries" লাইন ০। Meto ioctl ডাকে না, নাকি hook Meto-র lib-এ পৌঁছায়নি — বোঝার কোনো উপায় নেই। আর পুরোনো অ্যাকাউন্ট #25-র রানেও ফিরেছে (ব্যবহারকারী ২০২৬-১২-০৪ নিশ্চিত করেছেন — #23, #24, #25 তিনবার) — তাই এই গর্তটাই এখন প্রধান অজানা। এই প্যাচ hook-এর আচরণ বদলায় না, শুধু তার **কভারেজ দৃশ্যমান** করে।
+
+## তদন্তের ফল — rescan chain সুস্থ, গর্ত শুধু visibility-তে
+কোড পড়ে end-to-end যাচাই করা হয়েছে — chain-এ আসল ভাঙন নেই:
+- **Install-time scan আছে:** `NativeIOHook::install()` → `doInstallLocked()` → `dl_iterate_phdr(hookCallback, ...)` (NativeIOHook.cpp ~:1690)। Install-সময়ে Meto-র lib এখনো লোড হয়নি, তাই "install-সময়ে 0" **স্বাভাবিক**, বাগ নয়। বাগ হলো health স্ট্রিংটা install-time snapshot, যা আর কখনো আপডেট হয় না।
+- **dlopen-only প্যাচ আছে:** `isDlopenOnlyLibPath` (NativeIOHook.cpp:1486) — `/apex/com.android.art/`-এর `libart.so` / `libnativeloader.so`-তে শুধু `dlopen` / `android_dlopen_ext` প্যাচ হয়। libart প্রসেসে সবসময় লোড থাকে, তাই install-সময়ের scan-এই এই দুটো ধরা পড়ে।
+- **Rescan আছে:** `my_dlopen` / `my_android_dlopen_ext` (:1234/:1250) আসল dlopen ফেরার পর `NativeIOHook::install()` ডাকে। `System.loadLibrary` → libnativeloader-এর `android_dlopen_ext` দিয়েই যায়, তাই Meto-র lib লোড হলেই rescan হয়। এছাড়া `BActivityThread` থেকে আরও দুটো স্পষ্ট rescan আছে — Xposed মডিউল লোডের পর (:1591) ও Application.onCreate-এর পর (:1764)।
+- **ক্লোন lib-এর পাথ ফিল্টারে পড়ে:** ক্লোনের lib থাকে virtual root-এর নিচে (`BEnvironment.getDataLibDir` — `sVirtualRoot/data/user/<id>/<pkg>/lib`, `sVirtualRoot` হোস্টের `/data/...` ডিরেক্টরির নিচে), আর `isDataLibPath` (:1473) `/data/` দিয়ে শুরু হলেই প্যাচ করে (শুধু libblackbox.so বাদ)।
+- **Sentinel cache ঠিক আছে:** `findPatched`/`upsertPatched` (:1446/:1453) আগে-প্যাচ-করা lib বাদ দেয়; dlclose-র পর GOT ফিরে গেলে sentinel মেলে না, আবার প্যাচ হয়। `g_entryPatchCounts` (:1322) প্রতিটা scan-এই বাড়ে — শুধু install-এর পর কেউ তা পড়ত না।
+- **তাই ফিক্স শুধু visibility:** (a) কাউন্টারগুলো install-এর পর কেউ পড়ত না, (b) `ALOGD("scanned %d libraries")` শুধু logcat-এ যায়, export-এ নয়, (c) HookHealth-এর স্ট্রিং install-সময়ের snapshot।
+
+## কী বদলানো হয়েছে (file:line)
+- **`NativeIOHook.cpp` — cumulative কাউন্টার (`:176–190` আশেপাশে):** সব atomic — `s_installCount` (install() কতবার), `s_libsScannedTotal` / `s_libsPatchedTotal` (সব scan মিলিয়ে কত lib দেখা/নতুন প্যাচ হলো), `s_libsSkippedTotal` (dynamic section নেই বলে প্যাচ করা যায়নি — প্রতি lib একবারই গোনা হয়, `g_skippedLibBases` দিয়ে), `s_installRan`, `s_coverageEmitted` (প্রতি প্রসেসে সর্বোচ্চ ৬৪ coverage লাইন)। `g_entryPatchCounts` এখন `std::atomic<int>` — JNI accessor লক ছাড়াই পড়ে। প্রথম scan-এর পর per-symbol কাউন্টের snapshot `g_entryPatchCountsAtInstall`-এ থাকে (`doInstallLocked`, `:1690` আশেপাশে; `s_installRan` release-store-এর আগে লেখা হয়, তাই reader-রা সম্পূর্ণ snapshot দেখে)।
+- **`NativeIOHook.cpp` — `coverageStatus(symbol)` (`patchedCount`-এর পর):** live স্ট্রিং বানায়। install() কখনো চলেনি → `"NOT_ATTEMPTED"`; symbol-এর real resolve হয়নি → `"NOT_RESOLVED"`; নইলে per-symbol লাইন — `"real resolved; ioctl slots patched: 5 total (install-time: 0), libs scanned: 47, libs newly patched: 12, rescans: 2, libs skipped: 0"`; symbol খালি/null হলে aggregate লাইন (সব সিম্বলের slot)। কখনো throw করে না, কখনো block করে না (শুধু atomic read)।
+- **`NativeIOHook.cpp` — `NativeIO.coverage` Live Trace লাইন (`emitCoverageTrace` + `emitCoverageIfChanged`, `doInstallLocked`-এর আগে):** প্রতিটা scan-এর পর, শুধু যখন totals বদলেছে (বা প্রথম install — baseline যাতে 0 slot-ও দেখা যায়)। value: `"installs=3 rescans=2 scanned=47 patched=12 skipped=0 open=30 openat=28 fopen=9 ioctl=5 getifaddrs=5"` (১২০ অক্ষরের native preview cap-এর ভেতরে)। sample key null — তাই ১/সেকেন্ড folding-এ হারায় না; ২০০০-লাইনের native cap-এও গোনা হয় না (প্রতি প্রসেসে মুষ্টিমেয় summary লাইন)। tracing বন্ধ থাকলে লাইন যায় না, কিন্তু snapshot আপডেটও হয় না — পরের rescan-এ আবার চেষ্টা হয়, তাই লাইন হারায় না।
+- **`NativeIOHook.h`:** `coverageStatus(const char *symbol)` ঘোষণা + `<string>` include + Patch 50 নোট। non-ARM ফলব্যাকেও `coverageStatus` আছে — সবসময় `"NOT_ATTEMPTED"` ফেরে।
+- **`NativeCore.java`:** `public static native String getNativeIOHookCoverageStatus(String symbol)` — Patch 41-র `getNativePropertyHookStatus`-এর মতোই JNI, reflection থেকে ডাকা হয় বলে HookHealth কম্পাইল হয় মেথড না থাকলেও।
+- **`BoxCore.cpp`:** `getNativeIOHookCoverageStatus` JNI (`getNativePropertyHookStatus`-এর ঠিক পাশে) + `gMethods`-এ রেজিস্ট্রি। `recordNativeSymbolHealth`-এর কমেন্টে নোট — install-time স্ট্রিং শুধু প্রথম মান, HookHealth-ই live-তে আপডেট করে।
+- **`HookHealth.java` — `refreshNativeIOHookLocked()` (`writeLocked()` থেকে, property-hook refresh-এর পাশে):** প্রতি file write-এ `native.NativeIOHook.ioctl` / `.getifaddrs` / `.install`-এর OK লাইন live coverage দিয়ে আবার লেখে — যেমন ioctl লাইন এখন বলে `"real resolved; ioctl slots patched: 5 total (install-time: 0), libs scanned: 47, libs newly patched: 12, rescans: 2, libs skipped: 0"`। শুধু OK লাইনই বদলায় — FAILED (real resolve হয়নি) ও SKIPPED (hook বন্ধ / ভুল arch) নিজের কারণই রাখে; `"NOT_ATTEMPTED"` / `"NOT_RESOLVED"` / খালি উত্তর কখনো পুরোনো কারণ মুছে দেয় না — সংখ্যা বানানো হয় না। মেথড না থাকলে (পুরোনো বিল্ড) install-time স্ট্রিংটাই থাকে। `putLocked()`-এ এই তিনটি কী-ও এখন `NATIVE_REASON_MAX` (600) cap পায় — ১২০ cap-এ live লাইন মাঝখানে কাটা যেত।
+- **`LiveTrace.java` — HEADER-এ এক লাইন:** `NativeIO.coverage` লাইনের ব্যাখ্যা — এটা কোনো কল নয়, summary; `ioctl=0` + শূন্য `NativeIO.ioctl` লাইন মানে hook কোনো লোড হওয়া lib-এ পৌঁছায়নি, Meto ioctl ডাকে না — সেটা নয়।
+- **ছোঁয়া হয়নি:** logging policy (এখনো log-only — ioctl রেজাল্ট / MAC ফেক করা হয়নি), sampling/cap (২০০০ লাইন cap আগের মতো; coverage লাইন তার বাইরে), LinkProperties, build.yml, xCam / C Lab, NewsBot কিছু নয়।
+
+## যাচাই (এখানে — কম্পাইল নয়)
+- মার্কার: `coverageStatus` NativeIOHook.h + .cpp, `getNativeIOHookCoverageStatus` NativeCore.java + BoxCore.cpp gMethods, `refreshNativeIOHookLocked` HookHealth.java, `NativeIO.coverage` emit + LiveTrace HEADER, CHANGES/NOT_DONE Patch 50 সেকশন আছে।
+- বন্ধনী-ব্যালান্স (string/comment বাদ দিয়ে): ছোঁয়া ৬ ফাইলেই `{}`/`()`/`[]` সমান — OK।
+- Hidden API স্ক্যান: নতুন direct hidden কল **০** — Java-তে শুধু নিজেদের `NativeCore` মেথড reflection-এ; native-তে শুধু libc + JNI। Kotlin ফাইল ছোঁয়া হয়নি, strings.xml ছোঁয়া হয়নি।
+- এখানে কম্পাইল করা হয়নি — প্রমাণ শুধু পরের সবুজ **extract-triggered** GitHub Actions বিল্ড + Diagnostics #26।
+
+## Patch 50 টেস্ট করার তালিকা (ফোনে — Diagnostics #26)
+1. **সঠিক রানের APK ইনস্টল করতে হবে:** extract-triggered রান সবুজ হলে তার Artifact `CloneLab-debug-apk` ডাউনলোড করে ইনস্টল করবেন (upload-triggered রান পুরোনো কোড বানায় — P46-র শিক্ষা)।
+2. Live Trace চালু করে Meto খুলুন। `=== LIVE TRACE ===`-এ `api=NativeIO.coverage` লাইন খুঁজুন — `ioctl=N` দেখুন। **N>0 মানে ioctl hook Meto-র lib-এ পৌঁছেছে** (প্রমাণ সম্পূর্ণ); তারপর `NativeIO.ioctl` লাইন আছে কিনা দেখুন — থাকলে Meto native-ভাবে ioctl ডাকছে, `wlan0 SIOCGIFHWADDR` থাকলে আসল Wi-Fi MAC পড়ছে।
+3. HookHealth-এ `native.NativeIOHook.ioctl` লাইন দেখুন — এখন লেখা থাকবে `"real resolved; ioctl slots patched: N total (install-time: M), libs scanned: S, libs newly patched: L, rescans: R, libs skipped: K"`। **install-time 0 + total N>0 + rescans R>0 মানে rescan chain ফোনে কাজ করেছে** — এটাই এই প্যাচের প্রমাণ।
+4. `ioctl=0` + `rescans=0` + `libs scanned` ছোট থাকলে — rescan-ই হয়নি (Meto-র lib dlopen-এর বাইরে অন্য পথে লোড হচ্ছে, বা libart dlopen প্যাচ পড়েনি); `ioctl=0` + `rescans>0` + `libs newly patched` বড় থাকলে — rescan চলছে কিন্তু কোনো lib-ই ioctl import করে না (Meto ioctl ডাকে না, বা static/syscall পথে যায়)। দুটোই সৎ ফল — কোনোটাই "hook ভাঙা" নয়, শুধু পরের ধাপ আলাদা।
+5. পুরোনো অ্যাকাউন্ট এবারও এলে আর `ioctl=0` + `NativeIO.ioctl` লাইন ০ থাকলে — ioctl চ্যানেল বাতিল; বাকি hardware keybox / নেটওয়ার্ক payload / প্রসেসের বাইরের চ্যানেল (NOT_DONE.md Patch 50 দেখুন)।
+
 ## Patch 49 — Native রিড এখন Live Trace-এ দেখা যাবে (শুধু মাপা, কিছু ফেক করা হয়নি) (2026-12-03)
 
 ## কেন

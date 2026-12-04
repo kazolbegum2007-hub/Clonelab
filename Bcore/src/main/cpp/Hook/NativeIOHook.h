@@ -20,12 +20,19 @@
 // Patch 49: 同一 GOT 补丁现也覆盖 ioctl（SIOCGIFHWADDR 等）与
 // getifaddrs，并把 open/ioctl/getifaddrs 与 sensitive stat/access 的
 // 调用记入 Live Trace（只记日志、不伪造——见 NativeIOHook.cpp）。
+// Patch 50: coverage visibility only — install-time snapshot 永远不更新
+// 是 Diagnostics #25 的盲点（ioctl "0 slots at install" + 导出里 0 行
+// ioctl/getifaddrs，hook 落没落到 Meto 的 lib 里判断 করা যায় না）。
+// coverageStatus() 返回进程累计值（install/rescan/scan 次数 + 每符号
+// 补丁槽数），HookHealth 每次写文件时重新读ে (Patch 41 的
+// getNativePropertyHookStatus 模式)。
 //
 
 #ifndef BLACKBOX_NATIVEIOHOOK_H
 #define BLACKBOX_NATIVEIOHOOK_H
 
 #include <jni.h>
+#include <string>
 
 class NativeIOHook {
 public:
@@ -44,6 +51,15 @@ public:
     static int patchedCount(const char *name);
     // Whether dlsym(RTLD_DEFAULT, name) resolved the real function.
     static bool isRealResolved(const char *name);
+
+    // Patch 50: cumulative coverage, read live at export time by
+    // HookHealth (via NativeCore.getNativeIOHookCoverageStatus) and
+    // by the NativeIO.coverage Live Trace line. symbol == nullptr or
+    // "" returns the aggregate line for all symbols; otherwise the
+    // per-symbol line. Returns "NOT_ATTEMPTED" when install() never
+    // ran in this process, "NOT_RESOLVED" when the symbol's real was
+    // never resolved. Never throws, never blocks (atomics only).
+    static std::string coverageStatus(const char *symbol);
 
     // libxposed 102 native 模块的 hook_func：按 func 真实地址反查导出符号名，
     // 对 /data 下所有库（含后续加载的）改写 GOT 指向 replace，backup 带回真实

@@ -185,6 +185,21 @@ static std::atomic<bool> s_traceReady{false};
 static jclass g_liveTraceClass = nullptr;  // global ref, set by initTrace
 static jmethodID g_recordSampledMid = nullptr;
 
+// Patch 50: cumulative coverage counters (Diagnostics #25 hole — the
+// HookHealth "0 slots at install" string was an install-time snapshot
+// that was never updated, and the ALOGD scan counts never reached the
+// export). All atomics, all monotonic, all read without any lock from
+// the JNI accessor (coverageStatus) and from the coverage-line emitter
+// below. install() invocations after the first ARE rescans (my_dlopen
+// / my_android_dlopen_ext / rescanIOHook all funnel through install()).
+static std::atomic<int> s_installCount{0};
+static std::atomic<int> s_libsScannedTotal{0};
+static std::atomic<int> s_libsPatchedTotal{0};
+static std::atomic<int> s_libsSkippedTotal{0};
+static std::atomic<bool> s_installRan{false};
+static std::atomic<int> s_coverageEmitted{0};
+static const int kCoverageEmissionMax = 64;  // belt-and-braces bound per process
+
 static bool startsWithStr(const char *s, const char *prefix) {
     if (s == nullptr || prefix == nullptr) return false;
     size_t n = strlen(prefix);
@@ -1319,7 +1334,22 @@ HookEntry g_entries[] = {
 // patch new libs, so 0 at install is not a failure). Incremented in
 // hookCallback next to writeGotEntry; already-patched libs are skipped
 // by the sentinel cache, so a slot is normally counted once.
-static int g_entryPatchCounts[sizeof(g_entries) / sizeof(g_entries[0])] = {};
+// Patch 50: atomic (the JNI coverage accessor reads these without
+// holding g_installMutex) + install-time snapshot below, so the
+// export can show "install-time: N" next to the live total.
+static std::atomic<int> g_entryPatchCounts[sizeof(g_entries) / sizeof(g_entries[0])] = {};
+// Per-symbol counts right after the FIRST install() scan finished.
+// Written once, under g_installMutex, before s_installRan is stored
+// (release) — readers that see s_installRan==true (acquire) see the
+// finished snapshot.
+static int g_entryPatchCountsAtInstall[sizeof(g_entries) / sizeof(g_entries[0])] = {};
+
+// Patch 50: bases of libs that passed the path filter but had no
+// usable dynamic section (hookCallback's dyn==nullptr path). Counted
+// once per base (a lib that fails once would otherwise be re-counted
+// on every rescan). Written only under g_installMutex (hookCallback
+// always runs under it, via doInstallLocked).
+static std::vector<uintptr_t> g_skippedLibBases;
 
 // resolveRemaining: 通过 dlsym 兜底填充仍未解析的 real 指针
 static void *g_foundLoaderDlopen;
@@ -1580,7 +1610,22 @@ int hookCallback(struct dl_phdr_info *info, size_t, void *data) {
             break;
         }
     }
-    if (dyn == nullptr || dynMaxEntries == 0 || dynMaxEntries > 65536) return 0;
+    if (dyn == nullptr || dynMaxEntries == 0 || dynMaxEntries > 65536) {
+        // Patch 50: honest aggregate — this lib passed the path filter
+        // but cannot be patched (no usable dynamic section). Counted
+        // once per base so rescans do not inflate it. Not a failure of
+        // any one symbol; the aggregate reaches the export via
+        // coverageStatus ("libs skipped: N").
+        bool seen = false;
+        for (uintptr_t b : g_skippedLibBases) {
+            if (b == base) { seen = true; break; }
+        }
+        if (!seen) {
+            g_skippedLibBases.push_back(base);
+            s_libsSkippedTotal.fetch_add(1, std::memory_order_relaxed);
+        }
+        return 0;
+    }
 
     ElfW(Addr) jmprel = 0, rela = 0, symtab = 0, strtab = 0;
     size_t pltrelsz = 0, relasz = 0, strsz = 0;
@@ -1678,6 +1723,100 @@ int hookCallback(struct dl_phdr_info *info, size_t, void *data) {
 
 std::mutex g_installMutex;
 
+// Patch 50: one NativeIO.coverage Live Trace line carrying the
+// cumulative totals. Same JNI up-call as emitNativeTrace, but it does
+// NOT count against the 2000-line native cap (it is a handful of
+// summary lines per process, not per-call traffic) and it bypasses
+// sampling: the sample key is null, so recordSampled always writes.
+// Returns true iff the JNI up-call actually ran (false when tracing
+// is off — the caller then keeps the old snapshot so the line is
+// retried on the next rescan instead of being silently dropped).
+// Fail-silent like emitNativeTrace; never throws, never blocks the
+// wrapped call beyond one JNI round-trip.
+static bool emitCoverageTrace(const std::string &value) {
+    if (s_inNativeLog) return false;
+    if (!traceGate()) return false;
+    s_inNativeLog = true;
+    bool emitted = false;
+    JNIEnv *env = getTraceEnv();
+    if (env != nullptr && g_liveTraceClass != nullptr && g_recordSampledMid != nullptr) {
+        jstring japi = env->NewStringUTF("NativeIO.coverage");
+        jstring jsource = env->NewStringUTF("BY_DESIGN");
+        jstring jvalue = env->NewStringUTF(value.c_str());
+        jstring jreason = env->NewStringUTF("coverage");
+        if (japi != nullptr && jsource != nullptr && jvalue != nullptr && jreason != nullptr) {
+            // Null sample key: LiveTrace.recordSampled writes every
+            // call with a null key (no 1/sec folding).
+            env->CallStaticVoidMethod(g_liveTraceClass, g_recordSampledMid,
+                                      japi, jsource, jvalue,
+                                      JNI_TRUE, jreason, nullptr);
+            emitted = true;
+        }
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        if (japi != nullptr) env->DeleteLocalRef(japi);
+        if (jsource != nullptr) env->DeleteLocalRef(jsource);
+        if (jvalue != nullptr) env->DeleteLocalRef(jvalue);
+        if (jreason != nullptr) env->DeleteLocalRef(jreason);
+    }
+    s_inNativeLog = false;
+    return emitted;
+}
+
+// Patch 50: emit a coverage line after a scan, but only when the
+// totals actually moved (or on the first install, so the export has
+// a baseline even when 0 slots were patched). The last-emitted
+// snapshot is plain ints, written only here — and this function only
+// ever runs under g_installMutex (from doInstallLocked), so no
+// atomic/lock is needed for it. A lib that cannot be patched is
+// NOT a coverage change by itself — it only moves the "skipped"
+// total, which the line carries whenever it is emitted for another
+// reason, and HookHealth always shows the live skipped count.
+static void emitCoverageIfChanged(bool firstInstall) {
+    if (!s_traceReady.load(std::memory_order_acquire)) return;
+    if (s_coverageEmitted.load(std::memory_order_relaxed) >= kCoverageEmissionMax) return;
+    auto countFor = [](const char *name) -> int {
+        for (size_t i = 0; i < sizeof(g_entries) / sizeof(g_entries[0]); ++i) {
+            if (strcmp(g_entries[i].name, name) == 0) {
+                return g_entryPatchCounts[i].load(std::memory_order_relaxed);
+            }
+        }
+        return 0;
+    };
+    int openN = countFor("open");
+    int openatN = countFor("openat");
+    int fopenN = countFor("fopen");
+    int ioctlN = countFor("ioctl");
+    int getifaddrsN = countFor("getifaddrs");
+    static int s_lastOpen = -1;
+    static int s_lastOpenat = -1;
+    static int s_lastFopen = -1;
+    static int s_lastIoctl = -1;
+    static int s_lastGetifaddrs = -1;
+    if (!firstInstall && openN == s_lastOpen && openatN == s_lastOpenat &&
+        fopenN == s_lastFopen && ioctlN == s_lastIoctl &&
+        getifaddrsN == s_lastGetifaddrs) {
+        return;
+    }
+    // Value must fit LiveTrace's 120-char native preview cap.
+    char buf[128];
+    snprintf(buf, sizeof(buf),
+            "installs=%d rescans=%d scanned=%d patched=%d skipped=%d open=%d openat=%d fopen=%d ioctl=%d getifaddrs=%d",
+            s_installCount.load(std::memory_order_relaxed),
+            s_installCount.load(std::memory_order_relaxed) > 0
+                ? s_installCount.load(std::memory_order_relaxed) - 1 : 0,
+            s_libsScannedTotal.load(std::memory_order_relaxed),
+            s_libsPatchedTotal.load(std::memory_order_relaxed),
+            s_libsSkippedTotal.load(std::memory_order_relaxed),
+            openN, openatN, fopenN, ioctlN, getifaddrsN);
+    if (!emitCoverageTrace(std::string(buf))) return;  // tracing off — retry next scan
+    s_lastOpen = openN;
+    s_lastOpenat = openatN;
+    s_lastFopen = fopenN;
+    s_lastIoctl = ioctlN;
+    s_lastGetifaddrs = getifaddrsN;
+    s_coverageEmitted.fetch_add(1, std::memory_order_relaxed);
+}
+
 // 调用方必须已持有 g_installMutex
 void doInstallLocked() {
     if (real_fopen == nullptr) {
@@ -1688,9 +1827,26 @@ void doInstallLocked() {
         }
     }
 
+    // Patch 50: cumulative coverage. The first install() is the
+    // install-time scan; every later one is a rescan (dlopen /
+    // rescanIOHook). Snapshot the per-symbol counts right after the
+    // first scan so the export can show "install-time: N" next to
+    // the live total — the exact comparison Diagnostics #25 lacked.
+    bool firstInstall = s_installCount.load(std::memory_order_relaxed) == 0;
+    s_installCount.fetch_add(1, std::memory_order_relaxed);
     ScanCounters counters{0, 0};
     dl_iterate_phdr(hookCallback, &counters);
+    s_libsScannedTotal.fetch_add(counters.processed, std::memory_order_relaxed);
+    s_libsPatchedTotal.fetch_add(counters.newLibs, std::memory_order_relaxed);
+    if (firstInstall) {
+        for (size_t i = 0; i < sizeof(g_entries) / sizeof(g_entries[0]); ++i) {
+            g_entryPatchCountsAtInstall[i] =
+                    g_entryPatchCounts[i].load(std::memory_order_relaxed);
+        }
+        s_installRan.store(true, std::memory_order_release);
+    }
     ALOGD("NativeIOHook: scanned %d libraries (%d new)", counters.processed, counters.newLibs);
+    emitCoverageIfChanged(firstInstall);
 }
 
 } // namespace
@@ -1799,9 +1955,49 @@ bool NativeIOHook::traceReady() {
 int NativeIOHook::patchedCount(const char *name) {
     if (name == nullptr) return 0;
     for (size_t i = 0; i < sizeof(g_entries) / sizeof(g_entries[0]); ++i) {
-        if (strcmp(g_entries[i].name, name) == 0) return g_entryPatchCounts[i];
+        if (strcmp(g_entries[i].name, name) == 0) {
+            return g_entryPatchCounts[i].load(std::memory_order_relaxed);
+        }
     }
     return 0;
+}
+
+// Patch 50: per-symbol install-time count (snapshot taken in
+// doInstallLocked after the first scan). -1 when install() never ran.
+static int installTimeCount(const char *name) {
+    if (name == nullptr || !s_installRan.load(std::memory_order_acquire)) return -1;
+    for (size_t i = 0; i < sizeof(g_entries) / sizeof(g_entries[0]); ++i) {
+        if (strcmp(g_entries[i].name, name) == 0) return g_entryPatchCountsAtInstall[i];
+    }
+    return -1;
+}
+
+std::string NativeIOHook::coverageStatus(const char *symbol) {
+    if (!s_installRan.load(std::memory_order_acquire)) return "NOT_ATTEMPTED";
+    int installs = s_installCount.load(std::memory_order_relaxed);
+    int rescans = installs > 0 ? installs - 1 : 0;
+    int scanned = s_libsScannedTotal.load(std::memory_order_relaxed);
+    int patched = s_libsPatchedTotal.load(std::memory_order_relaxed);
+    int skipped = s_libsSkippedTotal.load(std::memory_order_relaxed);
+    if (symbol == nullptr || symbol[0] == '\0') {
+        // Aggregate line (HookHealth native.NativeIOHook.install key).
+        char buf[256];
+        snprintf(buf, sizeof(buf),
+                "installs=%d rescans=%d libs scanned=%d libs newly patched=%d libs skipped=%d; "
+                "slots open=%d openat=%d fopen=%d ioctl=%d getifaddrs=%d",
+                installs, rescans, scanned, patched, skipped,
+                patchedCount("open"), patchedCount("openat"), patchedCount("fopen"),
+                patchedCount("ioctl"), patchedCount("getifaddrs"));
+        return std::string(buf);
+    }
+    if (!isRealResolved(symbol)) return "NOT_RESOLVED";
+    char buf[256];
+    snprintf(buf, sizeof(buf),
+            "real resolved; %s slots patched: %d total (install-time: %d), "
+            "libs scanned: %d, libs newly patched: %d, rescans: %d, libs skipped: %d",
+            symbol, patchedCount(symbol), installTimeCount(symbol),
+            scanned, patched, rescans, skipped);
+    return std::string(buf);
 }
 
 bool NativeIOHook::isRealResolved(const char *name) {
@@ -1894,6 +2090,11 @@ int NativeIOHook::patchedCount(const char *) {
 
 bool NativeIOHook::isRealResolved(const char *) {
     return false;
+}
+
+// Patch 50: no GOT patch on this arch, so install() never ran.
+std::string NativeIOHook::coverageStatus(const char *) {
+    return "NOT_ATTEMPTED";
 }
 
 #endif // __aarch64__ || __arm__
