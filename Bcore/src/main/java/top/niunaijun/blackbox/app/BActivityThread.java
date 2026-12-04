@@ -16,6 +16,12 @@ import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ProviderInfo;
 import android.content.pm.ServiceInfo;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCallback;
+import android.net.NetworkCapabilities;
+import android.net.NetworkInfo;
+import android.net.NetworkRequest;
 import android.os.Binder;
 import android.os.Build;
 import android.os.ConditionVariable;
@@ -29,13 +35,19 @@ import android.os.RemoteException;
 import android.os.StrictMode;
 import android.text.TextUtils;
 import android.webkit.WebView;
+import android.widget.Toast;
 
 import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileWriter;
 import java.io.InputStreamReader;
+import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.Socket;
+import java.net.SocketAddress;
 import java.security.Security;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -418,6 +430,20 @@ public class BActivityThread extends IBActivityThread.Stub {
                     "returned (covers the NetworkInterface Pine hooks inside; inner failure, if any, is a HookAudit ERROR line)");
         } catch (Throwable e) {
             HookHealth.recordFailed("fake.fakeWlanMac", e);
+        }
+        // Patch 55 (measurement only — log-only diagnostics for the
+        // Machat "Network not stable" toast; no hook, fake or feature
+        // is changed, disabled or removed here). The method records
+        // its own per-hook HookHealth lines (OK / SKIPPED / FAILED),
+        // so OK here means only "installPatch55NetworkDiagnostics()
+        // returned", not that every inner Pine hook landed — the
+        // reason says so.
+        try {
+            installPatch55NetworkDiagnostics();
+            HookHealth.recordOk("net.Patch55Diagnostics",
+                    "returned (inner Pine failure, if any, is a HookAudit ERROR line; per-hook status is on the net.* keys)");
+        } catch (Throwable e) {
+            HookHealth.recordFailed("net.Patch55Diagnostics", e);
         }
         try {
             fakeSystemProperties();
@@ -954,6 +980,562 @@ public class BActivityThread extends IBActivityThread.Stub {
         } catch (Throwable e) {
             Slog.e(TAG, "fake wlan inet addresses failed", e);
             HookAudit.recordPine("Pine.NetworkInterface.getInetAddresses", "ERROR", "install failed: " + e);
+        }
+    }
+
+    /**
+     * Patch 55 (measurement only): log-only diagnostics for the
+     * Machat "Network not stable" toast. Installs Pine hooks that
+     * ONLY log — never setResult, never throw, never block the app
+     * call, never change any hook, fake or feature.
+     *
+     * Groups (each with its own HookHealth key; a method absent on
+     * this API level is SKIPPED, a Pine.hook throw is FAILED plus a
+     * HookAudit ERROR line — never a crash of the install):
+     * (1) Toast.show + Toast.makeText — the toast moment, with the
+     *     text (makeText reads it from the argument; show() reads
+     *     the Toast's mText field by reflection, "text-unavailable"
+     *     where the field does not exist).
+     * (2) Socket.connect (both overloads) + the concrete NIO impl's
+     *     connect — host:port + success/fail. Pine runs afterCall
+     *     even when the original method throws (Pine.java
+     *     handleCall: the target exception is set on the frame
+     *     BEFORE the after callbacks run), so one afterCall reads
+     *     callFrame.getThrowable() — no beforeCall line is needed.
+     *     SocketChannel.connect itself is abstract, and Pine
+     *     refuses abstract methods (IllegalArgumentException), so
+     *     the concrete sun.nio.ch.SocketChannelImpl is hooked
+     *     instead; if that class is absent on this Android version
+     *     the key is SKIPPED honestly.
+     * (3) ConnectivityManager.getActiveNetwork /
+     *     getNetworkCapabilities / getActiveNetworkInfo /
+     *     getNetworkInfo — validated + internet capabilities,
+     *     transports, isConnected / isAvailable. Plus a log-only
+     *     record of register*NetworkCallback calls (method name +
+     *     timestamp only — the callback objects are NEVER wrapped,
+     *     wrapping would break unregister matching, a behavior
+     *     change).
+     * (4) InetAddress.getByName / getAllByName — hostname +
+     *     resolved IP(s) + success/fail. Both are static, so
+     *     callFrame.thisObject is null — only args[0] (the
+     *     hostname) and the result / throwable are read. afterCall
+     *     only (same Pine guarantee as (2)): a failed lookup throws
+     *     UnknownHostException, the exception is set on the frame
+     *     BEFORE the after callbacks run, so one afterCall reads
+     *     getThrowable() and logs FAIL. getByName and getAllByName
+     *     are separate ArtMethods (libcore resolves both through
+     *     the same impl, but getByName does not call the public
+     *     getAllByName), so one lookup logs one line, under the
+     *     api actually called. Hostname + IP only — never anything
+     *     else.
+     * NEVER logged by any hook here: query values, headers, bodies,
+     * tokens, cookies, passwords, or any payload — host:port,
+     * capability flags and toast text only.
+     * Runs in the clone process only, from handleBindApplication,
+     * before the clone's Application is created.
+     */
+    private void installPatch55NetworkDiagnostics() {
+        installPatch55ToastHooks();
+        installPatch55SocketHooks();
+        installPatch55SocketChannelHook();
+        installPatch55ConnectivityManagerHooks();
+        installPatch55NetworkCallbackHooks();
+        installPatch55DnsHooks();
+    }
+
+    /**
+     * Patch 55 (4): InetAddress.getByName / getAllByName — the DNS
+     * lookup itself, so the login server's hostname is visible
+     * even when the request never reaches Socket.connect (or goes
+     * through a native / OkHttp path the Socket hook cannot see).
+     * afterCall only: Pine runs afterCall even when the lookup
+     * throws (Pine.java handleCall sets the target exception on
+     * the frame before the after callbacks run), so success and
+     * failure both log from one place — no beforeCall line is
+     * needed, and no hostname is ever logged twice for one call.
+     * Static methods: callFrame.thisObject is null, so only
+     * args[0] (hostname) and the result / throwable are read.
+     * Value is "<hostname> -> <ip>" (getAllByName: up to 3 IPs,
+     * comma-separated) or "<hostname> FAIL <exception simple
+     * class name>". Sampled 1/sec per hostname so a retry loop
+     * cannot flood the trace. getHostAddress() returns the
+     * already-resolved address string — it performs no lookup,
+     * so logging cannot recurse into the hook.
+     */
+    private void installPatch55DnsHooks() {
+        try {
+            Method getByName = InetAddress.class.getMethod("getByName", String.class);
+            Pine.hook(getByName, new MethodHook() {
+                @Override
+                public void afterCall(Pine.CallFrame callFrame) {
+                    logPatch55DnsLookup(callFrame, "Net.Dns.getByName", false);
+                }
+            });
+            HookHealth.recordOk("net.Dns.getByName",
+                    "Pine hook installed on InetAddress.getByName (log-only, hostname + resolved IP)");
+        } catch (Throwable e) {
+            Slog.e(TAG, "Patch 55: cannot hook InetAddress.getByName", e);
+            HookAudit.recordPine("Pine.InetAddress.getByName", "ERROR", "install failed: " + e);
+            HookHealth.recordFailed("net.Dns.getByName", e);
+        }
+        try {
+            Method getAllByName = InetAddress.class.getMethod("getAllByName", String.class);
+            Pine.hook(getAllByName, new MethodHook() {
+                @Override
+                public void afterCall(Pine.CallFrame callFrame) {
+                    logPatch55DnsLookup(callFrame, "Net.Dns.getAllByName", true);
+                }
+            });
+            HookHealth.recordOk("net.Dns.getAllByName",
+                    "Pine hook installed on InetAddress.getAllByName (log-only, hostname + resolved IPs)");
+        } catch (Throwable e) {
+            Slog.e(TAG, "Patch 55: cannot hook InetAddress.getAllByName", e);
+            HookAudit.recordPine("Pine.InetAddress.getAllByName", "ERROR", "install failed: " + e);
+            HookHealth.recordFailed("net.Dns.getAllByName", e);
+        }
+    }
+
+    /** Shared DNS afterCall logging for getByName / getAllByName. */
+    private static void logPatch55DnsLookup(Pine.CallFrame callFrame, String api, boolean all) {
+        try {
+            Object[] args = callFrame.args;
+            String host = "?";
+            if (args != null && args.length > 0 && args[0] instanceof String) {
+                String arg = (String) args[0];
+                host = arg == null ? "?" : arg;
+            }
+            Throwable thrown = callFrame.getThrowable();
+            String value;
+            if (thrown != null) {
+                value = host + " FAIL " + thrown.getClass().getSimpleName();
+            } else {
+                value = host + " -> " + dnsResultIps(callFrame.getResult(), all);
+            }
+            LiveTrace.recordSampled(api, "BY_DESIGN", value, thrown == null,
+                    thrown == null ? "ok" : thrown.getClass().getSimpleName(),
+                    api + "|" + host);
+        } catch (Throwable e) {
+            LiveTrace.record(api, "ERROR", null, false,
+                    e.getClass().getSimpleName());
+        }
+    }
+
+    /** Resolved IP(s) for a DNS result: one address for getByName,
+     * up to 3 comma-separated for getAllByName. "?" when the result
+     * is null or an unexpected type — never a throw. */
+    private static String dnsResultIps(Object result, boolean all) {
+        try {
+            if (all) {
+                if (result instanceof InetAddress[]) {
+                    InetAddress[] addrs = (InetAddress[]) result;
+                    StringBuilder sb = new StringBuilder();
+                    int n = Math.min(addrs.length, 3);
+                    for (int i = 0; i < n; i++) {
+                        if (i > 0) {
+                            sb.append(",");
+                        }
+                        String ip = addrs[i] == null ? null : addrs[i].getHostAddress();
+                        sb.append(ip == null ? "?" : ip);
+                    }
+                    return sb.length() == 0 ? "?" : sb.toString();
+                }
+                return "?";
+            }
+            if (result instanceof InetAddress) {
+                String ip = ((InetAddress) result).getHostAddress();
+                return ip == null ? "?" : ip;
+            }
+            return "?";
+        } catch (Throwable ignored) {
+            return "?";
+        }
+    }
+
+    /**
+     * Patch 55 (1): Toast.show() + both Toast.makeText overloads.
+     * makeText is the reliable text source (the text is a direct
+     * argument); show() reads the mText field by reflection and
+     * logs "text-unavailable" where the field does not exist (older
+     * Android). Both log in afterCall: if show() itself threw, the
+     * line carries ok=false and the exception's simple class name
+     * instead of ok=true — the toast never displayed, and that is
+     * worth knowing at the toast moment.
+     */
+    private void installPatch55ToastHooks() {
+        try {
+            Method show = Toast.class.getMethod("show");
+            Pine.hook(show, new MethodHook() {
+                @Override
+                public void afterCall(Pine.CallFrame callFrame) {
+                    try {
+                        Throwable thrown = callFrame.getThrowable();
+                        LiveTrace.record("Toast.show", "BY_DESIGN",
+                                readToastText(callFrame.thisObject),
+                                thrown == null,
+                                thrown == null ? "ok" : thrown.getClass().getSimpleName());
+                    } catch (Throwable e) {
+                        // Per-call logging failure: an ERROR line, never silent.
+                        LiveTrace.record("Toast.show", "ERROR", null, false,
+                                e.getClass().getSimpleName());
+                    }
+                }
+            });
+            HookHealth.recordOk("net.Toast.show",
+                    "Pine hook installed on Toast.show (log-only, toast text + timestamp)");
+        } catch (Throwable e) {
+            Slog.e(TAG, "Patch 55: cannot hook Toast.show", e);
+            HookAudit.recordPine("Pine.Toast.show", "ERROR", "install failed: " + e);
+            HookHealth.recordFailed("net.Toast.show", e);
+        }
+        try {
+            Method makeText = Toast.class.getMethod("makeText",
+                    Context.class, CharSequence.class, int.class);
+            Pine.hook(makeText, new MethodHook() {
+                @Override
+                public void afterCall(Pine.CallFrame callFrame) {
+                    logPatch55MakeText(callFrame);
+                }
+            });
+            Method makeTextRes = Toast.class.getMethod("makeText",
+                    Context.class, int.class, int.class);
+            Pine.hook(makeTextRes, new MethodHook() {
+                @Override
+                public void afterCall(Pine.CallFrame callFrame) {
+                    logPatch55MakeText(callFrame);
+                }
+            });
+            HookHealth.recordOk("net.Toast.makeText",
+                    "Pine hooks installed on both Toast.makeText overloads (log-only, toast text + timestamp)");
+        } catch (Throwable e) {
+            Slog.e(TAG, "Patch 55: cannot hook Toast.makeText", e);
+            HookAudit.recordPine("Pine.Toast.makeText", "ERROR", "install failed: " + e);
+            HookHealth.recordFailed("net.Toast.makeText", e);
+        }
+    }
+
+    /** Shared makeText logging: text from args[1] (CharSequence, or
+     * the raw resId number for the (Context, int, int) overload —
+     * the string is never resolved, resolving needs the app's
+     * Resources and the number alone identifies the string). */
+    private static void logPatch55MakeText(Pine.CallFrame callFrame) {
+        try {
+            Object[] args = callFrame.args;
+            String text = "text-unavailable";
+            if (args != null && args.length > 1) {
+                Object arg = args[1];
+                if (arg instanceof CharSequence) {
+                    text = arg.toString();
+                } else if (arg instanceof Integer) {
+                    text = "resId=" + arg;
+                }
+            }
+            Throwable thrown = callFrame.getThrowable();
+            LiveTrace.record("Toast.makeText", "BY_DESIGN", text,
+                    thrown == null,
+                    thrown == null ? "ok" : thrown.getClass().getSimpleName());
+        } catch (Throwable e) {
+            LiveTrace.record("Toast.makeText", "ERROR", null, false,
+                    e.getClass().getSimpleName());
+        }
+    }
+
+    /** Toast text for show(): the mText field (present since the
+     * Android 11 Toast rework; setText() writes it). Absent field,
+     * null toast or any reflection failure -> "text-unavailable"
+     * (makeText already logged the text for the same toast). */
+    private static String readToastText(Object toast) {
+        if (toast == null) {
+            return "text-unavailable";
+        }
+        try {
+            Field field = toast.getClass().getDeclaredField("mText");
+            field.setAccessible(true);
+            Object value = field.get(toast);
+            if (value == null) {
+                return "text-unavailable";
+            }
+            return value.toString();
+        } catch (Throwable ignored) {
+            return "text-unavailable";
+        }
+    }
+
+    /**
+     * Patch 55 (2): java.net.Socket.connect (both overloads).
+     * afterCall only — Pine runs it even on throw (see the class
+     * comment on installPatch55NetworkDiagnostics), so
+     * getThrowable() gives success/fail in one line. Value is
+     * host:port only, never any payload. Sampled 1/sec per
+     * (host, port) so a connect retry loop cannot flood the trace.
+     * Note: libcore's 1-arg connect() delegates to the 2-arg
+     * overload, so one 1-arg call logs twice (outer + inner) and
+     * folds into "x2 calls" — the same host:port, no new
+     * information lost.
+     */
+    private void installPatch55SocketHooks() {
+        try {
+            Method connect1 = Socket.class.getMethod("connect", SocketAddress.class);
+            Pine.hook(connect1, new MethodHook() {
+                @Override
+                public void afterCall(Pine.CallFrame callFrame) {
+                    logPatch55SocketConnect(callFrame);
+                }
+            });
+            Method connect2 = Socket.class.getMethod("connect", SocketAddress.class, int.class);
+            Pine.hook(connect2, new MethodHook() {
+                @Override
+                public void afterCall(Pine.CallFrame callFrame) {
+                    logPatch55SocketConnect(callFrame);
+                }
+            });
+            HookHealth.recordOk("net.Socket.connect",
+                    "Pine hooks installed on both Socket.connect overloads (log-only, host:port + success/fail)");
+        } catch (Throwable e) {
+            Slog.e(TAG, "Patch 55: cannot hook Socket.connect", e);
+            HookAudit.recordPine("Pine.Socket.connect", "ERROR", "install failed: " + e);
+            HookHealth.recordFailed("net.Socket.connect", e);
+        }
+    }
+
+    /** Shared Socket.connect logging. getHostString() never triggers
+     * a DNS lookup (it returns the hostname as given for an
+     * unresolved address), so logging cannot slow the connect. */
+    private static void logPatch55SocketConnect(Pine.CallFrame callFrame) {
+        try {
+            Object[] args = callFrame.args;
+            String endpoint = "null";
+            if (args != null && args.length > 0) {
+                endpoint = socketAddressString(args[0]);
+            }
+            Throwable thrown = callFrame.getThrowable();
+            LiveTrace.recordSampled("Net.SocketConnect", "BY_DESIGN",
+                    endpoint, thrown == null,
+                    thrown == null ? "ok" : thrown.getClass().getSimpleName(),
+                    "Net.SocketConnect|" + endpoint);
+        } catch (Throwable e) {
+            LiveTrace.record("Net.SocketConnect", "ERROR", null, false,
+                    e.getClass().getSimpleName());
+        }
+    }
+
+    /** "host:port" for an InetSocketAddress, toString() for anything
+     * else (SocketAddress has no other public subclass in practice). */
+    private static String socketAddressString(Object address) {
+        if (address instanceof InetSocketAddress) {
+            InetSocketAddress inet = (InetSocketAddress) address;
+            String host = inet.getHostString();
+            return (host == null ? "?" : host) + ":" + inet.getPort();
+        }
+        return address == null ? "null" : address.toString();
+    }
+
+    /**
+     * Patch 55 (2b): java.nio.channels.SocketChannel.connect.
+     * The method is abstract on SocketChannel and Pine refuses
+     * abstract methods outright (Pine.hook throws
+     * IllegalArgumentException), so the concrete implementation
+     * sun.nio.ch.SocketChannelImpl is hooked instead — virtual
+     * dispatch lands on it, so the hook fires for every NIO
+     * connect. If the impl class is absent (renamed on some
+     * Android version) the key is SKIPPED honestly, not faked.
+     * Same afterCall + host:port-only logging as Socket.connect.
+     */
+    private void installPatch55SocketChannelHook() {
+        Class<?> implClass;
+        try {
+            implClass = Class.forName("sun.nio.ch.SocketChannelImpl");
+        } catch (Throwable e) {
+            HookHealth.recordSkipped("net.SocketChannel.connect",
+                    "sun.nio.ch.SocketChannelImpl not found on this Android version (NIO connects not logged)");
+            return;
+        }
+        try {
+            Method connect = implClass.getMethod("connect", SocketAddress.class);
+            Pine.hook(connect, new MethodHook() {
+                @Override
+                public void afterCall(Pine.CallFrame callFrame) {
+                    logPatch55SocketConnect(callFrame);
+                }
+            });
+            HookHealth.recordOk("net.SocketChannel.connect",
+                    "Pine hook installed on sun.nio.ch.SocketChannelImpl.connect (log-only, host:port + success/fail)");
+        } catch (Throwable e) {
+            Slog.e(TAG, "Patch 55: cannot hook SocketChannelImpl.connect", e);
+            HookAudit.recordPine("Pine.SocketChannel.connect", "ERROR", "install failed: " + e);
+            HookHealth.recordFailed("net.SocketChannel.connect", e);
+        }
+    }
+
+    /**
+     * Patch 55 (3): ConnectivityManager query methods — the app's
+     * own network check, read straight off the framework object.
+     * All four are looked up by reflection with a per-method
+     * fallback: a method absent on this API level is SKIPPED for
+     * that method only, the other three still install. Only public
+     * API is used (getNetworkCapabilities / hasCapability /
+     * hasTransport / isConnected / isAvailable / getTypeName) —
+     * no hidden API, no reflection into framework fields.
+     * Sampled 1/sec per method: these are polled, and a
+     * validated=false -> true flip inside one second folds into
+     * the next line (last value wins, folded count shown).
+     */
+    private void installPatch55ConnectivityManagerHooks() {
+        installPatch55ConnectivityMethod("getActiveNetwork", new Class<?>[0],
+                "net.ConnectivityManager.getActiveNetwork");
+        installPatch55ConnectivityMethod("getNetworkCapabilities",
+                new Class<?>[]{Network.class},
+                "net.ConnectivityManager.getNetworkCapabilities");
+        installPatch55ConnectivityMethod("getActiveNetworkInfo", new Class<?>[0],
+                "net.ConnectivityManager.getActiveNetworkInfo");
+        installPatch55ConnectivityMethod("getNetworkInfo",
+                new Class<?>[]{int.class},
+                "net.ConnectivityManager.getNetworkInfo");
+    }
+
+    /** One ConnectivityManager method: lookup (SKIPPED if absent),
+     * Pine hook (FAILED + HookAudit ERROR if Pine throws), afterCall
+     * logging of the public result only. */
+    private void installPatch55ConnectivityMethod(final String methodName,
+            final Class<?>[] params, final String healthKey) {
+        final Method method;
+        try {
+            method = ConnectivityManager.class.getMethod(methodName, params);
+        } catch (Throwable e) {
+            HookHealth.recordSkipped(healthKey,
+                    "ConnectivityManager." + methodName + " not present on this Android version");
+            return;
+        }
+        try {
+            Pine.hook(method, new MethodHook() {
+                @Override
+                public void afterCall(Pine.CallFrame callFrame) {
+                    logPatch55ConnectivityCall(callFrame, methodName);
+                }
+            });
+            HookHealth.recordOk(healthKey,
+                    "Pine hook installed on ConnectivityManager." + methodName + " (log-only)");
+        } catch (Throwable e) {
+            Slog.e(TAG, "Patch 55: cannot hook ConnectivityManager." + methodName, e);
+            HookAudit.recordPine("Pine.ConnectivityManager." + methodName,
+                    "ERROR", "install failed: " + e);
+            HookHealth.recordFailed(healthKey, e);
+        }
+    }
+
+    /** Shared ConnectivityManager afterCall logging. Value is the
+     * public result only: active network id, capability flags +
+     * transports, or connected/available + type name. A null result
+     * logs as "null" (itself the interesting case for the toast:
+     * no active network / no capabilities). */
+    private static void logPatch55ConnectivityCall(Pine.CallFrame callFrame, String methodName) {
+        String api = "Net.ConnectivityManager." + methodName;
+        try {
+            Object result = callFrame.getResult();
+            String value;
+            if (result == null) {
+                value = "null";
+            } else if (result instanceof NetworkCapabilities) {
+                value = networkCapabilitiesSummary((NetworkCapabilities) result);
+            } else if (result instanceof NetworkInfo) {
+                value = networkInfoSummary((NetworkInfo) result, callFrame.args);
+            } else if (result instanceof Network) {
+                value = result.toString();
+            } else {
+                value = result.toString();
+            }
+            Throwable thrown = callFrame.getThrowable();
+            LiveTrace.recordSampled(api, "BY_DESIGN", value, thrown == null,
+                    thrown == null ? "ok" : thrown.getClass().getSimpleName(),
+                    api);
+        } catch (Throwable e) {
+            LiveTrace.record(api, "ERROR", null, false,
+                    e.getClass().getSimpleName());
+        }
+    }
+
+    /** "validated=true internet=true wifi=true cellular=false
+     * vpn=false" — the flags the app's network check actually
+     * reads. Constants are public API (SDK 28 stubs). */
+    private static String networkCapabilitiesSummary(NetworkCapabilities caps) {
+        return "validated=" + caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                + " internet=" + caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                + " wifi=" + caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+                + " cellular=" + caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
+                + " vpn=" + caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN);
+    }
+
+    /** "connected=true available=true type=WIFI". The getNetworkInfo
+     * (int) arg is included when present ("arg=1 ...") so the
+     * queried type is visible. */
+    private static String networkInfoSummary(NetworkInfo info, Object[] args) {
+        String prefix = "";
+        if (args != null && args.length > 0 && args[0] instanceof Integer) {
+            prefix = "arg=" + args[0] + " ";
+        }
+        return prefix + "connected=" + info.isConnected()
+                + " available=" + info.isAvailable()
+                + " type=" + info.getTypeName();
+    }
+
+    /**
+     * Patch 55 (3b): register*NetworkCallback calls — the fact of
+     * registration only (method name + timestamp), never the
+     * callback objects themselves. Wrapping a NetworkCallback
+     * would break unregister matching (the app unregisters the
+     * object it registered, not our wrapper) — a behavior change,
+     * so it is NOT done. beforeCall only; each overload is looked
+     * up separately and an absent overload is skipped silently.
+     * The aggregate key is OK if at least one overload hooked,
+     * SKIPPED if none exist on this Android version.
+     */
+    private void installPatch55NetworkCallbackHooks() {
+        int hooked = 0;
+        hooked += hookPatch55CallbackRegistration("registerDefaultNetworkCallback",
+                new Class<?>[]{NetworkCallback.class});
+        hooked += hookPatch55CallbackRegistration("registerDefaultNetworkCallback",
+                new Class<?>[]{NetworkCallback.class, Handler.class});
+        hooked += hookPatch55CallbackRegistration("registerNetworkCallback",
+                new Class<?>[]{NetworkRequest.class, NetworkCallback.class});
+        hooked += hookPatch55CallbackRegistration("registerNetworkCallback",
+                new Class<?>[]{NetworkRequest.class, NetworkCallback.class, Handler.class});
+        if (hooked > 0) {
+            HookHealth.recordOk("net.ConnectivityManager.callbacks",
+                    "Pine hook installed on " + hooked + " register*NetworkCallback overload(s) (log-only, registration fact only, callbacks never wrapped)");
+        } else {
+            HookHealth.recordSkipped("net.ConnectivityManager.callbacks",
+                    "no register*NetworkCallback overload found on this Android version");
+        }
+    }
+
+    /** One register*NetworkCallback overload: 1 if hooked, 0 if the
+     * overload is absent (silent skip) or Pine threw (HookAudit
+     * ERROR line — install failure must be visible, never silent). */
+    private int hookPatch55CallbackRegistration(final String methodName, Class<?>[] params) {
+        final Method method;
+        try {
+            method = ConnectivityManager.class.getMethod(methodName, params);
+        } catch (Throwable ignored) {
+            return 0;
+        }
+        try {
+            Pine.hook(method, new MethodHook() {
+                @Override
+                public void beforeCall(Pine.CallFrame callFrame) {
+                    try {
+                        LiveTrace.record("Net.ConnectivityManager.callback",
+                                "BY_DESIGN", methodName, true, "ok");
+                    } catch (Throwable e) {
+                        LiveTrace.record("Net.ConnectivityManager.callback",
+                                "ERROR", null, false, e.getClass().getSimpleName());
+                    }
+                }
+            });
+            return 1;
+        } catch (Throwable e) {
+            Slog.e(TAG, "Patch 55: cannot hook ConnectivityManager." + methodName, e);
+            HookAudit.recordPine("Pine.ConnectivityManager." + methodName,
+                    "ERROR", "install failed: " + e);
+            return 0;
         }
     }
 

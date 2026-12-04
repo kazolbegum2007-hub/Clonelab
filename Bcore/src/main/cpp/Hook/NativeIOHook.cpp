@@ -32,6 +32,7 @@
 #include <ifaddrs.h>
 #include <limits.h>
 #include <link.h>
+#include <netdb.h>
 #include <net/if.h>
 #include <netinet/in.h>
 #include <sys/ioctl.h>
@@ -177,6 +178,12 @@ thread_local bool s_inNativeLog = false;
 static std::atomic<int> s_nativeEmitted{0};
 static std::atomic<int> s_nativeSuppressed{0};
 static const int kNativeTraceCap = 2000;  // max native lines per process lifetime
+// Patch 55: must match LiveTrace.PREVIEW_MAX_NATIVE (120) — the
+// value cap recordSampled applies on the Java side. The
+// redirectTarget line is cut to this length HERE (tail kept, see
+// traceRedirectTarget) so the Java-side first-120-chars truncation
+// cannot eat the distinctive suffix.
+static const size_t kRedirectTargetMax = 120;
 static std::string g_diagDir;             // <filesDir>/diagnostics
 static std::string g_traceFlagPath;       // <filesDir>/diagnostics/live-trace.enabled
 static std::atomic<long> s_tracePollMs{0};
@@ -358,6 +365,35 @@ static std::string tracePathValue(const char *orig, const char *redir,
     return value;
 }
 
+// Patch 55: full redirect target for a failed redirected open.
+// The NATIVE-ERROR line above caps each half of "path -> fake" at
+// 48 chars (tracePathValue), so the target is cut mid-path — #32's
+// core_siblings line stopped at ".../blackbox/data/user" and the
+// exact file the native layer tried to open was unknowable. This
+// extra line carries the FULL target path alone: the orig path is
+// already on the NATIVE-ERROR line just emitted, and orig + target
+// together (~51 + " -> " + ~88 for core_siblings) exceed the
+// 120-char native preview cap, so they cannot share one value.
+// The target itself fits the cap (core_siblings: 88 chars); if a
+// target is ever longer, the TAIL — the distinctive suffix — is
+// logged instead, because recordSampled keeps the first 120 chars
+// of what it is given and would otherwise eat the suffix.
+// Own sample key (per orig path, distinct from the original line's
+// key) so this line is never folded into the original; it counts
+// against the same 2000/process native cap. Only called for failed
+// redirected opens (rare). If either path is null, logs nothing
+// extra — the original NATIVE-ERROR line still stands.
+static void traceRedirectTarget(const char *orig, const char *redir, int savedErrno) {
+    if (orig == nullptr || redir == nullptr) return;
+    std::string target(redir);
+    if (target.size() > kRedirectTargetMax) {
+        target = "..." + target.substr(target.size() - (kRedirectTargetMax - 3));
+    }
+    std::string key = std::string("NativeIO.redirectTarget|") + orig;
+    emitNativeTrace("NativeIO.redirectTarget", "NATIVE-ERROR", target,
+                    false, errnoName(savedErrno), key);
+}
+
 // One LiveTrace line for an open-family call. orig = path the caller
 // asked for (resolved absolute path for *at variants), redir = path
 // actually passed to libc (== orig when no redirect rule matched).
@@ -379,6 +415,14 @@ static void traceOpen(const char *api, const char *orig, const char *redir,
     }
     emitNativeTrace(api, source, tracePathValue(orig, redir, succeeded, savedErrno),
                     succeeded, "ok", key);
+    // Patch 55: a failed redirected open gets one extra line with
+    // the full target path (traceRedirectTarget) — the truncated
+    // value above cannot name the file the native layer tried to
+    // open. Failed redirected opens only; successes and
+    // unredirected failures are unchanged.
+    if (!succeeded && redirected) {
+        traceRedirectTarget(orig, redir, savedErrno);
+    }
 }
 
 // Same as traceOpen, but only for sensitive paths — stat/access on a
@@ -465,6 +509,14 @@ ssize_t (*real_recv)(int, void *, size_t, int);
 // proxied). Only AF_INET/AF_INET6 are logged; AF_UNIX and other
 // families never produce a line.
 int (*real_connect)(int, const struct sockaddr *, socklen_t);
+// Patch 55: getaddrinfo() — DNS hostname -> first resolved IP.
+// Same GOT patcher, log-only like the rest: the hostname + first
+// IP are the evidence for which backend the app resolves (the
+// login server's hostname is invisible to the Java hooks — OkHttp
+// lives in app dex, TLS is encrypted). Only the public symbol is
+// hooked; bionic's internal __getaddrinfo is left alone.
+int (*real_getaddrinfo)(const char *, const char *, const struct addrinfo *,
+                        struct addrinfo **);
 
 // redirectPath 命中规则时返回 malloc 的新串，否则原样返回入参
 inline const char *tryRedirect(const char *path) {
@@ -1635,6 +1687,142 @@ int my_connect(int sockfd, const struct sockaddr *addr, socklen_t addrlen) {
     return r;
 }
 
+// Patch 55: getaddrinfo() DNS logging — MEASUREMENT ONLY (log,
+// fakes nothing, blocks nothing). One LiveTrace line per hostname,
+// 1/sec, via the same emitNativeTrace cap (2000/process) as the
+// other native lines. The value is hostname + " -> " + first
+// resolved IP ONLY — no payloads, no other fields. On failure the
+// value is hostname + " EAI_<name>" (EAI_SYSTEM also carries the
+// errno — that is the only case where errno is meaningful for
+// getaddrinfo). gai_strerror is deliberately NOT used: it returns
+// prose ("Name or service not known"), not an EAI_ token, and the
+// export is grepped for EAI_ names. Only the first addrinfo entry
+// is read (that is what the caller uses first); res is never freed
+// or modified. Hot-path cost: one inet_ntop into a stack buffer +
+// the usual traceGate/emitNativeTrace — no allocation beyond the
+// std::string value/key (same as traceConnect), never a recursive
+// getaddrinfo (only real_getaddrinfo is ever called), never blocks.
+static const char *eaiName(int e) {
+    switch (e) {
+        case EAI_AGAIN: return "EAI_AGAIN";
+        case EAI_BADFLAGS: return "EAI_BADFLAGS";
+        case EAI_FAIL: return "EAI_FAIL";
+        case EAI_FAMILY: return "EAI_FAMILY";
+        case EAI_MEMORY: return "EAI_MEMORY";
+        case EAI_NONAME: return "EAI_NONAME";
+        case EAI_SERVICE: return "EAI_SERVICE";
+        case EAI_SOCKTYPE: return "EAI_SOCKTYPE";
+        case EAI_SYSTEM: return "EAI_SYSTEM";
+#ifdef EAI_BADHINTS
+        case EAI_BADHINTS: return "EAI_BADHINTS";
+#endif
+#ifdef EAI_PROTOCOL
+        case EAI_PROTOCOL: return "EAI_PROTOCOL";
+#endif
+#ifdef EAI_OVERFLOW
+        case EAI_OVERFLOW: return "EAI_OVERFLOW";
+#endif
+#ifdef EAI_ADDRFAMILY
+        case EAI_ADDRFAMILY: return "EAI_ADDRFAMILY";
+#endif
+#ifdef EAI_NODATA
+        case EAI_NODATA: return "EAI_NODATA";
+#endif
+        default: return nullptr;
+    }
+}
+
+static void traceGetaddrinfo(const char *node, const char *service,
+                             int result, struct addrinfo *res, int savedErrno) {
+    if (!traceGate()) return;
+    // Label: node; when the caller passed node==nullptr (service-only
+    // lookup, e.g. AI_PASSIVE) the service is the label instead.
+    const char *label = node != nullptr ? node
+                        : (service != nullptr ? service : "<null>");
+    // LiveTrace's native preview cap is 120 chars — truncate the
+    // label so the whole value fits; the sample key uses the same
+    // truncated label, so one long hostname cannot flood the log.
+    std::string host(label);
+    if (host.size() > 64u) host.resize(64u);
+    std::string value = host;
+    bool succeeded = (result == 0);
+    if (succeeded) {
+        char ip[INET6_ADDRSTRLEN];
+        const char *ipStr = nullptr;
+        if (res != nullptr && res->ai_addr != nullptr) {
+            int family = res->ai_addr->sa_family;
+            const void *src = nullptr;
+            if (family == AF_INET) {
+                src = &reinterpret_cast<const struct sockaddr_in *>(res->ai_addr)->sin_addr;
+            } else if (family == AF_INET6) {
+                src = &reinterpret_cast<const struct sockaddr_in6 *>(res->ai_addr)->sin6_addr;
+            }
+            if (src != nullptr) {
+                ipStr = inet_ntop(family, src, ip, sizeof(ip));
+            }
+        }
+        value += " -> ";
+        value += (ipStr != nullptr ? ipStr : "<none>");
+    } else {
+        value += " ";
+        const char *en = eaiName(result);
+        if (en != nullptr) {
+            value += en;
+        } else {
+            value += "EAI_" + std::to_string(result);
+        }
+        if (result == EAI_SYSTEM) {
+            value += " errno=";
+            const char *e = errnoName(savedErrno);
+            if (e != nullptr) {
+                value += e;
+            } else {
+                value += std::to_string(savedErrno);
+            }
+        }
+    }
+    std::string key = std::string("NativeIO.getaddrinfo|") + host;
+    emitNativeTrace("NativeIO.getaddrinfo", succeeded ? "NATIVE-REAL" : "NATIVE-ERROR",
+                    value, succeeded, "ok", key);
+}
+
+int my_getaddrinfo(const char *node, const char *service,
+                   const struct addrinfo *hints, struct addrinfo **res) {
+    // Patch 55: real==null must never fail the call — install-time
+    // dlsym (resolveRealsViaDlsym over g_entries) normally fills
+    // this, but a dlsym that failed then is not retried by later
+    // rescans, so resolve lazily once here (C++11 magic static:
+    // thread-safe, runs at most once). Only if that also fails,
+    // return EAI_SYSTEM (errno=ENOSYS, the file's null-real
+    // convention) and log ONE ERROR line — never per call.
+    int (*realFn)(const char *, const char *, const struct addrinfo *,
+                  struct addrinfo **) = real_getaddrinfo;
+    if (realFn == nullptr) {
+        static int (*lazyReal)(const char *, const char *, const struct addrinfo *,
+                               struct addrinfo **) =
+                reinterpret_cast<int (*)(const char *, const char *, const struct addrinfo *,
+                                         struct addrinfo **)>(
+                        dlsym(RTLD_DEFAULT, "getaddrinfo"));
+        realFn = lazyReal;
+        if (realFn == nullptr) {
+            static std::atomic<bool> s_nullLogged{false};
+            bool expected = false;
+            if (s_nullLogged.compare_exchange_strong(expected, true)) {
+                emitNativeTrace("NativeIO.getaddrinfo", "ERROR",
+                                node != nullptr ? node : "<null>", false, "real==null",
+                                "NativeIO.getaddrinfo|real-null");
+            }
+            errno = ENOSYS;
+            return EAI_SYSTEM;
+        }
+    }
+    int r = realFn(node, service, hints, res);
+    int savedErrno = errno;  // logging below may clobber errno
+    traceGetaddrinfo(node, service, r, res != nullptr ? *res : nullptr, savedErrno);
+    errno = savedErrno;
+    return r;
+}
+
 // Patch 26 故意未加的符号（不要半挂）:
 //   - statx：compileSdkVersion 28 的 NDK 头文件里没有 statx() 声明与
 //     struct statx（要 API 30+）；手写内核 UAPI 结构体 + 原型有 ABI
@@ -1748,6 +1936,9 @@ HookEntry g_entries[] = {
         // Patch 52: connect() — TCP/UDP destination IP:port, log-only.
         // Same GOT patcher; coverage line carries conn=N.
         {"connect",          (void *) my_connect,            (void **) &real_connect},
+        // Patch 55: getaddrinfo() — DNS hostname -> first resolved IP,
+        // log-only. Same GOT patcher; coverage line carries dns=N.
+        {"getaddrinfo",      (void *) my_getaddrinfo,        (void **) &real_getaddrinfo},
 };
 
 // Patch 49: GOT slots rewritten per g_entries symbol, for BoxCore's
@@ -2218,6 +2409,9 @@ static void emitCoverageIfChanged(bool firstInstall) {
     // Patch 52: connect slots — same rule: a rescan that only
     // patches connect must still emit a line.
     int connectN = countFor("connect");
+    // Patch 55: getaddrinfo slots — same rule: a rescan that only
+    // patches getaddrinfo must still emit a line.
+    int dnsN = countFor("getaddrinfo");
     static int s_lastOpen = -1;
     static int s_lastOpenat = -1;
     static int s_lastFopen = -1;
@@ -2225,10 +2419,11 @@ static void emitCoverageIfChanged(bool firstInstall) {
     static int s_lastGetifaddrs = -1;
     static int s_lastNetlink = -1;
     static int s_lastConnect = -1;
+    static int s_lastDns = -1;
     if (!firstInstall && openN == s_lastOpen && openatN == s_lastOpenat &&
         fopenN == s_lastFopen && ioctlN == s_lastIoctl &&
         getifaddrsN == s_lastGetifaddrs && netlinkN == s_lastNetlink &&
-        connectN == s_lastConnect) {
+        connectN == s_lastConnect && dnsN == s_lastDns) {
         return;
     }
     // Value must fit LiveTrace's 120-char native preview cap, so the
@@ -2239,16 +2434,19 @@ static void emitCoverageIfChanged(bool firstInstall) {
     // Patch 52: conn sits between netlink and gif for the same
     // reason — a truncation loses gif (known since Patch 49),
     // never the new connect count.
+    // Patch 55: dns sits between conn and gif for the same reason —
+    // a truncation loses gif, never the new dns count. Typical
+    // values keep the line at ~111 chars, inside the 120 cap.
     char buf[128];
     snprintf(buf, sizeof(buf),
-            "installs=%d resc=%d scanned=%d patched=%d skipped=%d open=%d openat=%d fopen=%d ioctl=%d netlink=%d conn=%d gif=%d",
+            "installs=%d resc=%d scanned=%d patched=%d skipped=%d open=%d openat=%d fopen=%d ioctl=%d netlink=%d conn=%d dns=%d gif=%d",
             s_installCount.load(std::memory_order_relaxed),
             s_installCount.load(std::memory_order_relaxed) > 0
                 ? s_installCount.load(std::memory_order_relaxed) - 1 : 0,
             s_libsScannedTotal.load(std::memory_order_relaxed),
             s_libsPatchedTotal.load(std::memory_order_relaxed),
             s_libsSkippedTotal.load(std::memory_order_relaxed),
-            openN, openatN, fopenN, ioctlN, netlinkN, connectN, getifaddrsN);
+            openN, openatN, fopenN, ioctlN, netlinkN, connectN, dnsN, getifaddrsN);
     if (!emitCoverageTrace(std::string(buf))) return;  // tracing off — retry next scan
     s_lastOpen = openN;
     s_lastOpenat = openatN;
@@ -2257,6 +2455,7 @@ static void emitCoverageIfChanged(bool firstInstall) {
     s_lastGetifaddrs = getifaddrsN;
     s_lastNetlink = netlinkN;
     s_lastConnect = connectN;
+    s_lastDns = dnsN;
     s_coverageEmitted.fetch_add(1, std::memory_order_relaxed);
 }
 
@@ -2426,16 +2625,17 @@ std::string NativeIOHook::coverageStatus(const char *symbol) {
         // Aggregate line (HookHealth native.NativeIOHook.install key).
         // Patch 51: netlink = sendmsg+sendto+recvmsg+recv slots.
         // Patch 52: connect slots added the same way.
+        // Patch 55: getaddrinfo slots (dns) added the same way.
         char buf[256];
         snprintf(buf, sizeof(buf),
                 "installs=%d rescans=%d libs scanned=%d libs newly patched=%d libs skipped=%d; "
-                "slots open=%d openat=%d fopen=%d ioctl=%d getifaddrs=%d netlink=%d connect=%d",
+                "slots open=%d openat=%d fopen=%d ioctl=%d getifaddrs=%d netlink=%d connect=%d dns=%d",
                 installs, rescans, scanned, patched, skipped,
                 patchedCount("open"), patchedCount("openat"), patchedCount("fopen"),
                 patchedCount("ioctl"), patchedCount("getifaddrs"),
                 patchedCount("sendmsg") + patchedCount("sendto") +
                 patchedCount("recvmsg") + patchedCount("recv"),
-                patchedCount("connect"));
+                patchedCount("connect"), patchedCount("getaddrinfo"));
         return std::string(buf);
     }
     if (!isRealResolved(symbol)) return "NOT_RESOLVED";

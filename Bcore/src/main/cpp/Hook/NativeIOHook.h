@@ -36,6 +36,11 @@
 // conn=N যোগ হয়েছে। Java-স্তরের HTTP (host/path/via/method)
 // ProxyHook-এর Net.Http / Net.HttpURLConnection লাইনে আসে।
 //
+// Patch 55: 同一 GOT 补丁现也覆盖 getaddrinfo() — DNS hostname ->
+// first resolved IP শুধু লগ হয় (কোনো fake/block নেই); coverage
+// লাইনে dns=N যোগ হয়েছে। Java-স্তরের DNS (InetAddress) এই
+// native hook-এর scope-এর বাইরে — /apex libcore-এর কল GOT
+// patcher দেখে না।
 
 #ifndef BLACKBOX_NATIVEIOHOOK_H
 #define BLACKBOX_NATIVEIOHOOK_H

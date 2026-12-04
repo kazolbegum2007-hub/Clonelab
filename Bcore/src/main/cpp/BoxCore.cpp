@@ -336,6 +336,10 @@ void enableIO(JNIEnv *env, jclass clazz) {
         // log-only). Same verdict rules; the coverage line's conn=N
         // is this symbol's slot count.
         recordNativeSymbolHealth(env, "native.NativeIOHook.connect", "connect");
+        // Patch 55: getaddrinfo() DNS logging (hostname -> first
+        // resolved IP, log-only). Same verdict rules; the coverage
+        // line's dns=N is this symbol's slot count.
+        recordNativeSymbolHealth(env, "native.NativeIOHook.getaddrinfo", "getaddrinfo");
 #else
         recordHookHealth(env, "native.NativeIOHook.install", "SKIPPED",
                 "no GOT patch on this arch (arm64 / 32-bit ARM only)");
@@ -346,6 +350,8 @@ void enableIO(JNIEnv *env, jclass clazz) {
         recordHookHealth(env, "native.NativeIOHook.netlink", "SKIPPED",
                 "no GOT patch on this arch (arm64 / 32-bit ARM only)");
         recordHookHealth(env, "native.NativeIOHook.connect", "SKIPPED",
+                "no GOT patch on this arch (arm64 / 32-bit ARM only)");
+        recordHookHealth(env, "native.NativeIOHook.getaddrinfo", "SKIPPED",
                 "no GOT patch on this arch (arm64 / 32-bit ARM only)");
 #endif
         // Patch 26: shadowhook_init + bytehook_init + the four
@@ -390,6 +396,8 @@ void enableIO(JNIEnv *env, jclass clazz) {
         recordHookHealth(env, "native.NativeIOHook.netlink", "SKIPPED",
                 "disabled for this app (LibcHookConfig)");
         recordHookHealth(env, "native.NativeIOHook.connect", "SKIPPED",
+                "disabled for this app (LibcHookConfig)");
+        recordHookHealth(env, "native.NativeIOHook.getaddrinfo", "SKIPPED",
                 "disabled for this app (LibcHookConfig)");
         recordHookHealth(env, "native.NativePropertyHook.install", "SKIPPED",
                 "disabled for this app (LibcHookConfig)");

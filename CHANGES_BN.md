@@ -5,6 +5,63 @@
 একটাই জিপ। রেপো রুটে আনজিপ করলেই Replace / Add হয়ে যাবে। ভেতরে
 `Clonelab-main/Clonelab-main/` নেস্টেড ফোল্ডার নেই।
 
+## Patch 55 — Machat "Network not stable" toast: শুধু মাপা, কিছু বদলানো হয়নি (2026-12-04)
+
+## কেন
+Machat (com.matchu.machat) email login-এ "Network not stable" toast আসে — আর সব বাতিল হয়ে গেছে, প্রমাণসহ:
+- **GMS ক্র্যাশ নয়** — Diagnostics #32-তে FATAL ০, GMS প্রসেস একবারও চালু হয়নি (virtual GMS বন্ধ)।
+- **ডেটা নয়** — CloneLab-এর Clear data দেওয়ার পরও একই toast (সব ক্লোন মুছে ফ্রেশ শুরু)।
+- **মোবাইল নেটওয়ার্ক নয়** — GSM off, শুধু WiFi-তেও একই toast।
+- **নেটওয়ার্ক নয়** — Machat-এর NetEase/Adjust/Firebase ট্রাফিক চলছে, connect সব errno=115 (async-normal), আসল ব্যর্থতা নেই।
+- **প্রোফাইল দেশ নয়** — বাংলাদেশ প্রোফাইল করেও একই toast (KR/Helsinki মিসম্যাচ তত্ত্ব বাতিল)।
+- **ইমেইল-লগইন রিকোয়েস্ট নয়** — Machat-এর "Skip" (লগইন না করে ঢোকা) চাপলেও একই toast।
+তাই ব্যর্থতাটা অ্যাপের নিজের নেটওয়ার্ক-চেক বা লগইনের আগের কোনো সাধারণ গেটে — আর সেটা এখনকার হুক দেখতে পায় না (OkHttp অ্যাপের dex-এ, TLS এনক্রিপ্টেড, hostname দেখা যায় না)। ব্যবহারকারীর নির্দেশ (2026-12-04): **শুধু মাপা — কোনো হুক বন্ধ/বদল/খোলা নয়, আগে সমস্যা আর পথ ধরতে হবে; toast-এর মুহূর্তে কোন নেটওয়ার্ক কল হয়, সেটা লগে আসতে হবে; কোনো কিছু কোনো কিছুর জন্য সমস্যা করলেও সেটা লগে আসতে হবে।**
+
+## কী বদলানো হয়েছে (file:line)
+- **`BActivityThread.java` — নতুন `installPatch55NetworkDiagnostics` (`:1037`, call site `:442`, `handleBindApplication`-এ `fakeWlanMac()`-এর পর, try/catch + HookHealth `net.Patch55Diagnostics`):** ৬টা installer — সব log-only, কোথাও `setResult`/`setThrowable` নেই, প্রতিটা hook body try/catch-এ মোড়া, install ফেল করলে `HookAudit` ERROR লাইন + HookHealth FAILED, per-call ফেল করলে Live Trace ERROR লাইন।
+  - **Toast timing (`installPatch55ToastHooks`, `:1164`):** `Toast.show()` + দুই `Toast.makeText` overload-এ Pine hook (afterCall) — toast-এর text + timestamp লগ হয় (`Toast.show` / `Toast.makeText`, BY_DESIGN)। makeText text সরাসরি argument থেকে পড়ে (int overload-এ শুধু `resId=N` — স্ট্রিং resolve করা হয় না); show() `mText` ফিল্ড reflection-এ পড়ে (`readToastText`, `:1246`), ফিল্ড না থাকলে `text-unavailable`। show()/makeText নিজে throw করলে `ok=false` + exception-এর নাম।
+  - **Java Socket connect (`installPatch55SocketHooks`, `:1275` + `installPatch55SocketChannelHook`, `:1343`):** `java.net.Socket.connect` দুই overload + `sun.nio.ch.SocketChannelImpl.connect`-এ Pine hook (afterCall) — `Net.SocketConnect`, value শুধু `host:port`, সাফল্য/ব্যর্থতা + exception-এর নাম। Pine afterCall throw-এর পরেও চলে (frame-এ throwable থাকে — pine-core `Pine.java handleCall` থেকে যাচাই করা), তাই একটাই afterCall দুটো কেস ধরে। libcore-র ১-arg connect() ২-arg overload-কে ডাকে, তাই একটা ১-arg কল দুবার লগ হয় (`x2 calls`-এ fold হয়)। `getHostString()` DNS trigger করে না, তাই লগিং connect-কে ধীর করে না।
+  - **ConnectivityManager (`installPatch55ConnectivityManagerHooks`, `:1382` + `installPatch55ConnectivityMethod`, `:1398`):** `getActiveNetwork` / `getNetworkCapabilities` / `getActiveNetworkInfo` / `getNetworkInfo(int)`-এ Pine hook (afterCall, ১/সেকেন্ড per method) — value: active network id, `validated=.. internet=.. wifi=.. cellular=.. vpn=..`, বা `connected=.. available=.. type=..`; null result `null` হিসেবে লগ হয় (toast-এর ক্ষেত্রে সেটাই আকর্ষণীয় কেস: কোনো active network / capabilities নেই)। `registerDefaultNetworkCallback` / `registerNetworkCallback` ৪ overload-এ beforeCall হুক (`installPatch55NetworkCallbackHooks`, `:1491`) — শুধু registration-এর ঘটনা (method নাম + timestamp); callback object কখনো wrap করা হয় না (wrap করলে unregister মিলত না — আচরণ বদলাত)।
+  - **Java DNS (`installPatch55DnsHooks`, `:1065`):** static `InetAddress.getByName` / `getAllByName`-এ Pine hook (afterCall) — `Net.Dns.getByName` / `Net.Dns.getAllByName`, value `<hostname> -> <ip>` (getAllByName: সর্বোচ্চ ৩ IP, কমা-বিচ্ছিন্ন) বা `<hostname> FAIL <exception>`। `getHostAddress()` lookup করে না, তাই লগিং recurse করে না।
+- **`NativeIOHook.cpp` — native `getaddrinfo` DNS লগিং (`my_getaddrinfo`, `:1789`; `traceGetaddrinfo`, `:1735`; `eaiName`, `:1705`; `g_entries`-এ `:1941`):** GOT হুক, my_connect-এর আদলে — real ফাংশন আগে ডাকা হয়, errno বাঁচিয়ে লগ, errno ফিরিয়ে আসল result হুবহু ফেরত। Value: `<hostname> -> <প্রথম IP>` (IPv4/IPv6, `inet_ntop`, stack বাফার) বা ব্যর্থতায় `<hostname> EAI_<NAME>` (EAI_SYSTEM-এ errno-ও)। `gai_strerror` ইচ্ছা করে ব্যবহার করা হয়নি (ওটা prose ফেরে, `EAI_` টোকেন নয়)। node==null হলে service লেবেল হয়। Sample key `NativeIO.getaddrinfo|<hostname>`, ১/সেকেন্ড per hostname, একই ২০০০/process cap। `real_getaddrinfo` null হলে একবার lazy dlsym চেষ্টা, তাও না হলে EAI_SYSTEM + একটাই ERROR লাইন (`real==null`)। `#include <netdb.h>` যোগ হয়েছে (আগে ছিল না)। Coverage লাইনে `dns=N` যোগ হয়েছে (`:2414`, `conn` আর `gif`-এর মাঝে — truncate হলে `gif` হারায়, `dns` নয়)।
+- **`NativeIOHook.cpp` — `NativeIO.redirectTarget` (`traceRedirectTarget`, `:386`; call site `traceOpen`-এ `:424`):** failed redirected open-এ একটা অতিরিক্ত লাইন — NATIVE-ERROR লাইনের `path -> fake` value প্রতিটা অর্ধেক ৪৮ অক্ষরে কাটে, তাই এই লাইনে FULL redirect target পাথ একা থাকে (১২০ অক্ষরের বেশি হলে tail, সামনে `...`)। শুধু failed redirected open-এ (core_siblings ENOENT-গুলো, প্রতিটা open নয়)। Sample key আলাদা (`NativeIO.redirectTarget|<orig path>`), একই ২০০০/process cap।
+- **`NativeIOHook.h` (`:39–43`) + `BoxCore.cpp` (`:342`, `:354–355`, `:400–401`):** getaddrinfo-র HookHealth রেকর্ড (OK / SKIPPED শাখা)।
+- **`HookHealth.java`:** নতুন EXPECTED রো — `native.NativeIOHook.getaddrinfo` (`:182`), `net.Patch55Diagnostics` + Toast/Socket/SocketChannel/ConnectivityManager/callbacks (`:203–217`), `net.Dns.getByName` / `net.Dns.getAllByName` (`:224–225`); `NATIVE_IO_HOOK_GETADDRINFO_KEY` (`:292`) + refresh (`:692`)।
+- **`LiveTrace.java` — HEADER (`:115–116`, `:119–121`):** নতুন api-গুলোর ডক — value ফরম্যাট, sampling, আর কখনো-লগ-হয়-না তালিকা (query value, header, body, টোকেন, কুকি, পাসওয়ার্ড)।
+- **ছোঁয়া হয়নি:** কোনো হুক/ফেক/ফিচার বন্ধ, বদল বা খোলা হয়নি — GMS no-EMPTY exception নেই, virtual GMS-এ কিছু নেই, core_siblings-এর redirect আচরণে কিছু নেই, vcam ফিক্স নেই, MITM/TLS interception নেই, build.yml নেই, xCam / C Lab নেই, NewsBot নেই, Live Trace sampling/cap বদলায়নি।
+
+## এই প্যাচ যা স্পষ্ট করে বলে
+- **core_siblings-এর পাথ-তত্ত্ব স্ট্যাটিক পড়ায় মৃত।** Native target আর Java সেলফ-চেকের resolved পাথ হুবহু একই স্ট্রিং — `/data/user/0/com.clonelab.app/blackbox/data/user/0/fake_sys_cpu7_topology_core_siblings` (rule table ধরে হাঁটা হয়েছে: আগে কোনো rule-ই core_siblings পাথের substring নয়, তাই CPU rule-ই মেলে)। Native layer ঠিক সেই ফাইলটাই খুলতে চেয়েছে যেটা Java ডিস্কে যাচাই করেছে (`fakeFileOnDisk`: `isFile() && length() > 0`)। তাহলে ENOENT-এর কারণ পাথের ভিন্নতা নয় — native-open মুহূর্তে ফাইলের অস্তিত্ব/দৃশ্যমানতা (process/timing) — স্ট্যাটিক পড়ায় প্রমাণ করা যায় না। নতুন `redirectTarget` লাইনই ফোনে এটা মীমাংসা করবে: full target সেলফ-চেকের পাথের সঙ্গে অক্ষরে-অক্ষরে মিললে পাথ-তত্ত্ব মৃত, না মিললে ভিন্ন পাথটাই অপরাধী rule-কে নামিয়ে দেবে।
+- **Toast-এর text দুই জায়গা থেকে আসে।** makeText-এর text argument থেকে (নির্ভরযোগ্য); show()-এর text `mText` reflection থেকে — Android 11-এর Toast rework-এর পরের ফিল্ড, পুরোনো Android-এ না থাকলে `text-unavailable` (তখন makeText লাইনেই text আছে)।
+- **SocketChannel abstract বলে Pine hook করতে দেয় না** (`Pine.hook` সরাসরি `IllegalArgumentException` দেয়) — তাই concrete `sun.nio.ch.SocketChannelImpl` হুক করা হয়েছে (`Class.forName` দিয়ে, compile-time dependency নেই)। ওই ক্লাস না থাকলে (অন্য Android ভার্সনে rename হলে) `net.SocketChannel.connect` সৎভাবে SKIPPED হয়।
+- **Native getaddrinfo শুধু /data lib-গুলো দেখে।** GOT patcher-এর scope — framework/libcore DNS (/apex lib, যেমন Java InetAddress) এখানে আসে না; ওটার জন্য আলাদা Pine হুক (`Net.Dns`) আছে। bionic-এর ভেতরের `__getaddrinfo` ইচ্ছা করে হুক করা হয়নি।
+- **Sampling-এর সীমা:** ১/সেকেন্ড per hostname/method — এক সেকেন্ডের ভেতর `validated=false → true` ফ্লিপ হলে দুটো লাইন নয়, পরের লাইনে শেষ মানটা দেখাবে (ফ্লিপটা দেখা যাবে, দুবার নয়)।
+
+## নতুন লগ লাইনের উদাহরণ (Live Trace-এ যেমন দেখাবে)
+- `10:14:58 | user=0 | pkg=com.matchu.machat | api=Toast.show | source=BY_DESIGN | value=Network not stable, please check` — toast-এর মুহূর্ত (এর ঠিক আগের লাইনগুলোই কারণ)।
+- `10:14:57 | user=0 | pkg=com.matchu.machat | api=Net.Dns.getByName | source=BY_DESIGN | value=change-api.netease.im -> 43.152.22.218` — লগইন সার্ভারের hostname (আগে অদৃশ্য ছিল)।
+- `10:14:57 | user=0 | pkg=com.matchu.machat | api=NativeIO.getaddrinfo | source=NATIVE-REAL | value=change-api.netease.im -> 43.152.22.218` — একই lookup, native দিক থেকে।
+- `10:14:57 | user=0 | pkg=com.matchu.machat | api=Net.SocketConnect | source=BY_DESIGN | value=43.152.22.218:443` — OkHttp-র Java-স্তরের connect (আগে শুধু native connect-এর IP দেখা যেত)।
+- `10:14:57 | user=0 | pkg=com.matchu.machat | api=Net.ConnectivityManager.getNetworkCapabilities | source=BY_DESIGN | value=validated=false internet=true wifi=true cellular=false vpn=false` — অ্যাপের নেটওয়ার্ক-চেকের উত্তর (validated=false হলে toast-এর কারণ এখানেই)।
+- `10:14:47 | user=0 | pkg=com.matchu.machat | api=NativeIO.redirectTarget | source=NATIVE-ERROR | value=/data/user/0/com.clonelab.app/blackbox/data/user/0/fake_sys_cpu7_topology_core_siblings` — core_siblings ENOENT-এর full target (আগে ৪৮ অক্ষরে কাটা যেত)।
+- Coverage লাইনে: `installs=24 rescans=23 scanned=280 patched=112 skipped=0 open=8 openat=1 fopen=10 ioctl=5 dns=3 gif=1` — `dns=N` মানে getaddrinfo হুক বসেছে।
+
+## যাচাই (এখানে — কম্পাইল নয়)
+- মার্কার: `installPatch55NetworkDiagnostics` / `installPatch55DnsHooks` / `installPatch55ToastHooks` / `installPatch55SocketHooks` / `installPatch55SocketChannelHook` / `installPatch55ConnectivityManagerHooks` / `installPatch55NetworkCallbackHooks` BActivityThread.java-তে, `my_getaddrinfo` / `traceGetaddrinfo` / `eaiName` / `traceRedirectTarget` / `dns=N` NativeIOHook.cpp-তে, `native.NativeIOHook.getaddrinfo` BoxCore.cpp + HookHealth.java-তে, Patch 55 লাইন LiveTrace HEADER-এ, CHANGES/NOT_DONE Patch 55 সেকশন আছে।
+- বন্ধনী-ব্যালান্স (string/comment বাদ দিয়ে, সঠিক lexer): ছোঁয়া ৬ ফাইলে `{}`/`()`/`[]` সমান — BActivityThread.java, HookHealth.java, LiveTrace.java, NativeIOHook.cpp, NativeIOHook.h, BoxCore.cpp।
+- Log-only যাচাই: P55 কোডে `setResult`/`setThrowable` **০** (grep-যাচাই); নতুন direct hidden কল **০** (public API + `Class.forName("sun.nio.ch.SocketChannelImpl")` + Toast `mText` reflection, fallback-সহ)।
+- strings.xml apostrophe স্ক্যান: সব strings.xml-এ unescaped apostrophe **০** (P55-তে strings.xml ছোঁয়া হয়নি)। Kotlin ফাইল ছোঁয়া হয়নি (Kotlin ≤1.4 স্ক্যান প্রযোজ্য নয়)।
+- এখানে কম্পাইল করা হয়নি — প্রমাণ শুধু পরের সবুজ **extract-triggered** GitHub Actions বিল্ড + toast-এর পরপরই নেওয়া Diagnostics #33।
+
+## Patch 55 টেস্ট করার তালিকা (ফোনে — Diagnostics #33)
+1. **সঠিক রানের APK ইনস্টল করতে হবে:** extract-triggered রান সবুজ হলে তার Artifact `CloneLab-debug-apk` ডাউনলোড করে ইনস্টল করবেন (upload-triggered রান পুরোনো কোড বানায় — P46-র শিক্ষা)।
+2. Live Trace চালু করে Machat খুলুন। Email login (বা Skip) চাপুন যতক্ষণ "Network not stable" toast না আসে — **toast আসার পরপরই** Diagnostics export নিন (দেরি করলে ring buffer থেকে মুহূর্তটা হারিয়ে যাবে — #31-র শিক্ষা)।
+3. Live Trace-এ `Toast.show` লাইন খুঁজুন (toast-এর text + সময়) — তার **ঠিক আগের ১০–২০ লাইনই** কারণ। দেখুন: `Net.Dns.getByName` / `NativeIO.getaddrinfo`-তে কোন hostname FAIL হয়েছে কিনা (`EAI_NONAME` / `UnknownHostException`), `Net.SocketConnect`-এ কোনো connect `ok=FAIL` হয়েছে কিনা, আর `Net.ConnectivityManager.getNetworkCapabilities`-এ `validated=false` কিনা।
+4. Hook Health-এ দেখুন: `net.Toast.show`, `net.Toast.makeText`, `net.Socket.connect`, `net.SocketChannel.connect`, `net.ConnectivityManager.*`, `net.Dns.getByName`, `net.Dns.getAllByName`, `native.NativeIOHook.getaddrinfo` — সব OK হতে হবে। কোনোটা FAILED/SKIPPED হলে তার ERROR লাইনে কারণ দেখুন (FAILED মানে হুক বসেনি, তাই ওই চ্যানেলের লাইন না থাকাটাই সঠিক)।
+5. Coverage লাইনে `dns=N` দেখুন (N > 0 হতে হবে — ০ মানে getaddrinfo হুক কোনো lib-এ বসেনি, DNS দেখা যাবে না)।
+6. `NativeIO.redirectTarget` লাইন খুঁজুন (core_siblings ENOENT-এর পাশে) — full target PROFILE FAKE CHECK সেকশনের core_siblings পাথের সঙ্গে অক্ষরে-অক্ষরে মিলছে কিনা দেখুন। মিললে পাথ-তত্ত্ব মৃত; না মিললে ভিন্ন পাথটাই পরের ধাপের সূত্র।
+7. **শূন্য/ব্যতিক্রম পড়ার নিয়ম:** toast লাইন না থাকলে Toast হুক বসেনি (Hook Health-এ `net.Toast.show` FAILED/SKIPPED দেখুন) — toast-এর মুহূর্ত ছাড়া আগের লাইনগুলোর মানে বলা যাবে না। `Net.Dns` লাইন থাকলেও `NativeIO.getaddrinfo` লাইন না থাকলে DNS Java দিক দিয়ে গেছে (স্বাভাবিক — libcore /apex-এ) — উল্টোটাও স্বাভাবিক।
+
 ## Patch 54 — core_siblings ফিক্স + getPackageInfo-তে আর কখনো EMPTY নয় + PROFILE FAKE CHECK সেলফ-চেক (2026-12-04)
 
 ## কেন

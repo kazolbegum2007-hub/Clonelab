@@ -179,6 +179,7 @@ public final class HookHealth {
             {"System properties / native", "native.NativeIOHook.getifaddrs", "not attempted yet"},
             {"System properties / native", "native.NativeIOHook.netlink", "not attempted yet"},
             {"System properties / native", "native.NativeIOHook.connect", "not attempted yet"},
+            {"System properties / native", "native.NativeIOHook.getaddrinfo", "not attempted yet"},
             {"System properties / native", "native.NativePropertyHook.install", "not attempted yet"},
             {"System properties / native", "fake.fakeSystemProperties", "phase-2 wiring pending (BActivityThread.handleBindApplication)"},
             {"System properties / native", "fake.fakeWlanMac", "phase-2 wiring pending (BActivityThread.handleBindApplication)"},
@@ -198,6 +199,30 @@ public final class HookHealth {
             // Net.Http line needs no key: the Proxy.Selector audit
             // line already proves select() ran for a real request.
             {"Network", "net.HttpURLConnection.connect", "not attempted yet"},
+            // Network (Patch 55, measurement only): Toast timing,
+            // Socket/SocketChannel connect, ConnectivityManager
+            // queries and callback registrations — all log-only
+            // diagnostics for the Machat "Network not stable" toast.
+            // Per-method keys: a method absent on this API level is
+            // SKIPPED, a Pine.hook throw is FAILED.
+            {"Network", "net.Patch55Diagnostics", "not attempted yet"},
+            {"Network", "net.Toast.show", "not attempted yet"},
+            {"Network", "net.Toast.makeText", "not attempted yet"},
+            {"Network", "net.Socket.connect", "not attempted yet"},
+            {"Network", "net.SocketChannel.connect", "not attempted yet"},
+            {"Network", "net.ConnectivityManager.getActiveNetwork", "not attempted yet"},
+            {"Network", "net.ConnectivityManager.getNetworkCapabilities", "not attempted yet"},
+            {"Network", "net.ConnectivityManager.getActiveNetworkInfo", "not attempted yet"},
+            {"Network", "net.ConnectivityManager.getNetworkInfo", "not attempted yet"},
+            {"Network", "net.ConnectivityManager.callbacks", "not attempted yet"},
+            // Network (Patch 55, measurement only): Java DNS
+            // logging — Pine hooks on the static
+            // InetAddress.getByName / getAllByName (afterCall only,
+            // log-only, hostname + resolved IP). One key per
+            // method; a Pine.hook throw is FAILED for that method
+            // only, the other still installs.
+            {"Network", "net.Dns.getByName", "not attempted yet"},
+            {"Network", "net.Dns.getAllByName", "not attempted yet"},
             // Camera / Mic / Sensors (Audit D).
             {"Camera / Mic / Sensors", "pine.CameraCharacteristicsHook.install", "phase-2 wiring pending (BActivityThread.handleBindApplication)"},
             {"Camera / Mic / Sensors", "pine.MicrophoneCharacteristicsHook.install", "phase-2 wiring pending (BActivityThread.handleBindApplication)"},
@@ -261,6 +286,10 @@ public final class HookHealth {
      * connect's own (the coverage line's conn=N is the same
      * count). Same refresh rules as ioctl. */
     private static final String NATIVE_IO_HOOK_CONNECT_KEY = "native.NativeIOHook.connect";
+    /** Patch 55: getaddrinfo() family — live per-symbol line is
+     * getaddrinfo's own (the coverage line's dns=N is the same
+     * count). Same refresh rules as ioctl. */
+    private static final String NATIVE_IO_HOOK_GETADDRINFO_KEY = "native.NativeIOHook.getaddrinfo";
     /**
      * Longer cap for the native step detail — its steps must survive on one line.
      * Patch 46: 300 -> 600. The Patch 46 detail string (errmsg + errno +
@@ -660,6 +689,7 @@ public final class HookHealth {
             refreshNativeIOHookKeyLocked(NATIVE_IO_HOOK_GETIFADDRS_KEY, "getifaddrs");
             refreshNativeIOHookKeyLocked(NATIVE_IO_HOOK_NETLINK_KEY, "sendmsg");
             refreshNativeIOHookKeyLocked(NATIVE_IO_HOOK_CONNECT_KEY, "connect");
+            refreshNativeIOHookKeyLocked(NATIVE_IO_HOOK_GETADDRINFO_KEY, "getaddrinfo");
         } catch (Throwable ignored) {
             // Never throw out of the health path.
         }

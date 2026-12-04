@@ -543,3 +543,17 @@ Hook audit-এ ইচ্ছা করে নেওয়া হয়নি:
 - **/proc/self/maps, /proc/self/auxv, পাবলিক IP, /dev/__properties__ redirect — আগের মতোই বাদ।** P53-র কারণগুলো বহাল (maps/auxv ক্র্যাশ-ঝুঁকি, IP হুক দিয়ে অসম্ভব, properties বাইনারি ফরম্যাট)।
 - **ফোন-টেস্টে যাচাই বাকি** — বিল্ড সবুজ; #30-তে PROFILE FAKE CHECK সেকশন (সব PROFILE), CPU summary `failed=0`, core_siblings NATIVE-REDIRECTED, getPackageInfo কখনো EMPTY নয়।
 - সেন্সর, Play Integrity, পাবলিক IP, MediaStore/SAF, same-UID ছিদ্র, deny-by-default, `isActiveSubId` classifier — আগের মতোই বাকি (Patch 21–53-এর তালিকা দেখুন)।
+
+## Patch 55-এ নেই (2026-12-04)
+- **এখানে কম্পাইল করা হয়নি; প্রমাণ শুধু পরের সবুজ extract-triggered GitHub Actions বিল্ড + toast-এর পরপরই নেওয়া Diagnostics #33।** মার্কার, brace balance, log-only স্ক্যান (setResult ০), hidden-API স্ক্যান সব পাস — কিন্তু এটা কোড-পড়া যাচাই, কম্পাইল-প্রমাণ নয়। বিশেষ করে নতুন জিনিসগুলো (Toast/Socket/ConnectivityManager/DNS Pine হুক, native getaddrinfo GOT হুক, redirectTarget লাইন, `dns=N` coverage) বিল্ডেই প্রথমবার প্রমাণ হবে। Upload-triggered রানের সবুজ বিল্ড প্রমাণ নয় (ওটা পুরোনো কোড বানায়)।
+- **কোনো হুক/ফেক/ফিচার বদলানো হয়নি — ব্যবহারকারীর নির্দেশে ইচ্ছা করেই।** এটা শুধু মাপার প্যাচ: GMS no-EMPTY exception নেই, virtual GMS-এ কিছু নেই, core_siblings-এর redirect আচরণে কিছু নেই — toast-এর কারণ ধরা পড়ার পরেই ফিক্সের সিদ্ধান্ত হবে।
+- **GMS onException / null-check ডায়াগনস্টিক — এই প্যাচে নেই (deferred)।** GMS এখন বন্ধ, toast-ই সমস্যা — GMS null-Application রহস্যের ডায়াগনস্টিক পরের প্যাচের প্রার্থী।
+- **core_siblings-এর behavior ফিক্স — এই প্যাচে নেই; শুধু diagnostic।** স্ট্যাটিক পড়ায় পাথ-তত্ত্ব মৃত (native target আর Java সেলফ-চেকের resolved পাথ হুবহু একই স্ট্রিং) — কিন্তু ফাইলটা native-open মুহূর্তে কেন নেই (অস্তিত্ব/দৃশ্যমানতা, process/timing), সেটা স্ট্যাটিক পড়ায় প্রমাণ হয়নি। `redirectTarget` লাইন ফোনে মীমাংসা করবে; ফিক্স তার পরে।
+- **MITM / TLS interception নেই।** লগইন request-এর ভেতরটা (payload) এখনো অদেখা — কখনো লগ হয় না: query value, header, body, টোকেন, কুকি, পাসওয়ার্ড। Hostname + IP + host:port + validated flag — এই সীমাটুকুই মাপা হয়।
+- **NetworkCallback wrap করা হয়নি — ইচ্ছা করেই।** Callback wrap করলে unregister মিলত না (অ্যাপ নিজের object-ই unregister করে, wrapper নয়) — আচরণ বদলাত। শুধু registration-এর ঘটনা লগ হয়; onAvailable/onLost/onCapabilitiesChanged-এর ভেতরটা দেখা যায় না।
+- **SocketChannel abstract বলে Pine হুক করতে দেয় না** — concrete `sun.nio.ch.SocketChannelImpl` হুক করা হয়েছে; ওই ক্লাস না থাকলে (অন্য Android ভার্সনে rename হলে) NIO connect লগ হবে না, `net.SocketChannel.connect` সৎভাবে SKIPPED থাকবে।
+- **Toast int-overload makeText-এ শুধু resId লগ হয়** — স্ট্রিং resolve করা হয় না (অ্যাপের Resources দরকার হতো); resId নম্বরটাই স্ট্রিং চেনার উপায়। `mText` ফিল্ড না থাকলে (পুরোনো Android) show() লাইনে `text-unavailable` — তখন makeText লাইনেই text আছে।
+- **Native getaddrinfo শুধু GOT-প্যাচ করা /data lib-গুলো দেখে** — framework/libcore DNS (/apex lib) এখানে আসে না; ওটার জন্য আলাদা `Net.Dns` Pine হুক আছে। bionic-এর ভেতরের `__getaddrinfo` ইচ্ছা করে হুক করা হয়নি। `EAI_*` নামের টেবিলে নতুন/ঐচ্ছিক কোডগুলো `#ifdef`-guard-এ আছে (NDK API 28); অচেনা কোড `EAI_<number>` হিসেবে লগ হয়।
+- **vcam provider UID-চেক ফিক্স এখনো নেই।** Patch 55+ প্রার্থী (ব্যবহারকারীর সিদ্ধান্ত অনুযায়ী)।
+- **xCam / C Lab — HALTED, কখনো নয়।**
+- **ফোন-টেস্টে যাচাই বাকি** — বিল্ড সবুজ; #33-তে toast-এর মুহূর্তে `Toast.show` লাইন + তার আগের DNS/Socket/ConnectivityManager লাইন, Hook Health-এ সব net.* OK, coverage-এ `dns=N > 0`, `NativeIO.redirectTarget` লাইনে core_siblings-এর full target।
