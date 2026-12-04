@@ -15,7 +15,7 @@
 //       function of the server's timestamp header)
 //   (4) server business "status" != 200
 //
-// This file hooks the 8 proven addresses in Mako's libapp.so with
+// This file hooks the 15 proven addresses in Mako's libapp.so with
 // ShadowHook (intercept, NOT replace: the pre-callback runs and the
 // original instruction then executes untouched) and logs which mode
 // fires through the existing Diagnostics channel (LiveTrace +
@@ -62,12 +62,55 @@
 // the splash clears. xdl watcher and 5000-line caps unchanged;
 // no new hook, no new address.
 //
+// Patch 67 (measurement only): WHY the Api Dio baseUrl is empty.
+// Diagnostics #42/#43 proved the login failure is ArgumentError
+// "No host specified in URI user/check_email" / "channels/status"
+// — the Dio request URI has no host because the Api Dio's baseUrl
+// is EMPTY in CloneLab. Seven new intercepts (8 -> 15), all
+// verified against the Blutter asm (api.dart, domainName_manager.dart):
+//   0xeb7ebc  AppInterceptor.onRequest entry (x2 = RequestOptions,
+//             before the interceptor sets baseUrl)
+//   0x9e7b50  Api.baseUrl() entry
+//   0x9e7bc0  Api.baseUrl() single return site (ret, x0 = the
+//             interpolated "https://api.<domain>/mako/" String)
+//   0xa721a4  DomainNameManager.getBackupDomainName entry
+//   0xa721e8  "Has set domainName:" site (domain String at [fp,-0x10])
+//   0xa72284  "Success getBackupDomainName-->" site (same slot)
+//   0xa727dc  DomainNameManager._setBackupDomainName entry (x1 = domain)
+// The DioException constructor hook (0x6a7bdc) now also reads x3
+// (RequestOptions, cid 3789 — baseUrl @0x47, path @0x5b, both
+// compressed String pointers; 0x47 NOT 0x48) and logs the EFFECTIVE
+// baseUrl + path as Mako.Gate.BASE-REQ. Timing caveat: the domain
+// is most likely set at app startup, possibly BEFORE these hooks
+// install (10 s delay), so absent DOMAIN lines do NOT prove the
+// domain was never set — the arbiters are BASE-REQ, BASEURL and
+// BASE-ONREQ. Api.proceed uses Api._dio, not the pusle client
+// (verified — the pusle Dio is separate, never in api.dart).
+//
 // How to read the log (lines appear in order):
 //   only PROCEED-COLLAPSE                  -> mode 1
 //   GATE-1 then PROCEED-COLLAPSE           -> mode 2
 //   CATCH-ALL then PROCEED-COLLAPSE        -> mode 3
 //   BUSINESS-STATUS then PROCEED-COLLAPSE  -> mode 4
 //   handleResponse statusCode=200, no throw lines -> login succeeded
+//
+// Patch 67 baseUrl lines ([MAKO-BASE], api Mako.Gate.BASE-*):
+//   BASE-REQ baseUrl=(empty)             -> the failing request
+//     really carried an empty baseUrl (the interceptor did not set
+//     it, or set it to empty) — then read BASEURL + ONREQ to find why
+//   BASE-REQ baseUrl=https://api.<domain>/mako/
+//     -> the baseUrl was NOT empty for that request; the "No host"
+//     error came from somewhere else (re-read the DIO-ERROR line)
+//   ONREQ never fires                   -> AppInterceptor.onRequest
+//     never ran for the request (the Dio call bypassed the interceptor)
+//   BASEURL https://api.<domain>/mako/   -> baseUrl() returns a
+//     good value, so the empty baseUrl is in the interceptor path
+//     (baseUrl=() never ran, or ran with an empty result)
+//   BASEURL (empty)                     -> baseUrl() itself returns
+//     empty — the domain is empty (then read DOMAIN / SETBACKUP)
+//   DOMAIN / DOMAIN-OK / SETBACKUP absent -> the domain was set at
+//     startup before the hooks installed, or never set — NOT proof
+//     either way; BASE-REQ + BASEURL decide
 //
 // Safety: a Mako update must never crash a clone, so the libapp.so
 // BuildID / snapshot hash is verified BEFORE any hook is installed,

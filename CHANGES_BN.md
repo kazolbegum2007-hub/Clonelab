@@ -5,6 +5,71 @@
 একটাই জিপ। রেপো রুটে আনজিপ করলেই Replace / Add হয়ে যাবে। ভেতরে
 `Clonelab-main/Clonelab-main/` নেস্টেড ফোল্ডার নেই।
 
+## Patch 67 — Api Dio-র baseUrl খালি কেন: সাতটা নতুন measurement হুক + REQ লাইন (2026-12-04)
+
+## কেন
+- **Diagnostics #42/#43-তে toast-এর আসল কারণ নামে চেনা গেছে, কিন্তু কেন — সেটা এখনো অজানা।** লগইন ব্যর্থ হয় `ArgumentError: No host specified in URI user/check_email` / `channels/status` দিয়ে — Dio request-এর URI-তে কোনো host নেই, কারণ Api Dio-র baseUrl CloneLab-এ **খালি**। Request network I/O-তে যাওয়ার আগেই URI বানাতেই ভেঙে যায়। একই রানে api.matchu.app-এর DNS কাজ করে (অন্য component থেকে) — তাই নেটওয়ার্ক নয়, baseUrl-ই সমস্যা।
+- **কোন জায়গায় খালি হচ্ছে, তা না জানলে ফিক্স করা যাবে না।** তিনটে সম্ভাবনা: (ক) interceptor (`AppInterceptor.onRequest`) আদৌ চলছে না; (খ) চলছে, কিন্তু `Api.baseUrl()` নিজেই খালি ফেরাচ্ছে (domain সেট হয়নি); (গ) baseUrl() ঠিক ফেরাচ্ছে, কিন্তু interceptor-এর `baseUrl=()` সেট করছে না। এই প্যাচ তিনটেই একসঙ্গে মাপে — কোনো ফিক্স নয়, শুধু মাপা। P66-র ১০ সেকেন্ড delay রাখা হয়েছে।
+
+## প্রমাণ (asm থেকে যাচাই করা — Worker A-র দেওয়া ঠিকানা, এই ধাপে asm ফাইল পড়ে আবার মিলিয়ে নেওয়া)
+- **`AppInterceptor.onRequest` entry 0xeb7ebc** (`api.dart`): `SetupParameters`-এ x1=this, x2=RequestOptions, x3=handler; x2 `[fp,-0xc8]`-এ রাখা হয়; 0xeb8588-এ `bl baseUrl()`, 0xeb858c-এ `[fp,-0xc8]` থেকে options আবার লোড, 0xeb859c-এ `bl baseUrl=()`। তাই entry-তে **x2 = RequestOptions**, interceptor baseUrl সেট করার আগের অবস্থা।
+- **`Api.baseUrl()` entry 0x9e7b50, ret 0x9e7bc0** (`api.dart`): `"https://api."` + domain (static field 0x1d5c; sentinel খালি থাকলে fallback `"matchu.app"`) + `"/mako/"` — `_interpolate` দিয়ে বানিয়ে x0-তে ফেরায়; `LeaveFrame`-এর পর একটাই return site 0x9e7bc0 (`ret`)। 0x9e7bc4 শুধু stack-overflow stub — ফিরে যায়, কখনো return করে না। তাই ret-এর ঠিক আগের pre-hook-এ **x0 = ফেরত String**।
+- **`DomainNameManager.getBackupDomainName()` entry 0xa721a4** (`domainName_manager.dart`): `LoadStaticField(0x1d5c)` → `[fp,-0x10]` (0xa721d0); field_7 (length) `cbz` (0xa721d8) — খালি হলে `_sentPing`-এ যায়, print হয় না; `"Has set domainName:"` 0xa721e8-এ, `[fp,-0x10]` আবার লোড 0xa721f4-এ। দ্বিতীয় জায়গা: static আবার লোড `[fp,-0x10]`-এ (0xa7223c–44), `"Success getBackupDomainName-->"` **0xa72284**-এ, reload 0xa72290-এ। দুই জায়গাতেই `[fp,-0x10]` = domain String।
+- **`_setBackupDomainName` entry 0xa727dc**: `SetupParameters`-এ `dynamic _ /* r1 => r2, fp-0x10 */` — **x1 = সেট করতে আসা domain String**।
+- **RequestOptions: cid 3789, size 108; baseUrl @0x47, path @0x5b** — দুটোই 32-bit compressed String pointer। **সংশোধন: 0x47, 0x48 নয়** — 0x48 ছিল Field-METADATA অফসেট; প্রতিটা generated instruction +0x47 ব্যবহার করে (`_uri` getter: `ldur w1,[x0,#0x47]`; ctor path রাখে `stur w0,[x8,#0x5b]`-এ)। 0x48 পড়লে shifted/garbage pointer আসত।
+- **Api.proceed `Api._dio` ব্যবহার করে, pusle client নয় — যাচাই করা।** `_dio` instance field; `Api._internal` বানায় আর AppInterceptor যোগ করে (0x788530)। pusle client (hardcoded `"https://api.matchu.app/pusle/api/"`) আলাদা Dio, api.dart-এ কখনো আসে না। তাই `/mako/` baseUrl()-ই প্রাসঙ্গিক।
+
+## কী বদলানো হয়েছে (file:line)
+- **`Bcore/src/main/cpp/Hook/MakoGateHook.cpp` — Patch 67 যোগ (মোট লাইন 1847 → 2190):**
+  - Header কমেন্টে Patch 67 অনুচ্ছেদ (line 144) — সাত ঠিকানা, 0x47-সংশোধন, timing caveat, pusle-নোট।
+  - নতুন ঠিকানা constant (line 238–256): `kOnRequestEntry 0xeb7ebc`, `kBaseUrlEntry 0x9e7b50`, `kBaseUrlRet 0x9e7bc0`, `kDomainMgrEntry 0xa721a4`, `kDomainHasSetSite 0xa721e8`, `kDomainSuccessSite 0xa72284`, `kSetBackupEntry 0xa727dc`।
+  - `kCidRequestOptions = 3789` (line 282); `kReqBaseUrlOff = 0x47`, `kReqPathOff = 0x5b` (line 323–334, 0x48-ভুলের ব্যাখ্যাসহ)।
+  - নতুন helper `formatReqField` + `decodeRequestOptions` (line 1543–1578): field-কে `(empty)` / `(null)` / `(undecoded)` হিসেবে ছাপে; object-এর cid 3789 না মিললে `(requestOptions-cid=<n>)` ছাপে — ভুল register কখনো ভুল baseUrl ছাপবে না।
+  - `doDioCtor` extension (line 1594): আগের DIO-CTOR লাইনের পরেই x3 (RequestOptions) থেকে EFFECTIVE baseUrl + path পড়ে `Mako.Gate.BASE-REQ` লাইন ছাপে। P64/P65 ডিকোডিং ছোঁয়া হয়নি।
+  - সাতটা নতুন hook body + wrapper (line 1629–1854): `doOnRequest` (x2), `doBaseUrlCall` (called-মার্কার), `doBaseUrlRet` (ret-এ x0), `doDomainMgr` (called-মার্কার), `decodeDomainSlot` + `doDomainSite` (`[fp,-0x10]` পড়ে, x29=FP), `doSetBackup` (x1)।
+  - `kSites[]`-এ ৭টা নতুন entry (line 1994) — মোট ৮ + ৭ = **১৫**। count literal ৮ → ১৫ ছয় জায়গায় (line 2022–2037: `if (okCount == 15)`, `"15/15 hooks installed"`, HookHealth reason `"15/15 intercepts installed"`, দুই ALOGD, partial শাখার `/15`)। watcherMain-এর কমেন্টেও 15/15।
+  - **সব লাইন null sampleKey (প্রতিটা call লগ হয়):** onRequest / baseUrl() প্রতি Api request-এ একবার, domain হুক প্রতি process-এ কয়েকবার — ৫০০-লাইনের Mako cap ভরবে না; 1/sec sampling করলে ঠিক লগইন attempt-টাই fold হয়ে হারিয়ে যেতে পারত। AppInterceptor শুধু Api._dio-তেই আছে, তাই onRequest শুধু Api request-এই ফায়ার করে।
+  - **P66-র ১০ সেকেন্ড delay, 5000-লাইনের cap, BuildID/snapshot যাচাই, ৮টা পুরোনো হুক — হুবহু আগের মতো।** শুধু count 15 হয়েছে আর P64-র DIO-CTOR-এ REQ লাইন যোগ হয়েছে।
+- **`Bcore/src/main/cpp/Hook/MakoGateHook.h` — শুধু ডক:** Patch 67 অনুচ্ছেদ (line 65), "8 proven addresses" → "15 proven addresses", "How to read the log"-এ Patch 67 decision গাইড (line 97)। নতুন declaration নেই।
+- **`Bcore/src/main/java/top/niunaijun/blackbox/app/LiveTrace.java` — HEADER-এ নতুন লাইন:** line 124-এ `# Mako.Gate.BASE-* (Patch 67...)` concatenation — সাত লাইনের মানে + timing caveat + `(empty)` / `(null)` / `(undecoded)`-এর মানে। আর line 123-এর P66 বাক্যে `"8/8 hooks installed"` → `"15/15 hooks installed"` (এখন install লাইন 15/15 ছাপে)। Java logic ছোঁয়া হয়নি।
+
+## নতুন লগ লাইন (ফরম্যাট + উদাহরণ)
+- **REQ (0x6a7bdc, DIO-CTOR-এর পরেই):** `[MAKO-BASE] REQ baseUrl=<...> path=<...>` — failing request-এর EFFECTIVE baseUrl (interceptor চলার পরের অবস্থা)। উদাহরণ (খালি হলে): `[MAKO-BASE] REQ baseUrl=(empty) path=user/check_email`। cid না মিললে: `[MAKO-BASE] REQ (requestOptions-cid=172)`।
+- **ONREQ (0xeb7ebc):** `[MAKO-BASE] ONREQ baseUrl=<...> path=<...>` — interceptor-এর entry-তে, baseUrl সেট করার আগের অবস্থা। ফায়ার করলেই প্রমাণ onRequest চলেছে। উদাহরণ: `[MAKO-BASE] ONREQ baseUrl=(empty) path=user/check_email`।
+- **BASEURL-CALL (0x9e7b50):** `[MAKO-BASE] BASEURL-CALL` — interceptor baseUrl() ডেকেছে, এইটুকুই।
+- **BASEURL (0x9e7bc0, ret):** `[MAKO-BASE] BASEURL <value>` — baseUrl() যা ফেরাল। উদাহরণ (ঠিক থাকলে): `[MAKO-BASE] BASEURL https://api.matchu.app/mako/`; খালি হলে: `[MAKO-BASE] BASEURL (empty)`।
+- **DOMAIN-MGR (0xa721a4):** `[MAKO-BASE] DOMAIN-MGR getBackupDomainName called`।
+- **DOMAIN (0xa721e8):** `[MAKO-BASE] DOMAIN <value>` — যেমন `[MAKO-BASE] DOMAIN matchu.app`। শুধু domain non-empty হলেই ফায়ার করে।
+- **DOMAIN-OK (0xa72284):** `[MAKO-BASE] DOMAIN-OK <value>` — `_sentPing`-এর পর domain এখনো non-empty।
+- **SETBACKUP (0xa727dc):** `[MAKO-BASE] SETBACKUP <value>` — যেমন `[MAKO-BASE] SETBACKUP matchu.app`। প্রতিটা set-চেষ্টা ধরে, store skip হলেও।
+- **Install লাইন বদলেছে:** `[MAKO-GATE] 15/15 hooks installed` (আগে 8/8)। Hook Health-এ `mako.Gate.hooks` OK, reason `"15/15 intercepts installed"`।
+
+## এক্সপোর্ট পড়ার সিদ্ধান্ত-তালিকা (PROCEED-COLLAPSE লাইনের কাছের [MAKO-BASE] লাইন দেখুন)
+- **REQ baseUrl=(empty) + BASEURL `https://api.matchu.app/mako/`** → baseUrl() ঠিক ফেরাচ্ছে, কিন্তু interceptor-এর `baseUrl=()` সেট করছে না (বা সেটের পর মুছে যাচ্ছে) — দোষ interceptor-পথে।
+- **REQ baseUrl=(empty) + BASEURL (empty)** → baseUrl() নিজেই খালি ফেরাচ্ছে — domain খালি (তখন DOMAIN / SETBACKUP দেখুন)।
+- **REQ baseUrl=`https://api.matchu.app/mako/`** → ওই request-এর baseUrl খালি ছিল না — "No host" এরর অন্য জায়গা থেকে (DIO-ERROR লাইন আবার পড়ুন)।
+- **ONREQ একবারও ফায়ার করেনি** → AppInterceptor.onRequest ওই request-এ চলেইনি (Dio call interceptor বাইপাস করেছে)।
+- **BASEURL-CALL নেই, কিন্তু ONREQ আছে** → onRequest চলেছে, কিন্তু baseUrl() ডাকা হয়নি (interceptor-এর ভেতরের পথ আলাদা)।
+- **DOMAIN / DOMAIN-OK / SETBACKUP একটাও নেই** → প্রমাণ নয়, দুই অর্থ হতে পারে: domain startup-এ (হুক বসার আগে) সেট হয়েছে, অথবা কখনো সেট হয়নি — REQ + BASEURL-ই বিচারক।
+
+## যা প্রমাণিত নয় — সৎভাবে
+- **Timing caveat (সবচেয়ে গুরুত্বপূর্ণ):** DomainNameManager সম্ভবত অ্যাপ startup-এই domain সেট করে — হুক বসার (১০ সেকেন্ড delay) আগেই। তাই DOMAIN / DOMAIN-OK / SETBACKUP লাইন না থাকলে "domain কখনো সেট হয়নি" প্রমাণ হয় না। বিচারক শুধু REQ + BASEURL + ONREQ।
+- **x3 = RequestOptions — Frida script-এ যাচাই হয়নি (ওর কোনো DioException-ctor হুক ছিল না)।** তবে cid-চেকই যাচাই: register ভুল হলে `(requestOptions-cid=<n>)` ছাপবে, ভুল baseUrl নয়। ফোন-রানে REQ লাইনে cid 3789 দেখা গেলেই দাবি প্রমাণিত।
+- **ret-site হুক (0x9e7bc0) নিরাপদ ধরে নেওয়া হয়েছে, ফোন-প্রমাণ নেই।** যুক্তি: `ret` একটাই 4-byte instruction, throw-site precedent-এ mid-function হুক কাজ করে, ShadowHook island mode-এ atomic store করে। ফোনে BASEURL লাইন না এলে (বা crash হলে) এই হুকই প্রথম সন্দেহভাজন — তখন NOT_DONE-এ লেখা বিকল্প (REQ + ONREQ-ই যথেষ্ট) ব্যবহার হবে।
+- **এখানে কম্পাইল করা হয়নি; প্রমাণ শুধু পরের সবুজ extract-triggered GitHub Actions বিল্ড + toast-এর পরপরই নেওয়া fresh Diagnostics এক্সপোর্ট।** Upload-triggered রানের সবুজ বিল্ড প্রমাণ নয় (ওটা পুরোনো কোড বানায়)।
+- **toast-এর কোনো ফিক্স নেই — শুধু মাপা।** কোন জায়গায় baseUrl খালি হচ্ছে জানা গেলেই ফিক্সের সিদ্ধান্ত হবে, পরের প্যাচে।
+
+## এই প্যাচ যা স্পষ্ট করে বলে
+- এখানে কম্পাইল করা হয়নি — প্রমাণ শুধু পরের সবুজ **extract-triggered** GitHub Actions বিল্ড + ফোনে Mako খুলে লগইন পর্যন্ত যাওয়া + toast-এর পরপরই নেওয়া fresh Diagnostics এক্সপোর্ট, যেখানে PROCEED-COLLAPSE-র কাছে `[MAKO-BASE]` লাইনগুলো থাকবে।
+
+## Patch 67 টেস্ট করার তালিকা (ফোনে)
+1. **সঠিক রানের APK ইনস্টল করতে হবে:** extract-triggered রান সবুজ হলে তার Artifact `CloneLab-debug-apk` ডাউনলোড করে ইনস্টল করবেন (upload-triggered রান পুরোনো কোড বানায় — P46-র শিক্ষা)। Mirror-সমস্যা (আগেরবারের 502-র মতো) হলে "Re-run failed jobs" চাপবেন — কোডের এরর নয়।
+2. Mako খুলুন — **splash (লোগো + ঘুরন্ত চাকা) পেরিয়ে লগইন স্ক্রিন আসতে হবে।** না এলে সঙ্গে সঙ্গে জানাবেন।
+3. Live Trace-এ `[MAKO-GATE] libapp.so verified, waiting 10s before installing hooks (Patch 66 startup-delay)` লাইন খুঁজুন, তার ~১০ সেকেন্ড পরে `[MAKO-GATE] 15/15 hooks installed` — দুটোই থাকতে হবে। না থাকলে (যেমন 14/15) failed-এর নামটা জানাবেন।
+4. **লগইন চাপার আগে ~১০ সেকেন্ড অপেক্ষা করুন** (launch-এর পর), তারপর Email login (বা Skip) চাপুন যতক্ষণ "Network not stable" toast না আসে — **toast আসার পরপরই** Diagnostics export নিন।
+5. Live Trace-এ PROCEED-COLLAPSE লাইনের ঠিক আগের `[MAKO-BASE]` লাইনগুলো পড়ুন — বিশেষ করে `REQ baseUrl=...` আর `BASEURL ...` — উপরের সিদ্ধান্ত-তালিকা দিয়ে মেলান। কোন লাইনগুলো এল আর কোনগুলো এল না, সেটা জানাবেন।
+6. Hook Health-এ `mako.Gate.hooks` OK হতে হবে ("15/15 intercepts installed")।
+
 ## Patch 66 — P63-র splash-আটকানো ফিক্স: hook বসানো ১০ সেকেন্ড পিছিয়ে দেওয়া + P65-র ডিকোডিং রাখা (2026-12-04)
 
 ## কেন

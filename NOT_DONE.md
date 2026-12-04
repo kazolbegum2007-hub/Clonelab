@@ -631,6 +631,19 @@ Hook audit-এ ইচ্ছা করে নেওয়া হয়নি:
 - **xCam / C Lab — HALTED, কখনো নয়।**
 - **ফোন-টেস্টে যাচাই বাকি** — বিল্ড সবুজ; toast-এর পরপরই নেওয়া এক্সপোর্টে Live Trace-এ `[MAKO-GATE]` throw-সাইট লাইন (মোড), Hook Health-এ `mako.Gate.install` OK + `mako.Gate.libapp` / `mako.Gate.hooks`-এর status/reason, অন্য অ্যাপে তিনটেই SKIPPED।
 
+## Patch 67-এ নেই (2026-12-04)
+- **এখানে কম্পাইল করা হয়নি; প্রমাণ শুধু পরের সবুজ extract-triggered GitHub Actions বিল্ড + toast-এর পরপরই নেওয়া fresh Diagnostics এক্সপোর্ট।** সাতটা নতুন ঠিকানা + অফসেট (0xeb7ebc / 0x9e7b50 / 0x9e7bc0 / 0xa721a4 / 0xa721e8 / 0xa72284 / 0xa727dc; baseUrl @0x47, path @0x5b; cid 3789) Worker A-র দেওয়া, আর এই ধাপে `api.dart` / `domainName_manager.dart` asm ফাইল পড়ে আবার মিলিয়ে নেওয়া — কিন্তু এটা কোড-পড়া যাচাই, কম্পাইল-প্রমাণ নয়। Upload-triggered রানের সবুজ বিল্ড প্রমাণ নয় (ওটা পুরোনো কোড বানায়)।
+- **toast-এর কোনো ফিক্স নেই — শুধু মাপা।** Patch 67 শুধু baseUrl কোথায় খালি হচ্ছে তা মাপে; কোন জায়গা দোষী জানা গেলেই ফিক্সের সিদ্ধান্ত হবে, পরের প্যাচে।
+- **DomainNameManager-এর domain startup-এ সেট হলে এই প্যাচ তা ধরতে পারবে না — by design নয়, timing-সীমা।** হুক বসে libapp.so verify-র ১০ সেকেন্ড পরে; domain তার আগেই সেট হয়ে থাকলে DOMAIN / DOMAIN-OK / SETBACKUP লাইন কখনো আসবে না — এটা "domain সেট হয়নি"-র প্রমাণ নয়। বিচারক REQ + BASEURL + ONREQ।
+- **DioException ctor-এর x3 = RequestOptions — Frida script-এ যাচাই হয়নি।** cid-চেক (3789) যাচাই হিসেবে বসানো — register ভুল হলে REQ লাইনে `(requestOptions-cid=<n>)` ছাপবে, ভুল baseUrl নয়। ফোন-রানে REQ লাইনে cid 3789 না দেখা গেলে এই দাবি ভুল।
+- **ret-site হুক (0x9e7bc0) ফোনে যাচাই বাকি।** `ret` একটাই 4-byte instruction আর throw-site precedent আছে — তাই বসানো হয়েছে; কিন্তু ফোনে BASEURL লাইন না এলে (বা crash হলে) এই হুকই প্রথম সন্দেহভাজন, আর তখন REQ + ONREQ-ই যথেষ্ট হবে (BASEURL-RET বাদ দেওয়া যাবে)।
+- **pusle client মাপা হয়নি — ইচ্ছা করেই।** `Api.proceed` `Api._dio` ব্যবহার করে, pusle client (hardcoded `"https://api.matchu.app/pusle/api/"`) আলাদা Dio, api.dart-এ কখনো আসে না — তাই failing request-এর পথে ওটা নেই। pusle request-এর baseUrl আলাদা করে মাপার দরকার পড়লে সেটা আলাদা প্যাচের কাজ।
+- **MITM / TLS interception নেই।** লগইন request-এর ভেতরটা (payload) এখনো অদেখা — কখনো লগ হয় না: query value, header, body, টোকেন, কুকি, পাসওয়ার্ড। শুধু baseUrl + path মাপা হয়।
+- **Mako আপডেট হলে libapp.so বদলে যাবে — তখন BuildID/snapshot যাচাই হুক বসাবে না, লগ লাইন লিখে ছেড়ে দেবে।** এটা by design, বাগ নয় — ভুল বিল্ডে ভুল অফসেটে হুক বসানো বিপজ্জনক।
+- **vcam provider UID-চেক ফিক্স এখনো নেই।** Patch 67-র scope নয়; আলাদা প্যাচের প্রার্থী (ব্যবহারকারীর সিদ্ধান্ত অনুযায়ী)।
+- **xCam / C Lab — HALTED, কখনো নয়।**
+- **ফোন-টেস্টে যাচাই বাকি** — বিল্ড সবুজ; Mako splash পেরিয়ে লগইন স্ক্রিনে যায়; Live Trace-এ `[MAKO-GATE] 15/15 hooks installed`; toast-এর পরপরই নেওয়া এক্সপোর্টে PROCEED-COLLAPSE-র কাছে `[MAKO-BASE] REQ baseUrl=... path=user/check_email` + `[MAKO-BASE] BASEURL ...` + `[MAKO-BASE] ONREQ ...` লাইন, Hook Health-এ `mako.Gate.hooks` OK ("15/15 intercepts installed")।
+
 ## Patch 66-এ নেই (2026-12-04)
 - **এখানে কম্পাইল করা হয়নি; প্রমাণ শুধু পরের সবুজ extract-triggered GitHub Actions বিল্ড + ফোনে Mako খুলে লগইন পর্যন্ত যাওয়া + toast-এর পরপরই নেওয়া fresh Diagnostics এক্সপোর্ট।** Delay-টা (10s sleep + log লাইন) আর P65 ডিকোডিং অপরিবর্তিত — diff দেখিয়েছে শুধু Patch 66-র বদলগুলোই আছে — কিন্তু এটা কোড-পড়া যাচাই, কম্পাইল-প্রমাণ নয়। Upload-triggered রানের সবুজ বিল্ড প্রমাণ নয় (ওটা পুরোনো কোড বানায়)।
 - **Splash আটকানোর আসল mechanism অপ্রমাণিত — delay-টা bisect হিসেবেও কাজ করে।** Torn-instruction race কোড থেকে ভুল প্রমাণিত; install-timing-ই বাকি সন্দেহভাজন। P66-তেও splash আটকালে install-timing তত্ত্ব ভুল — তখন callback-গুলোই (Dart thread-এ JNI attach + LiveTrace file I/O) সন্দেহভাজন, আর পরের ধাপ হবে আটকানোর সময়/পরে নেওয়া Diagnostics export (Mako লাইন এসেছে কিনা, install লাইন এসেছে কিনা) — কোড-পড়া দিয়ে আর এগোনো যাবে না।

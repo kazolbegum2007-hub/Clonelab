@@ -141,6 +141,50 @@
 // NOT captured (hooks not installed yet) — tap again after the
 // splash clears.
 
+// Patch 67: WHY the Api Dio baseUrl is empty (MEASUREMENT ONLY —
+// same channel, no behaviour change, no faking, no fix). Diagnostics
+// #42/#43 PROVED the login failure is `ArgumentError: No host
+// specified in URI user/check_email` / `channels/status` — the Dio
+// request URI has NO host because the Api Dio's baseUrl is EMPTY in
+// CloneLab, so the request fails at URI construction before any
+// network I/O (DNS for api.matchu.app works in the same run, from
+// OTHER components). Seven new intercepts (hook count 8 -> 15),
+// all verified against the Blutter asm before writing
+// (~/workspace/mako-apk/blutter-out/asm/whisper/http/api.dart and
+// domainName_manager.dart):
+//   0xeb7ebc  AppInterceptor.onRequest entry — x2 is the
+//             RequestOptions BEFORE the interceptor sets baseUrl.
+//   0x9e7b50  Api.baseUrl() entry — proves the interceptor called it.
+//   0x9e7bc0  Api.baseUrl() single return site (ret) — x0 is the
+//             interpolated "https://api.<domain>/mako/" String.
+//   0xa721a4  DomainNameManager.getBackupDomainName entry.
+//   0xa721e8  "Has set domainName:" site — the domain String (static
+//             field 0x1d5c) sits in [fp,-0x10] here.
+//   0xa72284  "Success getBackupDomainName-->" site — same slot.
+//   0xa727dc  DomainNameManager._setBackupDomainName entry — x1 is
+//             the domain String being set.
+// Plus the DioException constructor hook (0x6a7bdc) now also reads
+// x3, the RequestOptions the failing request carried, and logs its
+// EFFECTIVE baseUrl + path. RequestOptions: cid 3789, size 108;
+// baseUrl is at real+0x47 and path at real+0x5b — both 32-bit
+// compressed pointers to Strings. CORRECTION: 0x47, NOT 0x48 —
+// 0x48 was the Field-METADATA offset; every generated instruction
+// uses +0x47 (`_uri` getter: `ldur w1,[x0,#0x47]`; ctor stores
+// path at `stur w0,[x8,#0x5b]`). A hook reading 0x48 reads a
+// shifted/garbage pointer.
+// Timing caveat (read the export with this in mind): the
+// DomainNameManager most likely sets the domain at APP STARTUP,
+// possibly BEFORE these hooks install (10 s delay) — so absent
+// DOMAIN / DOMAIN-OK / SETBACKUP lines do NOT prove the domain
+// was never set. The arbiters are the REQ line (the effective
+// baseUrl the failing request carried), BASEURL (what baseUrl()
+// returns per request), and ONREQ (whether onRequest ran at all).
+// Api.proceed uses Api._dio, NOT the pusle client — verified:
+// _dio is an instance field, Api._internal builds it and adds
+// AppInterceptor (0x788530); the pusle client (hardcoded
+// "https://api.matchu.app/pusle/api/") is a separate Dio, never
+// referenced in api.dart. The /mako/ baseUrl() is the relevant one.
+
 #include "MakoGateHook.h"
 
 #include <atomic>
@@ -191,6 +235,26 @@ static const uintptr_t kCatchAll = 0x6642cc;
 static const uintptr_t kDioErrorEntry = 0x65a2e0;
 static const uintptr_t kDioExceptionCtor = 0x6a7bdc;
 
+// Patch 67: WHY the Api Dio baseUrl is empty (all file offsets in
+// libapp.so, base added later — verified against the Blutter asm,
+// see the header comment). The ret site 0x9e7bc0 is a single 4-byte
+// `ret` like any other intercepted instruction; the pre-hook there
+// reads x0 just before it returns (ShadowHook has no onLeave).
+//   0xeb7ebc  AppInterceptor.onRequest entry (x2 = RequestOptions)
+//   0x9e7b50  Api.baseUrl() entry
+//   0x9e7bc0  Api.baseUrl() single return site (x0 = String)
+//   0xa721a4  DomainNameManager.getBackupDomainName entry
+//   0xa721e8  "Has set domainName:" site (domain at [fp,-0x10])
+//   0xa72284  "Success getBackupDomainName-->" site (same slot)
+//   0xa727dc  DomainNameManager._setBackupDomainName entry (x1 = domain)
+static const uintptr_t kOnRequestEntry = 0xeb7ebc;
+static const uintptr_t kBaseUrlEntry = 0x9e7b50;
+static const uintptr_t kBaseUrlRet = 0x9e7bc0;
+static const uintptr_t kDomainMgrEntry = 0xa721a4;
+static const uintptr_t kDomainHasSetSite = 0xa721e8;
+static const uintptr_t kDomainSuccessSite = 0xa72284;
+static const uintptr_t kSetBackupEntry = 0xa727dc;
+
 // Dart class ids (Blutter Classes table for this snapshot).
 static const uint32_t kCidApiException = 431;   // {fbitmap:12, sid:45, size:20}
 static const uint32_t kCidResponse = 2778;      // {fbitmap:0, size:44}
@@ -213,6 +277,9 @@ static const uint32_t kCidArgumentError = 6688;  // size 28
 static const uint32_t kCidMint = 61;     // {valOffset:8} — raw int64 @8
 static const uint32_t kCidDouble = 62;   // {valOffset:8} — double @8
 static const uint32_t kCidBool = 63;     // {valOffset:8} — bool byte @8
+
+// Patch 67 class id (Blutter Classes table for this snapshot).
+static const uint32_t kCidRequestOptions = 3789;  // size 108
 
 // DioException layout (size 36, field offset 8, all fields 4-byte
 // compressed object pointers):
@@ -253,6 +320,18 @@ static const size_t kExCodeOff = 8;
 static const size_t kExMsgOff = 16;
 // Response.statusCode: real offset 20, 32-bit Smi (>> 1).
 static const size_t kRespStatusOff = 20;
+// Patch 67: RequestOptions layout (cid 3789, size 108, superclass
+// id 3788 — the _MixinApplication295&_RequestConfig&OptionsMixin
+// mixin). baseUrl @0x47 and path @0x5b are 32-bit compressed
+// pointers to Strings. 0x47, NOT 0x48: 0x48 was the
+// Field-METADATA offset; every generated instruction uses +0x47
+// (`_uri` getter reads baseUrl at `ldur w1,[x0,#0x47]` with a
+// sentinel check branching to the `_baseUrl` late-error stub;
+// the ctor stores path at `stur w0,[x8,#0x5b]`; the `_uri`
+// getter reads field_5b and tests startsWith("https?:")). A hook
+// reading 0x48 would read a shifted/garbage pointer.
+static const size_t kReqBaseUrlOff = 0x47;
+static const size_t kReqPathOff = 0x5b;
 // String layout: tag at real+0, len (Smi) at real+8, data at real+16.
 static const size_t kStrLenOff = 8;
 static const size_t kStrDataOff = 16;
@@ -1461,6 +1540,43 @@ static void doDioError(shadowhook_cpu_context_t *ctx) {
                   "ok", nullptr);
 }
 
+// Patch 67: RequestOptions field display. decodeFieldString
+// returns false for null (isNull=true) and for unreadable /
+// not-a-String (isNull=false) — the display distinguishes the
+// three, and an empty String prints "(empty)" so it cannot be
+// confused with a missing value in the log.
+static std::string formatReqField(uint64_t real, size_t off,
+                                  uint64_t heapBase) {
+    bool isNull = false;
+    std::string s;
+    if (decodeFieldString(real, off, heapBase, s, 100, isNull)) {
+        return s.empty() ? "(empty)" : s;
+    }
+    return isNull ? "(null)" : "(undecoded)";
+}
+
+// Patch 67: "baseUrl=<...> path=<...>" for a RequestOptions tagged
+// pointer, or a "(requestOptions-...)" reason when the object itself
+// is not a RequestOptions. The cid check IS the verification of the
+// x3 = requestOptions claim (UNVERIFIED in the Frida script — it
+// has no DioException-ctor hook): a wrong register would show up
+// here as a cid mismatch, never as a silently wrong baseUrl.
+static std::string decodeRequestOptions(uint64_t tagged,
+                                        uint64_t heapBase) {
+    if ((tagged & 1) == 0) return "(requestOptions-not-an-object)";
+    uint64_t real = 0;
+    if (!decompressTagged(tagged, heapBase, real)) {
+        return "(requestOptions-unreadable)";
+    }
+    uint32_t cid = 0;
+    if (!getCid(real, cid)) return "(requestOptions-cid-unreadable)";
+    if (cid != kCidRequestOptions) {
+        return "(requestOptions-cid=" + std::to_string(cid) + ")";
+    }
+    return "baseUrl=" + formatReqField(real, kReqBaseUrlOff, heapBase) +
+           " path=" + formatReqField(real, kReqPathOff, heapBase);
+}
+
 // Patch 64 (complement): DioException::DioException constructor,
 // 0x6a7bdc. On entry x1 is `this`, x2 is `error`, x3 is
 // `requestOptions`. Only the error (x2) is logged, decoded the same
@@ -1471,6 +1587,10 @@ static void doDioError(shadowhook_cpu_context_t *ctx) {
 // construction anywhere in the app, not just login — correlate with
 // the following PROCEED-COLLAPSE line (the last DIO-CTOR before a
 // collapse is the relevant one). Never modifies any register.
+// Patch 67 also logs x3 (RequestOptions) as Mako.Gate.BASE-REQ —
+// the EFFECTIVE baseUrl + path the failing request carried;
+// cid-checked (3789), so a wrong register logs
+// (requestOptions-cid=N) instead of a wrong value.
 static void doDioCtor(shadowhook_cpu_context_t *ctx) {
     if (ctx == nullptr) return;
     uint64_t heapBase = heapBaseFrom(ctx);
@@ -1479,6 +1599,15 @@ static void doDioCtor(shadowhook_cpu_context_t *ctx) {
     describeUnderlyingError(ctx->regs[2], heapBase, errorDesc);
     std::string value = "[MAKO-GATE] DIO-CTOR error=" + errorDesc;
     emitMakoTrace("Mako.Gate.DIO-CTOR", "BY_DESIGN", value, true,
+                  "ok", nullptr);
+    // Patch 67: the EFFECTIVE baseUrl the failing request carried
+    // (after the interceptor ran). Every construction is logged
+    // (null sampleKey), like DIO-CTOR — DioException constructions
+    // are rare enough, and the REQ line next to the DIO-CTOR line
+    // is what the next export is read from.
+    std::string req = decodeRequestOptions(ctx->regs[3], heapBase);
+    std::string baseValue = "[MAKO-BASE] REQ " + req;
+    emitMakoTrace("Mako.Gate.BASE-REQ", "BY_DESIGN", baseValue, true,
                   "ok", nullptr);
 }
 
@@ -1493,6 +1622,208 @@ static void onDioCtor(shadowhook_cpu_context_t *ctx, void *data) {
     (void) data;
     int savedErrno = errno;
     try { doDioCtor(ctx); } catch (...) { /* never escape into Dart */ }
+    errno = savedErrno;
+}
+
+// ---------------------------------------------------------------------------
+// Patch 67: baseUrl measurement. All seven sites are pre-hooks on
+// VERIFIED addresses (see the header comment); every field read is
+// cid-verified and msync-guarded through the existing helpers; any
+// decode failure logs the reason and continues; no register or
+// memory is ever modified. Tag is [MAKO-BASE], api prefix
+// Mako.Gate.BASE-. All lines use a null sampleKey (record every
+// call): onRequest / baseUrl() fire once per Api request, and the
+// domain hooks fire at most a few times per process — none of them
+// can flood the 500-line Mako cap, and sampling at 1/sec could fold
+// away exactly the login attempt the export is for. AppInterceptor
+// is added only to Api._dio (Api._internal), so onRequest fires
+// only for Api requests — never for other Dio clients in the app.
+// Timing caveat: the domain hooks (DOMAIN-MGR / DOMAIN / DOMAIN-OK
+// / SETBACKUP) may legitimately never fire — the domain is most
+// likely set at app startup, before these hooks install (10 s
+// delay). Absence of those lines does NOT prove the domain was
+// never set; the arbiters are BASE-REQ, BASEURL and BASE-ONREQ.
+// ---------------------------------------------------------------------------
+
+// AppInterceptor.onRequest entry (0xeb7ebc): x2 is the RequestOptions
+// BEFORE the interceptor sets baseUrl (it loads options from
+// [fp,-0xc8] at 0xeb858c, calls baseUrl() at 0xeb8588, then
+// baseUrl=() at 0xeb859c). Firing proves onRequest ran for the
+// request; the baseUrl here is the Dio's own (unset) value.
+static void doOnRequest(shadowhook_cpu_context_t *ctx) {
+    if (ctx == nullptr) return;
+    uint64_t heapBase = heapBaseFrom(ctx);
+    if (heapBase == 0) return;
+    std::string value = "[MAKO-BASE] ONREQ " +
+                        decodeRequestOptions(ctx->regs[2], heapBase);
+    emitMakoTrace("Mako.Gate.BASE-ONREQ", "BY_DESIGN", value, true,
+                  "ok", nullptr);
+}
+
+// Api.baseUrl() entry (0x9e7b50): a one-line "called" marker —
+// proves the interceptor actually invoked baseUrl(). No value to
+// decode here; the return value is captured at 0x9e7bc0.
+static void doBaseUrlCall(shadowhook_cpu_context_t *ctx) {
+    (void) ctx;
+    emitMakoTrace("Mako.Gate.BASE-BASEURL-CALL", "BY_DESIGN",
+                  "[MAKO-BASE] BASEURL-CALL", true, "ok", nullptr);
+}
+
+// Api.baseUrl() return site (0x9e7bc0): the `ret` instruction —
+// x0 is the interpolated "https://api.<domain>/mako/" String
+// (LeaveFrame at 0x9e7bb8-0x9e7bbc, then ret; the stack-overflow
+// stub at 0x9e7bc4 jumps back and never returns, so 0x9e7bc0 is
+// the single return site). A pre-hook at the ret site reads x0
+// just before it returns (ShadowHook has no onLeave; this is the
+// equivalent). A `ret` is a single 4-byte instruction like any
+// other intercepted site, and the throw-site precedent shows
+// mid-function hooks work.
+static void doBaseUrlRet(shadowhook_cpu_context_t *ctx) {
+    if (ctx == nullptr) return;
+    uint64_t heapBase = heapBaseFrom(ctx);
+    if (heapBase == 0) return;
+    uint64_t x0 = ctx->regs[0];
+    std::string value;
+    if ((x0 & 1) == 0) {
+        value = "[MAKO-BASE] BASEURL (not-a-string)";
+    } else {
+        std::string s;
+        if (decodeDartString(x0, heapBase, s, 100)) {
+            value = "[MAKO-BASE] BASEURL " +
+                    (s.empty() ? std::string("(empty)") : s);
+        } else {
+            value = "[MAKO-BASE] BASEURL (undecoded)";
+        }
+    }
+    emitMakoTrace("Mako.Gate.BASE-BASEURL", "BY_DESIGN", value, true,
+                  "ok", nullptr);
+}
+
+// DomainNameManager.getBackupDomainName entry (0xa721a4): a
+// one-line "called" marker. No value is readable on entry — the
+// domain is read inside, at the 0xa721e8 / 0xa72284 sites.
+static void doDomainMgr(shadowhook_cpu_context_t *ctx) {
+    (void) ctx;
+    emitMakoTrace("Mako.Gate.BASE-DOMAIN-MGR", "BY_DESIGN",
+                  "[MAKO-BASE] DOMAIN-MGR getBackupDomainName called",
+                  true, "ok", nullptr);
+}
+
+// The domain String at the two print sites (0xa721e8 "Has set
+// domainName:" and 0xa72284 "Success getBackupDomainName-->"):
+// the static field 0x1d5c was saved in the frame slot [fp,-0x10]
+// (stored at 0xa721d0 / 0xa72244, reloaded at 0xa721f4 / 0xa72290)
+// — read the tagged pointer from that slot and decode it. Both
+// sites fire ONLY when the domain is non-empty (a `cbz` on the
+// length at 0xa721d8 / `cbnz` at 0xa7224c skips the print when it
+// is empty), so absence of these lines means "never set while
+// hooks were installed OR set before install OR empty" — never
+// "definitely never set". x29 is FP (ctx->regs[N] is xN — the
+// existing code uses regs[15] as SP and regs[28] as heap base).
+static std::string decodeDomainSlot(shadowhook_cpu_context_t *ctx,
+                                    uint64_t heapBase) {
+    if (ctx == nullptr) return "(no-context)";
+    uint64_t fp = ctx->regs[29];  // x29 = FP
+    if (fp < 0x10) return "(fp-unreadable)";
+    uintptr_t slot = (uintptr_t) (fp - 0x10);
+    if (!isReadable(slot, sizeof(uint64_t))) return "(slot-unreadable)";
+    uint64_t tagged = 0;
+    std::memcpy(&tagged, (const void *) slot, sizeof(tagged));
+    if ((tagged & 1) == 0) return "(not-a-string)";
+    std::string s;
+    if (!decodeDartString(tagged, heapBase, s, 100)) return "(undecoded)";
+    return s.empty() ? "(empty)" : s;
+}
+
+enum DomainSite {
+    kDomainHasSet = 0,
+    kDomainSuccess = 1,
+};
+
+static void doDomainSite(shadowhook_cpu_context_t *ctx,
+                         const char *tag, const char *api) {
+    if (ctx == nullptr) return;
+    uint64_t heapBase = heapBaseFrom(ctx);
+    if (heapBase == 0) return;
+    std::string value = std::string("[MAKO-BASE] ") + tag + " " +
+                        decodeDomainSlot(ctx, heapBase);
+    emitMakoTrace(api, "BY_DESIGN", value, true, "ok", nullptr);
+}
+
+// DomainNameManager._setBackupDomainName entry (0xa727dc): x1 is
+// the domain String being set (SetupParameters: `dynamic _ /*
+// r1 => r2, fp-0x10 */`). Captures every attempted set — even if
+// the store is skipped because the static is already non-empty.
+static void doSetBackup(shadowhook_cpu_context_t *ctx) {
+    if (ctx == nullptr) return;
+    uint64_t heapBase = heapBaseFrom(ctx);
+    if (heapBase == 0) return;
+    uint64_t x1 = ctx->regs[1];
+    std::string value;
+    if ((x1 & 1) == 0) {
+        value = "[MAKO-BASE] SETBACKUP (not-a-string)";
+    } else {
+        std::string s;
+        if (decodeDartString(x1, heapBase, s, 100)) {
+            value = "[MAKO-BASE] SETBACKUP " +
+                    (s.empty() ? std::string("(empty)") : s);
+        } else {
+            value = "[MAKO-BASE] SETBACKUP (undecoded)";
+        }
+    }
+    emitMakoTrace("Mako.Gate.BASE-SETBACKUP", "BY_DESIGN", value, true,
+                  "ok", nullptr);
+}
+
+static void onOnRequest(shadowhook_cpu_context_t *ctx, void *data) {
+    (void) data;
+    int savedErrno = errno;
+    try { doOnRequest(ctx); } catch (...) { /* never escape into Dart */ }
+    errno = savedErrno;
+}
+
+static void onBaseUrlCall(shadowhook_cpu_context_t *ctx, void *data) {
+    (void) data;
+    int savedErrno = errno;
+    try { doBaseUrlCall(ctx); } catch (...) { /* never escape */ }
+    errno = savedErrno;
+}
+
+static void onBaseUrlRet(shadowhook_cpu_context_t *ctx, void *data) {
+    (void) data;
+    int savedErrno = errno;
+    try { doBaseUrlRet(ctx); } catch (...) { /* never escape */ }
+    errno = savedErrno;
+}
+
+static void onDomainMgr(shadowhook_cpu_context_t *ctx, void *data) {
+    (void) data;
+    int savedErrno = errno;
+    try { doDomainMgr(ctx); } catch (...) { /* never escape */ }
+    errno = savedErrno;
+}
+
+static void onDomainSite(shadowhook_cpu_context_t *ctx, void *data) {
+    int savedErrno = errno;
+    try {
+        switch ((uintptr_t) data) {
+            case kDomainHasSet:
+                doDomainSite(ctx, "DOMAIN", "Mako.Gate.BASE-DOMAIN");
+                break;
+            case kDomainSuccess:
+                doDomainSite(ctx, "DOMAIN-OK", "Mako.Gate.BASE-DOMAIN-OK");
+                break;
+            default:
+                break;
+        }
+    } catch (...) { /* never escape into Dart */ }
+    errno = savedErrno;
+}
+
+static void onSetBackup(shadowhook_cpu_context_t *ctx, void *data) {
+    (void) data;
+    int savedErrno = errno;
+    try { doSetBackup(ctx); } catch (...) { /* never escape into Dart */ }
     errno = savedErrno;
 }
 
@@ -1660,6 +1991,18 @@ static void installHooks(uintptr_t base) {
         // the DioException constructor (underlying error).
         {kDioErrorEntry, &onDioError, nullptr, "DIO-ERROR"},
         {kDioExceptionCtor, &onDioCtor, nullptr, "DIO-CTOR"},
+        // Patch 67: WHY the Api Dio baseUrl is empty (measurement
+        // only — the BASE-REQ line rides on the DIO-CTOR hook above,
+        // no extra site). 8 gate hooks + 7 base hooks = 15.
+        {kOnRequestEntry, &onOnRequest, nullptr, "ONREQ"},
+        {kBaseUrlEntry, &onBaseUrlCall, nullptr, "BASEURL-CALL"},
+        {kBaseUrlRet, &onBaseUrlRet, nullptr, "BASEURL-RET"},
+        {kDomainMgrEntry, &onDomainMgr, nullptr, "DOMAIN-MGR"},
+        {kDomainHasSetSite, &onDomainSite,
+         (void *) (uintptr_t) kDomainHasSet, "DOMAIN"},
+        {kDomainSuccessSite, &onDomainSite,
+         (void *) (uintptr_t) kDomainSuccess, "DOMAIN-OK"},
+        {kSetBackupEntry, &onSetBackup, nullptr, "SETBACKUP"},
     };
     int okCount = 0;
     std::string failed;
@@ -1676,22 +2019,22 @@ static void installHooks(uintptr_t base) {
             failed += kSites[i].name;
         }
     }
-    if (okCount == 8) {
+    if (okCount == 15) {
         emitMakoTrace("Mako.Gate.install", "BY_DESIGN",
-                      "[MAKO-GATE] 8/8 hooks installed",
+                      "[MAKO-GATE] 15/15 hooks installed",
                       true, "ok", nullptr);
         recordHookHealth(getTraceEnv(), "mako.Gate.hooks", "OK",
-                         "8/8 intercepts installed");
-        ALOGD("MakoGateHook: 8/8 intercepts installed");
+                         "15/15 intercepts installed");
+        ALOGD("MakoGateHook: 15/15 intercepts installed");
     } else {
         std::string reason = "failed: " + failed;
         emitMakoTrace("Mako.Gate.install", "BY_DESIGN",
                       "[MAKO-GATE] hooks partial " +
-                      std::to_string(okCount) + "/8 failed: " + failed,
+                      std::to_string(okCount) + "/15 failed: " + failed,
                       false, reason.c_str(), nullptr);
         recordHookHealth(getTraceEnv(), "mako.Gate.hooks", "FAILED",
                          reason.c_str());
-        ALOGD("MakoGateHook: %d/8 intercepts installed, failed: %s",
+        ALOGD("MakoGateHook: %d/15 intercepts installed, failed: %s",
               okCount, failed.c_str());
     }
 }
@@ -1786,7 +2129,7 @@ static void watcherMain() {
     // opens, P63/P64 hang). Wait kInstallDelayMs so the app is
     // past startup; only the watcher thread sleeps, the app threads
     // are never blocked by this. The wait is logged so the export
-    // shows it; the existing "8/8 hooks installed" line (from
+    // shows it; the existing "15/15 hooks installed" line (from
     // installHooks) records when the install actually happened —
     // the gap between the two lines IS the delay. A login tap
     // inside the delay is not captured (see the kInstallDelayMs
