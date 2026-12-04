@@ -450,6 +450,14 @@ char *(*real___getcwd)(char *, size_t);
 // same fail-open rules as the rest of this file.
 int (*real_ioctl)(int, unsigned long, ...);
 int (*real_getifaddrs)(struct ifaddrs **);
+// Patch 51: netlink (RTM_GETLINK — real MAC/IP without ioctl) + the
+// socket() that tags NETLINK_ROUTE fds. socket/sendto/recv are the
+// alternates an app may use instead of sendmsg/recvmsg.
+int (*real_socket)(int, int, int);
+ssize_t (*real_sendmsg)(int, const struct msghdr *, int);
+ssize_t (*real_sendto)(int, const void *, size_t, int, const struct sockaddr *, socklen_t);
+ssize_t (*real_recvmsg)(int, struct msghdr *, int);
+ssize_t (*real_recv)(int, void *, size_t, int);
 
 // redirectPath 命中规则时返回 malloc 的新串，否则原样返回入参
 inline const char *tryRedirect(const char *path) {
@@ -1225,6 +1233,316 @@ int my_getifaddrs(struct ifaddrs **ifap) {
     return r;
 }
 
+// ---------------------------------------------------------------------------
+// Patch 51: NETLINK_ROUTE logging — the modern way to read MAC/IP
+// without ioctl (Diagnostics #26 ruled ioctl out with proof: ioctl=5
+// slots patched, zero NativeIO.ioctl lines — Meto never calls ioctl).
+// A NETLINK_ROUTE socket (RTM_GETLINK = link + hardware address,
+// RTM_GETADDR = addresses) is invisible to the P49/P50 ioctl hook,
+// so sendmsg/sendto/recvmsg/recv are patched here in the same GOT
+// table. MEASUREMENT ONLY: only the small header is decoded (message
+// type + ifindex + interface name) — never attributes, never payloads,
+// never the MAC/address itself. Only NETLINK_ROUTE sockets are ever
+// logged: socket() remembers fds created with AF_NETLINK /
+// NETLINK_ROUTE, and every log first re-checks the fd with
+// ::getsockopt(SO_DOMAIN) — a closed netlink fd recycled for a TCP
+// socket would otherwise be misclassified. ::getsockopt and
+// if_indextoname are called directly from libblackbox.so, whose PLT
+// is never GOT-patched, so neither can recurse into these wrappers.
+// RTM_* values verified against the kernel UAPI header
+// (linux/rtnetlink.h): NEWLINK=16, DELLINK=17, GETLINK=18, SETLINK=19,
+// NEWADDR=20, DELADDR=21, GETADDR=22, NEWROUTE=24, DELROUTE=25,
+// GETROUTE=26, NEWNEIGH=28, DELNEIGH=29, GETNEIGH=30. NOTE — the
+// Patch 51 brief wrote "RTM_GETLINK (16)": that is wrong, 16 is
+// RTM_NEWLINK (the reply); a GETLINK request is 18. The decoder
+// below uses the header values, not the brief's. The nlmsghdr is
+// decoded by hand (memcpy, no struct dependency) so the build does
+// not depend on linux/netlink.h being in the NDK sysroot.
+// ---------------------------------------------------------------------------
+
+#ifndef AF_NETLINK
+#define AF_NETLINK 16
+#endif
+#ifndef NETLINK_ROUTE
+#define NETLINK_ROUTE 0
+#endif
+#ifndef SO_DOMAIN
+#define SO_DOMAIN 39
+#endif
+#ifndef RTM_NEWLINK
+#define RTM_NEWLINK 16
+#endif
+#ifndef RTM_DELLINK
+#define RTM_DELLINK 17
+#endif
+#ifndef RTM_GETLINK
+#define RTM_GETLINK 18
+#endif
+#ifndef RTM_SETLINK
+#define RTM_SETLINK 19
+#endif
+#ifndef RTM_NEWADDR
+#define RTM_NEWADDR 20
+#endif
+#ifndef RTM_DELADDR
+#define RTM_DELADDR 21
+#endif
+#ifndef RTM_GETADDR
+#define RTM_GETADDR 22
+#endif
+#ifndef RTM_NEWROUTE
+#define RTM_NEWROUTE 24
+#endif
+#ifndef RTM_DELROUTE
+#define RTM_DELROUTE 25
+#endif
+#ifndef RTM_GETROUTE
+#define RTM_GETROUTE 26
+#endif
+#ifndef RTM_NEWNEIGH
+#define RTM_NEWNEIGH 28
+#endif
+#ifndef RTM_DELNEIGH
+#define RTM_DELNEIGH 29
+#endif
+#ifndef RTM_GETNEIGH
+#define RTM_GETNEIGH 30
+#endif
+#ifndef NLMSG_ERROR
+#define NLMSG_ERROR 2
+#endif
+#ifndef NLMSG_DONE
+#define NLMSG_DONE 3
+#endif
+
+// Message-type name. Direction disambiguates the shared numbers: 16
+// is RTM_GETLINK in a request and RTM_NEWLINK in a reply; same for
+// 20/22/24/26/28/30. Anything else is "RTM_<n>" (numeric, honest).
+static const char *netlinkTypeName(unsigned short type, bool isRequest,
+                                   char *numBuf, size_t numBufSize) {
+    if (type == NLMSG_ERROR) return "NLMSG_ERROR";
+    if (type == NLMSG_DONE) return "NLMSG_DONE";
+    if (isRequest) {
+        switch (type) {
+            case RTM_GETLINK: return "RTM_GETLINK";
+            case RTM_GETADDR: return "RTM_GETADDR";
+            case RTM_GETROUTE: return "RTM_GETROUTE";
+            case RTM_GETNEIGH: return "RTM_GETNEIGH";
+            case RTM_SETLINK: return "RTM_SETLINK";
+            default: break;
+        }
+    } else {
+        switch (type) {
+            case RTM_NEWLINK: return "RTM_NEWLINK";
+            case RTM_DELLINK: return "RTM_DELLINK";
+            case RTM_NEWADDR: return "RTM_NEWADDR";
+            case RTM_DELADDR: return "RTM_DELADDR";
+            case RTM_NEWROUTE: return "RTM_NEWROUTE";
+            case RTM_DELROUTE: return "RTM_DELROUTE";
+            case RTM_NEWNEIGH: return "RTM_NEWNEIGH";
+            case RTM_DELNEIGH: return "RTM_DELNEIGH";
+            default: break;
+        }
+    }
+    snprintf(numBuf, numBufSize, "RTM_%u", type);
+    return numBuf;
+}
+
+// Decode the FIRST nlmsghdr of a netlink message (header only).
+// Layout: nlmsg_len u32, nlmsg_type u16 (+4), nlmsg_flags u16,
+// nlmsg_seq u32, nlmsg_pid u32 (16 bytes total). ifindex lives at
+// the same offset in ifinfomsg / ifaddrmsg / ndmsg (family, pad,
+// type, index — index is the first u32, offset 4 past the 16-byte
+// header), so one read covers all three; struct rtmsg carries no
+// ifindex in its header, so route messages report none. Returns
+// false when there is no complete header to decode (caller logs
+// nothing). Never reads past `len`; never touches attributes.
+static bool decodeNetlinkMsg(const void *buf, size_t len, bool isRequest,
+                             std::string *valueOut, std::string *kindOut) {
+    if (buf == nullptr || len < 16 || valueOut == nullptr || kindOut == nullptr) {
+        return false;
+    }
+    const unsigned char *p = static_cast<const unsigned char *>(buf);
+    unsigned short type = 0;
+    memcpy(&type, p + 4, sizeof(type));
+    char numBuf[16];
+    const char *name = netlinkTypeName(type, isRequest, numBuf, sizeof(numBuf));
+    *kindOut = name;
+    std::string value(name);
+    bool hasIfindex = type == RTM_NEWLINK || type == RTM_DELLINK ||
+                      type == RTM_GETLINK || type == RTM_SETLINK ||
+                      type == RTM_NEWADDR || type == RTM_DELADDR ||
+                      type == RTM_GETADDR || type == RTM_NEWNEIGH ||
+                      type == RTM_DELNEIGH || type == RTM_GETNEIGH;
+    if (hasIfindex && len >= 24) {
+        int ifindex = 0;
+        memcpy(&ifindex, p + 20, sizeof(ifindex));
+        if (ifindex > 0) {
+            value += " ifindex=" + std::to_string(ifindex);
+            char ifname[IFNAMSIZ];
+            if (::if_indextoname(static_cast<unsigned int>(ifindex), ifname) != nullptr &&
+                ifname[0] != '\0') {
+                value += " (";
+                value += ifname;
+                value += ")";
+            }
+        }
+    }
+    *valueOut = value;
+    return true;
+}
+
+// NETLINK_ROUTE fds, remembered at socket() time. Bounded (64) with
+// round-robin eviction — netlink sockets are rare, so the table
+// never grows with traffic. The table alone is NOT trusted at log
+// time (see isNetlinkRouteSocket): a closed fd may be recycled.
+static const int kMaxNetlinkFds = 64;
+static int s_netlinkFds[kMaxNetlinkFds];
+static std::atomic<int> s_netlinkFdCount{0};
+static int s_netlinkFdNext = 0;  // round-robin eviction slot (mutex-guarded)
+static std::mutex s_netlinkFdMutex;
+
+static void rememberNetlinkFd(int fd) {
+    if (fd < 0) return;
+    std::lock_guard<std::mutex> lock(s_netlinkFdMutex);
+    int count = s_netlinkFdCount.load(std::memory_order_relaxed);
+    for (int i = 0; i < count; ++i) {
+        if (s_netlinkFds[i] == fd) return;
+    }
+    if (count < kMaxNetlinkFds) {
+        s_netlinkFds[count] = fd;
+        s_netlinkFdCount.store(count + 1, std::memory_order_relaxed);
+    } else {
+        s_netlinkFds[s_netlinkFdNext] = fd;
+        s_netlinkFdNext = (s_netlinkFdNext + 1) % kMaxNetlinkFds;
+    }
+}
+
+// True only when the fd was created as NETLINK_ROUTE *and still is
+// one. The getsockopt check is the misclassification guard: without
+// it, a netlink fd closed and recycled for a TCP/UDP socket would
+// log ordinary traffic as netlink. ::getsockopt goes straight to
+// libc (libblackbox.so is never GOT-patched), so it cannot recurse
+// into my_socket/my_ioctl. A failed getsockopt means "not netlink"
+// (fail-closed for the log line, fail-open for the call itself).
+static bool isNetlinkRouteSocket(int fd) {
+    if (fd < 0 || s_netlinkFdCount.load(std::memory_order_relaxed) == 0) return false;
+    {
+        std::lock_guard<std::mutex> lock(s_netlinkFdMutex);
+        int count = s_netlinkFdCount.load(std::memory_order_relaxed);
+        bool tracked = false;
+        for (int i = 0; i < count; ++i) {
+            if (s_netlinkFds[i] == fd) { tracked = true; break; }
+        }
+        if (!tracked) return false;
+    }
+    int domain = -1;
+    socklen_t len = sizeof(domain);
+    if (::getsockopt(fd, SOL_SOCKET, SO_DOMAIN, &domain, &len) != 0) return false;
+    return domain == AF_NETLINK;
+}
+
+// One LiveTrace line for a netlink send/recv. Sample key is per
+// (api, message type) — 1/sec, like the ioctl lines; the value
+// carries the last ifindex + folded count. Counts toward the same
+// 2000/process native cap (emitNativeTrace). A failed send still
+// logs (the request type is the evidence); a failed recv has no
+// reply to decode, so the recv wrappers only call this when bytes
+// were actually received.
+static void traceNetlink(const char *api, int fd, const void *buf, size_t len,
+                         bool succeeded, int savedErrno, bool isRequest) {
+    if (!isNetlinkRouteSocket(fd)) return;
+    if (!traceGate()) return;
+    std::string value;
+    std::string kind;
+    if (!decodeNetlinkMsg(buf, len, isRequest, &value, &kind)) return;
+    if (!succeeded) {
+        value += " errno=";
+        const char *en = errnoName(savedErrno);
+        if (en != nullptr) {
+            value += en;
+        } else {
+            value += std::to_string(savedErrno);
+        }
+    }
+    std::string key = std::string(api) + "|" + kind;
+    emitNativeTrace(api, succeeded ? "NATIVE-REAL" : "NATIVE-ERROR",
+                    value, succeeded, "ok", key);
+}
+
+int my_socket(int domain, int type, int protocol) {
+    if (real_socket == nullptr) {
+        errno = ENOSYS;
+        return -1;
+    }
+    int r = real_socket(domain, type, protocol);
+    if (r >= 0 && domain == AF_NETLINK && protocol == NETLINK_ROUTE) {
+        rememberNetlinkFd(r);
+    }
+    return r;
+}
+
+ssize_t my_sendmsg(int fd, const struct msghdr *msg, int flags) {
+    if (real_sendmsg == nullptr) {
+        errno = ENOSYS;
+        return -1;
+    }
+    ssize_t r = real_sendmsg(fd, msg, flags);
+    int savedErrno = errno;  // Patch 51: logging below may clobber errno
+    if (msg != nullptr && msg->msg_iov != nullptr && msg->msg_iovlen > 0) {
+        traceNetlink("NativeIO.sendmsg", fd, msg->msg_iov[0].iov_base,
+                     msg->msg_iov[0].iov_len, r >= 0, savedErrno, true);
+    }
+    errno = savedErrno;
+    return r;
+}
+
+ssize_t my_sendto(int fd, const void *buf, size_t len, int flags,
+                  const struct sockaddr *destAddr, socklen_t addrlen) {
+    if (real_sendto == nullptr) {
+        errno = ENOSYS;
+        return -1;
+    }
+    ssize_t r = real_sendto(fd, buf, len, flags, destAddr, addrlen);
+    int savedErrno = errno;  // Patch 51: logging below may clobber errno
+    traceNetlink("NativeIO.sendto", fd, buf, len, r >= 0, savedErrno, true);
+    errno = savedErrno;
+    return r;
+}
+
+ssize_t my_recvmsg(int fd, struct msghdr *msg, int flags) {
+    if (real_recvmsg == nullptr) {
+        errno = ENOSYS;
+        return -1;
+    }
+    ssize_t r = real_recvmsg(fd, msg, flags);
+    int savedErrno = errno;  // Patch 51: logging below may clobber errno
+    if (r > 0 && msg != nullptr && msg->msg_iov != nullptr && msg->msg_iovlen > 0) {
+        // Only the first iov is decoded (multipart replies start
+        // with the first message; later messages in the same buffer
+        // are not walked — one line per recv is enough evidence).
+        traceNetlink("NativeIO.recvmsg", fd, msg->msg_iov[0].iov_base,
+                     static_cast<size_t>(r), r >= 0, savedErrno, false);
+    }
+    errno = savedErrno;
+    return r;
+}
+
+ssize_t my_recv(int fd, void *buf, size_t len, int flags) {
+    if (real_recv == nullptr) {
+        errno = ENOSYS;
+        return -1;
+    }
+    ssize_t r = real_recv(fd, buf, len, flags);
+    int savedErrno = errno;  // Patch 51: logging below may clobber errno
+    if (r > 0) {
+        traceNetlink("NativeIO.recv", fd, buf, static_cast<size_t>(r),
+                     r >= 0, savedErrno, false);
+    }
+    errno = savedErrno;
+    return r;
+}
+
 // Patch 26 故意未加的符号（不要半挂）:
 //   - statx：compileSdkVersion 28 的 NDK 头文件里没有 statx() 声明与
 //     struct statx（要 API 30+）；手写内核 UAPI 结构体 + 原型有 ABI
@@ -1326,6 +1644,15 @@ HookEntry g_entries[] = {
         // Patch 49: ioctl (SIOCGIFHWADDR — real Wi-Fi MAC) + getifaddrs.
         {"ioctl",            (void *) my_ioctl,              (void **) &real_ioctl},
         {"getifaddrs",       (void *) my_getifaddrs,         (void **) &real_getifaddrs},
+        // Patch 51: netlink (RTM_GETLINK — real MAC/IP without ioctl).
+        // socket() only tags NETLINK_ROUTE fds; sendmsg/sendto/recvmsg/
+        // recv only ever log on those fds (re-verified with getsockopt
+        // SO_DOMAIN at log time), so TCP/UDP traffic never logs.
+        {"socket",           (void *) my_socket,             (void **) &real_socket},
+        {"sendmsg",          (void *) my_sendmsg,            (void **) &real_sendmsg},
+        {"sendto",           (void *) my_sendto,             (void **) &real_sendto},
+        {"recvmsg",          (void *) my_recvmsg,            (void **) &real_recvmsg},
+        {"recv",             (void *) my_recv,               (void **) &real_recv},
 };
 
 // Patch 49: GOT slots rewritten per g_entries symbol, for BoxCore's
@@ -1787,33 +2114,45 @@ static void emitCoverageIfChanged(bool firstInstall) {
     int fopenN = countFor("fopen");
     int ioctlN = countFor("ioctl");
     int getifaddrsN = countFor("getifaddrs");
+    // Patch 51: netlink = all four socket-call symbols together
+    // (sendmsg + sendto + recvmsg + recv). A rescan that only patches
+    // netlink symbols must still emit a line — hence its own
+    // last-value below.
+    int netlinkN = countFor("sendmsg") + countFor("sendto") +
+                   countFor("recvmsg") + countFor("recv");
     static int s_lastOpen = -1;
     static int s_lastOpenat = -1;
     static int s_lastFopen = -1;
     static int s_lastIoctl = -1;
     static int s_lastGetifaddrs = -1;
+    static int s_lastNetlink = -1;
     if (!firstInstall && openN == s_lastOpen && openatN == s_lastOpenat &&
         fopenN == s_lastFopen && ioctlN == s_lastIoctl &&
-        getifaddrsN == s_lastGetifaddrs) {
+        getifaddrsN == s_lastGetifaddrs && netlinkN == s_lastNetlink) {
         return;
     }
-    // Value must fit LiveTrace's 120-char native preview cap.
+    // Value must fit LiveTrace's 120-char native preview cap, so the
+    // line uses the short labels resc (= rescans) and gif (=
+    // getifaddrs slots); the LiveTrace HEADER spells them out.
+    // netlink sits before gif so a worst-case truncation loses the
+    // already-known getifaddrs count, never the new netlink count.
     char buf[128];
     snprintf(buf, sizeof(buf),
-            "installs=%d rescans=%d scanned=%d patched=%d skipped=%d open=%d openat=%d fopen=%d ioctl=%d getifaddrs=%d",
+            "installs=%d resc=%d scanned=%d patched=%d skipped=%d open=%d openat=%d fopen=%d ioctl=%d netlink=%d gif=%d",
             s_installCount.load(std::memory_order_relaxed),
             s_installCount.load(std::memory_order_relaxed) > 0
                 ? s_installCount.load(std::memory_order_relaxed) - 1 : 0,
             s_libsScannedTotal.load(std::memory_order_relaxed),
             s_libsPatchedTotal.load(std::memory_order_relaxed),
             s_libsSkippedTotal.load(std::memory_order_relaxed),
-            openN, openatN, fopenN, ioctlN, getifaddrsN);
+            openN, openatN, fopenN, ioctlN, netlinkN, getifaddrsN);
     if (!emitCoverageTrace(std::string(buf))) return;  // tracing off — retry next scan
     s_lastOpen = openN;
     s_lastOpenat = openatN;
     s_lastFopen = fopenN;
     s_lastIoctl = ioctlN;
     s_lastGetifaddrs = getifaddrsN;
+    s_lastNetlink = netlinkN;
     s_coverageEmitted.fetch_add(1, std::memory_order_relaxed);
 }
 
@@ -1981,13 +2320,16 @@ std::string NativeIOHook::coverageStatus(const char *symbol) {
     int skipped = s_libsSkippedTotal.load(std::memory_order_relaxed);
     if (symbol == nullptr || symbol[0] == '\0') {
         // Aggregate line (HookHealth native.NativeIOHook.install key).
+        // Patch 51: netlink = sendmsg+sendto+recvmsg+recv slots.
         char buf[256];
         snprintf(buf, sizeof(buf),
                 "installs=%d rescans=%d libs scanned=%d libs newly patched=%d libs skipped=%d; "
-                "slots open=%d openat=%d fopen=%d ioctl=%d getifaddrs=%d",
+                "slots open=%d openat=%d fopen=%d ioctl=%d getifaddrs=%d netlink=%d",
                 installs, rescans, scanned, patched, skipped,
                 patchedCount("open"), patchedCount("openat"), patchedCount("fopen"),
-                patchedCount("ioctl"), patchedCount("getifaddrs"));
+                patchedCount("ioctl"), patchedCount("getifaddrs"),
+                patchedCount("sendmsg") + patchedCount("sendto") +
+                patchedCount("recvmsg") + patchedCount("recv"));
         return std::string(buf);
     }
     if (!isRealResolved(symbol)) return "NOT_RESOLVED";

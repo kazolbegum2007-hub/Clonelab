@@ -91,8 +91,15 @@ public class SystemProviderStub extends ClassInvocationStub implements BContentP
         // name answers are untouched (they return before this point).
         fixProviderArgs(args);
         try {
-            return method.invoke(mBase, args);
+            Object result = method.invoke(mBase, args);
+            // Patch 51: log the provider call (measurement only —
+            // see ContentProviderStub.traceProviderCall). Settings
+            // android_id / device-name intercepts above return before
+            // this point, so they are not double-logged here.
+            ContentProviderStub.traceProviderCall(method.getName(), args, true);
+            return result;
         } catch (Throwable e) {
+            ContentProviderStub.traceProviderCall(method.getName(), args, false);
             // Fail open: a provider-call failure must NEVER crash the
             // app (this invoke is the inner frame of the #18 stack:
             // SystemProviderStub.java:86). DeviceConfig reads get an

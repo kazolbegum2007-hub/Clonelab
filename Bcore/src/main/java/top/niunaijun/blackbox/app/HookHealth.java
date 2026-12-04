@@ -177,6 +177,7 @@ public final class HookHealth {
             {"System properties / native", "native.NativeIOHook.trace", "not attempted yet"},
             {"System properties / native", "native.NativeIOHook.ioctl", "not attempted yet"},
             {"System properties / native", "native.NativeIOHook.getifaddrs", "not attempted yet"},
+            {"System properties / native", "native.NativeIOHook.netlink", "not attempted yet"},
             {"System properties / native", "native.NativePropertyHook.install", "not attempted yet"},
             {"System properties / native", "fake.fakeSystemProperties", "phase-2 wiring pending (BActivityThread.handleBindApplication)"},
             {"System properties / native", "fake.fakeWlanMac", "phase-2 wiring pending (BActivityThread.handleBindApplication)"},
@@ -242,6 +243,10 @@ public final class HookHealth {
     private static final String NATIVE_IO_HOOK_INSTALL_KEY = "native.NativeIOHook.install";
     private static final String NATIVE_IO_HOOK_IOCTL_KEY = "native.NativeIOHook.ioctl";
     private static final String NATIVE_IO_HOOK_GETIFADDRS_KEY = "native.NativeIOHook.getifaddrs";
+    /** Patch 51: netlink family — live per-symbol line is sendmsg's
+     * (the representative symbol); the aggregate install key carries
+     * the four-symbol netlink=N sum. Same refresh rules as ioctl. */
+    private static final String NATIVE_IO_HOOK_NETLINK_KEY = "native.NativeIOHook.netlink";
     /**
      * Longer cap for the native step detail — its steps must survive on one line.
      * Patch 46: 300 -> 600. The Patch 46 detail string (errmsg + errno +
@@ -465,7 +470,8 @@ public final class HookHealth {
         int cap = (NATIVE_PROPERTY_HOOK_KEY.equals(key)
                 || NATIVE_IO_HOOK_INSTALL_KEY.equals(key)
                 || NATIVE_IO_HOOK_IOCTL_KEY.equals(key)
-                || NATIVE_IO_HOOK_GETIFADDRS_KEY.equals(key))
+                || NATIVE_IO_HOOK_GETIFADDRS_KEY.equals(key)
+                || NATIVE_IO_HOOK_NETLINK_KEY.equals(key))
                 ? NATIVE_REASON_MAX : REASON_MAX;
         sResults.put(key, new Entry(group, status, sanitize(reason, cap)));
     }
@@ -637,6 +643,7 @@ public final class HookHealth {
             refreshNativeIOHookKeyLocked(NATIVE_IO_HOOK_INSTALL_KEY, null);
             refreshNativeIOHookKeyLocked(NATIVE_IO_HOOK_IOCTL_KEY, "ioctl");
             refreshNativeIOHookKeyLocked(NATIVE_IO_HOOK_GETIFADDRS_KEY, "getifaddrs");
+            refreshNativeIOHookKeyLocked(NATIVE_IO_HOOK_NETLINK_KEY, "sendmsg");
         } catch (Throwable ignored) {
             // Never throw out of the health path.
         }

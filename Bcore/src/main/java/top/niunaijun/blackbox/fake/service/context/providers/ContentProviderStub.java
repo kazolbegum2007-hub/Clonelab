@@ -1,6 +1,7 @@
 package top.niunaijun.blackbox.fake.service.context.providers;
 
 import android.database.MatrixCursor;
+import android.net.Uri;
 import android.os.Bundle;
 import android.os.IInterface;
 
@@ -10,6 +11,7 @@ import black.android.content.BRAttributionSource;
 import top.niunaijun.blackbox.BlackBoxCore;
 import top.niunaijun.blackbox.app.BActivityThread;
 import top.niunaijun.blackbox.app.HookAudit;
+import top.niunaijun.blackbox.app.LiveTrace;
 import top.niunaijun.blackbox.fake.hook.ClassInvocationStub;
 import top.niunaijun.blackbox.utils.compat.BuildCompat;
 import top.niunaijun.blackbox.utils.compat.ContextCompat;
@@ -68,8 +70,11 @@ public class ContentProviderStub extends ClassInvocationStub implements BContent
         // uid: 10001") on the first Meto launch. Scan ALL args.
         fixProviderArgs(args);
         try {
-            return method.invoke(mBase, args);
+            Object result = method.invoke(mBase, args);
+            traceProviderCall(method.getName(), args, true);
+            return result;
         } catch (Throwable e) {
+            traceProviderCall(method.getName(), args, false);
             // Fail open: a provider-call failure must NEVER crash the
             // app. The old rethrow of the invocation cause is what
             // killed LoginActivity on resume (ContentProviderStub
@@ -81,6 +86,126 @@ public class ContentProviderStub extends ClassInvocationStub implements BContent
                     "ERROR", String.valueOf(cause));
             return safeDefault(method);
         }
+    }
+
+    /**
+     * Patch 51: log one provider call to Live Trace — MEASUREMENT
+     * ONLY (nothing faked, nothing blocked). The interception point
+     * is this stub (and SystemProviderStub, which calls this same
+     * helper): ContentProviderDelegate wraps EVERY provider the clone
+     * acquires — update() for newly acquired holders, init() for the
+     * ones already in mProviderMap, IActivityManagerProxy for
+     * content providers published by the app itself — so a
+     * ContentResolver query/insert/update/delete/openFile from a
+     * cloned app passes through here before reaching system_server.
+     * There is no lower-risk point: hooking ContentResolver itself
+     * would mean a new framework hooking mechanism, and the
+     * ComponentResolver rewrite is still NOT_DONE.
+     *
+     * Logged: operation + URI authority + path ONLY — never row
+     * contents, column values, selection args or file bytes. The
+     * URI is found by scanning args for the first android.net.Uri
+     * (position-independent: the layout differs by Android version,
+     * same lesson as fixProviderArgs above). call() carries no Uri
+     * at all (IContentProvider.call has no Uri parameter), so for
+     * call the method name is logged instead, with authority "?".
+     * source REAL = a shared-storage authority (the phone's shared
+     * store — MediaStore, downloads, external-storage documents —
+     * outside the virtual redirect, so a read there is a real-phone
+     * read); BY_DESIGN = any other provider (the call passes
+     * through unchanged). Sampled 1/sec per (operation, authority)
+     * via LiveTrace.recordSampled — the value carries the last URI
+     * + folded count, and the key set is bounded (operations x
+     * authorities), so the sample map cannot grow with distinct
+     * paths. Settings android_id / device-name intercepts in
+     * SystemProviderStub return BEFORE this point, so they are not
+     * double-logged here (they already have their PROFILE
+     * HookAudit lines). Never throws — a logging failure must never
+     * fail the provider call.
+     */
+    static void traceProviderCall(String op, Object[] args, boolean ok) {
+        try {
+            if (op == null || args == null) {
+                return;
+            }
+            if (!isTracedOp(op)) {
+                return;
+            }
+            Uri uri = firstUri(args);
+            String authority;
+            String value;
+            if (uri == null) {
+                // Only call() has no Uri — log its method name.
+                if (!"call".equals(op)) {
+                    return;
+                }
+                authority = "?";
+                String callMethod = firstStringAfter(args, 0);
+                value = "call" + (callMethod == null ? "" : " " + callMethod);
+            } else {
+                authority = uri.getAuthority();
+                if (authority == null) {
+                    return;
+                }
+                String path = uri.getPath();
+                value = op + " content://" + authority + (path == null ? "" : path);
+                if ("call".equals(op)) {
+                    String callMethod = firstStringAfter(args, 0);
+                    if (callMethod != null) {
+                        value += " " + callMethod;
+                    }
+                }
+            }
+            String source = isSharedStorageAuthority(authority) ? "REAL" : "BY_DESIGN";
+            LiveTrace.recordSampled("ContentProvider." + op, source, value, ok, "ok",
+                    "ContentProvider." + op + "|" + authority);
+        } catch (Throwable ignored) {
+            // Never throw out of the trace path.
+        }
+    }
+
+    /** Operations worth tracing. asBinder is filtered by the caller. */
+    private static boolean isTracedOp(String op) {
+        return "query".equals(op) || "insert".equals(op) || "update".equals(op)
+                || "delete".equals(op) || "bulkInsert".equals(op)
+                || "openFile".equals(op) || "openAssetFile".equals(op)
+                || "call".equals(op) || "getType".equals(op)
+                || "canonicalize".equals(op) || "uncanonicalize".equals(op)
+                || "refresh".equals(op);
+    }
+
+    /** First android.net.Uri anywhere in args, or null. */
+    private static Uri firstUri(Object[] args) {
+        for (Object arg : args) {
+            if (arg instanceof Uri) {
+                return (Uri) arg;
+            }
+        }
+        return null;
+    }
+
+    /** First String past index `skip` (the callingPkg), or null. */
+    private static String firstStringAfter(Object[] args, int skip) {
+        for (int i = skip + 1; i < args.length; i++) {
+            if (args[i] instanceof String) {
+                return (String) args[i];
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Authorities whose data IS the phone's shared store — a read
+     * there survives uninstall and sits outside the virtual
+     * redirect, so it is a real-phone read (source REAL). Anything
+     * else passes through unchanged (source BY_DESIGN).
+     */
+    private static boolean isSharedStorageAuthority(String authority) {
+        return "media".equals(authority)
+                || "downloads".equals(authority)
+                || "com.android.externalstorage.documents".equals(authority)
+                || "com.android.providers.media.documents".equals(authority)
+                || "com.android.providers.downloads.documents".equals(authority);
     }
 
     /**

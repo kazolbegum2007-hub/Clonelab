@@ -26,6 +26,11 @@
 // coverageStatus() 返回进程累计值（install/rescan/scan 次数 + 每符号
 // 补丁槽数），HookHealth 每次写文件时重新读ে (Patch 41 的
 // getNativePropertyHookStatus 模式)。
+// Patch 51: 同一 GOT 补丁现也覆盖 socket/sendmsg/sendto/recvmsg/recv
+// （NETLINK_ROUTE — ioctl ছাড়া MAC/IP পড়ার আধুনিক পথ; Diagnostics
+// #26 ioctl-কে প্রমাণসহ বাতিল করেছে)। শুধু NETLINK_ROUTE সকেটের
+// হেডার (টাইপ + ifindex + ইন্টারফেস নাম) লগ হয় — পেলোড কখনো নয়।
+// coverage লাইনে netlink=N (চার সিম্বলের slot যোগফল) যোগ হয়েছে।
 //
 
 #ifndef BLACKBOX_NATIVEIOHOOK_H
