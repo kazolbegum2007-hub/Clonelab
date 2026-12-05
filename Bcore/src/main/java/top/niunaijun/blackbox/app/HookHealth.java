@@ -199,6 +199,13 @@ public final class HookHealth {
             // below rewrites the OK reason with live counts.
             {"System properties / native", "native.NativeIOHook.mkdirat", "not attempted yet"},
             {"System properties / native", "native.NativeIOHook.lstat64", "not attempted yet"},
+            // Patch 78: fstatat64() — the Dart Directory::Exists
+            // re-check inside File.createSync(recursive: true).
+            // Verdict recorded by BoxCore (recordNativeSymbolHealth)
+            // at enableIO; the refresh below rewrites the OK reason
+            // with live counts. The coverage line's fstatat=N is the
+            // fstatat+fstatat64 slot sum.
+            {"System properties / native", "native.NativeIOHook.fstatat64", "not attempted yet"},
             // Patch 77: mkdir/mkdirat ENTRY tracing — the
             // top-of-wrapper emit (NativeIO.mkdir-entry /
             // NativeIO.mkdirat-entry) that proves the wrapper fired
@@ -344,15 +351,21 @@ public final class HookHealth {
             // from native (libapp.so found + build check, and the
             // 31 delayed intercepts installed). Mako-only — every
             // other package stays SKIPPED on all three keys.
-            // Patch 77: the 10 startup markers (main() awaits +
-            // splash build + GetStorage._fileDb) install IMMEDIATELY
+            // Patch 77: the 11 startup markers (main() awaits +
+            // splash build + GetStorage._fileDb — 10 in Patch 77, 1
+            // more in Patch 78: GSTOR-OPEN-DONE) install IMMEDIATELY
             // after libapp verification — "mako.Gate.startup" is
-            // their install verdict (10/10), and each marker
+            // their install verdict (11/11), and each marker
             // records its own row once when it first fires (OK +
             // address); a marker that never fires stays "not
             // attempted yet", which is itself the diagnosis (stall
             // before it — read it together with the install line's
             // timestamp, see the LiveTrace header).
+            // Patch 78: GSTOR-EXISTS-YES / GSTOR-EXISTS-NO were
+            // INVERTED (0x6a4558 is existsSync==FALSE, the create
+            // path; 0x6a4578 is the _getFile return site) — renamed
+            // GSTOR-CREATE-PATH / GSTOR-CREATE-RET; GSTOR-OPEN-DONE
+            // (0x6a5658, File.open completed) is new.
             {"Mako gate", "mako.Gate.install", "not attempted yet"},
             {"Mako gate", "mako.Gate.libapp", "not attempted yet"},
             {"Mako gate", "mako.Gate.hooks", "not attempted yet"},
@@ -365,8 +378,9 @@ public final class HookHealth {
             {"Mako gate", "mako.Gate.MAIN-RUNAPP", "not attempted yet"},
             {"Mako gate", "mako.Gate.SPLASH-BUILD", "not attempted yet"},
             {"Mako gate", "mako.Gate.GSTOR-DIR-OK", "not attempted yet"},
-            {"Mako gate", "mako.Gate.GSTOR-EXISTS-YES", "not attempted yet"},
-            {"Mako gate", "mako.Gate.GSTOR-EXISTS-NO", "not attempted yet"},
+            {"Mako gate", "mako.Gate.GSTOR-CREATE-PATH", "not attempted yet"},
+            {"Mako gate", "mako.Gate.GSTOR-CREATE-RET", "not attempted yet"},
+            {"Mako gate", "mako.Gate.GSTOR-OPEN-DONE", "not attempted yet"},
     };
 
     /** Group for one dynamic Xposed module line. */
@@ -433,6 +447,10 @@ public final class HookHealth {
     /** Patch 76: lstat64() — live per-symbol line is lstat64's own.
      * Same refresh rules as ioctl. */
     private static final String NATIVE_IO_HOOK_LSTAT64_KEY = "native.NativeIOHook.lstat64";
+    /** Patch 78: fstatat64() — live per-symbol line is fstatat64's
+     * own (the coverage line's fstatat=N is the fstatat+fstatat64
+     * slot sum). Same refresh rules as ioctl. */
+    private static final String NATIVE_IO_HOOK_FSTATAT64_KEY = "native.NativeIOHook.fstatat64";
     /**
      * Longer cap for the native step detail — its steps must survive on one line.
      * Patch 46: 300 -> 600. The Patch 46 detail string (errmsg + errno +
@@ -835,6 +853,7 @@ public final class HookHealth {
             refreshNativeIOHookKeyLocked(NATIVE_IO_HOOK_GETADDRINFO_KEY, "getaddrinfo");
             refreshNativeIOHookKeyLocked(NATIVE_IO_HOOK_MKDIRAT_KEY, "mkdirat");
             refreshNativeIOHookKeyLocked(NATIVE_IO_HOOK_LSTAT64_KEY, "lstat64");
+            refreshNativeIOHookKeyLocked(NATIVE_IO_HOOK_FSTATAT64_KEY, "fstatat64");
         } catch (Throwable ignored) {
             // Never throw out of the health path.
         }

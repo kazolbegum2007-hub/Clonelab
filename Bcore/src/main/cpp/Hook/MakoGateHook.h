@@ -15,14 +15,14 @@
 //       function of the server's timestamp header)
 //   (4) server business "status" != 200
 //
-// This file hooks 41 proven addresses in Mako's libapp.so with
+// This file hooks 42 proven addresses in Mako's libapp.so with
 // ShadowHook (intercept, NOT replace: the pre-callback runs and the
 // original instruction then executes untouched) and logs which mode
 // fires through the existing Diagnostics channel (LiveTrace +
 // HookHealth). Log only — no behaviour change, no faking, no fix.
-// 31 of the 41 are the login-gate hooks (installed 10 s after
-// libapp verification, Patch 66); the other 10 are the Patch 77
-// startup markers (installed immediately after verification —
+// 31 of the 42 are the login-gate hooks (installed 10 s after
+// libapp verification, Patch 66); the other 11 are the startup
+// markers (10 Patch 77 + 1 Patch 78, GSTOR-OPEN-DONE — installed
 // main() runs ~0.6 s after verification, so the 10 s delay would
 // make them dead code).
 //
@@ -58,7 +58,7 @@
 // installing hooks (Patch 66 startup-delay)" so the export can
 // confirm the delay (the "31/31 hooks installed" line records when
 // the DELAYED install actually happened; Patch 77 adds a separate
-// "10/10 startup markers installed" line for the early install).
+// "11/11 startup markers installed" line for the early install).
 // What was proved/disproved: the
 // torn-instruction patching race is DISPROVED (ShadowHook's patch
 // is one atomic 4-byte store); the install TIMING during startup
@@ -291,8 +291,17 @@
 //   0x6a45cc  after _getImplicitDir await returns in _fileDb
 //             (brief said 0x6a45c8 — that is the `bl AwaitStub`
 //             itself; the return site is 0x6a45cc)
-//   0x6a4558  _getFile exists==TRUE branch (create() path)
-//   0x6a4578  _getFile exists==FALSE branch (direct return)
+//   0x6a4558  _getFile existsSync==FALSE branch (createSync path)
+//             — PATCH 78 CORRECTION: P77 named it GSTOR-EXISTS-YES
+//             ("exists==TRUE"), INVERTED; now GSTOR-CREATE-PATH.
+//   0x6a4578  _getFile RETURN site (both branches converge here)
+//             — PATCH 78 CORRECTION: P77 named it GSTOR-EXISTS-NO
+//             ("exists==FALSE, direct return"), INVERTED; now
+//             GSTOR-CREATE-RET. On a fresh install fires iff
+//             createSync returned (discriminator (a)).
+//   0x6a5658  first instruction after the File.open await in
+//             _getRandomFile — PATCH 78 discriminator (b):
+//             GSTOR-OPEN-DONE, fires iff File.open completed.
 // Each marker emits one LiveTrace line (api Mako.Gate.MAIN-* /
 // SPLASH-BUILD / GSTOR-*) and records its own HookHealth row once
 // (mako.Gate.MAIN-* etc.). Decision table — the LAST marker that
@@ -302,11 +311,11 @@
 // GetStorage._init; MAIN-RUNAPP fires but SPLASH-BUILD never does
 // -> runApp ran but no first frame was built; SPLASH-BUILD fires
 // -> a first frame WAS built, re-examine the black-screen report.
-// Install split: the 10 markers install IMMEDIATELY after libapp
+// Install split: the 11 markers install IMMEDIATELY after libapp
 // verification (main() runs ~0.6 s later — the 10 s P66 delay
 // would make them dead code); the 31 login-gate hooks still wait
 // the full 10 s. A marker that does NOT fire is decisive ONLY if
-// the "10/10 startup markers installed" line's timestamp precedes
+// the "11/11 startup markers installed" line's timestamp precedes
 // main()'s run; the watcher poll is tightened 500 ms -> 100 ms to
 // shrink that race. This patch does NOT fix the black screen.
 //

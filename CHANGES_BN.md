@@ -5,6 +5,72 @@
 একটাই জিপ। রেপো রুটে আনজিপ করলেই Replace / Add হয়ে যাবে। ভেতরে
 `Clonelab-main/Clonelab-main/` নেস্টেড ফোল্ডার নেই।
 
+## Patch 78 — Mako black screen ফিক্স: GOT scan-এর ভুল সীমা (STRSZ) সারানো + fstatat64/lstat64 slot libflutter-এ বসানো (2026-12-05)
+
+## কেন — Diagnostics #30-র smoking gun
+- P77-র marker-গুলো stall-টা পিন করেছে: MAIN-ENTRY → AFTER-ORIENT → AFTER-UIMODE → AFTER-CRYPTO → GSTOR-DIR-OK → GSTOR-EXISTS-YES (25.203) → `NativeIO.mkdirat-entry /data/user/0/com.matchu.machat` (25.206) → redirectTarget EEXIST (25.209)। তারপর TOTAL Dart silence — MAIN-AFTER-MKSTORE নেই, RUNAPP নেই, SPLASH-BUILD নেই, gate ইভেন্ট নেই, flutter error নেই, storage ফাইলের কোনো stat/open/read নেই।
+- **stall-টা `File.createSync(recursive: true)` — SYNCHRONOUS, কোনো continuation-এর ভেতরে আটকে থাকার জায়গা নেই** (Blutter asm নিজে পড়ে যাচাই: `_getFile` 0x6a44ec, `existsSync` GDT +0xd64 0x6a4548, `tbz w0, #4, #0x6a4578` 0x6a4554, fall-through 0x6a4558–0x6a4574 `createSync(recursive: true)` GDT -0xacf, 0x6a4578 return site; createSync-এর পরে কোনো AwaitStub নেই)। এটা শুধু return করতে পারে বা throw করতে পারে। Throw করলে কোনো FATAL/flutter exception হয় না — শুধু একটা logcat "Unhandled exception" লাইন — আর #30-তে Mako process-এর একটাও logcat লাইন নেই, তাই ওই লাইনের অনুপস্থিতি কিছুই প্রমাণ করে না।
+- **Smoking gun:** #30-র গোটা export-এ `NativeIO.patchlib` লাইন মাত্র ৩টা — `libyx_alog.so mkdir`, `libCNamaSDK.so mkdir`, `libflutter.so mkdirat`। `libflutter.so fstatat64` নেই, `libflutter.so lstat64` নেই — ওই GOT slot-গুলো libflutter-এ কখনো পড়েনি। Dart SDK-র `Directory::Exists` একটাই `fstatat64(AT_FDCWD, path, &st, 0)` — unhooked অবস্থায় সেটা fake পথ `/data/user/0/com.matchu.machat` (host-এ নেই) দেখে ENOENT ফেরত দেয় → Exists false → mkdirat EEXIST-এর re-check-ও false → Create false → `_File.createSync` synchronously `FileSystemException("Creation failed")` throw করে → main()-এর 0x9e1700 await-এ unhandled async error → black screen। এটাই H1 (favoured); H2 (createSync সফল, তারপর `File.open` await কখনো শেষ হয় না) determinism দিয়ে প্রায় বাতিল — pre-check আর re-check একই native পথ নেয়।
+- **আসল কারণ (কোড-পড়া + ফোনের আসল libflutter.so দিয়ে প্রমাণিত, অনুমান নয়):** `NativeIOHook.cpp`-র relocation scan-এ symbol index-এর সীমা ভুল টেবিলের সাইজ দিয়ে মাপা হতো:
+  ```cpp
+  uint64_t symOff = symIdx * sizeof(ElfW(Sym));  // 24
+  if (strsz == 0 || symOff >= strsz) continue;    // STRSZ = STRING table-র সাইজ!
+  ```
+  symtab-র offset (symIdx×24)-কে string-table-র সাইজের সাথে তুলনা করা হয়েছে। ফোনের libflutter.so-তে (size 11747864, #30-র extract লাইনের সাথে মিলে) DT_STRSZ = 9227, তাই index ≥ 385-এর সব symbol নীরবে skip হতো — কোনো লগ নেই, কোনো HookHealth failure নেই, count শুধু কম থাকে। `readelf --dyn-syms` দিয়ে যাচাই:
+  | symbol | index | symOff | ফল |
+  |---|---|---|---|
+  | mkdirat | 175 | 4200 | পাস — তাই patchlib-এ `libflutter.so mkdirat` আছে, mkdirat-entry ফায়ার করে |
+  | openat | 181 | 4344 | পাস — base.gs-র open leg আগে থেকেই ঢাকা (openat64 libflutter import-ই করে না; LP64-তে openat64 → openat) |
+  | fstatat64 | 417 | 10008 | SKIP — Dart-এর re-check unhooked |
+  | lstat64 | 423 | 10152 | SKIP |
+  | fstat64 | 399 | 9576 | SKIP |
+  | getifaddrs | 408 | 9792 | SKIP (তাই coverage netlink=0-ও এরই লক্ষণ: sendmsg 405, sendto 413, recvmsg 403 সব SKIP) |
+  | readlinkat 424, unlink 434 | — | — | SKIP |
+  | socket 350, connect 344, getaddrinfo 348, ioctl 132 | — | — | পাস (তাই dns=2, conn=2 এসেছে) |
+  দুটো জায়গায় একই ভুল ছিল: `hookCallback` scan (মূল GOT patcher) আর `scanLoaderSymbolsInLibdl` (libdl-র `__loader_dlopen` খোঁজা)। Wrapper-গুলো (`my_fstatat64`, `my_lstat64`, `my_openat`) নিজেরা ঠিকই redirect করে — ওদের কোড পড়ে যাচাই করা হয়েছে — শুধু slot-ই কখনো বসেনি। `my_mkdirat` ফিরেছে সেটাও প্রমাণিত (দুটো JNI round-trip সম্পূর্ণ, এই পথে কোনো lock নেই, tail আটকাতে পারে না) — তাই mkdirat wrapper / ensureRedirectedParents / P76 ছোঁয়া হয়নি।
+- **P77 marker-নামের সংশোধন (INVERTED ছিল):** 0x6a4558 আসলে existsSync==FALSE শাখা (create পথ — fresh install-এ ফায়ার করেছে, ফাইল তখন ছিল না), 0x6a4578 আসলে existsSync==TRUE শাখার target + দুই শাখার common return site। P77-র GSTOR-EXISTS-YES/NO নাম দুটোই উল্টো ছিল — P78-এ rename করা হয়েছে (নিচে দেখুন)।
+
+## ঠিকানা যাচাই (নতুন + rename করা মার্কার, Blutter asm থেকে নিজে পড়ে যাচাই করা)
+| মার্কার | ঠিকানা | asm প্রমাণ |
+|---|---|---|
+| GSTOR-CREATE-PATH (আগে GSTOR-EXISTS-YES) | 0x6a4558 | `_getFile`-এ tbz (0x6a4554)-এর fall-through — existsSync FALSE → `createSync(recursive: true)` (r2=true, GDT -0xacf) |
+| GSTOR-CREATE-RET (আগে GSTOR-EXISTS-NO) | 0x6a4578 | দুই শাখার common return site (`ldur x0, [fp, #-0x10]; b ReturnAsyncStub`) — fresh install-এ ফায়ার করলেই createSync ফিরেছে (discriminator (a)) |
+| GSTOR-OPEN-DONE (নতুন) | 0x6a5658 | `_getRandomFile`-এ File.open await-এর AwaitStub (0x6a5654)-এর পরের প্রথম নির্দেশ (`mov x2, x0`, তারপর field_13 store) — ফায়ার করলেই File.open(mode: append) শেষ হয়েছে (discriminator (b)) |
+- createSync-এর পরের chain (Worker A যাচাই): `File::Create` `<docsDir>/base.gs` খোলে `openat64(O_RDONLY|O_CREAT|O_CLOEXEC)` + fstat64(fd) দিয়ে; তারপর `_getRandomFile` (0x6a55b8) `File.open(mode: append)` করে IOService দিয়ে (fstatat64 + openat64(O_RDWR|O_CREAT) + lseek64) → AwaitStub 0x6a5654 → 0x6a5658-এ field_13 store; তারপর `_init` (0x93b04c) `lengthSync()` → খালি হলে flush() নইলে `_readFile()`। এই chain-এর প্রতিটা native কল এখন redirect-ঢাকা: fstatat64 (ফিক্স), openat (আগে থেকেই), fstat64(fd) (fd-ভিত্তিক, redirect লাগে না)।
+- Install count বদলেছে: startup marker এখন **১১টা** (১০ P77 + ১ GSTOR-OPEN-DONE) — install লাইন এখন `"[MAKO-GATE] 11/11 startup markers installed"`; ৩১টা login-gate হুক অপরিবর্তিত (31/31); মোট proven address 41 → 42।
+
+## কী বদলানো হয়েছে (file:line)
+- **`Bcore/src/main/cpp/Hook/NativeIOHook.cpp` (মূল ফিক্স):**
+  - নতুন `dynSymCount(symtab, strtab, gnuHash, sysvHash)` helper — .dynsym entry সংখ্যা বের করে: (a) .dynsym→.dynstr layout দূরত্ব (upper bound — libflutter: 618, আসল 553; gap-এ .gnu.version/.gnu.version_r/.gnu.hash থাকে, region-টা mapped file bytes, তাই index এর ভেতরে থাকলে শুধু garbage নাম পড়তে পারে, fault নয়; st_name < strsz চেক + g_entries নাম-মিল GOT write-এর আগে দাঁড়িয়ে থাকে), (b) DT_HASH nchain (exact, থাকলে), (c) DT_GNU_HASH bucket/chain walk (libflutter-এ exact: 553 == 553 .dynsym entry, readelf দিয়ে যাচাই; trailing undefined symbol undercount করতে পারে বলে এটা শুধু layout bound বাড়ায়, কমায় না)। কিছুই বের না হলে 0 ফেরত দেয় — caller তখন পুরোনো strsz guard-ই রাখে (P77-র চেয়ে খারাপ কখনো নয়)।
+  - `hookCallback` scan + `scanLoaderSymbolsInLibdl` — দুটোতেই DT_GNU_HASH/DT_HASH tag পড়া হয়, `symCount` বের করা হয়, আর ভুল guard-টা বদলে `symIdx >= symCount` করা হয়েছে (fallback-এ পুরোনো guard)। এই একটা বদলেই libflutter-এ fstatat64/lstat64/fstat64/getifaddrs/sendmsg/sendto/recvmsg/readlinkat/unlink slot বসে।
+  - নতুন `isDataPath()` + `traceDataPathEntry()` (entry trace — `traceMkdirEntry`-র মতো নিজের per-(api,path) key, mundane bucket-এ ফেলা হয় না; path-চেক traceGate-র আগে, তাই hot open/stat পথে non-data ফাইলে খরচ শুধু দুটো strncmp) + `traceFstatat64DataPath()` (post-call, result + errno — `traceSensitivePath` /data/user/0/...-তে নীরব থাকে, তাই re-check কোনো export-এ দেখা যেত না; শুধু redirected data path বা /data/user|/data/data পথে লাইন দেয়)।
+  - `my_fstatat64`: resolve-র পরে entry trace (`NativeIO.fstatat64-entry`, resolved absolute পথে) + real call-এর পরে data-path post-call লাইন (`NativeIO.fstatat64`, result + errno)। `traceSensitivePath` আগের মতোই আছে (/proc ইত্যাদির জন্য)।
+  - `my_openat`: একদম শুরুতে data-path entry trace (`NativeIO.openat-entry`) — base.gs open একটাই কল, post-call `traceOpen` লাইন mundane bucket-এ fold হয়ে যেতে পারে, তাই entry লাইনই প্রমাণ করে open চেষ্টা হয়েছিল। `my_mkdirat` / `ensureRedirectedParents` / P76 ছোঁয়া হয়নি।
+- **`Bcore/src/main/cpp/IO.cpp` (latent race ফিক্স, ছোট + নিরাপদ):** `relocate_rule` (`std::list`) এখন `g_relocateMutex` দিয়ে গার্ড করা — `redirectPath` (প্রতি wrapped native call-এ পড়ে) আর `addRule` (Java setup থেকে `NativeCore.addIORule`) দুটোতেই lock। Deadlock যাচাই: কোনো পক্ষই এই lock ধরে অন্য কোনো lock নেয় না — `redirectPath` শুধু strstr/replace/malloc করে, `addRule` শুধু string copy + push_back করে, আর mkdirat পথ আজ কোনো lock নেয় না — এখনো নেয় না, শুধু `redirectPath`-এর ভেতরে এই একটা lock নিয়ে ছেড়ে দেয়, nested call নেই। `#include <mutex>` যোগ করা হয়েছে।
+- **`Bcore/src/main/cpp/BoxCore.cpp`:**
+  - `addIORule`-র GetStringUTFChars leak সারানো — দুটো buffer-ই এখন `ReleaseStringUTFChars` দিয়ে ছাড়া হয় (`IO::addRule` দুটো string-ই `RelocateInfo`-তে copy করে, তাই call-এর পরেই ছাড়া নিরাপদ)।
+  - নতুন HookHealth verdict `native.NativeIOHook.fstatat64` (`recordNativeSymbolHealth`, symbol "fstatat64") — coverage লাইনের fstatat=N (fstatat+fstatat64 slot sum) আর patchlib লাইন `"libflutter.so fstatat64"`-ই per-lib প্রমাণ।
+- **`Bcore/src/main/cpp/Hook/MakoGateHook.cpp` / `.h`:**
+  - GSTOR marker rename: `kGstorExistsYes` → `kGstorCreatePath` (0x6a4558), `kGstorExistsNo` → `kGstorCreateRet` (0x6a4578); callback/wrapper/Trace API/HookHealth key সব rename (`GSTOR-CREATE-PATH` / `GSTOR-CREATE-RET`)।
+  - নতুন marker GSTOR-OPEN-DONE (0x6a5658, `doGstorOpenDone` / `onGstorOpenDone`, HookHealth `mako.Gate.GSTOR-OPEN-DONE`)।
+  - `kStartupSites[]` ১০ → ১১; install লাইন + HookHealth verdict + ALOGD এখন 11/11 (`okCount == 11`, partial লাইনে "/11")। ৩১টা gate হুক অপরিবর্তিত। `.h`-এ "41 proven addresses" → 42, "31 of the 41" → "31 of the 42"।
+  - GSTOR ঠিকানার কমেন্ট ব্লক সংশোধন (inversion-এর প্রমাণসহ) + 0x6a5658-র বিবরণ।
+- **`Bcore/src/main/java/top/niunaijun/blackbox/app/HookHealth.java`:** EXPECTED row — GSTOR-EXISTS-YES/NO বাদ, GSTOR-CREATE-PATH / GSTOR-CREATE-RET / GSTOR-OPEN-DONE যোগ (মোট marker row ১১); নতুন row `native.NativeIOHook.fstatat64` + live refresh key `NATIVE_IO_HOOK_FSTATAT64_KEY` (`refreshNativeIOHookLocked`-এ `refreshNativeIOHookKeyLocked(..., "fstatat64")`)। না-ফায়ার করা marker আগের মতোই "not attempted yet" থাকে — সেটাই diagnosis।
+- **`Bcore/src/main/java/top/niunaijun/blackbox/app/LiveTrace.java`:** header ডকে P77 অনুচ্ছেদের GSTOR বাক্য সংশোধন (উল্টো বিবরণ বদলে CREATE-PATH/CREATE-RET) + P78 অনুচ্ছেদ (guard বাগ, fstatat64/openat-entry লাইন, decision table)।
+- **MakoGate ছাড়া আর কোনো আচরণ বদলায়নি:** BuildID + snapshot-hash যাচাই একই, 10 s delay একই, 5000-line cap একই, P72/P73 হুক একই, mkdirat wrapper একই।
+
+## ফোনে যাচাই (প্রমাণের ধাপ) + decision table
+1. Extract-triggered GitHub Actions বিল্ড সবুজ হতে হবে (upload-triggered রান প্রমাণ নয়)।
+2. Mako fresh install করে খুলুন, ~১৫ সেকেন্ড অপেক্ষা করুন, তারপরপরই Diagnostics export নিন।
+3. প্রথমে দেখুন: `"[MAKO-GATE] 11/11 startup markers installed"` (verify-র ~০.১–০.৫ সেকেন্ড পরে) → ~১০ সেকেন্ড পরে `"[MAKO-GATE] 31/31 hooks installed"`। 11/11 লাইন না থাকলে startup মার্কার বসেইনি — সেটাই প্রথম সমস্যা।
+4. **নির্ণায়ক চেক — Mako লগইন স্ক্রিনে পৌঁছেছে কিনা।** পৌঁছালে ফিক্স কাজ করেছে।
+5. LiveTrace-এ দেখুন: `NativeIO.patchlib` লাইনে **`libflutter.so fstatat64`** আর **`libflutter.so lstat64`** — দুটো থাকলেই slot libflutter-এ পড়েছে প্রমাণিত। `NativeIO.fstatat64` লাইনে `/data/user/0/com.matchu.machat -> .../blackbox/data/user/0/com.matchu.machat` (ok, errno ছাড়া) — re-check সফল। `NativeIO.openat-entry` লাইনে base.gs-র open চেষ্টা। Hook Health-এ `native.NativeIOHook.fstatat64` OK ("fstatat64 slots patched: N total", N ≥ 1) + `native.NativeIOHook.lstat64` OK; coverage লাইনে fstatat=N আগের 0 থেকে বেড়েছে।
+6. Marker decision table (fresh install):
+   - GSTOR-CREATE-PATH ফায়ার করেছে, GSTOR-CREATE-RET করেনি → **createSync throw করেছে (H1) — ফিক্স বসেনি।** তখন `NativeIO.fstatat64` লাইনের errno দেখুন (ENOENT থাকলে slot এখনো পড়েনি বা redirect হয়নি)।
+   - CREATE-RET ফায়ার করেছে, GSTOR-OPEN-DONE করেনি → **H2 — File.open await কখনো শেষ হয়নি** (পরের প্যাচের টার্গেট)।
+   - দুটোই ফায়ার করেছে → stall তার পরে (`_init`-এর lengthSync/flush/`_readFile`)।
+   - CREATE-RET + OPEN-DONE + MAIN-AFTER-MKSTORE + RUNAPP + SPLASH-BUILD → প্রথম frame হয়েছে, লগইন স্ক্রিন আসা উচিত।
+
 ## Patch 77 — Mako black screen-এর stall পিন করা: MEASUREMENT ONLY, ফিক্স নয় (2026-12-05)
 
 ## কেন — Diagnostics #28
@@ -25,8 +91,9 @@
 | MAIN-RUNAPP | 0x9e1780 | `bl runApp` call site |
 | SPLASH-BUILD | 0xb64150 | `_SplashScreenState.build` EnterFrame (`// ** addr: 0xb64150`) — control: প্রথম frame হলেই ফায়ার করে |
 | GSTOR-DIR-OK | 0x6a45cc | `_fileDb`-তে `_getImplicitDir`-এর AwaitStub (0x6a45c8)-এর পরের প্রথম নির্দেশ |
-| GSTOR-EXISTS-YES | 0x6a4558 | `_getFile`-এ `tbz w0, #4, #0x6a4578` (0x6a4554)-এর fall-through — exists==true, create() পথ |
-| GSTOR-EXISTS-NO | 0x6a4578 | একই tbz-র target — exists==false, সরাসরি return |
+| GSTOR-CREATE-PATH | 0x6a4558 | `_getFile`-এ `tbz w0, #4, #0x6a4578` (0x6a4554)-এর fall-through — existsSync==FALSE, createSync(recursive: true) পথ [P78 সংশোধন: P77-এ GSTOR-EXISTS-YES / exists==true লেখা ছিল — উল্টো ছিল] |
+| GSTOR-CREATE-RET | 0x6a4578 | দুই শাখার common return site — `_getFile` ফিরেছে; fresh install-এ ফায়ার করলেই createSync ফিরেছে [P78 সংশোধন: P77-এ GSTOR-EXISTS-NO / exists==false, সরাসরি return লেখা ছিল — উল্টো ছিল] |
+| GSTOR-OPEN-DONE | 0x6a5658 | [P78 নতুন] `_getRandomFile`-এ File.open await-এর পরের প্রথম নির্দেশ — File.open শেষ হয়েছে |
 - **সংশোধন (একটা ঠিকানা বদলেছে, drop করা হয়নি):** ব্রিফে GSTOR-DIR-OK 0x6a45c8 দেওয়া ছিল — কিন্তু 0x6a45c8 আসলে `bl AwaitStub` নিজেই। ওটায় হুক বসালে await ENTER করার সময় ফায়ার করত — `_getImplicitDir` ফেরার আগে — যা ব্রিফের উদ্দেশ্য ("platform channel কখনো reply করেনি" বনাম "create কখনো ফেরেনি" আলাদা করা) পূরণ করত না। P71-র UID-AWAIT নজির অনুযায়ী (0x718494 = AwaitStub 0x718490-এর পরের প্রথম নির্দেশ) return site 0x6a45cc ব্যবহার করা হয়েছে। কোড-কমেন্ট, LiveTrace header আর NOT_DONE.md-তে এই সংশোধন লেখা আছে।
 - কোনো মার্কার drop করা হয়নি — ১০টার ১০টাই asm-এ যাচাই হয়েছে।
 
@@ -61,7 +128,7 @@
    - MAIN-ENTRY কখনো ফায়ার করেনি (আর 10/10 লাইন main()-এর আগেই ছিল) → isolate কখনো main()-এ ঢোকেনি।
    - MAIN-AFTER-ORIENT ফায়ার করেছে, MAIN-AFTER-UIMODE করেনি → stall `setPreferredOrientations` await-এ।
    - MAIN-AFTER-UIMODE ফায়ার করেছে, MAIN-AFTER-CRYPTO করেনি → stall `setEnabledSystemUIMode` await-এ।
-   - MAIN-AFTER-CRYPTO ফায়ার করেছে, MAIN-AFTER-MKSTORE করেনি → stall `CryptoWorker.init` (Isolate.spawn) বা `MkStore.init` — GSTOR লাইন দেখুন: GSTOR-DIR-OK ফায়ার করলে `_getImplicitDir` ফিরেছে, stall তার পরে (`_getPath`/create); GSTOR-DIR-OK না ফায়ার করলে platform channel reply-ই আসেনি; GSTOR-EXISTS-YES/NO দেখায় `_getFile` কোন শাখা নিয়েছে।
+   - MAIN-AFTER-CRYPTO ফায়ার করেছে, MAIN-AFTER-MKSTORE করেনি → stall `CryptoWorker.init` (Isolate.spawn) বা `MkStore.init` — GSTOR লাইন দেখুন: GSTOR-DIR-OK ফায়ার করলে `_getImplicitDir` ফিরেছে, stall তার পরে (`_getPath`/create); GSTOR-DIR-OK না ফায়ার করলে platform channel reply-ই আসেনি; GSTOR-CREATE-PATH ফায়ার করলে `_getFile` create পথ নিয়েছে, GSTOR-CREATE-RET ফায়ার করলে `_getFile` ফিরেছে (P78-এ নাম সংশোধন — P77-র GSTOR-EXISTS-YES/NO উল্টো ছিল)।
    - MAIN-AFTER-MKSTORE ফায়ার করেছে, MAIN-RUNAPP করেনি → stall sync stretch-এ (`FaceVerify.configure` / `Get.put` / `ThemeService.load`)।
    - MAIN-RUNAPP ফায়ার করেছে, SPLASH-BUILD করেনি → runApp চলেছে কিন্তু প্রথম frame হয়নি।
    - SPLASH-BUILD ফায়ার করেছে → প্রথম frame তৈরি হয়েছিল — black-screen রিপোর্টটা আবার যাচাই করতে হবে (হয়তো splash-এর পরের screen-এ stall)।

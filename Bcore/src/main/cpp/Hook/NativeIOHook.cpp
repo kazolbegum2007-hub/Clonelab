@@ -451,6 +451,51 @@ static void traceMkdirEntry(const char *api, const char *path) {
     emitNativeTrace(api, "BY_DESIGN", value, true, "entry", key);
 }
 
+// Patch 78: is this a clone data path — the paths tryRedirect
+// rewrites (/data/user/0/<pkg> and /data/data/<pkg>)? Pure strncmp,
+// so it runs BEFORE traceGate (no clock read) and costs nothing on
+// the hot open/stat paths for non-data files.
+static bool isDataPath(const char *path) {
+    return startsWithStr(path, "/data/user/") || startsWithStr(path, "/data/data/");
+}
+
+// Patch 78: entry trace for a data-path call — same shape as
+// traceMkdirEntry (own per-(api,path) key, never the shared
+// "NativeIO.mundane" 1/sec bucket), so one Dart call always
+// produces one line. The value is the caller's path only (no
+// redirect target — the redirect has not run yet at entry; the
+// post-call line still carries it). No libc call that could set
+// errno happens here.
+static void traceDataPathEntry(const char *api, const char *path) {
+    if (path == nullptr || !isDataPath(path) || isDiagnosticsPath(path)) return;
+    if (!traceGate()) return;  // cheap pre-check before building strings
+    std::string value(path);
+    if (value.size() > 48u) value.resize(48u);
+    std::string key = std::string(api) + "|" + path;
+    emitNativeTrace(api, "BY_DESIGN", value, true, "entry", key);
+}
+
+// Patch 78: post-call trace for fstatat64 on a data path, with
+// result + errno (tracePathValue). traceSensitivePath stays silent
+// here — /data/user/0/... is mundane by isSensitivePath — so Dart's
+// createSync re-check (Directory::Exists = one fstatat64 on the
+// fake data dir) was invisible in every export. Only redirected
+// data paths (redir != orig) or /data/user|/data/data paths get a
+// line; ordinary app-internal stats stay silent. Sample key is per
+// (api,path), like traceSensitivePath.
+static void traceFstatat64DataPath(const char *api, const char *orig, const char *redir,
+                                   bool succeeded, int savedErrno) {
+    if (orig == nullptr || isDiagnosticsPath(orig)) return;
+    bool redirected = redir != nullptr && redir != orig;
+    if (!redirected && !isDataPath(orig)) return;
+    if (!traceGate()) return;
+    const char *source = !succeeded ? "NATIVE-ERROR"
+                         : redirected ? "NATIVE-REDIRECTED" : "NATIVE-REAL";
+    std::string key = std::string(api) + "|" + orig;
+    emitNativeTrace(api, source, tracePathValue(orig, redir, succeeded, savedErrno),
+                    succeeded, "ok", key);
+}
+
 // Same as traceOpen, but only for sensitive paths — stat/access on a
 // mundane path stays silent (volume: stat is called on every file the
 // app touches). Sample key is always per (api,path).
@@ -690,6 +735,11 @@ int my_open(const char *path, int flags, ...) {
 }
 
 int my_openat(int dirfd, const char *path, int flags, ...) {
+    // Patch 78: entry trace on data paths (see traceDataPathEntry)
+    // — the base.gs open is a single call and the post-call
+    // traceOpen line can fold into the mundane bucket, so the entry
+    // line is what proves the open was attempted.
+    traceDataPathEntry("NativeIO.openat-entry", path);
     mode_t mode = 0;
     if (flags & (O_CREAT | O_TMPFILE)) {
         va_list ap;
@@ -910,10 +960,18 @@ int my_fstatat64(int dirfd, const char *path, struct stat64 *buf, int flags) {
     const char *effective = resolved != nullptr ? resolved : path;
     int useDirfd = resolved != nullptr ? AT_FDCWD : dirfd;
     const char *redir = tryRedirect(effective);
+    // Patch 78: entry trace on the resolved data path (see
+    // traceDataPathEntry) — the createSync re-check must be visible
+    // even when it succeeds on a mundane path.
+    traceDataPathEntry("NativeIO.fstatat64-entry", effective);
     int r = real_fstatat64(useDirfd, redir, buf, flags);
     int savedErrno = errno;  // Patch 49: logging below may clobber errno
     if (r != 0 && savedErrno == EACCES) logDenied("fstatat64", path);
     traceSensitivePath("NativeIO.fstatat64", effective, redir, r == 0, savedErrno);
+    // Patch 78: data-path post-call line with result + errno —
+    // traceSensitivePath above stays silent for /data/user/0/...
+    // (mundane), which hid the re-check in every export.
+    traceFstatat64DataPath("NativeIO.fstatat64", effective, redir, r == 0, savedErrno);
     errno = savedErrno;
     releaseRedirect(effective, redir);
     free(resolved);
@@ -2434,6 +2492,79 @@ static int g_entryPatchCountsAtInstall[sizeof(g_entries) / sizeof(g_entries[0])]
 // always runs under it, via doInstallLocked).
 static std::vector<uintptr_t> g_skippedLibBases;
 
+// Patch 78: number of .dynsym entries for one lib — the bound a
+// relocation scan must check a symbol index against. DT_SYMTAB has
+// no length tag, so it is derived, in order:
+//   (a) the .dynsym -> .dynstr layout distance (the Android linker
+//       lays .dynsym before .dynstr): an UPPER bound. It may exceed
+//       the true count — libflutter.so: layout 618 vs true 553
+//       (.gnu.version/.gnu.version_r/.gnu.hash sit between them) —
+//       but the region [symtab, strtab) is mapped file bytes, so an
+//       index below it can only read a garbage name, never fault;
+//       the st_name < strsz check and the g_entries name match still
+//       stand between a garbage name and any GOT write.
+//   (b) DT_HASH nchain: exact when present.
+//   (c) DT_GNU_HASH bucket/chain walk: the highest hashed index + 1.
+//       Exact for libflutter.so (553 == its 553 .dynsym entries,
+//       verified against the phone's libflutter.so with readelf),
+//       but it can UNDERCOUNT trailing undefined symbols (they are
+//       not hashed), so it only ever RAISES the layout bound, never
+//       lowers it.
+// Returns 0 when nothing could be derived — the caller then keeps
+// the old strsz guard (never worse than Patch 77). All inputs are
+// ABSOLUTE addresses (0 = absent); symtab/strtab are used only for
+// the layout distance, never dereferenced here.
+static size_t dynSymCount(uintptr_t symtabAddr, uintptr_t strtabAddr,
+                          uintptr_t gnuHashAddr, uintptr_t sysvHashAddr) {
+    size_t count = 0;
+    if (strtabAddr > symtabAddr) {
+        size_t layout = static_cast<size_t>(
+                (strtabAddr - symtabAddr) / sizeof(ElfW(Sym)));
+        if (layout > 0 && layout <= (1u << 20)) count = layout;
+    }
+    if (sysvHashAddr != 0) {
+        const uint32_t *h = reinterpret_cast<const uint32_t *>(sysvHashAddr);
+        uint32_t nchain = h[1];
+        if (nchain > 0 && nchain <= (1u << 20) && nchain > count) {
+            count = nchain;
+        }
+    }
+    if (gnuHashAddr != 0) {
+        const uint32_t *h = reinterpret_cast<const uint32_t *>(gnuHashAddr);
+        uint32_t nbuckets = h[0];
+        uint32_t symoffset = h[1];
+        uint32_t bloomSize = h[2];
+        if (nbuckets > 0 && nbuckets <= 65536 && symoffset <= (1u << 20) &&
+            bloomSize <= 65536) {
+            const ElfW(Addr) *bloom =
+                    reinterpret_cast<const ElfW(Addr) *>(h + 4);
+            const uint32_t *buckets =
+                    reinterpret_cast<const uint32_t *>(bloom + bloomSize);
+            const uint32_t *chains = buckets + nbuckets;
+            size_t highest = symoffset;
+            size_t steps = 0;
+            bool ok = true;
+            for (uint32_t b = 0; b < nbuckets && ok; ++b) {
+                uint32_t idx = buckets[b];
+                if (idx < symoffset) continue;
+                while (true) {
+                    if (++steps > (1u << 20) || idx >= (1u << 20)) {
+                        ok = false;  // corrupt table — ignore this source
+                        break;
+                    }
+                    if (static_cast<size_t>(idx) + 1 > highest) {
+                        highest = static_cast<size_t>(idx) + 1;
+                    }
+                    if ((chains[idx - symoffset] & 1u) != 0) break;
+                    ++idx;
+                }
+            }
+            if (ok && highest > count) count = highest;
+        }
+    }
+    return count;
+}
+
 // resolveRemaining: 通过 dlsym 兜底填充仍未解析的 real 指针
 static void *g_foundLoaderDlopen;
 static void *g_foundLoaderDlopenExt;
@@ -2457,6 +2588,7 @@ void scanLoaderSymbolsInLibdl(uintptr_t base) {
     if (dyn == nullptr || dynMaxEntries == 0 || dynMaxEntries > 65536) return;
 
     ElfW(Addr) jmprel = 0, rela = 0, symtab = 0, strtab = 0;
+    ElfW(Addr) gnuHash = 0, sysvHash = 0;  // Patch 78: dynSymCount sources
     size_t pltrelsz = 0, relasz = 0, strsz = 0;
     size_t scanned = 0;
     for (ElfW(Dyn) *d = dyn; scanned < dynMaxEntries; ++d, ++scanned) {
@@ -2470,6 +2602,8 @@ void scanLoaderSymbolsInLibdl(uintptr_t base) {
             case DT_SYMTAB: symtab = d->d_un.d_ptr; break;
             case DT_STRTAB: strtab = d->d_un.d_ptr; break;
             case DT_STRSZ: strsz = d->d_un.d_val; break;
+            case DT_GNU_HASH: gnuHash = d->d_un.d_ptr; break;
+            case DT_HASH: sysvHash = d->d_un.d_ptr; break;
             default: break;
         }
     }
@@ -2481,6 +2615,12 @@ void scanLoaderSymbolsInLibdl(uintptr_t base) {
     auto *syms = reinterpret_cast<ElfW(Sym) *>(abs(symtab));
     auto *strs = reinterpret_cast<const char *>(abs(strtab));
 
+    // Patch 78: .dynsym entry count for the index bound below (0
+    // keeps the old strsz guard — see dynSymCount).
+    size_t symCount = dynSymCount(abs(symtab), abs(strtab),
+                                  gnuHash != 0 ? abs(gnuHash) : 0,
+                                  sysvHash != 0 ? abs(sysvHash) : 0);
+
     auto scan = [&](uintptr_t relAddr, size_t totalBytes) {
         if (totalBytes == 0 || totalBytes > 4 * 1024 * 1024) return;
         size_t count = totalBytes / sizeof(NiohRel);
@@ -2489,8 +2629,17 @@ void scanLoaderSymbolsInLibdl(uintptr_t base) {
             uint32_t type = NIOH_R_TYPE(entries[i].r_info);
             if (type != NIOH_R_JUMP_SLOT && type != NIOH_R_GLOB_DAT) continue;
             uint32_t symIdx = NIOH_R_SYM(entries[i].r_info);
-            uint64_t symOff = static_cast<uint64_t>(symIdx) * sizeof(ElfW(Sym));
-            if (strsz == 0 || symOff >= strsz) continue;
+            // Patch 78: the index bound is the .dynsym count (see
+            // dynSymCount), NOT strsz — the old check compared a
+            // symtab offset (symIdx * 24) against the STRING table
+            // size and silently skipped every symbol past it.
+            // Falls back to the old guard when no count was derived.
+            if (symCount != 0) {
+                if (symIdx >= symCount) continue;
+            } else {
+                uint64_t symOff = static_cast<uint64_t>(symIdx) * sizeof(ElfW(Sym));
+                if (strsz == 0 || symOff >= strsz) continue;
+            }
             if (syms[symIdx].st_name >= strsz) continue;
             const char *nm = strs + syms[symIdx].st_name;
             void **slot = reinterpret_cast<void **>(base + entries[i].r_offset);
@@ -2711,6 +2860,7 @@ int hookCallback(struct dl_phdr_info *info, size_t, void *data) {
     }
 
     ElfW(Addr) jmprel = 0, rela = 0, symtab = 0, strtab = 0;
+    ElfW(Addr) gnuHash = 0, sysvHash = 0;  // Patch 78: dynSymCount sources
     size_t pltrelsz = 0, relasz = 0, strsz = 0;
     size_t scanned = 0;
     for (ElfW(Dyn) *d = dyn; scanned < dynMaxEntries; ++d, ++scanned) {
@@ -2738,6 +2888,12 @@ int hookCallback(struct dl_phdr_info *info, size_t, void *data) {
             case DT_STRSZ:
                 strsz = d->d_un.d_val;
                 break;
+            case DT_GNU_HASH:
+                gnuHash = d->d_un.d_ptr;
+                break;
+            case DT_HASH:
+                sysvHash = d->d_un.d_ptr;
+                break;
             default:
                 break;
         }
@@ -2751,6 +2907,20 @@ int hookCallback(struct dl_phdr_info *info, size_t, void *data) {
     auto *syms = reinterpret_cast<ElfW(Sym) *>(abs(symtab));
     auto *strs = reinterpret_cast<const char *>(abs(strtab));
 
+    // Patch 78: .dynsym entry count for the index bound in scan()
+    // below (0 keeps the old strsz guard — see dynSymCount). This is
+    // the fix for Diagnostics #30: the old guard compared a symtab
+    // offset against STRSZ, so in libflutter.so (STRSZ 9227) every
+    // symbol with index >= 385 was silently skipped — fstatat64
+    // (417), lstat64 (423), fstat64 (399), getifaddrs (408),
+    // sendmsg/sendto/recvmsg (403/405/413), readlinkat (424),
+    // unlink (434) — while mkdirat (175) and openat (181) landed.
+    // Dart's Directory::Exists is one fstatat64 on the fake data
+    // dir, so it ran unhooked, saw ENOENT, and createSync threw.
+    size_t symCount = dynSymCount(abs(symtab), abs(strtab),
+                                  gnuHash != 0 ? abs(gnuHash) : 0,
+                                  sysvHash != 0 ? abs(sysvHash) : 0);
+
     uintptr_t firstGot = 0;
     void *firstVal = nullptr;
     auto scan = [&](uintptr_t relAddr, size_t totalBytes) -> bool {
@@ -2761,10 +2931,19 @@ int hookCallback(struct dl_phdr_info *info, size_t, void *data) {
             uint32_t type = NIOH_R_TYPE(entries[i].r_info);
             if (type != NIOH_R_JUMP_SLOT && type != NIOH_R_GLOB_DAT) continue;
             uint32_t symIdx = NIOH_R_SYM(entries[i].r_info);
-            // symtab 无独立长度，用 strsz 界定合理范围（每个符号至少对应一个
-            // 名字字节），防止损坏的符号索引越界读
-            uint64_t symOff = static_cast<uint64_t>(symIdx) * sizeof(ElfW(Sym));
-            if (strsz == 0 || symOff >= strsz) continue;
+            // Patch 78: the index bound is the .dynsym count (see
+            // dynSymCount), NOT strsz — the old check compared a
+            // symtab offset (symIdx * 24) against the STRING table
+            // size and silently skipped every symbol past it
+            // (libflutter.so: everything with index >= 385, i.e.
+            // fstatat64/lstat64/fstat64/getifaddrs/netlink). Falls
+            // back to the old guard when no count was derived.
+            if (symCount != 0) {
+                if (symIdx >= symCount) continue;
+            } else {
+                uint64_t symOff = static_cast<uint64_t>(symIdx) * sizeof(ElfW(Sym));
+                if (strsz == 0 || symOff >= strsz) continue;
+            }
             if (syms[symIdx].st_name >= strsz) continue;
             const char *nm = strs + syms[symIdx].st_name;
                 for (auto &e: g_entries) {

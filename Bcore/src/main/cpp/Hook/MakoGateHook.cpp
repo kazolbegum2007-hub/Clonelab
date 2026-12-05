@@ -611,23 +611,46 @@ static const uintptr_t kAdvertisingIdEntry = 0x7196e0;
 //             replied" from "create never returned". The return
 //             site is 0x6a45cc (the P71 UID-AWAIT convention).
 //             Fires iff _getImplicitDir returned.
-//   0x6a4558  GetStorage _getFile exists==TRUE branch (fall-through
-//             of `tbz w0, #4, #0x6a4578` at 0x6a4554, io.dart) —
-//             the file exists, so _getFile calls create().
-//   0x6a4578  GetStorage _getFile exists==FALSE branch (the tbz
-//             target at 0x6a4554, io.dart) — the file does not
-//             exist, so _getFile returns it directly.
+//   0x6a4558  GetStorage _getFile existsSync==FALSE branch
+//             (fall-through of `tbz w0, #4, #0x6a4578` at 0x6a4554,
+//             io.dart) — the file does NOT exist, so _getFile calls
+//             createSync(recursive: true) (GDT -0xacf, 0x6a4568–
+//             0x6a4574). PATCH 78 CORRECTION: P77 named this
+//             GSTOR-EXISTS-YES ("exists==TRUE, create() path") —
+//             INVERTED. A fresh install fired it at #30:25.203 while
+//             the file demonstrably did not exist, and the
+//             fall-through calls createSync with r2=true
+//             (recursive) — the create path, i.e. the NOT-exists
+//             branch. Renamed GSTOR-CREATE-PATH.
+//   0x6a4578  _getFile RETURN site (both branches converge here:
+//             `ldur x0, [fp, #-0x10]; b ReturnAsyncStub`) — fires
+//             iff _getFile returned. PATCH 78 CORRECTION: P77 named
+//             this GSTOR-EXISTS-NO ("exists==FALSE, direct return")
+//             — INVERTED twice over: it is the exists==TRUE branch
+//             target (tbz jumps here when bit #4 is CLEAR, i.e.
+//             existsSync returned true) AND the create-path return.
+//             On a FRESH install it fires iff createSync returned
+//             (discriminator (a) for the H1/H2 decision: never fires
+//             -> createSync threw; fires -> createSync returned).
+//             Renamed GSTOR-CREATE-RET.
+//   0x6a5658  first instruction AFTER the File.open await in
+//             StorageImpl._getRandomFile (AwaitStub at 0x6a5654,
+//             io.dart) — `mov x2, x0`, then field_13 is stored.
+//             PATCH 78 discriminator (b): fires iff File.open(mode:
+//             append) COMPLETED. (a) fires + (b) never -> H2 (the
+//             open await never completed); both fire -> the stall is
+//             later (lengthSync/flush/_readFile in _init 0x93b04c).
 // The flutter_callback_cache.json ENOENT in #28 is BENIGN (fresh
 // install, also in #27 where Dart continued past it).
 // INSTALL SPLIT (why the 31-count does NOT become 41): the 10 s
 // P66 delay stays for the 31 login-gate hooks, but main() runs
 // ~0.6 s after libapp verification — a 10 s-delayed install would
-// land AFTER main() finished, so NONE of these 10 markers could
-// ever fire. The 10 startup markers therefore install IMMEDIATELY
+// land AFTER main() finished, so NONE of these 11 markers could
+// ever fire. The 11 startup markers therefore install IMMEDIATELY
 // after libapp verification (installStartupMarkers, same verify +
 // same shadowhook-init preamble), and the 31 delayed hooks are
 // untouched (still 31/31, still after the 10 s delay). Two install
-// lines in the export: "[MAKO-GATE] 10/10 startup markers
+// lines in the export: "[MAKO-GATE] 11/11 startup markers
 // installed" (immediate) and "[MAKO-GATE] 31/31 hooks installed"
 // (~10 s later). The early install re-enters the P63 question
 // (install during isolate startup intermittently hung Mako on the
@@ -639,7 +662,7 @@ static const uintptr_t kAdvertisingIdEntry = 0x7196e0;
 // install itself is the suspect — report the install line time.
 // RACE CAVEAT (read the export this way): a marker that FIRES is
 // decisive; a marker that does NOT fire is decisive ONLY if the
-// "10/10 startup markers installed" line's timestamp PRECEDES
+// "11/11 startup markers installed" line's timestamp PRECEDES
 // main()'s run (~0.6 s after libapp verification). If the install
 // line lands after main() already ran, an absent early marker
 // proves nothing (installed too late) — only the markers after
@@ -654,8 +677,9 @@ static const uintptr_t kMainAfterMkStore = 0x9e1704;
 static const uintptr_t kMainRunApp = 0x9e1780;
 static const uintptr_t kSplashBuildEntry = 0xb64150;
 static const uintptr_t kGstorDirOk = 0x6a45cc;
-static const uintptr_t kGstorExistsYes = 0x6a4558;
-static const uintptr_t kGstorExistsNo = 0x6a4578;
+static const uintptr_t kGstorCreatePath = 0x6a4558;  // Patch 78: was kGstorExistsYes (inverted name)
+static const uintptr_t kGstorCreateRet = 0x6a4578;   // Patch 78: was kGstorExistsNo (inverted name)
+static const uintptr_t kGstorOpenDone = 0x6a5658;    // Patch 78: _getRandomFile File.open await returned
 
 // Dart class ids (Blutter Classes table for this snapshot).
 static const uint32_t kCidApiException = 431;   // {fbitmap:12, sid:45, size:20}
@@ -752,7 +776,7 @@ static const size_t kValueMax = 120;
 static const int kMakoTraceCap = 500;
 
 // Watcher: poll every 100 ms, up to 10 minutes. Patch 77: 500 ms ->
-// 100 ms — the 10 P77 startup markers must install BEFORE main()
+// 100 ms — the 11 startup markers (10 P77 + 1 P78) must install BEFORE main()
 // runs (~0.6 s after libapp verification), so a 500 ms poll could
 // land the install after main() already started. The 10 s P66
 // delay for the 31 gate hooks is unchanged (the wait starts from
@@ -2403,7 +2427,8 @@ static void doAdvertisingId(shadowhook_cpu_context_t *ctx) {
                   true, "ok", nullptr);
 }
 
-// Patch 77: ten entry-only startup markers (same P68/P69/P70/P71
+// Patch 77: ten entry-only startup markers (Patch 78 adds an
+// eleventh, GSTOR-OPEN-DONE — same P68/P69/P70/P71
 // precedent: `(void) ctx;` + one emit, no register reads, no
 // decoding). Each marker ALSO records its own HookHealth row once
 // (first fire) — so Hook Health shows which markers fired even if
@@ -2498,24 +2523,37 @@ static void doGstorDirOk(shadowhook_cpu_context_t *ctx) {
                            "fired 0x6a45cc");
 }
 
-static std::atomic<bool> s_firedGstorExistsYes{false};
-static void doGstorExistsYes(shadowhook_cpu_context_t *ctx) {
+static std::atomic<bool> s_firedGstorCreatePath{false};
+static void doGstorCreatePath(shadowhook_cpu_context_t *ctx) {
     (void) ctx;
-    emitMakoTrace("Mako.Gate.GSTOR-EXISTS-YES", "BY_DESIGN",
-                  "[MAKO-GSTOR] GSTOR-EXISTS-YES _getFile file exists, create() path (0x6a4558)",
+    emitMakoTrace("Mako.Gate.GSTOR-CREATE-PATH", "BY_DESIGN",
+                  "[MAKO-GSTOR] GSTOR-CREATE-PATH _getFile existsSync FALSE, createSync(recursive:true) path (0x6a4558)",
                   true, "ok", nullptr);
-    recordMarkerHealthOnce(s_firedGstorExistsYes, "mako.Gate.GSTOR-EXISTS-YES",
+    recordMarkerHealthOnce(s_firedGstorCreatePath, "mako.Gate.GSTOR-CREATE-PATH",
                            "fired 0x6a4558");
 }
 
-static std::atomic<bool> s_firedGstorExistsNo{false};
-static void doGstorExistsNo(shadowhook_cpu_context_t *ctx) {
+static std::atomic<bool> s_firedGstorCreateRet{false};
+static void doGstorCreateRet(shadowhook_cpu_context_t *ctx) {
     (void) ctx;
-    emitMakoTrace("Mako.Gate.GSTOR-EXISTS-NO", "BY_DESIGN",
-                  "[MAKO-GSTOR] GSTOR-EXISTS-NO _getFile file missing, direct return (0x6a4578)",
+    emitMakoTrace("Mako.Gate.GSTOR-CREATE-RET", "BY_DESIGN",
+                  "[MAKO-GSTOR] GSTOR-CREATE-RET _getFile returned (0x6a4578) — on a fresh install fires iff createSync returned",
                   true, "ok", nullptr);
-    recordMarkerHealthOnce(s_firedGstorExistsNo, "mako.Gate.GSTOR-EXISTS-NO",
+    recordMarkerHealthOnce(s_firedGstorCreateRet, "mako.Gate.GSTOR-CREATE-RET",
                            "fired 0x6a4578");
+}
+
+// Patch 78: discriminator (b) — _getRandomFile File.open await
+// returned (see the address comment block above). Same pattern as
+// the other markers: (void) ctx + one emit, no register reads.
+static std::atomic<bool> s_firedGstorOpenDone{false};
+static void doGstorOpenDone(shadowhook_cpu_context_t *ctx) {
+    (void) ctx;
+    emitMakoTrace("Mako.Gate.GSTOR-OPEN-DONE", "BY_DESIGN",
+                  "[MAKO-GSTOR] GSTOR-OPEN-DONE _getRandomFile File.open await returned, field_13 stored (0x6a5658)",
+                  true, "ok", nullptr);
+    recordMarkerHealthOnce(s_firedGstorOpenDone, "mako.Gate.GSTOR-OPEN-DONE",
+                           "fired 0x6a5658");
 }
 
 static void onOnRequest(shadowhook_cpu_context_t *ctx, void *data) {
@@ -2682,7 +2720,7 @@ static void onAdvertisingId(shadowhook_cpu_context_t *ctx, void *data) {
     errno = savedErrno;
 }
 
-// Patch 77: wrappers for the ten startup markers (same pattern as
+// Patch 77: wrappers for the startup markers (same pattern as
 // the P69/P70/P71 wrappers above: save errno, try/catch, restore).
 static void onMainEntry(shadowhook_cpu_context_t *ctx, void *data) {
     (void) data;
@@ -2740,17 +2778,24 @@ static void onGstorDirOk(shadowhook_cpu_context_t *ctx, void *data) {
     errno = savedErrno;
 }
 
-static void onGstorExistsYes(shadowhook_cpu_context_t *ctx, void *data) {
+static void onGstorCreatePath(shadowhook_cpu_context_t *ctx, void *data) {
     (void) data;
     int savedErrno = errno;
-    try { doGstorExistsYes(ctx); } catch (...) { /* never escape */ }
+    try { doGstorCreatePath(ctx); } catch (...) { /* never escape */ }
     errno = savedErrno;
 }
 
-static void onGstorExistsNo(shadowhook_cpu_context_t *ctx, void *data) {
+static void onGstorCreateRet(shadowhook_cpu_context_t *ctx, void *data) {
     (void) data;
     int savedErrno = errno;
-    try { doGstorExistsNo(ctx); } catch (...) { /* never escape */ }
+    try { doGstorCreateRet(ctx); } catch (...) { /* never escape */ }
+    errno = savedErrno;
+}
+
+static void onGstorOpenDone(shadowhook_cpu_context_t *ctx, void *data) {
+    (void) data;
+    int savedErrno = errno;
+    try { doGstorOpenDone(ctx); } catch (...) { /* never escape */ }
     errno = savedErrno;
 }
 
@@ -2878,7 +2923,7 @@ struct SiteDef {
     const char *name;
 };
 
-// Patch 77: the 10 startup markers install IMMEDIATELY after
+// Patch 77: the startup markers install IMMEDIATELY after
 // libapp verification — main() runs ~0.6 s after verification, so
 // the 10 s P66 delay would make every one of them dead code. Same
 // shadowhook-init preamble as installHooks below (duplicated, not
@@ -2914,8 +2959,9 @@ static void installStartupMarkers(uintptr_t base) {
         {kMainRunApp, &onMainRunApp, nullptr, "MAIN-RUNAPP"},
         {kSplashBuildEntry, &onSplashBuild, nullptr, "SPLASH-BUILD"},
         {kGstorDirOk, &onGstorDirOk, nullptr, "GSTOR-DIR-OK"},
-        {kGstorExistsYes, &onGstorExistsYes, nullptr, "GSTOR-EXISTS-YES"},
-        {kGstorExistsNo, &onGstorExistsNo, nullptr, "GSTOR-EXISTS-NO"},
+        {kGstorCreatePath, &onGstorCreatePath, nullptr, "GSTOR-CREATE-PATH"},
+        {kGstorCreateRet, &onGstorCreateRet, nullptr, "GSTOR-CREATE-RET"},
+        {kGstorOpenDone, &onGstorOpenDone, nullptr, "GSTOR-OPEN-DONE"},
     };
     int okCount = 0;
     std::string failed;
@@ -2930,22 +2976,22 @@ static void installStartupMarkers(uintptr_t base) {
             failed += kStartupSites[i].name;
         }
     }
-    if (okCount == 10) {
+    if (okCount == 11) {
         emitMakoTrace("Mako.Gate.install", "BY_DESIGN",
-                      "[MAKO-GATE] 10/10 startup markers installed",
+                      "[MAKO-GATE] 11/11 startup markers installed",
                       true, "ok", nullptr);
         recordHookHealth(getTraceEnv(), "mako.Gate.startup", "OK",
-                         "10/10 startup markers installed");
-        ALOGD("MakoGateHook: 10/10 startup markers installed");
+                         "11/11 startup markers installed");
+        ALOGD("MakoGateHook: 11/11 startup markers installed");
     } else {
         std::string reason = "failed: " + failed;
         emitMakoTrace("Mako.Gate.install", "BY_DESIGN",
                       "[MAKO-GATE] startup markers partial " +
-                      std::to_string(okCount) + "/10 failed: " + failed,
+                      std::to_string(okCount) + "/11 failed: " + failed,
                       false, reason.c_str(), nullptr);
         recordHookHealth(getTraceEnv(), "mako.Gate.startup", "FAILED",
                          reason.c_str());
-        ALOGD("MakoGateHook: %d/10 startup markers installed, failed: %s",
+        ALOGD("MakoGateHook: %d/11 startup markers installed, failed: %s",
               okCount, failed.c_str());
     }
 }
@@ -2994,7 +3040,7 @@ static void installHooks(uintptr_t base) {
         // only — the BASE-REQ line rides on the DIO-CTOR hook above,
         // no extra site). 8 gate hooks + 7 base hooks + 7 gate
         // hooks (P69) + 3 (P70) + 6 (P71) = 31. Patch 77: this table
-        // is the DELAYED group only — the 10 startup markers live
+        // is the DELAYED group only — the 11 startup markers live
         // in kStartupSites[] below and install immediately after
         // libapp verification (see the Patch 77 comment at the
         // kMainEntry constants), so the 31/31 line below is still
@@ -3161,7 +3207,7 @@ static void watcherMain() {
                                    : "snapshot-hash verified");
     ALOGD("MakoGateHook: libapp.so build verified (%s), base=%p",
           verified == 1 ? "build-id" : "snapshot-hash", (void *) base);
-    // Patch 77: install the 10 startup markers NOW, before the 10 s
+    // Patch 77: install the 11 startup markers NOW, before the 10 s
     // delay below. main() runs ~0.6 s after this verification line;
     // waiting would install the markers after main() finished, so
     // none of them could ever fire. The 31 delayed hooks still wait
@@ -3177,7 +3223,7 @@ static void watcherMain() {
     // shows it; the existing "31/31 hooks installed" line (from
     // installHooks) records when the delayed install actually
     // happened — the gap between the two lines IS the delay. (Patch
-    // 77: the "10/10 startup markers installed" line is BEFORE this
+    // 77: the "11/11 startup markers installed" line is BEFORE this
     // wait — it records the early install, not the delayed one.)
     // A login tap inside the delay is not captured (see the
     // kInstallDelayMs comment) — the user taps login again after

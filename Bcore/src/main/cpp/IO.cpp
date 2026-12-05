@@ -5,9 +5,25 @@
 #include "IO.h"
 #include "Log.h"
 
+#include <mutex>
+
 jmethodID getAbsolutePathMethodId;
 
 list<IO::RelocateInfo> relocate_rule;
+
+// Patch 78: relocate_rule is read on EVERY wrapped native call
+// (redirectPath, via tryRedirect) and written from Java setup
+// (addRule, via NativeCore.addIORule — IOCore.addRedirect runs
+// while clones are starting, on a different thread from the app
+// threads already calling redirectPath). A std::list push_back
+// racing an iteration is a real data race (iterator invalidation /
+// torn RelocateInfo copy). One dedicated mutex guards both sides.
+// Deadlock check: neither side holds any other lock while taking
+// it — redirectPath does only strstr/replace/malloc, addRule only
+// std::string copies + push_back, and the mkdirat path (which takes
+// no lock today) still takes no lock except this one, taken and
+// released inside redirectPath with no nested call back into it.
+static std::mutex g_relocateMutex;
 
 char *replace(const char *str, const char *src, const char *dst) {
     const char *pos = str;
@@ -40,6 +56,9 @@ char *replace(const char *str, const char *src, const char *dst) {
 }
 
 const char *IO::redirectPath(const char *__path) {
+    // Patch 78: locked (see g_relocateMutex) — addRule may push
+    // while an app thread iterates.
+    std::lock_guard<std::mutex> lock(g_relocateMutex);
     list<IO::RelocateInfo>::iterator iterator;
     for (iterator = relocate_rule.begin(); iterator != relocate_rule.end(); ++iterator) {
         IO::RelocateInfo info = *iterator;
@@ -71,6 +90,9 @@ jobject IO::redirectPath(JNIEnv *env, jobject path) {
 }
 
 void IO::addRule(const char *targetPath, const char *relocatePath) {
+    // Patch 78: locked (see g_relocateMutex) — redirectPath may be
+    // iterating on an app thread while setup adds a rule.
+    std::lock_guard<std::mutex> lock(g_relocateMutex);
     IO::RelocateInfo info{};
     info.targetPath = targetPath;
     info.relocatePath = relocatePath;

@@ -164,8 +164,15 @@ void init(JNIEnv *env, jobject clazz, jint api_level) {
 
 void addIORule(JNIEnv *env, jclass clazz, jstring target_path,
                jstring relocate_path) {
-    IO::addRule(env->GetStringUTFChars(target_path, JNI_FALSE),
-                env->GetStringUTFChars(relocate_path, JNI_FALSE));
+    // Patch 78: the two GetStringUTFChars buffers were never
+    // released (leaked once per rule at setup). IO::addRule copies
+    // both strings into RelocateInfo (std::string assignment), so
+    // the buffers may be released right after the call.
+    const char *targetChars = env->GetStringUTFChars(target_path, JNI_FALSE);
+    const char *relocateChars = env->GetStringUTFChars(relocate_path, JNI_FALSE);
+    IO::addRule(targetChars, relocateChars);
+    if (targetChars != nullptr) env->ReleaseStringUTFChars(target_path, targetChars);
+    if (relocateChars != nullptr) env->ReleaseStringUTFChars(relocate_path, relocateChars);
 }
 
 // 部分应用的反作弊会扫描 GOT/PLT 里被改写的 libc 导入项，
@@ -369,6 +376,17 @@ void enableIO(JNIEnv *env, jclass clazz) {
         // separate lstat64 count (fstatat=N covers the Dart
         // existence check; lstat64 rides the same patcher).
         recordNativeSymbolHealth(env, "native.NativeIOHook.lstat64", "lstat64");
+        // Patch 78: fstatat64() — the Dart Directory::Exists
+        // re-check inside File.createSync(recursive: true). Its GOT
+        // slot never landed in libflutter.so (Diagnostics #30:
+        // patchlib shows mkdirat but no fstatat64/lstat64) because
+        // the relocation scan bounded the symbol index by STRSZ
+        // (see dynSymCount in NativeIOHook.cpp); the bound is now
+        // the .dynsym count. Same verdict rules as mkdirat above;
+        // the coverage line's fstatat=N is the fstatat+fstatat64
+        // slot sum, and the patchlib line "libflutter.so fstatat64"
+        // is the per-lib proof.
+        recordNativeSymbolHealth(env, "native.NativeIOHook.fstatat64", "fstatat64");
         // Patch 77: mkdir/mkdirat ENTRY tracing — the top-of-wrapper
         // emit (NativeIO.mkdir-entry / NativeIO.mkdirat-entry) that
         // proves the wrapper fired even when the post-call line is
