@@ -5,6 +5,62 @@
 একটাই জিপ। রেপো রুটে আনজিপ করলেই Replace / Add হয়ে যাবে। ভেতরে
 `Clonelab-main/Clonelab-main/` নেস্টেড ফোল্ডার নেই।
 
+## Patch 70 — platformUid ফিরেছে কিনা + onRequest শেষ হয়েছে কিনা: ৩টা entry-only মার্কার (2026-12-05)
+
+## কেন
+- **Diagnostics #46 প্রমাণ করেছে onRequest চলছে, platformUid ডাকা হচ্ছে, কিন্তু তারপর আর কিছুই চলছে না।** Mako failing login request-গুলোতে `AppInterceptor.onRequest` (0xeb7ebc) চলেছে, `DeviceHelper.platformUid` (GAID fetch, entry 0x718404) ডাকা হয়েছে — কিন্তু platformModel / getTimeZone / getTimeZoneIdentifier / getOsVersion / apiHeaders / encrypt / `Api.baseUrl()` **একবারও চলেনি**, আর request-এর baseUrl সত্যিই খালি → Dart \"No host specified in URI\" → toast। **এই প্যাচ দুটো প্রশ্নের উত্তর মাপে: (১) platformUid কি ফিরেছে (RETURN করেছে)? (২) onRequest কি শেষ হয়েছে (handler.next() ডেকেছে)?**
+- **try/catch অনুমান বাতিল — asm থেকে প্রমাণিত।** onRequest-এ কোনো try/catch নেই, কোনো early return নেই, কোনো `ret` নেই (0xeb7ebc–0xeb901c) — একমাত্র exit `0xeb8704`-এ `b #0xf4de14`, next()-এর পরে। তাই platformUid throw করলে onRequest-এর Future error-এ শেষ হয় আর next() কখনো চলে না — আর request URI construction পর্যন্ত পৌঁছানো মানেই onRequest next() দিয়ে স্বাভাবিকভাবে শেষ হয়েছে, যার জন্য encrypt (0xeb856c) আর baseUrl() (0xeb8588) পেরিয়ে যাওয়া লাগে। এই প্যাচে try/catch ঘিরে কিছু বানানো হয়নি — ওটা নেই বলেই।
+
+## প্রমাণ (asm থেকে যাচাই করা — Worker A, Blutter `// ** addr:` লাইন)
+- **platformUid ASYNC — plain `ret` একটাও নেই।** ঠিক দুটো exit site, দুটোই `b #0xf4de14 ; ReturnAsyncNotFutureStub`:
+  - **`0x718438` — cached fast path** (x0 = আগেরবার সংরক্ষিত uid)।
+  - **`0x71851c` — main/fresh path** (x0 = static field 0x1d68 থেকে আবার লোড করা uid String, `0x718508`-এ `SpUtils::writeToBase`-এর পরে)।
+  - `AdvertisingId::id` (0x718484) throw করলে বা তার Future AwaitStub-এ (0x718490) error হলে দুটো site-এর **কোনোটাই ফায়ার করবে না** — entry-ছাড়া-return-ই throw-এর সংকেত। এই function-এ কোনো catch block নেই। `0x7183f8`-এর `ret` আগের function-এর — হুক করা হয়নি।
+- **handler.next() call site — ঠিক একটা: `0xeb86fc`** (`bl #0xeb745c ; RequestInterceptorHandler::next`, x1 = handler, x2 = options)। onRequest-এ কোনো `resolve()`/`reject()` site নেই। `0xeb86f4`-এর next() preamble-এ শুধু fall-through-এই পৌঁছানো যায়; 0xeb86a0–0xeb86f0 ব্লকে ওদিকে যাওয়ার কোনো branch নেই — তবু fall-through-এ next() চলেই। pre-hook call-এর **আগে** ফায়ার করে — onRequest next()-এ পৌঁছেছে, এটাই প্রমাণ করে; next() ফিরেছে, তা নয়। return-site হুকই getter ফেরার প্রমাণ।
+- **৭টা P69 ঠিকানা আবার মিলিয়ে নেওয়া** (encrypt 0xeb871c, platformUid 0x718404, platformModel 0x717d24, getTimeZone 0x9acbfc, getTimeZoneIdentifier 0x9ac828, getOsVersion 0x715eb4, apiHeaders 0x9e7360) আর baseUrl() 0x9e7b50 — সব ঠিক আছে, বদলায়নি।
+
+## কী বদলানো হয়েছে (file:line)
+- **`Bcore/src/main/cpp/Hook/MakoGateHook.cpp`:**
+  - Header কমেন্টে Patch 70 অনুচ্ছেদ (P69 অনুচ্ছেদের পরে) — কেন, ৩ ঠিকানা, try/catch বাতিলের প্রমাণ, সিদ্ধান্ত-তালিকা।
+  - P68 অনুচ্ছেদের count-দাবি সংশোধন: \"count stays 22 since P69\" → \"count stays 25 since P70\"; doOnRequest কমেন্টে \"install count stays 22\" → 25।
+  - নতুন ঠিকানা constant: `kPlatformUidRetCached 0x718438`, `kPlatformUidRetMain 0x71851c`, `kNextSite 0xeb86fc` (P69 constant-গুলোর পরে)।
+  - তিনটা নতুন entry-only মার্কার body: `doPlatformUidRetCached`, `doPlatformUidRetMain`, `doNext` — প্রতিটা `(void) ctx;` + একটা `emitMakoTrace`, **কোনো register পড়ে না, কোনো decode ডাকে না** (P68-র onRequest precedent; P67-ধরনের crash আর হওয়ার কথা নয়)। দুটো UID-RET body আলাদা, যাতে value string-এ site-এর ঠিকানা থাকে।
+  - তিনটা wrapper: `onPlatformUidRetCached`, `onPlatformUidRetMain`, `onNext` — `onPlatformUid`-এর pattern-এ (try/catch, errno save/restore)।
+  - `kSites[]`-এ ৩টা নতুন entry (ENCRYPT entry-র পরে) — মোট ২২ + ৩ = **২৫**। count literal ২২ → ২৫ ছয় জায়গায় (`if (okCount == 25)`, `\"25/25 hooks installed\"`, HookHealth reason `\"25/25 intercepts installed\"`, দুই ALOGD, partial শাখার `/25`)। Header/section কমেন্টের ২২-ও ২৫ হয়েছে।
+  - **ছোঁয়া হয়নি:** P66-র ১০ সেকেন্ড delay (`kInstallDelayMs=10000`), ২২টা P69 হুক (onRequest এখনো marker-only — decode ফেরানো হয়নি), `kReqBaseUrlOff = 0x48` / `kReqPathOff = 0x5c` (#46-তে ফোনে প্রমাণিত), P65 ডিকোডিং, 5000-লাইনের cap তিনটে, mincore hardening। 0x47/0x5b কোথাও অফসেট হিসেবে ফেরানো হয়নি (কমেন্টে শুধু asm immediate-এর উদ্ধৃতি)।
+- **`Bcore/src/main/cpp/Hook/MakoGateHook.h` — শুধু ডক:** \"22 proven addresses\" → \"25 proven addresses\"; Patch 70 অনুচ্ছেদ (P69 অনুচ্ছেদের পরে); decision গাইডে Patch 70 মার্কার-তালিকা (UID-RET / NEXT পড়ার নিয়ম + try/catch বাতিলের নোট)।
+- **`Bcore/src/main/java/top/niunaijun/blackbox/app/LiveTrace.java` — HEADER-এ:** `\"22/22 hooks installed\"` → `\"25/25 hooks installed\"`; BASE-* লাইনে Patch 70 বাক্য (৩ ঠিকানা, UID-RET/NEXT পড়ার নিয়ম, try/catch বাতিল)। Java logic ছোঁয়া হয়নি।
+- **`Bcore/src/main/java/top/niunaijun/blackbox/app/HookHealth.java` — শুধু কমেন্ট:** \"22 intercepts installed\" → \"25 intercepts installed\" (৩টা key একই, কোড বদলায়নি)।
+
+## নতুন লগ লাইন (ফরম্যাট + উদাহরণ)
+- **UID-RET cached (0x718438):** `[MAKO-BASE] UID-RET platformUid returned (0x718438)` (api `Mako.Gate.BASE-UID-RET`)।
+- **UID-RET main (0x71851c):** `[MAKO-BASE] UID-RET platformUid returned (0x71851c)` (api `Mako.Gate.BASE-UID-RET`)।
+- **NEXT (0xeb86fc):** `[MAKO-BASE] NEXT onRequest proceeded` (api `Mako.Gate.BASE-NEXT`)।
+- **Install লাইন বদলেছে:** `[MAKO-GATE] 25/25 hooks installed` (আগে 22/22)। Hook Health-এ `mako.Gate.hooks` OK, reason `\"25/25 intercepts installed\"`।
+
+## এক্সপোর্ট পড়ার সিদ্ধান্ত-তালিকা (PROCEED-COLLAPSE লাইনের কাছের [MAKO-BASE] লাইন দেখুন) — আপডেট
+- **UID-RET ফায়ার করেছে** → platformUid ফিরেছে (GAID fetch শেষ হয়েছে)।
+- **GET-UID ফায়ার করেছে কিন্তু UID-RET কখনো করেনি** → platformUid hang করছে বা throw করছে (তার Future কখনো value নিয়ে শেষ হয়নি)।
+- **NEXT ফায়ার করেছে** → onRequest স্বাভাবিকভাবে শেষ হয়ে এগিয়েছে (request URI construction-এ বৈধভাবেই পৌঁছেছে — যার জন্য encrypt আর baseUrl() পেরিয়ে যাওয়া লাগে; তাই NEXT ফায়ার করেও BASEURL-CALL কখনো না এলে baseUrl() call-টাই বা তার হুকই সন্দেহভাজন)।
+- **collapse হচ্ছে কিন্তু NEXT কখনো ফায়ার করেনি** → onRequest কখনো শেষ হয়নি; failing request অন্য পথে (বা অন্য Dio/interceptor দিয়ে) URI construction-এ পৌঁছেছে।
+- **try/catch অনুমান আর জীবিত নয়** — এক্সপোর্ট পড়ার সময় ধরে নেবেন না যে onRequest-এর ভেতরে কোনো catch platformUid-র throw গিলে ফেলেছে; onRequest-এ কোনো catch নেই।
+
+## যা প্রমাণিত নয় — সৎভাবে
+- **এখানে কম্পাইল করা হয়নি; প্রমাণ শুধু পরের সবুজ extract-triggered GitHub Actions বিল্ড + ফোনে Mako splash পেরিয়ে খোলা (crash ছাড়া) + toast-এর পরপরই নেওয়া fresh Diagnostics এক্সপোর্ট।** Upload-triggered রানের সবুজ বিল্ড প্রমাণ নয় (ওটা পুরোনো কোড বানায়)।
+- **৩টা নতুন হুকের ঠিকানা asm-পড়া যাচাই, ফোন-যাচাই নয়।** Return site দুটো `ReturnAsyncNotFutureStub` branch আর next() call site — Blutter asm থেকে নেওয়া; কিন্তু ফোনে UID-RET/NEXT লাইন না এলে (বা crash হলে) ওই হুকই প্রথম সন্দেহভাজন; তখন GET/ENCRYPT/REQ + BASEURL + ONREQ-ই যথেষ্ট হবে।
+- **UID-RET না ফায়ার করা মানেই throw — এটা সিদ্ধান্ত, প্রমাণ নয়।** GET-UID ফায়ার করে UID-RET না ফায়ার করলে দুটো ব্যাখ্যা থাকে (hang বা throw) — এই প্যাচ ওই দুটোকে আলাদা করতে পারে না; পরের ধাপ হবে AwaitStub (0x718490) বা AdvertisingId::id-কে আরও সূক্ষ্মভাবে মাপা।
+- **toast-এর কোনো ফিক্স নেই — শুধু মাপা।** platformUid ফিরেছে কিনা আর onRequest শেষ হয়েছে কিনা জানা গেলেই ফিক্সের সিদ্ধান্ত হবে, পরের প্যাচে।
+
+## এই প্যাচ যা স্পষ্ট করে বলে
+- এখানে কম্পাইল করা হয়নি — প্রমাণ শুধু পরের সবুজ **extract-triggered** GitHub Actions বিল্ড + ফোনে Mako খুলে splash পেরিয়ে লগইন পর্যন্ত যাওয়া (কোনো crash ছাড়া) + toast-এর পরপরই নেওয়া fresh Diagnostics এক্সপোর্ট, যেখানে PROCEED-COLLAPSE-র কাছে নতুন `[MAKO-BASE]` UID-RET / NEXT লাইনগুলো থাকবে।
+
+## Patch 70 টেস্ট করার তালিকা (ফোনে)
+1. **সঠিক রানের APK ইনস্টল করতে হবে:** extract-triggered রান সবুজ হলে তার Artifact `CloneLab-debug-apk` ডাউনলোড করে ইনস্টল করবেন (upload-triggered রান পুরোনো কোড বানায় — P46-র শিক্ষা)। Mirror-সমস্যা (আগেরবারের 502-র মতো) হলে \"Re-run failed jobs\" চাপবেন — কোডের এরর নয়।
+2. Mako খুলুন — **splash (লোগো + ঘুরন্ত চাকা) পেরিয়ে লগইন স্ক্রিন আসতে হবে, কোনো crash ছাড়া।** নতুন ৩টা হুক বসার পর crash হলে সঙ্গে সঙ্গে জানাবেন (কোন হুকের পর, কত সেকেন্ড পর)।
+3. Live Trace-এ `[MAKO-GATE] libapp.so verified, waiting 10s before installing hooks (Patch 66 startup-delay)` লাইন খুঁজুন, তার ~১০ সেকেন্ড পরে `[MAKO-GATE] 25/25 hooks installed` — দুটোই থাকতে হবে। না থাকলে (যেমন 24/25) failed-এর নামটা জানাবেন।
+4. **FIRST request-টা ধরতে Mako fresh install করুন (বা CloneLab-এ Mako-র data clear করুন), তারপর লগইন চাপার আগে ~১০ সেকেন্ড অপেক্ষা করুন** (launch-এর পর), তারপর Email login (বা Skip) চাপুন যতক্ষণ \"Network not stable\" toast না আসে — **toast আসার পরপরই** Diagnostics export নিন। Repeat request-এর getter sequence diagnostic নয় — প্রথম login attempt-টাই আসল।
+5. Live Trace-এ PROCEED-COLLAPSE লাইনের ঠিক আগের `[MAKO-BASE]` লাইনগুলো পড়ুন — বিশেষ করে `GET platformUid called` → `UID-RET platformUid returned (0x718438)` বা `(0x71851c)` এল কিনা, আর `NEXT onRequest proceeded` এল কিনা — কোন লাইন পর্যন্ত এল আর কোথায় থামল, উপরের সিদ্ধান্ত-তালিকা দিয়ে মেলান। কোন লাইনগুলো এল আর কোনগুলো এল না, সেটা জানাবেন।
+
 ## Patch 69 — onRequest কোথায় থামে: ভেতরের ৭ ধাপে entry-only মার্কার + REQ অফসেট-সংশোধন (2026-12-05)
 
 ## কেন

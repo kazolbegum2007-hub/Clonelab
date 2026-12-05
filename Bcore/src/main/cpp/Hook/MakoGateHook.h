@@ -15,7 +15,7 @@
 //       function of the server's timestamp header)
 //   (4) server business "status" != 200
 //
-// This file hooks the 22 proven addresses in Mako's libapp.so with
+// This file hooks the 25 proven addresses in Mako's libapp.so with
 // ShadowHook (intercept, NOT replace: the pre-callback runs and the
 // original instruction then executes untouched) and logs which mode
 // fires through the existing Diagnostics channel (LiveTrace +
@@ -51,7 +51,7 @@
 // after Dart-isolate startup instead of in the middle of it, and
 // logs "[MAKO-GATE] libapp.so verified, waiting 10s before
 // installing hooks (Patch 66 startup-delay)" so the export can
-// confirm the delay (the "22/22 hooks installed" line records when
+// confirm the delay (the "25/25 hooks installed" line records when
 // the install actually happened). What was proved/disproved: the
 // torn-instruction patching race is DISPROVED (ShadowHook's patch
 // is one atomic 4-byte store); the install TIMING during startup
@@ -99,7 +99,7 @@
 // addressing error — the root cause of the wrong pointer at hook
 // time is NOT proven. The onRequest DECODE is therefore REMOVED:
 // doOnRequest now only emits `[MAKO-BASE] ONREQ called` and reads
-// no registers (the site stays in kSites[], count stays 22). The
+// no registers (the site stays in kSites[], count stays 25). The
 // other P67 hooks are KEPT, with hardening: every heap read now
 // also requires the page to be resident (mincore — msync alone
 // passes on mapped-but-PROT_NONE pages, exactly what #44 hit),
@@ -136,6 +136,27 @@
 // Call order: platformUid -> platformModel -> getTimeZone ->
 // getTimeZoneIdentifier -> getOsVersion -> apiHeaders -> encrypt
 // -> baseUrl.
+//
+// Patch 70 (measurement only): did platformUid RETURN, and did
+// onRequest COMPLETE? Diagnostics #46 proved onRequest runs for
+// the failing requests, platformUid (GAID fetch, 0x718404) is
+// called, but the other six P69 steps + baseUrl() NEVER run, and
+// the request's baseUrl is genuinely EMPTY. Three new entry-only
+// markers (hook count 22 -> 25):
+//   0x718438  platformUid RETURN, cached fast path
+//             (ReturnAsyncNotFutureStub, x0 = stored uid)
+//   0x71851c  platformUid RETURN, main/fresh path (same stub,
+//             x0 = uid reloaded from static field 0x1d68)
+//   0xeb86fc  onRequest handler.next() call site (single next()
+//             site; no resolve()/reject() site exists)
+// platformUid is ASYNC — no plain `ret`; if AdvertisingId::id
+// (0x718484) throws or its Future errors at the AwaitStub
+// (0x718490), NEITHER return site fires. The `ret` at 0x7183f8
+// belongs to the previous function — never hook it.
+// TRY/CATCH HYPOTHESIS REFUTED: no try/catch, no early return, no
+// `ret` anywhere in onRequest (0xeb7ebc–0xeb901c); the only exit is
+// the branch at 0xeb8704 after next(). If platformUid throws,
+// onRequest's Future completes with error and next() never runs.
 //
 // How to read the log (lines appear in order):
 //   only PROCEED-COLLAPSE                  -> mode 1
@@ -180,6 +201,23 @@
 //     the request's baseUrl really is empty; a real URL = the "No
 //     host" error came from elsewhere; still (undecoded) = the
 //     arbiter is still blind, report it plainly, do not guess
+//
+// Patch 70 return/completion markers ([MAKO-BASE], api
+// Mako.Gate.BASE-*):
+//   UID-RET fires -> platformUid RETURNED (GAID fetch completed)
+//   UID-RET never fires while GET-UID fires -> platformUid hangs
+//     or throws (its Future never completes with a value)
+//   NEXT fires -> onRequest completed normally and proceeded (the
+//     request reached URI construction legitimately — which
+//     requires fall-through past encrypt and baseUrl(), so if NEXT
+//     fires but BASEURL-CALL still never does, the baseUrl() call
+//     itself or its hook is the suspect)
+//   NEXT never fires while collapses happen -> onRequest never
+//     completed; the failing request reached URI construction by
+//     another path (or a different Dio/interceptor)
+//   the try/catch hypothesis is REFUTED by the asm — do NOT read
+//     the export as if a catch could swallow the platformUid
+//     throw inside onRequest; there is no catch in onRequest
 //
 // Safety: a Mako update must never crash a clone, so the libapp.so
 // BuildID / snapshot hash is verified BEFORE any hook is installed,
