@@ -5,6 +5,64 @@
 একটাই জিপ। রেপো রুটে আনজিপ করলেই Replace / Add হয়ে যাবে। ভেতরে
 `Clonelab-main/Clonelab-main/` নেস্টেড ফোল্ডার নেই।
 
+## Patch 68 — P67-র crash-ফিক্স: onRequest decode বাদ, mincore hardening (2026-12-04)
+
+## কেন
+- **P67 Mako-কে crash করিয়েছে — regression, জরুরি ফিক্স।** Diagnostics #44: ১৫টা হুক বসার ~০.৫ সেকেন্ড পর native crash — `Fatal signal 11 (SIGSEGV), code 2 (SEGV_ACCERR), fault addr 0x7101931100`, backtrace-এ 0xeb7000 পেজ (ওই পেজে শুধু onRequest হুকটাই থাকে), ৪-byte memcpy হুক callback-এর ভেতরে। **একটাও `[MAKO-BASE]` লাইন আসেনি** — লগ করার আগেই decode-এর ভেতরে crash।
+- **ঠিকানা ভুল ছিল না — তবু crash হয়েছে।** Worker A asm আবার পড়ে প্রমাণ করেছে onRequest-এর addressing ঠিক ছিল: x2 = RequestOptions (cid 3789), baseUrl @0x47, path @0x5b (uri getter-এ `0x6b2cc4: ldur w0, [x1, #0x5b]` + `0x6b2d14: ldur w1, [x0, #0x47]`; `0xeb8588: bl baseUrl()` + `0xeb859c: bl baseUrl=` — receiver x2-slot object)। তবু হুক crash করেছে — তাই **hook-সময়ে ভুল pointer এল কেন, তার root cause প্রমাণিত নয়**, আর decode যেভাবে ship করা হয়েছিল সেভাবে unsafe। মেরামত নয় — decode বাদ দেওয়াই সিদ্ধান্ত।
+
+## কী বদলানো হয়েছে (file:line)
+- **`Bcore/src/main/cpp/Hook/MakoGateHook.cpp`:**
+  - **onRequest decode বাদ (0xeb7ebc):** `doOnRequest` এখন শুধু marker — `[MAKO-BASE] ONREQ called` (api `Mako.Gate.BASE-ONREQ`, BY_DESIGN)। কোনো register পড়ে না, কোনো decode function ডাকে না। সাইট `kSites[]`-তেই আছে — install count **১৫**-ই আছে, `okCount == 15` টেস্ট আর `15/15 hooks installed` লাইন হুবহু আগের মতো।
+  - **mincore hardening (মূল বদল):** নতুন helper `isResidentReadable` — `[addr, addr+len)`-র প্রথম আর শেষ পেজে `mincore()` ডাকে; false ফেরায় যদি mincore != 0 (unmapped) অথবা পেজ resident নয় (vec bit 0)। `isReadable` এখন msync-এর পাশাপাশি এটাও চায় (msync কলগুলো রাখা হয়েছে — belt and braces)। এতে `decompressTagged`, `getCid`/`readU32`, `decodeDartString`, `decodeFieldString` — সব call site-ই একসঙ্গে শক্ত হলো। `decodeDartString`-এর data memcpy-র আগের `isReadable` চেক আগেই ছিল — এখন সেটাও mincore পায়।
+  - **কেন msync যথেষ্ট ছিল না:** msync(MS_ASYNC) শুধু জিজ্ঞেস করে range-টা mapped VMA-র ভেতরে কিনা — mapped-but-PROT_NONE (reserved-but-uncommitted heap) পেজেও 0 ফেরায়, আর পরের memcpy SEGV_ACCERR-এ ভাঙে। #44-র fault addr 0x7101931100 ঠিক এমনই reserved heap region-এ ছিল। mincore বলে পেজটা আসলে resident কিনা — live Dart heap object-এর পেজ সবসময় resident (anonymous heap পেজ কখনো swap হয় না, object allocate করার সময় পেজে লেখা হয়েছিল)। তাই non-resident মানেই decompressed pointer-টা garbage।
+  - **null/Smi guard (decode-এর আগে):** `doDioCtor`-এ x3 — 0 হলে REQ লাইনে `(requestOptions-null)`, Smi হলে `(requestOptions-not-a-pointer)`; `doBaseUrlRet`-এ x0 — `(null)` / `(not-a-pointer)`; `decodeDomainSlot`-এ slot value — `(null)` / `(not-a-pointer)`; `doSetBackup`-এ x1 — `(null)` / `(not-a-pointer)`।
+  - **heap-range চেক যোগ করা হয়নি — ইচ্ছা করেই।** কোডে heap-এর কোনো bound নেই (শুধু x28 থেকে heapBase), আর bound অনুমান করে বসানো হতো guessing। কমেন্টে এটা লেখা আছে।
+  - **decompression formula ছোঁয়া হয়নি** (`heapBase + (int32)(uint32)tagged - 1`) — P64/P65 decode Diagnostics #41/#42/#43-তে কাজ করেছে, তাই প্রমাণিত।
+  - Header কমেন্টে Patch 68 অনুচ্ছেদ; watcherMain-এর কমেন্টে "8 intercepts" → "15 intercepts"।
+  - **ছোঁয়া হয়নি:** P66-র ১০ সেকেন্ড delay (`kInstallDelayMs=10000`), ৮টা পুরোনো হুক, P65 ডিকোডিং, 5000-লাইনের cap তিনটে, `[MAKO-BASE]` ট্যাগ।
+- **`Bcore/src/main/cpp/Hook/MakoGateHook.h` — শুধু ডক:** "8/8 hooks installed" → "15/15 hooks installed" (line 54); Patch 68 অনুচ্ছেদ; decision গাইডে ONREQ এখন marker-only; safety লাইনে "msync + mincore residency page check"।
+- **`Bcore/src/main/java/top/niunaijun/blackbox/app/HookHealth.java` — শুধু কমেন্ট:** "6 intercepts" → "15 intercepts"।
+- **`Bcore/src/main/java/top/niunaijun/blackbox/app/LiveTrace.java` — HEADER-এ এক লাইন:** line 124-এ BASE-ONREQ এখন marker-only (`[MAKO-BASE] ONREQ called`, কোনো baseUrl/path value নেই — Patch 68, Diagnostics #44 SIGSEGV)। Java logic ছোঁয়া হয়নি।
+
+## যা রাখা হয়েছে, কেন (asm প্রমাণ — Worker A)
+- **`doDioCtor` REQ extension (0x6a7bdc, x3=RequestOptions):** field_7=requestOptions প্রমাণিত `0x6a7d48` / `0x6a7da8` store দিয়ে + `IOHttpClientAdapter::_fetch` চেইন `0x6b1f48`→`0x6b2724`→`0x6b2768`→`0x6a7bdc`। cid 3789 চেক আগেই ছিল; P68-এ null/Smi guard যোগ হয়েছে।
+- **`Api.baseUrl()` ret site 0x9e7bc0:** আসলেই `ret` — x0 = interpolated String (`0x9e7bb4: bl _interpolate`, তারপর শুধু LeaveFrame, তারপর `0x9e7bc0: ret`)। null/Smi guard + mincore hardening যোগ হয়েছে।
+- **Domain slot 0xa721e8 / 0xa72284 (`[fp,-0x10]`):** static 0x1d5c; store/load জোড়া `0xa721c8`→`0xa721d0`→`0xa721f4`, `0xa7223c`→`0xa72284`→`0xa72290` — দুই জায়গাতেই slot-এ domain String। null/Smi guard + mincore যোগ হয়েছে।
+- **`_setBackupDomainName` 0xa727dc (x1 = domain String):** `0xa727ec: mov x2,x1`, `0xa728ac: StoreStaticField(0x1d5c, r2)`। null/Smi guard + mincore যোগ হয়েছে।
+- **`getBackupDomainName` entry 0xa721a4:** আসল entry, marker-only — decode-ঝুঁকি নেই, আগের মতোই।
+
+## নতুন লগ লাইন (ফরম্যাট + উদাহরণ)
+- **ONREQ (0xeb7ebc) — বদলেছে:** এখন শুধু `[MAKO-BASE] ONREQ called` — ফায়ার করলেই প্রমাণ onRequest চলেছে, baseUrl/path আর আসে না। আগের `[MAKO-BASE] ONREQ baseUrl=... path=...` ফরম্যাট আর নেই।
+- **REQ (0x6a7bdc):** আগের মতো `[MAKO-BASE] REQ baseUrl=<...> path=<...>`; নতুন guard-ভ্যালু: `(requestOptions-null)`, `(requestOptions-not-a-pointer)`।
+- **BASEURL (0x9e7bc0):** আগের মতো `[MAKO-BASE] BASEURL <value>`; নতুন guard-ভ্যালু: `(null)`, `(not-a-pointer)` (আগের `(not-a-string)` আর নেই)।
+- **DOMAIN / DOMAIN-OK / SETBACKUP:** আগের মতো value লাইন; slot/x1 null বা Smi হলে `(null)` / `(not-a-pointer)`।
+- **Install লাইন বদলায়নি:** `[MAKO-GATE] 15/15 hooks installed`।
+
+## এক্সপোর্ট পড়ার সিদ্ধান্ত-তালিকা (PROCEED-COLLAPSE লাইনের কাছের [MAKO-BASE] লাইন দেখুন) — আপডেট
+- **REQ baseUrl=(empty) + BASEURL `https://api.matchu.app/mako/`** → baseUrl() ঠিক ফেরাচ্ছে, কিন্তু interceptor-এর `baseUrl=()` সেট করছে না (বা সেটের পর মুছে যাচ্ছে) — দোষ interceptor-পথে।
+- **REQ baseUrl=(empty) + BASEURL (empty)** → baseUrl() নিজেই খালি ফেরাচ্ছে — domain খালি (তখন DOMAIN / SETBACKUP দেখুন)।
+- **REQ baseUrl=`https://api.matchu.app/mako/`** → ওই request-এর baseUrl খালি ছিল না — "No host" এরর অন্য জায়গা থেকে (DIO-ERROR লাইন আবার পড়ুন)।
+- **ONREQ একবারও ফায়ার করেনি** → AppInterceptor.onRequest ওই request-এ চলেইনি (Dio call interceptor বাইপাস করেছে)।
+- **ONREQ ফায়ার করেছে** → শুধু এইটুকুই প্রমাণ যে onRequest চলেছে — interceptor baseUrl সেট করেছে কিনা, তা ONREQ আর বলতে পারে না (P68-এ decode বাদ)। বিচারক এখন শুধু **REQ + BASEURL**।
+- **BASEURL-CALL নেই, কিন্তু ONREQ আছে** → onRequest চলেছে, কিন্তু baseUrl() ডাকা হয়নি (interceptor-এর ভেতরের পথ আলাদা)।
+- **DOMAIN / DOMAIN-OK / SETBACKUP একটাও নেই** → প্রমাণ নয়, দুই অর্থ হতে পারে: domain startup-এ (হুক বসার আগে) সেট হয়েছে, অথবা কখনো সেট হয়নি — REQ + BASEURL-ই বিচারক।
+
+## যা প্রমাণিত নয় — সৎভাবে
+- **ONREQ-র baseUrl/path এখন এক্সপোর্ট থেকে জানা যাবে না।** কী লাগবে তা NOT_DONE.md-র Patch 68 অংশে লেখা আছে (hook-সময়ে ভুল pointer-এর root cause + Worker A-র প্যারামিটারে decode-র আবার যাচাই)।
+- **এখানে কম্পাইল করা হয়নি; প্রমাণ শুধু পরের সবুজ extract-triggered GitHub Actions বিল্ড + ফোনে Mako splash পেরিয়ে খোলা (crash ছাড়া) + toast-এর পরপরই নেওয়া fresh Diagnostics এক্সপোর্ট।** Upload-triggered রানের সবুজ বিল্ড প্রমাণ নয় (ওটা পুরোনো কোড বানায়)।
+- **toast-এর কোনো ফিক্স নেই — শুধু মাপা + crash-ফিক্স।** baseUrl কোথায় খালি হচ্ছে জানা গেলেই ফিক্সের সিদ্ধান্ত হবে, পরের প্যাচে।
+
+## এই প্যাচ যা স্পষ্ট করে বলে
+- এখানে কম্পাইল করা হয়নি — প্রমাণ শুধু পরের সবুজ **extract-triggered** GitHub Actions বিল্ড + ফোনে Mako খুলে splash পেরিয়ে লগইন পর্যন্ত যাওয়া (কোনো crash ছাড়া) + toast-এর পরপরই নেওয়া fresh Diagnostics এক্সপোর্ট, যেখানে PROCEED-COLLAPSE-র কাছে বাকি `[MAKO-BASE]` লাইনগুলো থাকবে।
+
+## Patch 68 টেস্ট করার তালিকা (ফোনে)
+1. **সঠিক রানের APK ইনস্টল করতে হবে:** extract-triggered রান সবুজ হলে তার Artifact `CloneLab-debug-apk` ডাউনলোড করে ইনস্টল করবেন (upload-triggered রান পুরোনো কোড বানায় — P46-র শিক্ষা)। Mirror-সমস্যা (আগেরবারের 502-র মতো) হলে "Re-run failed jobs" চাপবেন — কোডের এরর নয়।
+2. Mako খুলুন — **splash (লোগো + ঘুরন্ত চাকা) পেরিয়ে লগইন স্ক্রিন আসতে হবে, কোনো crash ছাড়া।** P67-র crash ছিল হুক বসার ~০.৫ সেকেন্ড পর — splash পেরিয়ে গেলেই crash-ফিক্সের প্রথম প্রমাণ। না এলে সঙ্গে সঙ্গে জানাবেন।
+3. Live Trace-এ `[MAKO-GATE] libapp.so verified, waiting 10s before installing hooks (Patch 66 startup-delay)` লাইন খুঁজুন, তার ~১০ সেকেন্ড পরে `[MAKO-GATE] 15/15 hooks installed` — দুটোই থাকতে হবে। না থাকলে (যেমন 14/15) failed-এর নামটা জানাবেন।
+4. **লগইন চাপার আগে ~১০ সেকেন্ড অপেক্ষা করুন** (launch-এর পর), তারপর Email login (বা Skip) চাপুন যতক্ষণ "Network not stable" toast না আসে — **toast আসার পরপরই** Diagnostics export নিন।
+5. Live Trace-এ PROCEED-COLLAPSE লাইনের ঠিক আগের `[MAKO-BASE]` লাইনগুলো পড়ুন — বিশেষ করে `REQ baseUrl=...`, `BASEURL ...`, আর নতুন `[MAKO-BASE] ONREQ called` — উপরের সিদ্ধান্ত-তালিকা দিয়ে মেলান। কোন লাইনগুলো এল আর কোনগুলো এল না, সেটা জানাবেন।
+
 ## Patch 67 — Api Dio-র baseUrl খালি কেন: সাতটা নতুন measurement হুক + REQ লাইন (2026-12-04)
 
 ## কেন

@@ -51,7 +51,7 @@
 // after Dart-isolate startup instead of in the middle of it, and
 // logs "[MAKO-GATE] libapp.so verified, waiting 10s before
 // installing hooks (Patch 66 startup-delay)" so the export can
-// confirm the delay (the "8/8 hooks installed" line records when
+// confirm the delay (the "15/15 hooks installed" line records when
 // the install actually happened). What was proved/disproved: the
 // torn-instruction patching race is DISPROVED (ShadowHook's patch
 // is one atomic 4-byte store); the install TIMING during startup
@@ -83,9 +83,27 @@
 // baseUrl + path as Mako.Gate.BASE-REQ. Timing caveat: the domain
 // is most likely set at app startup, possibly BEFORE these hooks
 // install (10 s delay), so absent DOMAIN lines do NOT prove the
-// domain was never set — the arbiters are BASE-REQ, BASEURL and
-// BASE-ONREQ. Api.proceed uses Api._dio, not the pusle client
-// (verified — the pusle Dio is separate, never in api.dart).
+// domain was never set — the arbiters are BASE-REQ and BASEURL
+// (ONREQ is a marker only since Patch 68). Api.proceed uses
+// Api._dio, not the pusle client (verified — the pusle Dio is
+// separate, never in api.dart).
+//
+// Patch 68 (REGRESSION FIX for the P67 crash): Diagnostics #44 —
+// P67 crashed Mako with a native SIGSEGV (SEGV_ACCERR, fault addr
+// 0x7101931100) ~0.5 s after the 15 hooks installed, inside the
+// onRequest decode of the x2 RequestOptions. Worker A re-verified
+// the asm: the addressing WAS correct (x2 = RequestOptions, cid
+// 3789, baseUrl @0x47, path @0x5b), so the crash is NOT an
+// addressing error — the root cause of the wrong pointer at hook
+// time is NOT proven. The onRequest DECODE is therefore REMOVED:
+// doOnRequest now only emits `[MAKO-BASE] ONREQ called` and reads
+// no registers (the site stays in kSites[], count stays 15). The
+// other P67 hooks are KEPT, with hardening: every heap read now
+// also requires the page to be resident (mincore — msync alone
+// passes on mapped-but-PROT_NONE pages, exactly what #44 hit),
+// plus explicit null/Smi guards before decoding. ONREQ now only
+// proves the interceptor ran; the baseUrl/path it carried is
+// unanswerable from the export (see NOT_DONE.md, Patch 68).
 //
 // How to read the log (lines appear in order):
 //   only PROCEED-COLLAPSE                  -> mode 1
@@ -97,12 +115,14 @@
 // Patch 67 baseUrl lines ([MAKO-BASE], api Mako.Gate.BASE-*):
 //   BASE-REQ baseUrl=(empty)             -> the failing request
 //     really carried an empty baseUrl (the interceptor did not set
-//     it, or set it to empty) — then read BASEURL + ONREQ to find why
+//     it, or set it to empty) — then read BASEURL to find why
 //   BASE-REQ baseUrl=https://api.<domain>/mako/
 //     -> the baseUrl was NOT empty for that request; the "No host"
 //     error came from somewhere else (re-read the DIO-ERROR line)
 //   ONREQ never fires                   -> AppInterceptor.onRequest
-//     never ran for the request (the Dio call bypassed the interceptor)
+//     never ran for the request (the Dio call bypassed the
+//     interceptor); ONREQ firing proves only that it ran — Patch 68
+//     removed the decode, so it carries no baseUrl/path value
 //   BASEURL https://api.<domain>/mako/   -> baseUrl() returns a
 //     good value, so the empty baseUrl is in the interceptor path
 //     (baseUrl=() never ran, or ran with an empty result)
@@ -115,7 +135,8 @@
 // Safety: a Mako update must never crash a clone, so the libapp.so
 // BuildID / snapshot hash is verified BEFORE any hook is installed,
 // and every Dart-heap read in an interceptor is guarded (null,
-// alignment, msync page check). A hook must never crash the clone.
+// alignment, msync + mincore residency page check). A hook must
+// never crash the clone.
 
 #ifndef BLACKBOX_MAKOGATEHOOK_H
 #define BLACKBOX_MAKOGATEHOOK_H

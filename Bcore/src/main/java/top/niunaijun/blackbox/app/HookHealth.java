@@ -238,7 +238,7 @@ public final class HookHealth {
             // side (watcher started / skipped-not-Mako / failed);
             // "mako.Gate.libapp" and "mako.Gate.hooks" are recorded
             // from native (libapp.so found + build check, and the
-            // 6 intercepts installed). Mako-only — every other
+            // 15 intercepts installed). Mako-only — every other
             // package stays SKIPPED on all three keys.
             {"Mako gate", "mako.Gate.install", "not attempted yet"},
             {"Mako gate", "mako.Gate.libapp", "not attempted yet"},

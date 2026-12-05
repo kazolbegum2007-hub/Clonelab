@@ -178,12 +178,40 @@
 // DOMAIN / DOMAIN-OK / SETBACKUP lines do NOT prove the domain
 // was never set. The arbiters are the REQ line (the effective
 // baseUrl the failing request carried), BASEURL (what baseUrl()
-// returns per request), and ONREQ (whether onRequest ran at all).
+// returns per request), and ONREQ (whether onRequest ran at all —
+// Patch 68: marker only, no value).
 // Api.proceed uses Api._dio, NOT the pusle client — verified:
 // _dio is an instance field, Api._internal builds it and adds
 // AppInterceptor (0x788530); the pusle client (hardcoded
 // "https://api.matchu.app/pusle/api/") is a separate Dio, never
 // referenced in api.dart. The /mako/ baseUrl() is the relevant one.
+//
+// Patch 68 (REGRESSION FIX for the P67 crash — MEASUREMENT ONLY):
+// Diagnostics #44: P67 crashed Mako with a native SIGSEGV
+// (SEGV_ACCERR, fault addr 0x7101931100) ~0.5 s after the 15 hooks
+// installed — a 4-byte memcpy inside the onRequest decode, of a
+// decompressed pointer landing in a mapped-but-unreadable
+// (reserved-but-uncommitted heap) page. Zero [MAKO-BASE] lines:
+// the crash happened during decode, before logging. Worker A
+// re-verified the asm and the onRequest addressing WAS correct
+// (x2 = RequestOptions, cid 3789, baseUrl @0x47, path @0x5b —
+// `0xeb8588: bl baseUrl()` + `0xeb859c: bl baseUrl=` with the
+// x2-slot object as receiver), so the crash is NOT an addressing
+// error — the root cause of the wrong pointer at hook time is NOT
+// proven. Therefore the onRequest DECODE is REMOVED (the site
+// stays in kSites[], count stays 15): doOnRequest now only emits
+// the `[MAKO-BASE] ONREQ called` marker and reads no registers.
+// The other P67 hooks are KEPT, with hardening: every heap read
+// now also requires the page to be resident (mincore — msync
+// alone passes on mapped-but-PROT_NONE pages, which is exactly
+// what #44 hit), plus explicit null/Smi guards before decoding
+// (x3 in doDioCtor, x0 in doBaseUrlRet, the slot value in
+// decodeDomainSlot, x1 in doSetBackup). The arbiters are now
+// BASE-REQ and BASEURL only; ONREQ proves the interceptor ran,
+// nothing more. No heap-range check: no heap bounds exist in
+// this code, and inventing them would be guessing. P66's 10 s
+// delay, the 8 original hooks, P65 decoding, the 5000-line caps
+// and the 15/15 install count are all unchanged.
 
 #include "MakoGateHook.h"
 
@@ -639,6 +667,44 @@ static long pageSizeCached() {
     return ps;
 }
 
+// Patch 68: WHY msync alone was insufficient (Diagnostics #44).
+// P67 crashed Mako with SIGSEGV code 2 (SEGV_ACCERR), fault addr
+// 0x7101931100 — a 4-byte memcpy inside the onRequest decode, of a
+// decompressed pointer that landed in a mapped-but-unreadable page
+// (reserved-but-uncommitted Dart heap region / guard page). msync
+// CANNOT catch that: msync(MS_ASYNC) only asks whether the address
+// range belongs to a mapped VMA — it returns 0 for ANY mapped page,
+// regardless of its permissions, so it passes on a PROT_NONE page
+// and the next memcpy faults with SEGV_ACCERR. mincore CAN: it
+// reports, per page, whether the page is actually resident in
+// memory (vec bit 0). A live Dart heap object's page is always
+// resident — anonymous heap pages are never swapped, and the page
+// was written when the object was allocated — so a non-resident
+// page here means the decompressed pointer is garbage, not a real
+// object. No heap-range check is added: no heap bounds exist in
+// this code (only heapBase from x28), and inventing bounds would
+// be guessing. The decompression formula itself is unchanged —
+// P64/P65 decodes proved it correct in Diagnostics #41/#42/#43.
+static bool isResidentReadable(uintptr_t addr, size_t len) {
+    if (addr == 0 || len == 0) return false;
+    if (addr + len - 1 < addr) return false;  // wrap
+    long ps = pageSizeCached();
+    uintptr_t firstPage = addr & ~(uintptr_t)(ps - 1);
+    uintptr_t lastPage = (addr + len - 1) & ~(uintptr_t)(ps - 1);
+    unsigned char vec = 0;
+    if (::mincore((void *) firstPage, (size_t) ps, &vec) != 0) {
+        return false;  // unmapped
+    }
+    if ((vec & 1) == 0) return false;  // page not resident
+    if (lastPage != firstPage) {
+        if (::mincore((void *) lastPage, (size_t) ps, &vec) != 0) {
+            return false;
+        }
+        if ((vec & 1) == 0) return false;
+    }
+    return true;
+}
+
 // True iff every byte in [addr, addr+len) sits on a mapped page.
 // msync(MS_ASYNC) touches no data — it only faults the page tables —
 // so a bad address fails here instead of segfaulting the Dart isolate.
@@ -651,7 +717,11 @@ static bool isReadable(uintptr_t addr, size_t len) {
     if (::msync((void *) firstPage, 1, MS_ASYNC) != 0) return false;
     if (lastPage != firstPage &&
         ::msync((void *) lastPage, 1, MS_ASYNC) != 0) return false;
-    return true;
+    // Patch 68: msync alone is NOT enough — it passes on mapped-
+    // but-unreadable (PROT_NONE) pages (#44 SEGV_ACCERR). Also
+    // require the pages to be resident (mincore) — every existing
+    // isReadable call site gets the hardening for free.
+    return isResidentReadable(addr, len);
 }
 
 static bool readU32(uintptr_t addr, uint32_t &out) {
@@ -1605,7 +1675,17 @@ static void doDioCtor(shadowhook_cpu_context_t *ctx) {
     // (null sampleKey), like DIO-CTOR — DioException constructions
     // are rare enough, and the REQ line next to the DIO-CTOR line
     // is what the next export is read from.
-    std::string req = decodeRequestOptions(ctx->regs[3], heapBase);
+    // Patch 68: explicit null/Smi guard on x3 before decoding —
+    // a null or Smi register must log as such, never be decoded.
+    uint64_t x3 = ctx->regs[3];
+    std::string req;
+    if (x3 == 0) {
+        req = "(requestOptions-null)";
+    } else if ((x3 & 1) == 0) {
+        req = "(requestOptions-not-a-pointer)";
+    } else {
+        req = decodeRequestOptions(x3, heapBase);
+    }
     std::string baseValue = "[MAKO-BASE] REQ " + req;
     emitMakoTrace("Mako.Gate.BASE-REQ", "BY_DESIGN", baseValue, true,
                   "ok", nullptr);
@@ -1628,36 +1708,46 @@ static void onDioCtor(shadowhook_cpu_context_t *ctx, void *data) {
 // ---------------------------------------------------------------------------
 // Patch 67: baseUrl measurement. All seven sites are pre-hooks on
 // VERIFIED addresses (see the header comment); every field read is
-// cid-verified and msync-guarded through the existing helpers; any
-// decode failure logs the reason and continues; no register or
-// memory is ever modified. Tag is [MAKO-BASE], api prefix
-// Mako.Gate.BASE-. All lines use a null sampleKey (record every
-// call): onRequest / baseUrl() fire once per Api request, and the
-// domain hooks fire at most a few times per process — none of them
-// can flood the 500-line Mako cap, and sampling at 1/sec could fold
-// away exactly the login attempt the export is for. AppInterceptor
-// is added only to Api._dio (Api._internal), so onRequest fires
-// only for Api requests — never for other Dio clients in the app.
+// cid-verified and guarded through the existing helpers (msync +
+// mincore residency — Patch 68, see isResidentReadable); any decode
+// failure logs the reason and continues; no register or memory is
+// ever modified. Tag is [MAKO-BASE], api prefix Mako.Gate.BASE-.
+// All lines use a null sampleKey (record every call): onRequest /
+// baseUrl() fire once per Api request, and the domain hooks fire at
+// most a few times per process — none of them can flood the 500-line
+// Mako cap, and sampling at 1/sec could fold away exactly the login
+// attempt the export is for. AppInterceptor is added only to
+// Api._dio (Api._internal), so onRequest fires only for Api
+// requests — never for other Dio clients in the app.
 // Timing caveat: the domain hooks (DOMAIN-MGR / DOMAIN / DOMAIN-OK
 // / SETBACKUP) may legitimately never fire — the domain is most
 // likely set at app startup, before these hooks install (10 s
 // delay). Absence of those lines does NOT prove the domain was
-// never set; the arbiters are BASE-REQ, BASEURL and BASE-ONREQ.
+// never set; the arbiters are BASE-REQ and BASEURL. Patch 68:
+// ONREQ is a marker only (the onRequest decode was removed after
+// Diagnostics #44) — it proves the interceptor ran, nothing more.
 // ---------------------------------------------------------------------------
 
-// AppInterceptor.onRequest entry (0xeb7ebc): x2 is the RequestOptions
-// BEFORE the interceptor sets baseUrl (it loads options from
-// [fp,-0xc8] at 0xeb858c, calls baseUrl() at 0xeb8588, then
-// baseUrl=() at 0xeb859c). Firing proves onRequest ran for the
-// request; the baseUrl here is the Dio's own (unset) value.
+// Patch 68: AppInterceptor.onRequest entry (0xeb7ebc) — MARKER
+// ONLY, no decode. Diagnostics #44 proved the P67 decode here is
+// unsafe as shipped: the hook crashed Mako with SIGSEGV
+// (SEGV_ACCERR, fault addr 0x7101931100) ~0.5 s after install,
+// inside the decode of the x2 RequestOptions — before it could
+// log a single [MAKO-BASE] line. Worker A re-verified the asm and
+// the addressing WAS correct (x2 = RequestOptions, cid 3789,
+// baseUrl @0x47, path @0x5b — `0xeb8588: bl baseUrl()` with the
+// x2-slot object as receiver, `0xeb859c: bl baseUrl=`), so the
+// crash is NOT an addressing error — the root cause of the wrong
+// pointer at hook time is NOT proven. The decode is therefore
+// REMOVED, not repaired: this callback reads NO registers and
+// calls NO decode function. Firing alone proves onRequest ran for
+// the request; the baseUrl/path it carried is now unanswerable
+// from the export (see NOT_DONE.md, Patch 68). The site stays in
+// kSites[] so the install count stays 15.
 static void doOnRequest(shadowhook_cpu_context_t *ctx) {
-    if (ctx == nullptr) return;
-    uint64_t heapBase = heapBaseFrom(ctx);
-    if (heapBase == 0) return;
-    std::string value = "[MAKO-BASE] ONREQ " +
-                        decodeRequestOptions(ctx->regs[2], heapBase);
-    emitMakoTrace("Mako.Gate.BASE-ONREQ", "BY_DESIGN", value, true,
-                  "ok", nullptr);
+    (void) ctx;
+    emitMakoTrace("Mako.Gate.BASE-ONREQ", "BY_DESIGN",
+                  "[MAKO-BASE] ONREQ called", true, "ok", nullptr);
 }
 
 // Api.baseUrl() entry (0x9e7b50): a one-line "called" marker —
@@ -1684,8 +1774,10 @@ static void doBaseUrlRet(shadowhook_cpu_context_t *ctx) {
     if (heapBase == 0) return;
     uint64_t x0 = ctx->regs[0];
     std::string value;
-    if ((x0 & 1) == 0) {
-        value = "[MAKO-BASE] BASEURL (not-a-string)";
+    if (x0 == 0) {
+        value = "[MAKO-BASE] BASEURL (null)";
+    } else if ((x0 & 1) == 0) {
+        value = "[MAKO-BASE] BASEURL (not-a-pointer)";
     } else {
         std::string s;
         if (decodeDartString(x0, heapBase, s, 100)) {
@@ -1729,7 +1821,8 @@ static std::string decodeDomainSlot(shadowhook_cpu_context_t *ctx,
     if (!isReadable(slot, sizeof(uint64_t))) return "(slot-unreadable)";
     uint64_t tagged = 0;
     std::memcpy(&tagged, (const void *) slot, sizeof(tagged));
-    if ((tagged & 1) == 0) return "(not-a-string)";
+    if (tagged == 0) return "(null)";
+    if ((tagged & 1) == 0) return "(not-a-pointer)";
     std::string s;
     if (!decodeDartString(tagged, heapBase, s, 100)) return "(undecoded)";
     return s.empty() ? "(empty)" : s;
@@ -1760,8 +1853,10 @@ static void doSetBackup(shadowhook_cpu_context_t *ctx) {
     if (heapBase == 0) return;
     uint64_t x1 = ctx->regs[1];
     std::string value;
-    if ((x1 & 1) == 0) {
-        value = "[MAKO-BASE] SETBACKUP (not-a-string)";
+    if (x1 == 0) {
+        value = "[MAKO-BASE] SETBACKUP (null)";
+    } else if ((x1 & 1) == 0) {
+        value = "[MAKO-BASE] SETBACKUP (not-a-pointer)";
     } else {
         std::string s;
         if (decodeDartString(x1, heapBase, s, 100)) {
@@ -2043,7 +2138,7 @@ static void installHooks(uintptr_t base) {
 // Flutter engine, after CloneLab's own init), verifies the build,
 // waits kInstallDelayMs (Patch 66: past Dart-isolate startup —
 // installing the instant libapp.so appears intermittently hangs
-// Mako on the splash screen, P63 regression), then installs the 8
+// Mako on the splash screen, P63 regression), then installs the 15
 // intercepts. Exits after the 10-minute timeout with a log line if
 // libapp.so never appeared (e.g. Mako is not installed in this
 // virtual user — the common case, not an error).
