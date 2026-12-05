@@ -5,6 +5,17 @@
 একটাই জিপ। রেপো রুটে আনজিপ করলেই Replace / Add হয়ে যাবে। ভেতরে
 `Clonelab-main/Clonelab-main/` নেস্টেড ফোল্ডার নেই।
 
+## Patch 75 — P74 বিল্ড ফেলের ফিক্স: setStatvfsProfile anonymous namespace-র ভেতরে লেখা ছিল (2026-12-05)
+
+## কেন — P74-র build log (logs_128502279690.zip)
+- native build `:Bcore:externalNativeBuildDebug`-এ ফেল করেছে, সব error একটাই কারণ: `NativeIOHook.cpp:1951:20: error: cannot define or redeclare 'setStatvfsProfile' here because namespace '' does not enclose namespace 'NativeIOHook'` (২৮টা error লাইন, সব একই — একাধিক ABI-তে repeat)।
+- কারণ: `NativeIOHook.cpp`-র লাইন ৯৯-এ `namespace {` (anonymous namespace) খোলে, বন্ধ হয় লাইন ২৮২২-এ — আর P73-র `setStatvfsProfile` ডেফিনিশন লাইন ১৯৫১-এ ওই anonymous namespace-র ভেতরে লেখা হয়েছিল, `NativeIOHook::` qualifier দিয়ে। C++-এ অন্য namespace-র ভেতর থেকে কোনো class-এর member define করা যায় না। ফাইলের বাকি সব `NativeIOHook::` ডেফিনিশন (install, initTrace, traceReady...) ঠিকই namespace বন্ধ হওয়ার পরে global scope-এ আছে — শুধু এই একটাই ভুল জায়গায় ছিল।
+
+## কী বদলানো হয়েছে (file:line)
+- **`Bcore/src/main/cpp/Hook/NativeIOHook.cpp`:** `setStatvfsProfile` ডেফিনিশন (কমেন্ট সহ) anonymous namespace-র ভেতর থেকে সরিয়ে `} // namespace`-র ঠিক পরে, `install()`-এর আগে বসানো হয়েছে — ফাইলের বাকি member ডেফিনিশনের মতোই global scope-এ। ফাংশনের বডি একদম এক (atomics-এ store, validation একই) — anonymous namespace-র member global scope থেকে দেখা যায়, তাই `s_statvfsTotalBlocks`/`s_statvfsBaseFreeBlocks` এখনো access করা যায় (install()-ও একইভাবে `doInstallLocked`/`g_installMutex` access করে)।
+- আর কিছু বদলানো হয়নি — P74-র CursorFactory ফিক্স আর P73-র তিনটে আইটেম যেমন ছিল তেমনই আছে।
+- যাচাই: namespace বন্ধ হওয়ার আগে আর কোনো `NativeIOHook::` ডেফিনিশন নেই (শুধু ২টা কমেন্ট); brace/paren/bracket balance 0/0/0; BoxCore.cpp-র JNI call (`NativeIOHook::setStatvfsProfile`) আর header-র declaration অপরিবর্তিত।
+
 ## Patch 74 — P73 বিল্ড ফেলের ফিক্স: CursorFactory import ভুল ছিল (2026-12-05)
 
 ## কেন — P73-র build log (logs_128494463961.zip)

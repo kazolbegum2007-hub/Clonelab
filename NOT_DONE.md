@@ -631,6 +631,12 @@ Hook audit-এ ইচ্ছা করে নেওয়া হয়নি:
 - **xCam / C Lab — HALTED, কখনো নয়।**
 - **ফোন-টেস্টে যাচাই বাকি** — বিল্ড সবুজ; toast-এর পরপরই নেওয়া এক্সপোর্টে Live Trace-এ `[MAKO-GATE]` throw-সাইট লাইন (মোড), Hook Health-এ `mako.Gate.install` OK + `mako.Gate.libapp` / `mako.Gate.hooks`-এর status/reason, অন্য অ্যাপে তিনটেই SKIPPED।
 
+## Patch 75-এ নেই (2026-12-05)
+- **এই ফিক্সটা শুধু native কম্পাইল error-র — P74/P73-র কোনো আচরণ বদলানো হয়নি।** বদলেছে ১টা ফাংশন ডেফিনিশনের জায়গা (anonymous namespace-র ভেতর থেকে global scope-এ); বডি একদম এক।
+- **এখানে কম্পাইল করা হয়নি; প্রমাণ শুধু পরের সবুজ extract-triggered GitHub Actions বিল্ড + ফোনে Mako খুলে Diagnostics এক্সপোর্ট।** Build log-এ এই namespace error ছাড়া আর error ছিল না। কিন্তু Java task পেরিয়ে native task-এ পৌঁছনোই এই প্রথম (P73/P74 Java-তে থেমেছিল) — তাই native-এ আরো লুকানো error থাকলে পরের বিল্ডে ধরা পড়বে।
+- **শিক্ষা (P74-র মতোই):** C++-এ qualified member ডেফিনিশন (`ClassName::method`) সবসময় ওই class-এর namespace-এ (বা global scope-এ) লিখতে হয় — anonymous namespace-র ভেতরে নয়। পরের প্যাচ থেকে native ফাইলে নতুন member ডেফিনিশন যোগ করলে জায়গাটা হাতে যাচাই করতে হবে।
+- বাকি সব P74/P73-র NOT_DONE-ই বহাল (maps CANNOT, public IP CANNOT, dataDir real, File.getFreeSpace real, fstatvfs/statfs হুক হয়নি, getToken যাচাই হয়নি, PersonaConsistency FID লেখা পুরোনো, vcam ফিক্স নেই, xCam HALTED)।
+
 ## Patch 74-এ নেই (2026-12-05)
 - **এই ফিক্সটা শুধু কম্পাইল error-র — P73-র তিনটে আইটেমে কোনো আচরণ বদলানো হয়নি।** বদলেছে ৩টা লাইন (১টা import মুছে, ২টা `CursorFactory.class` → `SQLiteDatabase.CursorFactory.class`)।
 - **এখানে কম্পাইল করা হয়নি; প্রমাণ শুধু পরের সবুজ extract-triggered GitHub Actions বিল্ড + ফোনে Mako খুলে Diagnostics এক্সপোর্ট।** Build log-এ এই ৩টা ছাড়া আর error ছিল না, আর Kotlin ফাইলের cross-reference (FID/common-packages method, layout ID, strings) হাতে যাচাই করা হয়েছে — কিন্তু Kotlin কম্পাইল এখনো হয়নি (বিল্ড Java task-এ থেমেছিল), তাই Kotlin-এ লুকানো error থাকলে পরের বিল্ডে ধরা পড়বে।

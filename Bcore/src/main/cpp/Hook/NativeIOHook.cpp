@@ -1945,15 +1945,6 @@ static unsigned long long nextStatvfsJitterU64() {
     return state * 0x2545F4914F6CDD1DULL;
 }
 
-// Patch 73: JNI-pushed profile (see NativeCore.setStatvfsProfile).
-// Invalid values (non-positive, or base free outside (0, total))
-// are ignored — the current profile stands.
-void NativeIOHook::setStatvfsProfile(long long totalBlocks, long long baseFreeBlocks) {
-    if (totalBlocks <= 0 || baseFreeBlocks <= 0 || baseFreeBlocks >= totalBlocks) return;
-    s_statvfsTotalBlocks.store(totalBlocks, std::memory_order_relaxed);
-    s_statvfsBaseFreeBlocks.store(baseFreeBlocks, std::memory_order_relaxed);
-}
-
 // bionic's struct statvfs64 is field-for-field identical to struct
 // statvfs (same fields, same order, same types — verified against
 // AOSP libc/include/sys/statvfs.h), so one fill helper serves both
@@ -2820,6 +2811,18 @@ void doInstallLocked() {
 }
 
 } // namespace
+
+// Patch 73: JNI-pushed profile (see NativeCore.setStatvfsProfile).
+// Moved here (Patch 75): this definition must live at global scope,
+// after the anonymous namespace closes — a NativeIOHook:: member
+// cannot be defined from inside the anonymous namespace.
+// Invalid values (non-positive, or base free outside (0, total))
+// are ignored — the current profile stands.
+void NativeIOHook::setStatvfsProfile(long long totalBlocks, long long baseFreeBlocks) {
+    if (totalBlocks <= 0 || baseFreeBlocks <= 0 || baseFreeBlocks >= totalBlocks) return;
+    s_statvfsTotalBlocks.store(totalBlocks, std::memory_order_relaxed);
+    s_statvfsBaseFreeBlocks.store(baseFreeBlocks, std::memory_order_relaxed);
+}
 
 void NativeIOHook::install() {
     std::lock_guard<std::mutex> lock(g_installMutex);
