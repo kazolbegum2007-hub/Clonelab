@@ -5,6 +5,20 @@
 একটাই জিপ। রেপো রুটে আনজিপ করলেই Replace / Add হয়ে যাবে। ভেতরে
 `Clonelab-main/Clonelab-main/` নেস্টেড ফোল্ডার নেই।
 
+## Patch 74 — P73 বিল্ড ফেলের ফিক্স: CursorFactory import ভুল ছিল (2026-12-05)
+
+## কেন — P73-র build log (logs_128494463961.zip)
+- extract-triggered run `:Bcore:compileDebugJavaWithJavac`-এ ফেল করেছে, ঠিক ৩টা error — তিনটাই একটাই কারণ।
+- `BActivityThread.java:19: error: cannot find symbol` — `import android.database.CursorFactory;` — `android.database` package-এ `CursorFactory` নামে কোনো class নেই। `CursorFactory` আসলে `android.database.sqlite.SQLiteDatabase`-র ভেতরের nested interface (`SQLiteDatabase.CursorFactory`)। P72-র data-path SQLite হুক (openDatabase overloads) এই ভুল import লিখেছিল, আর P73 সেটা অপরিবর্তিত নিয়েছিল — তাই P72-র বিল্ডও একই জায়গায় ফেল করত।
+- বাকি ২টা error একই কারণে: লাইন ২৫৬৭ আর ২৫৮২-তে `CursorFactory.class` resolve হয়নি।
+
+## কী বদলানো হয়েছে (file:line)
+- **`Bcore/src/main/java/top/niunaijun/blackbox/app/BActivityThread.java`:** ৩ লাইন —
+  - লাইন ১৯: ভুল `import android.database.CursorFactory;` মুছে ফেলা।
+  - লাইন ২৫৬৭ আর ২৫৮২: `CursorFactory.class` → `SQLiteDatabase.CursorFactory.class` (SQLiteDatabase আগেই import করা ছিল, লাইন ২১)।
+- আর কিছু বদলানো হয়নি — P73-র তিনটে আইটেম (FID, StatFs, common-packages) যেমন ছিল তেমনই আছে।
+- যাচাই: `DatabaseErrorHandler` (`android.database.DatabaseErrorHandler`) আসল class — ঠিক আছে। `MatrixCursor` import-ও আসল। Kotlin ↔ Java cross-reference সব মেলে (FID/common-packages method, layout ID, strings)। Build log-এ এই ৩টা ছাড়া আর কোনো error ছিল না।
+
 ## Patch 73 — Firebase ID বদলানো যায়, storage Java==native + প্রতিবার নতুন free, host package-র বদলে common-packages তালিকা (2026-12-05)
 
 ## কেন — Patch 72-র তিনটে ফাঁক, ব্যবহারকারীর সিদ্ধান্ত অনুযায়ী

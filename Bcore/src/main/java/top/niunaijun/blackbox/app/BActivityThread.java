@@ -16,7 +16,6 @@ import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ProviderInfo;
 import android.content.pm.ServiceInfo;
-import android.database.CursorFactory;
 import android.database.DatabaseErrorHandler;
 import android.database.sqlite.SQLiteDatabase;
 import android.net.ConnectivityManager;
@@ -2564,7 +2563,7 @@ public class BActivityThread extends IBActivityThread.Stub {
         StringBuilder missing = new StringBuilder();
         try {
             Method openString3 = SQLiteDatabase.class.getMethod("openDatabase",
-                    String.class, CursorFactory.class, int.class);
+                    String.class, SQLiteDatabase.CursorFactory.class, int.class);
             Pine.hook(openString3, new MethodHook() {
                 @Override
                 public void beforeCall(Pine.CallFrame callFrame) {
@@ -2579,7 +2578,7 @@ public class BActivityThread extends IBActivityThread.Stub {
         }
         try {
             Method openString4 = SQLiteDatabase.class.getMethod("openDatabase",
-                    String.class, CursorFactory.class, int.class, DatabaseErrorHandler.class);
+                    String.class, SQLiteDatabase.CursorFactory.class, int.class, DatabaseErrorHandler.class);
             Pine.hook(openString4, new MethodHook() {
                 @Override
                 public void beforeCall(Pine.CallFrame callFrame) {

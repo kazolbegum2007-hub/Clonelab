@@ -631,6 +631,12 @@ Hook audit-এ ইচ্ছা করে নেওয়া হয়নি:
 - **xCam / C Lab — HALTED, কখনো নয়।**
 - **ফোন-টেস্টে যাচাই বাকি** — বিল্ড সবুজ; toast-এর পরপরই নেওয়া এক্সপোর্টে Live Trace-এ `[MAKO-GATE]` throw-সাইট লাইন (মোড), Hook Health-এ `mako.Gate.install` OK + `mako.Gate.libapp` / `mako.Gate.hooks`-এর status/reason, অন্য অ্যাপে তিনটেই SKIPPED।
 
+## Patch 74-এ নেই (2026-12-05)
+- **এই ফিক্সটা শুধু কম্পাইল error-র — P73-র তিনটে আইটেমে কোনো আচরণ বদলানো হয়নি।** বদলেছে ৩টা লাইন (১টা import মুছে, ২টা `CursorFactory.class` → `SQLiteDatabase.CursorFactory.class`)।
+- **এখানে কম্পাইল করা হয়নি; প্রমাণ শুধু পরের সবুজ extract-triggered GitHub Actions বিল্ড + ফোনে Mako খুলে Diagnostics এক্সপোর্ট।** Build log-এ এই ৩টা ছাড়া আর error ছিল না, আর Kotlin ফাইলের cross-reference (FID/common-packages method, layout ID, strings) হাতে যাচাই করা হয়েছে — কিন্তু Kotlin কম্পাইল এখনো হয়নি (বিল্ড Java task-এ থেমেছিল), তাই Kotlin-এ লুকানো error থাকলে পরের বিল্ডে ধরা পড়বে।
+- **Parse-check কম্পাইল-check নয় — শিক্ষা।** P72/P73-তে Java parse ঠিক ছিল, কিন্তু ভুল import শুধু কম্পাইলে ধরা পড়ে। পরের প্যাচ থেকে সব import-এর symbol হাতে যাচাই করতে হবে (nested class-এর ক্ষেত্রে enclosing class দিয়ে লিখতে হবে)।
+- বাকি সব P73-র NOT_DONE-ই বহাল (maps CANNOT, public IP CANNOT, dataDir real, File.getFreeSpace real, fstatvfs/statfs হুক হয়নি, getToken যাচাই হয়নি, PersonaConsistency FID লেখা পুরোনো, vcam ফিক্স নেই, xCam HALTED)।
+
 ## Patch 73-এ নেই (2026-12-05)
 - **এখানে কম্পাইল করা হয়নি; প্রমাণ শুধু পরের সবুজ extract-triggered GitHub Actions বিল্ড + ফোনে Mako খুলে Diagnostics এক্সপোর্ট।** তিনটে আইটেম (FID stored-value, StatFs Java হুক + randomized free, common-packages) — কোড-পড়া যাচাই, কম্পাইল-প্রমাণ নয়। Upload-triggered রানের সবুজ বিল্ড প্রমাণ নয় (ওটা পুরোনো কোড বানায়)। Native jitter গণিত g++ harness-এ ২০০,০০০ read-এ পরীক্ষা করা হয়েছে (total সবসময় exact, free ±1%-এর ভেতরে, ২০০,০০০/২০০,০০০ বার নতুন মান) — কিন্তু সেটা harness, ফোন নয়।
 - **`/proc/self/maps` লুকানো যায় না — CANNOT (সত্যিই অসম্ভব)।** libblackbox.so maps-এ দেখা যাবেই (P72-র মতোই)।
