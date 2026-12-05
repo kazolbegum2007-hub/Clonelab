@@ -15,7 +15,7 @@
 //       function of the server's timestamp header)
 //   (4) server business "status" != 200
 //
-// This file hooks the 15 proven addresses in Mako's libapp.so with
+// This file hooks the 22 proven addresses in Mako's libapp.so with
 // ShadowHook (intercept, NOT replace: the pre-callback runs and the
 // original instruction then executes untouched) and logs which mode
 // fires through the existing Diagnostics channel (LiveTrace +
@@ -51,7 +51,7 @@
 // after Dart-isolate startup instead of in the middle of it, and
 // logs "[MAKO-GATE] libapp.so verified, waiting 10s before
 // installing hooks (Patch 66 startup-delay)" so the export can
-// confirm the delay (the "15/15 hooks installed" line records when
+// confirm the delay (the "22/22 hooks installed" line records when
 // the install actually happened). What was proved/disproved: the
 // torn-instruction patching race is DISPROVED (ShadowHook's patch
 // is one atomic 4-byte store); the install TIMING during startup
@@ -66,7 +66,7 @@
 // Diagnostics #42/#43 proved the login failure is ArgumentError
 // "No host specified in URI user/check_email" / "channels/status"
 // — the Dio request URI has no host because the Api Dio's baseUrl
-// is EMPTY in CloneLab. Seven new intercepts (8 -> 15), all
+// is EMPTY in CloneLab. Seven new intercepts (P67), all
 // verified against the Blutter asm (api.dart, domainName_manager.dart):
 //   0xeb7ebc  AppInterceptor.onRequest entry (x2 = RequestOptions,
 //             before the interceptor sets baseUrl)
@@ -78,8 +78,10 @@
 //   0xa72284  "Success getBackupDomainName-->" site (same slot)
 //   0xa727dc  DomainNameManager._setBackupDomainName entry (x1 = domain)
 // The DioException constructor hook (0x6a7bdc) now also reads x3
-// (RequestOptions, cid 3789 — baseUrl @0x47, path @0x5b, both
-// compressed String pointers; 0x47 NOT 0x48) and logs the EFFECTIVE
+// (RequestOptions, cid 3789 — baseUrl @0x48, path @0x5c, both
+// compressed String pointers; Patch 69 corrects P67's 0x47/0x5b —
+// the asm immediate is one less than the real offset because the
+// register holds a tagged pointer) and logs the EFFECTIVE
 // baseUrl + path as Mako.Gate.BASE-REQ. Timing caveat: the domain
 // is most likely set at app startup, possibly BEFORE these hooks
 // install (10 s delay), so absent DOMAIN lines do NOT prove the
@@ -90,20 +92,50 @@
 //
 // Patch 68 (REGRESSION FIX for the P67 crash): Diagnostics #44 —
 // P67 crashed Mako with a native SIGSEGV (SEGV_ACCERR, fault addr
-// 0x7101931100) ~0.5 s after the 15 hooks installed, inside the
+// 0x7101931100) ~0.5 s after the hooks installed, inside the
 // onRequest decode of the x2 RequestOptions. Worker A re-verified
 // the asm: the addressing WAS correct (x2 = RequestOptions, cid
-// 3789, baseUrl @0x47, path @0x5b), so the crash is NOT an
+// 3789, baseUrl @0x48, path @0x5c), so the crash is NOT an
 // addressing error — the root cause of the wrong pointer at hook
 // time is NOT proven. The onRequest DECODE is therefore REMOVED:
 // doOnRequest now only emits `[MAKO-BASE] ONREQ called` and reads
-// no registers (the site stays in kSites[], count stays 15). The
+// no registers (the site stays in kSites[], count stays 22). The
 // other P67 hooks are KEPT, with hardening: every heap read now
 // also requires the page to be resident (mincore — msync alone
 // passes on mapped-but-PROT_NONE pages, exactly what #44 hit),
 // plus explicit null/Smi guards before decoding. ONREQ now only
 // proves the interceptor ran; the baseUrl/path it carried is
 // unanswerable from the export (see NOT_DONE.md, Patch 68).
+//
+// Patch 69 (measurement only): WHERE does onRequest stop?
+// Diagnostics #45 proved onRequest (0xeb7ebc) DOES run for the
+// failing requests but Api.baseUrl() (0x9e7b50) NEVER runs. Seven
+// new ENTRY-ONLY marker hooks (hook count 15 -> 22) on the steps
+// inside onRequest, all verified against the Blutter asm — every
+// `bl` target inside onRequest matches its entry:
+//   0xeb871c  AESKits::encrypt (api.dart:863) — 0xeb856c is the
+//             CALL SITE inside onRequest, not the entry
+//   0x718404  DeviceHelper.platformUid (device_utils.dart:694)
+//   0x717d24  DeviceHelper.platformModel (device_utils.dart:85)
+//   0x9acbfc  DeviceHelper.getTimeZone (device_utils.dart:903,
+//             SYNCHRONOUS, not async)
+//   0x9ac828  Locate.getTimeZoneIdentifier (location.dart:12886)
+//   0x715eb4  DeviceHelper.getOsVersion (device_utils.dart:13)
+//   0x9e7360  AppInterceptor.apiHeaders (api.dart:3094)
+// Each marker is the P68 onRequest precedent: `(void) ctx;` + one
+// emit, no register reads, no decoding. Branch analysis: NO
+// conditional branch in onRequest 0xeb8288–0xeb8588 can skip the
+// baseUrl() call and NO ret/exit exists there — only an EXCEPTION
+// can stop it (encrypt Await 0xeb857c, `int::parse` 0xeb855c, or a
+// getter/apiHeaders await). LAZY-INIT CACHING CAVEAT: each getter
+// is skipped on repeat requests once its field is cached, so only
+// a FIRST request's marker sequence is diagnostic. Patch 69 also
+// corrects the RequestOptions offsets: baseUrl @0x48, path @0x5c
+// (P67's 0x47/0x5b were the asm immediates — the register holds a
+// tagged pointer, so the real offset is the immediate + 1).
+// Call order: platformUid -> platformModel -> getTimeZone ->
+// getTimeZoneIdentifier -> getOsVersion -> apiHeaders -> encrypt
+// -> baseUrl.
 //
 // How to read the log (lines appear in order):
 //   only PROCEED-COLLAPSE                  -> mode 1
@@ -131,6 +163,23 @@
 //   DOMAIN / DOMAIN-OK / SETBACKUP absent -> the domain was set at
 //     startup before the hooks installed, or never set — NOT proof
 //     either way; BASE-REQ + BASEURL decide
+//
+// Patch 69 gate markers ([MAKO-BASE], api Mako.Gate.BASE-*):
+//   a getter fires but the NEXT one never does ON A FIRST REQUEST
+//     -> onRequest stopped at the previous getter (it hangs or
+//     throws there); on a repeat request an absent getter marker
+//     proves NOTHING (lazy-init cache skips it)
+//   GET-HDRS fires but ENCRYPT never does -> the stop is between
+//     apiHeaders and encrypt (timestamp / options-map reads /
+//     `int::parse` at 0xeb855c)
+//   ENCRYPT fires but BASEURL-CALL never does -> the stop is the
+//     encrypt Await at 0xeb857c (or `int::parse` just before it)
+//   BASEURL-CALL fires -> onRequest reached the baseUrl() call;
+//     read the BASEURL value
+//   REQ now decodes (baseUrl=<value> path=<value>) -> (empty) =
+//     the request's baseUrl really is empty; a real URL = the "No
+//     host" error came from elsewhere; still (undecoded) = the
+//     arbiter is still blind, report it plainly, do not guess
 //
 // Safety: a Mako update must never crash a clone, so the libapp.so
 // BuildID / snapshot hash is verified BEFORE any hook is installed,

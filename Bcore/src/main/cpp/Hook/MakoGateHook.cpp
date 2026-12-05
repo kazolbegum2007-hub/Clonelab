@@ -148,8 +148,8 @@
 // request URI has NO host because the Api Dio's baseUrl is EMPTY in
 // CloneLab, so the request fails at URI construction before any
 // network I/O (DNS for api.matchu.app works in the same run, from
-// OTHER components). Seven new intercepts (hook count 8 -> 15),
-// all verified against the Blutter asm before writing
+// OTHER components). Seven new intercepts (P67; P69 adds seven
+// more, total 22), all verified against the Blutter asm before writing
 // (~/workspace/mako-apk/blutter-out/asm/whisper/http/api.dart and
 // domainName_manager.dart):
 //   0xeb7ebc  AppInterceptor.onRequest entry — x2 is the
@@ -166,12 +166,26 @@
 // Plus the DioException constructor hook (0x6a7bdc) now also reads
 // x3, the RequestOptions the failing request carried, and logs its
 // EFFECTIVE baseUrl + path. RequestOptions: cid 3789, size 108;
-// baseUrl is at real+0x47 and path at real+0x5b — both 32-bit
-// compressed pointers to Strings. CORRECTION: 0x47, NOT 0x48 —
-// 0x48 was the Field-METADATA offset; every generated instruction
-// uses +0x47 (`_uri` getter: `ldur w1,[x0,#0x47]`; ctor stores
-// path at `stur w0,[x8,#0x5b]`). A hook reading 0x48 reads a
-// shifted/garbage pointer.
+// baseUrl is at real+0x48 and path at real+0x5c — both 32-bit
+// compressed pointers to Strings. Patch 69 CORRECTION of the P67
+// claim (0x47/0x5b were WRONG): the register holds a TAGGED
+// pointer (real+1), so the asm immediate is one less than the real
+// offset — the file's own proven convention (ApiException code @8
+// from `stur x0,[x1,#7]`, message @16 from `stur w0,[x1,#0xf]`,
+// Response statusCode @20 from `ldur w1,[x0,#0x13]`). The `_uri`
+// getter loads baseUrl with `ldur w1,[x0,#0x47]` from `this` (x0,
+// tagged) and path with `ldur w0,[x1,#0x5b]` from `this` (x1,
+// tagged), so the real offsets are 0x48/0x5c; the ctor stores path
+// at `stur w0,[x8,#0x5b]` into the tagged new object (x8 — the
+// following `ldurb w16,[x8,#-1]` write-barrier tag read proves it
+// is tagged), consistent. The P67 claim that "0x48 was the
+// Field-METADATA offset" was wrong — a Blutter field-metadata
+// offset IS a real offset (like `lenOffset:8`/`dataOffset:16`,
+// which work), so metadata 0x48 AGREES with asm #0x47. Reading
+// one byte low yields a shifted word that fails decompressTagged
+// alignment/readability or the String-cid check -> `(undecoded)`
+// for both fields, every time — exactly Diagnostics #45 (6/6),
+// while the object-level cid-3789 check passed.
 // Timing caveat (read the export with this in mind): the
 // DomainNameManager most likely sets the domain at APP STARTUP,
 // possibly BEFORE these hooks install (10 s delay) — so absent
@@ -188,18 +202,18 @@
 //
 // Patch 68 (REGRESSION FIX for the P67 crash — MEASUREMENT ONLY):
 // Diagnostics #44: P67 crashed Mako with a native SIGSEGV
-// (SEGV_ACCERR, fault addr 0x7101931100) ~0.5 s after the 15 hooks
+// (SEGV_ACCERR, fault addr 0x7101931100) ~0.5 s after the hooks
 // installed — a 4-byte memcpy inside the onRequest decode, of a
 // decompressed pointer landing in a mapped-but-unreadable
 // (reserved-but-uncommitted heap) page. Zero [MAKO-BASE] lines:
 // the crash happened during decode, before logging. Worker A
 // re-verified the asm and the onRequest addressing WAS correct
-// (x2 = RequestOptions, cid 3789, baseUrl @0x47, path @0x5b —
+// (x2 = RequestOptions, cid 3789, baseUrl @0x48, path @0x5c —
 // `0xeb8588: bl baseUrl()` + `0xeb859c: bl baseUrl=` with the
 // x2-slot object as receiver), so the crash is NOT an addressing
 // error — the root cause of the wrong pointer at hook time is NOT
 // proven. Therefore the onRequest DECODE is REMOVED (the site
-// stays in kSites[], count stays 15): doOnRequest now only emits
+// stays in kSites[], count stays 22 since P69): doOnRequest now only emits
 // the `[MAKO-BASE] ONREQ called` marker and reads no registers.
 // The other P67 hooks are KEPT, with hardening: every heap read
 // now also requires the page to be resident (mincore — msync
@@ -210,8 +224,53 @@
 // BASE-REQ and BASEURL only; ONREQ proves the interceptor ran,
 // nothing more. No heap-range check: no heap bounds exist in
 // this code, and inventing them would be guessing. P66's 10 s
-// delay, the 8 original hooks, P65 decoding, the 5000-line caps
-// and the 15/15 install count are all unchanged.
+// P66's 10 s delay, the 8 original hooks, P65 decoding, the 5000-line caps
+// and the install count are all unchanged.
+//
+// Patch 69 (MEASUREMENT ONLY — where does onRequest stop?):
+// Diagnostics #45 PROVED AppInterceptor.onRequest (0xeb7ebc) DOES
+// run for the failing Mako login requests but Api.baseUrl()
+// (0x9e7b50) NEVER runs, so the request's baseUrl is never set.
+// Seven new ENTRY-ONLY marker hooks (hook count 15 -> 22) on the
+// steps inside onRequest, all verified against the Blutter asm
+// (~/workspace/mako-apk/blutter-out/asm/whisper/http/api.dart,
+// utils/device_utils.dart, utils/location.dart) — every `bl`
+// target inside onRequest matches its entry (0xeb7f0c->0x718404,
+// 0xeb7f4c->0x717d24, 0xeb7f8c->0x9acbfc, 0xeb7fe4->0x9ac828,
+// 0xeb8048->0x715eb4, 0xeb80f4->0x9e7360, 0xeb856c->0xeb871c,
+// 0xeb8588->0x9e7b50):
+//   0xeb871c  AESKits::encrypt entry (api.dart:863) — the encrypt
+//             call at 0xeb856c; its Await at 0xeb857c is the prime
+//             suspect for the stop.
+//   0x718404  DeviceHelper.platformUid (device_utils.dart:694)
+//   0x717d24  DeviceHelper.platformModel (device_utils.dart:85)
+//   0x9acbfc  DeviceHelper.getTimeZone (device_utils.dart:903,
+//             SYNCHRONOUS — returns String, not async)
+//   0x9ac828  Locate.getTimeZoneIdentifier (location.dart:12886)
+//   0x715eb4  DeviceHelper.getOsVersion (device_utils.dart:13)
+//   0x9e7360  AppInterceptor.apiHeaders (api.dart:3094)
+// Each new hook is the P68 onRequest precedent: `(void) ctx;` +
+// one emitMakoTrace marker, NO register reads, NO decoding — a
+// P67-style crash must not happen again. Branch analysis (Worker
+// A): there is NO conditional branch in onRequest 0xeb8288–
+// 0xeb8588 that can skip the baseUrl() call, and NO ret/exit in
+// that range — only an EXCEPTION can prevent 0xeb8588 from
+// running (most plausibly the encrypt Await at 0xeb857c, or
+// `int::parse` at 0xeb855c, or one of the getter/apiHeaders awaits
+// before 0xeb8288). LAZY-INIT CACHING CAVEAT (read the export with
+// this in mind): each getter is skipped entirely on repeat
+// requests once its field is cached (LoadField + `b.ne` skip), so
+// the ABSENCE of a getter marker on a 2nd/3rd request proves
+// NOTHING about where onRequest stopped — only a FIRST request's
+// marker sequence is diagnostic. Call order: platformUid ->
+// platformModel -> getTimeZone -> getTimeZoneIdentifier ->
+// getOsVersion -> apiHeaders -> encrypt -> baseUrl. Patch 69 also
+// corrects the RequestOptions offsets (see the P67 paragraph
+// above): kReqBaseUrlOff 0x47 -> 0x48, kReqPathOff 0x5b -> 0x5c —
+// Diagnostics #45's 6/6 `(undecoded)` REQ lines were the off-by-
+// one, not a decode failure. P66's 10 s delay, all 15 P68 hooks
+// (onRequest stays marker-only), P65 decoding, the 5000-line caps
+// and the mincore hardening are unchanged.
 
 #include "MakoGateHook.h"
 
@@ -283,6 +342,37 @@ static const uintptr_t kDomainHasSetSite = 0xa721e8;
 static const uintptr_t kDomainSuccessSite = 0xa72284;
 static const uintptr_t kSetBackupEntry = 0xa727dc;
 
+// Patch 69: the steps INSIDE AppInterceptor.onRequest (all file
+// offsets in libapp.so, base added later — verified against the
+// Blutter asm, see the header comment). All seven are entry-only
+// markers (P68 onRequest precedent): no register is read, no value
+// is decoded. The `bl` targets inside onRequest (0xeb7f0c,
+// 0xeb7f4c, 0xeb7f8c, 0xeb7fe4, 0xeb8048, 0xeb80f4, 0xeb856c) match
+// these entries exactly.
+//   0xeb871c  AESKits::encrypt entry (`// ** addr: 0xeb871c,
+//             size: 0x120`, api.dart:863, normal EnterFrame
+//             prologue; 0xeb856c is the CALL SITE inside
+//             onRequest, NOT the entry)
+//   0x718404  DeviceHelper.platformUid (`// ** addr: 0x718404`,
+//             device_utils.dart:694, async getter)
+//   0x717d24  DeviceHelper.platformModel (`// ** addr: 0x717d24`,
+//             device_utils.dart:85, async getter)
+//   0x9acbfc  DeviceHelper.getTimeZone (`// ** addr: 0x9acbfc`,
+//             device_utils.dart:903, SYNCHRONOUS)
+//   0x9ac828  Locate.getTimeZoneIdentifier (`// ** addr: 0x9ac828`,
+//             location.dart:12886, async)
+//   0x715eb4  DeviceHelper.getOsVersion (`// ** addr: 0x715eb4`,
+//             device_utils.dart:13, async)
+//   0x9e7360  AppInterceptor.apiHeaders (`// ** addr: 0x9e7360`,
+//             api.dart:3094, async)
+static const uintptr_t kEncryptEntry = 0xeb871c;
+static const uintptr_t kPlatformUidEntry = 0x718404;
+static const uintptr_t kPlatformModelEntry = 0x717d24;
+static const uintptr_t kGetTimeZoneEntry = 0x9acbfc;
+static const uintptr_t kGetTimeZoneIdEntry = 0x9ac828;
+static const uintptr_t kGetOsVersionEntry = 0x715eb4;
+static const uintptr_t kApiHeadersEntry = 0x9e7360;
+
 // Dart class ids (Blutter Classes table for this snapshot).
 static const uint32_t kCidApiException = 431;   // {fbitmap:12, sid:45, size:20}
 static const uint32_t kCidResponse = 2778;      // {fbitmap:0, size:44}
@@ -350,16 +440,24 @@ static const size_t kExMsgOff = 16;
 static const size_t kRespStatusOff = 20;
 // Patch 67: RequestOptions layout (cid 3789, size 108, superclass
 // id 3788 — the _MixinApplication295&_RequestConfig&OptionsMixin
-// mixin). baseUrl @0x47 and path @0x5b are 32-bit compressed
-// pointers to Strings. 0x47, NOT 0x48: 0x48 was the
-// Field-METADATA offset; every generated instruction uses +0x47
-// (`_uri` getter reads baseUrl at `ldur w1,[x0,#0x47]` with a
-// sentinel check branching to the `_baseUrl` late-error stub;
-// the ctor stores path at `stur w0,[x8,#0x5b]`; the `_uri`
-// getter reads field_5b and tests startsWith("https?:")). A hook
-// reading 0x48 would read a shifted/garbage pointer.
-static const size_t kReqBaseUrlOff = 0x47;
-static const size_t kReqPathOff = 0x5b;
+// mixin). baseUrl @0x48 and path @0x5c are 32-bit compressed
+// pointers to Strings. Patch 69 CORRECTION: P67 said 0x47/0x5b,
+// but the asm immediates are one less than the real offsets
+// because the register holds a TAGGED pointer (real+1) — the
+// file's own proven convention (ApiException code @8 from
+// `stur x0,[x1,#7]`, message @16 from `stur w0,[x1,#0xf]`,
+// Response statusCode @20 from `ldur w1,[x0,#0x13]`). The `_uri`
+// getter reads baseUrl at `ldur w1,[x0,#0x47]` from `this` (x0,
+// tagged) and path at `ldur w0,[x1,#0x5b]` from `this` (x1,
+// tagged), with a sentinel check branching to the `_baseUrl`
+// late-error stub; the ctor stores path at `stur w0,[x8,#0x5b]`
+// into the tagged new object (x8 — `ldurb w16,[x8,#-1]` tag read
+// follows); the `_uri` getter reads field_5b and tests
+// startsWith("https?:"). So the real offsets are 0x48/0x5c. A hook
+// reading 0x47/0x5b reads a shifted/garbage pointer — exactly the
+// 6/6 `(undecoded)` REQ lines in Diagnostics #45.
+static const size_t kReqBaseUrlOff = 0x48;
+static const size_t kReqPathOff = 0x5c;
 // String layout: tag at real+0, len (Smi) at real+8, data at real+16.
 static const size_t kStrLenOff = 8;
 static const size_t kStrDataOff = 16;
@@ -1726,6 +1824,12 @@ static void onDioCtor(shadowhook_cpu_context_t *ctx, void *data) {
 // never set; the arbiters are BASE-REQ and BASEURL. Patch 68:
 // ONREQ is a marker only (the onRequest decode was removed after
 // Diagnostics #44) — it proves the interceptor ran, nothing more.
+// Patch 69: seven more entry-only markers inside onRequest (GET-UID
+// / GET-MODEL / GET-TZ / GET-TZID / GET-OSVER / GET-HDRS / ENCRYPT)
+// find WHERE onRequest stops before baseUrl(); the REQ offsets are
+// corrected to baseUrl @0x48 / path @0x5c (P67's 0x47/0x5b were the
+// asm immediates). Lazy-init caching: only a FIRST request's GET
+// marker sequence is diagnostic.
 // ---------------------------------------------------------------------------
 
 // Patch 68: AppInterceptor.onRequest entry (0xeb7ebc) — MARKER
@@ -1735,7 +1839,7 @@ static void onDioCtor(shadowhook_cpu_context_t *ctx, void *data) {
 // inside the decode of the x2 RequestOptions — before it could
 // log a single [MAKO-BASE] line. Worker A re-verified the asm and
 // the addressing WAS correct (x2 = RequestOptions, cid 3789,
-// baseUrl @0x47, path @0x5b — `0xeb8588: bl baseUrl()` with the
+// baseUrl @0x48, path @0x5c — `0xeb8588: bl baseUrl()` with the
 // x2-slot object as receiver, `0xeb859c: bl baseUrl=`), so the
 // crash is NOT an addressing error — the root cause of the wrong
 // pointer at hook time is NOT proven. The decode is therefore
@@ -1743,7 +1847,7 @@ static void onDioCtor(shadowhook_cpu_context_t *ctx, void *data) {
 // calls NO decode function. Firing alone proves onRequest ran for
 // the request; the baseUrl/path it carried is now unanswerable
 // from the export (see NOT_DONE.md, Patch 68). The site stays in
-// kSites[] so the install count stays 15.
+// kSites[] so the install count stays 22.
 static void doOnRequest(shadowhook_cpu_context_t *ctx) {
     (void) ctx;
     emitMakoTrace("Mako.Gate.BASE-ONREQ", "BY_DESIGN",
@@ -1870,6 +1974,64 @@ static void doSetBackup(shadowhook_cpu_context_t *ctx) {
                   "ok", nullptr);
 }
 
+// Patch 69: the steps inside AppInterceptor.onRequest — ENTRY-ONLY
+// markers (P68 onRequest precedent). Each callback reads NO
+// registers and calls NO decode function; firing alone proves the
+// step was entered. Lazy-init caching caveat: on a repeat request
+// a getter may be skipped entirely (its field is cached), so an
+// absent marker on a 2nd/3rd request proves nothing — only a
+// FIRST request's marker sequence is diagnostic. Call order:
+// platformUid -> platformModel -> getTimeZone ->
+// getTimeZoneIdentifier -> getOsVersion -> apiHeaders -> encrypt
+// -> baseUrl.
+static void doPlatformUid(shadowhook_cpu_context_t *ctx) {
+    (void) ctx;
+    emitMakoTrace("Mako.Gate.BASE-GET-UID", "BY_DESIGN",
+                  "[MAKO-BASE] GET platformUid called", true, "ok",
+                  nullptr);
+}
+
+static void doPlatformModel(shadowhook_cpu_context_t *ctx) {
+    (void) ctx;
+    emitMakoTrace("Mako.Gate.BASE-GET-MODEL", "BY_DESIGN",
+                  "[MAKO-BASE] GET platformModel called", true, "ok",
+                  nullptr);
+}
+
+static void doGetTimeZone(shadowhook_cpu_context_t *ctx) {
+    (void) ctx;
+    emitMakoTrace("Mako.Gate.BASE-GET-TZ", "BY_DESIGN",
+                  "[MAKO-BASE] GET getTimeZone called", true, "ok",
+                  nullptr);
+}
+
+static void doGetTimeZoneId(shadowhook_cpu_context_t *ctx) {
+    (void) ctx;
+    emitMakoTrace("Mako.Gate.BASE-GET-TZID", "BY_DESIGN",
+                  "[MAKO-BASE] GET getTimeZoneIdentifier called", true,
+                  "ok", nullptr);
+}
+
+static void doGetOsVersion(shadowhook_cpu_context_t *ctx) {
+    (void) ctx;
+    emitMakoTrace("Mako.Gate.BASE-GET-OSVER", "BY_DESIGN",
+                  "[MAKO-BASE] GET getOsVersion called", true, "ok",
+                  nullptr);
+}
+
+static void doApiHeaders(shadowhook_cpu_context_t *ctx) {
+    (void) ctx;
+    emitMakoTrace("Mako.Gate.BASE-GET-HDRS", "BY_DESIGN",
+                  "[MAKO-BASE] GET apiHeaders called", true, "ok",
+                  nullptr);
+}
+
+static void doEncrypt(shadowhook_cpu_context_t *ctx) {
+    (void) ctx;
+    emitMakoTrace("Mako.Gate.BASE-ENCRYPT", "BY_DESIGN",
+                  "[MAKO-BASE] ENCRYPT called", true, "ok", nullptr);
+}
+
 static void onOnRequest(shadowhook_cpu_context_t *ctx, void *data) {
     (void) data;
     int savedErrno = errno;
@@ -1919,6 +2081,55 @@ static void onSetBackup(shadowhook_cpu_context_t *ctx, void *data) {
     (void) data;
     int savedErrno = errno;
     try { doSetBackup(ctx); } catch (...) { /* never escape into Dart */ }
+    errno = savedErrno;
+}
+
+static void onPlatformUid(shadowhook_cpu_context_t *ctx, void *data) {
+    (void) data;
+    int savedErrno = errno;
+    try { doPlatformUid(ctx); } catch (...) { /* never escape */ }
+    errno = savedErrno;
+}
+
+static void onPlatformModel(shadowhook_cpu_context_t *ctx, void *data) {
+    (void) data;
+    int savedErrno = errno;
+    try { doPlatformModel(ctx); } catch (...) { /* never escape */ }
+    errno = savedErrno;
+}
+
+static void onGetTimeZone(shadowhook_cpu_context_t *ctx, void *data) {
+    (void) data;
+    int savedErrno = errno;
+    try { doGetTimeZone(ctx); } catch (...) { /* never escape */ }
+    errno = savedErrno;
+}
+
+static void onGetTimeZoneId(shadowhook_cpu_context_t *ctx, void *data) {
+    (void) data;
+    int savedErrno = errno;
+    try { doGetTimeZoneId(ctx); } catch (...) { /* never escape */ }
+    errno = savedErrno;
+}
+
+static void onGetOsVersion(shadowhook_cpu_context_t *ctx, void *data) {
+    (void) data;
+    int savedErrno = errno;
+    try { doGetOsVersion(ctx); } catch (...) { /* never escape */ }
+    errno = savedErrno;
+}
+
+static void onApiHeaders(shadowhook_cpu_context_t *ctx, void *data) {
+    (void) data;
+    int savedErrno = errno;
+    try { doApiHeaders(ctx); } catch (...) { /* never escape */ }
+    errno = savedErrno;
+}
+
+static void onEncrypt(shadowhook_cpu_context_t *ctx, void *data) {
+    (void) data;
+    int savedErrno = errno;
+    try { doEncrypt(ctx); } catch (...) { /* never escape */ }
     errno = savedErrno;
 }
 
@@ -2088,7 +2299,8 @@ static void installHooks(uintptr_t base) {
         {kDioExceptionCtor, &onDioCtor, nullptr, "DIO-CTOR"},
         // Patch 67: WHY the Api Dio baseUrl is empty (measurement
         // only — the BASE-REQ line rides on the DIO-CTOR hook above,
-        // no extra site). 8 gate hooks + 7 base hooks = 15.
+        // no extra site). 8 gate hooks + 7 base hooks + 7 gate
+        // hooks (P69) = 22.
         {kOnRequestEntry, &onOnRequest, nullptr, "ONREQ"},
         {kBaseUrlEntry, &onBaseUrlCall, nullptr, "BASEURL-CALL"},
         {kBaseUrlRet, &onBaseUrlRet, nullptr, "BASEURL-RET"},
@@ -2098,6 +2310,19 @@ static void installHooks(uintptr_t base) {
         {kDomainSuccessSite, &onDomainSite,
          (void *) (uintptr_t) kDomainSuccess, "DOMAIN-OK"},
         {kSetBackupEntry, &onSetBackup, nullptr, "SETBACKUP"},
+        // Patch 69: the steps inside onRequest — entry-only markers
+        // (call order: platformUid -> platformModel -> getTimeZone
+        // -> getTimeZoneIdentifier -> getOsVersion -> apiHeaders
+        // -> encrypt -> baseUrl). Lazy-init caching: on a repeat
+        // request a getter may be skipped (field cached) — only a
+        // FIRST request's marker sequence is diagnostic.
+        {kPlatformUidEntry, &onPlatformUid, nullptr, "GET-UID"},
+        {kPlatformModelEntry, &onPlatformModel, nullptr, "GET-MODEL"},
+        {kGetTimeZoneEntry, &onGetTimeZone, nullptr, "GET-TZ"},
+        {kGetTimeZoneIdEntry, &onGetTimeZoneId, nullptr, "GET-TZID"},
+        {kGetOsVersionEntry, &onGetOsVersion, nullptr, "GET-OSVER"},
+        {kApiHeadersEntry, &onApiHeaders, nullptr, "GET-HDRS"},
+        {kEncryptEntry, &onEncrypt, nullptr, "ENCRYPT"},
     };
     int okCount = 0;
     std::string failed;
@@ -2114,22 +2339,22 @@ static void installHooks(uintptr_t base) {
             failed += kSites[i].name;
         }
     }
-    if (okCount == 15) {
+    if (okCount == 22) {
         emitMakoTrace("Mako.Gate.install", "BY_DESIGN",
-                      "[MAKO-GATE] 15/15 hooks installed",
+                      "[MAKO-GATE] 22/22 hooks installed",
                       true, "ok", nullptr);
         recordHookHealth(getTraceEnv(), "mako.Gate.hooks", "OK",
-                         "15/15 intercepts installed");
-        ALOGD("MakoGateHook: 15/15 intercepts installed");
+                         "22/22 intercepts installed");
+        ALOGD("MakoGateHook: 22/22 intercepts installed");
     } else {
         std::string reason = "failed: " + failed;
         emitMakoTrace("Mako.Gate.install", "BY_DESIGN",
                       "[MAKO-GATE] hooks partial " +
-                      std::to_string(okCount) + "/15 failed: " + failed,
+                      std::to_string(okCount) + "/22 failed: " + failed,
                       false, reason.c_str(), nullptr);
         recordHookHealth(getTraceEnv(), "mako.Gate.hooks", "FAILED",
                          reason.c_str());
-        ALOGD("MakoGateHook: %d/15 intercepts installed, failed: %s",
+        ALOGD("MakoGateHook: %d/22 intercepts installed, failed: %s",
               okCount, failed.c_str());
     }
 }
@@ -2138,7 +2363,7 @@ static void installHooks(uintptr_t base) {
 // Flutter engine, after CloneLab's own init), verifies the build,
 // waits kInstallDelayMs (Patch 66: past Dart-isolate startup —
 // installing the instant libapp.so appears intermittently hangs
-// Mako on the splash screen, P63 regression), then installs the 15
+// Mako on the splash screen, P63 regression), then installs the 22
 // intercepts. Exits after the 10-minute timeout with a log line if
 // libapp.so never appeared (e.g. Mako is not installed in this
 // virtual user — the common case, not an error).
@@ -2224,7 +2449,7 @@ static void watcherMain() {
     // opens, P63/P64 hang). Wait kInstallDelayMs so the app is
     // past startup; only the watcher thread sleeps, the app threads
     // are never blocked by this. The wait is logged so the export
-    // shows it; the existing "15/15 hooks installed" line (from
+    // shows it; the existing "22/22 hooks installed" line (from
     // installHooks) records when the install actually happened —
     // the gap between the two lines IS the delay. A login tap
     // inside the delay is not captured (see the kInstallDelayMs

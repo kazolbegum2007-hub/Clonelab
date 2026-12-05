@@ -5,6 +5,78 @@
 একটাই জিপ। রেপো রুটে আনজিপ করলেই Replace / Add হয়ে যাবে। ভেতরে
 `Clonelab-main/Clonelab-main/` নেস্টেড ফোল্ডার নেই।
 
+## Patch 69 — onRequest কোথায় থামে: ভেতরের ৭ ধাপে entry-only মার্কার + REQ অফসেট-সংশোধন (2026-12-05)
+
+## কেন
+- **Diagnostics #45 প্রমাণ করেছে onRequest চলছে, কিন্তু baseUrl() চলছে না।** Mako ৩ বার খুলেছে, ১৫/১৫ হুক বসেছে ×২, FATAL ০, crash নেই — তবু toast ৩ বারই এসেছে, প্রতিবার PROCEED-COLLAPSE + DIO-ERROR (একই ArgumentError "No host specified in URI")। **decisive নতুন তথ্য: `Api.baseUrl()` একবারও চলেনি** — পুরো এক্সপোর্টে BASEURL-CALL ×০ আর BASEURL ×০, অথচ ONREQ চলেছে ×৩ (প্রতিটা collapse-এর ৭–৯ ms আগে)। অর্থাৎ AppInterceptor.onRequest failing request-গুলোর জন্য চলছে, কিন্তু `Api.baseUrl()` কখনো ডাকে না (onRequest body-তে `0xeb8588: bl baseUrl()`-এ কখনো পৌঁছায় না) — request-এর baseUrl কখনো সেট হয় না।
+- **Domain manager ঠিক কাজ করছে — তবু baseUrl সেট হয় না।** DOMAIN-MGR getBackupDomainName ×১, DOMAIN-OK 76aca206c0e2134956dc03c144fe7ad2.com ×১, SETBACKUP ×২ (দুটো hashed backup domain) — domain সেট আছে, কিন্তু baseUrl() না চলায় সেটা কখনো ব্যবহার হয় না।
+- **REQ ৬/৬ বার `(undecoded)` — অন্ধ বিচারক।** ৩টা collapse + ৩টা hashed-host SocketException REQ — সবগুলোতেই `[MAKO-BASE] REQ baseUrl=(undecoded) path=(undecoded)`। effective baseUrl request-এর ভেতর থেকে পড়া যায়নি — "No host" এররই শুধু প্রমাণ দেয় URI-তে host নেই। এই প্যাচ দুটো কাজ করে: (১) onRequest-এর ভেতরের ৭ ধাপে entry-only মার্কার বসিয়ে কোথায় থামছে তা মাপা; (২) REQ decode-এর off-by-one সারিয়ে বিচারককে চোখ ফিরিয়ে দেওয়া। **কোনো ফিক্স নেই — শুধু মাপা।**
+
+## প্রমাণ (asm থেকে যাচাই করা — এই ধাপে Blutter asm ফাইল নিজে পড়ে মিলিয়ে নেওয়া)
+- **৭টা নতুন সাইট — সবগুলোর entry ঠিকানা `// ** addr:` লাইন থেকে নেওয়া, আর onRequest-এর ৮টা `bl` target-এর সঙ্গে মিলিয়ে নেওয়া:**
+  - **`AESKits::encrypt` entry 0xeb871c** (`whisper/http/api.dart:863`, `// ** addr: 0xeb871c, size: 0x120`, normal EnterFrame prologue) — **0xeb856c নয়, ওটা onRequest-এর ভেতরের call site**; onRequest-এ `0xeb856c: bl #0xeb871c`। encrypt-এর Await 0xeb857c-তেই থামার প্রধান সন্দেহ।
+  - **`DeviceHelper.platformUid` 0x718404** (`device_utils.dart:694`, async getter, `// ** addr: 0x718404, size: 0x128`); onRequest-এ `0xeb7f0c: bl #0x718404`।
+  - **`DeviceHelper.platformModel` 0x717d24** (`device_utils.dart:85`, async getter, size 0x100); onRequest-এ `0xeb7f4c: bl #0x717d24`।
+  - **`DeviceHelper.getTimeZone` 0x9acbfc** (`device_utils.dart:903`, **SYNCHRONOUS — String ফেরায়, async নয়**, size 0x1f0); onRequest-এ `0xeb7f8c: bl #0x9acbfc`।
+  - **`Locate.getTimeZoneIdentifier` 0x9ac828** (`location.dart:12886`, async, size 0x90); onRequest-এ `0xeb7fe4: bl #0x9ac828`।
+  - **`DeviceHelper.getOsVersion` 0x715eb4** (`device_utils.dart:13`, async, size 0x94); onRequest-এ `0xeb8048: bl #0x715eb4`।
+  - **`AppInterceptor.apiHeaders` 0x9e7360** (`api.dart:3094`, async, size 0x7c4); onRequest-এ `0xeb80f4: bl #0x9e7360`।
+  - baseUrl() নিজে: onRequest-এ `0xeb8588: bl #0x9e7b50` — এই ৮টা `bl` target সবগুলো entry-র সঙ্গে মিলেছে।
+- **Branch analysis (Worker A) — onRequest-এ baseUrl() এড়ানোর কোনো পথ নেই।** 0xeb8288–0xeb8588-এ baseUrl() call এড়াতে পারে এমন কোনো conditional branch নেই, আর ওই range-এ কোনো `ret`/exit-ও নেই। 0xeb8588 না চলার একমাত্র mechanism **EXCEPTION**: সবচেয়ে সম্ভাব্য encrypt-এর Await 0xeb857c (encrypt-এর future throw করলে), অথবা ঠিক আগের `int::parse` 0xeb855c, অথবা 0xeb8288-এর আগের getter/apiHeaders await-গুলো (0xeb7f18, 0xeb7f58, 0xeb7ff0, 0xeb8054, 0xeb8100)। এই analysis-এর জন্য আলাদা হুক যোগ করা হয়নি — মার্কারগুলোই যথেষ্ট।
+- **REQ off-by-one — নিজে asm পড়ে যাচাই করা (Worker B-র দাবি, এই ধাপে আবার পড়ে মিলিয়েছি):** `dio/src/options.dart`-এ `uri` getter (`// ** addr: 0x6b2ca8`): `SetupParameters(RequestOptions this /* r1 => r1, fp-0x10 */)` — x1 = `this`; `0x6b2cc4: ldur w0, [x1, #0x5b]` path পড়ে, `0x6b2d10: ldur x0, [fp, #-0x10]` (আবার `this`), `0x6b2d14: ldur w1, [x0, #0x47]` baseUrl পড়ে — **x0/x1 দুটোই `this`, tagged heap pointer** (পরের `DecompressPointer` আর `[x3, #-1]`-এ LoadClassIdInstr tag-প্রমাণ)। তাই আসল অফসেট = asm immediate + ১: **baseUrl 0x48, path 0x5c**। ctor-ও মেলে: `0x6b7510: stur w0, [x8, #0x5b]` — x8 tagged নতুন object (ঠিক পরের `ldurb w16, [x8, #-1]` write-barrier tag-read প্রমাণ করে), তাই আসল অফসেট 0x5c। ফাইলের নিজের প্রমাণিত convention-ও একই: ApiException code @8 এসেছে `stur x0,[x1,#7]` থেকে, message @16 এসেছে `stur w0,[x1,#0xf]` থেকে, Response statusCode @20 এসেছে `ldur w1,[x0,#0x13]` থেকে — সবগুলোতেই asm immediate + ১ = আসল অফসেট। P67-র "0x48 ছিল Field-METADATA অফসেট" দাবি ভুল — Blutter field-metadata অফসেট আসল অফসেটই (`lenOffset:8`/`dataOffset:16` কাজ করে), তাই metadata 0x48 asm #0x47-এর সঙ্গে **মেলে**, বিরোধ করে না। এক byte কম পড়লে shifted word আসে, যা `decompressTagged` alignment/readability বা String-cid চেকে ভাঙে → দুই field-ই `(undecoded)`, প্রতিবার — ঠিক #45-র এক্সপোর্ট (৬/৬), অথচ object-level cid-3789 চেক পাস করেছে আর DOMAIN/SETBACKUP (field-offset পড়ে না) কাজ করেছে।
+- **Lazy-init caching caveat — এক্সপোর্ট পড়ার সময় মনে রাখতে হবে:** প্রতিটা getter repeat request-এ পুরোপুরি skip হয়, একবার field cache হয়ে গেলে (LoadField + `b.ne` skip)। তাই **২য়/৩য় request-এ getter মার্কার না থাকা কিছুই প্রমাণ করে না** — শুধু FIRST request-এর (fresh install / clear data-র পর) মার্কার sequence-ই diagnostic। Call order: platformUid → platformModel → getTimeZone → getTimeZoneIdentifier → getOsVersion → apiHeaders → encrypt → baseUrl।
+
+## কী বদলানো হয়েছে (file:line)
+- **`Bcore/src/main/cpp/Hook/MakoGateHook.cpp` (মোট লাইন ২২৮৫ → ২৫১০):**
+  - Header কমেন্টে Patch 69 অনুচ্ছেদ (line 230) — কেন, ৭ ঠিকানা, branch analysis, lazy-init caveat, অফসেট-সংশোধন।
+  - P67 অনুচ্ছেদের অফসেট-দাবি সংশোধন (line 169–185): baseUrl real+0x48, path real+0x5c — tagged-pointer প্রমাণসহ; P67-র "0x47, NOT 0x48" দাবি ভুল বলে লেখা। (কমেন্টে `#0x47`/`#0x5b` লেখাগুলো এখন শুধু asm immediate-এর উদ্ধৃতি — কোনো জায়গায় অফসেট হিসেবে 0x47/0x5b আর নেই।)
+  - নতুন ঠিকানা constant (line 368–374): `kEncryptEntry 0xeb871c`, `kPlatformUidEntry 0x718404`, `kPlatformModelEntry 0x717d24`, `kGetTimeZoneEntry 0x9acbfc`, `kGetTimeZoneIdEntry 0x9ac828`, `kGetOsVersionEntry 0x715eb4`, `kApiHeadersEntry 0x9e7360` (line 345–367-এ প্রতিটার `// ** addr:` উদ্ধৃতিসহ কমেন্ট)।
+  - `kReqBaseUrlOff = 0x48`, `kReqPathOff = 0x5c` (line 459–460) + ওপরের কমেন্ট (line 444–458) সংশোধন — tagged-pointer যুক্তিসহ।
+  - সাতটা নতুন entry-only মার্কার body (line 1987–2034): `doPlatformUid`, `doPlatformModel`, `doGetTimeZone`, `doGetTimeZoneId`, `doGetOsVersion`, `doApiHeaders`, `doEncrypt` — প্রতিটা `(void) ctx;` + একটা `emitMakoTrace`, **কোনো register পড়ে না, কোনো decode ডাকে না** (P68-র onRequest precedent; P67-ধরনের crash আর হওয়ার কথা নয়)।
+  - সাতটা wrapper (line 2087–2135): `onPlatformUid` … `onEncrypt` — `onOnRequest`-এর pattern-এ (try/catch, errno save/restore)।
+  - `kSites[]`-এ ৭টা নতুন entry (line 2319–2325) — মোট ১৫ + ৭ = **২২**। count literal ১৫ → ২২ ছয় জায়গায় (line 2342–2351: `if (okCount == 22)`, `"22/22 hooks installed"`, HookHealth reason `"22/22 intercepts installed"`, দুই ALOGD, partial শাখার `/22`)। Header/section কমেন্টের ১৫-ও ২২ হয়েছে (line 234, 271, 1827, 2313, watcherMain কমেন্ট)।
+  - **ছোঁয়া হয়নি:** P66-র ১০ সেকেন্ড delay (`kInstallDelayMs=10000`, line 509), ১৫টা P68 হুক (onRequest এখনো marker-only — decode ফেরানো হয়নি), P65 ডিকোডিং, 5000-লাইনের cap তিনটে, mincore hardening (`isResidentReadable`), P68 guard-গুলো। heap-range চেক যোগ করা হয়নি (কোডে bound নেই — আগের সিদ্ধান্তই)।
+- **`Bcore/src/main/cpp/Hook/MakoGateHook.h` — শুধু ডক:** "15 proven addresses" → "22 proven addresses"; Patch 69 অনুচ্ছেদ (line 110); baseUrl/path অফসেট 0x48/0x5c (line 81–84, 134); decision গাইডে Patch 69 মার্কার-তালিকা (line 167)।
+- **`Bcore/src/main/java/top/niunaijun/blackbox/app/LiveTrace.java` — HEADER-এ এক লাইন:** line 123-এ `"15/15 hooks installed"` → `"22/22 hooks installed"`; line 124-এ BASE-* লাইনে অফসেট 0x48/0x5c + Patch 69 বাক্য (৭টা api নাম, lazy-init caveat, call order)। Java logic ছোঁয়া হয়নি।
+- **`Bcore/src/main/java/top/niunaijun/blackbox/app/HookHealth.java` — শুধু কমেন্ট:** line 241-এ "15 intercepts installed" → "22 intercepts installed" (৩টা key একই, কোড বদলায়নি)।
+
+## নতুন লগ লাইন (ফরম্যাট + উদাহরণ)
+- **GET-UID (0x718404):** `[MAKO-BASE] GET platformUid called` (api `Mako.Gate.BASE-GET-UID`)।
+- **GET-MODEL (0x717d24):** `[MAKO-BASE] GET platformModel called` (api `Mako.Gate.BASE-GET-MODEL`)।
+- **GET-TZ (0x9acbfc):** `[MAKO-BASE] GET getTimeZone called` (api `Mako.Gate.BASE-GET-TZ`)।
+- **GET-TZID (0x9ac828):** `[MAKO-BASE] GET getTimeZoneIdentifier called` (api `Mako.Gate.BASE-GET-TZID`)।
+- **GET-OSVER (0x715eb4):** `[MAKO-BASE] GET getOsVersion called` (api `Mako.Gate.BASE-GET-OSVER`)।
+- **GET-HDRS (0x9e7360):** `[MAKO-BASE] GET apiHeaders called` (api `Mako.Gate.BASE-GET-HDRS`)।
+- **ENCRYPT (0xeb871c):** `[MAKO-BASE] ENCRYPT called` (api `Mako.Gate.BASE-ENCRYPT`)।
+- **REQ (0x6a7bdc) — বদলেছে:** অফসেট ঠিক হওয়ায় এখন `[MAKO-BASE] REQ baseUrl=<আসল মান> path=<আসল মান>` আসার কথা — যেমন `[MAKO-BASE] REQ baseUrl=(empty) path=user/check_email` বা `[MAKO-BASE] REQ baseUrl=https://api.matchu.app/mako/ path=user/check_email`।
+- **Install লাইন বদলেছে:** `[MAKO-GATE] 22/22 hooks installed` (আগে 15/15)। Hook Health-এ `mako.Gate.hooks` OK, reason `"22/22 intercepts installed"`।
+
+## এক্সপোর্ট পড়ার সিদ্ধান্ত-তালিকা (PROCEED-COLLAPSE লাইনের কাছের [MAKO-BASE] লাইন দেখুন) — আপডেট
+- **FIRST request-এ (fresh install / clear data-র পর) একটা getter ফায়ার করল কিন্তু পরেরটা কখনো করল না** → onRequest আগের getter-এ থেমেছে (ওখানে hang বা throw)। **Repeat request-এ getter মার্কার না থাকা কিছুই প্রমাণ করে না** (lazy-init cache skip করে)।
+- **GET-HDRS ফায়ার করেছে কিন্তু ENCRYPT কখনো করেনি** → থামা apiHeaders আর encrypt-এর মাঝে (timestamp বানানো / options-map পড়া / `int::parse` 0xeb855c)।
+- **ENCRYPT ফায়ার করেছে কিন্তু BASEURL-CALL এখনো করেনি** → থামা encrypt-এর Await 0xeb857c (encrypt-এর future throw করেছে) — অথবা ঠিক আগের `int::parse`।
+- **REQ এখন decode করে (baseUrl=<মান> path=<মান>)** → `(empty)` = request-এর baseUrl আসলেই খালি (onRequest কখনো সেট করেনি); আসল URL = "No host" এরর অন্য জায়গা থেকে এসেছে।
+- **REQ অফসেট-সংশোধনের পরেও `(undecoded)`** → বিচারক এখনো অন্ধ — সোজা সেটাই জানাবেন; অনুমান করবেন না।
+- **BASEURL-CALL ফায়ার করেছে** → onRequest baseUrl() call পর্যন্ত পৌঁছেছে — BASEURL মানটা পড়ুন।
+- **আগের তালিকা (P68) এখনো প্রযোজ্য:** REQ baseUrl=(empty) + BASEURL `https://api.matchu.app/mako/` → interceptor-পথে দোষ; REQ baseUrl=(empty) + BASEURL (empty) → baseUrl() নিজেই খালি; ONREQ না ফায়ার করা → onRequest চলেইনি।
+
+## যা প্রমাণিত নয় — সৎভাবে
+- **এখানে কম্পাইল করা হয়নি; প্রমাণ শুধু পরের সবুজ extract-triggered GitHub Actions বিল্ড + ফোনে Mako splash পেরিয়ে খোলা (crash ছাড়া) + toast-এর পরপরই নেওয়া fresh Diagnostics এক্সপোর্ট।** Upload-triggered রানের সবুজ বিল্ড প্রমাণ নয় (ওটা পুরোনো কোড বানায়)।
+- **৭টা নতুন হুকের ঠিকানা asm-পড়া যাচাই, ফোন-যাচাই নয়।** entry ঠিকানা `// ** addr:` লাইন থেকে নেওয়া আর onRequest-এর `bl` target-এর সঙ্গে মিলানো — কিন্তু ফোনে GET/ENCRYPT লাইন না এলে (বা crash হলে) ওই হুকই প্রথম সন্দেহভাজন; তখন REQ + BASEURL + ONREQ-ই যথেষ্ট হবে।
+- **REQ decode ফোনে যাচাই বাকি।** অফসেট-সংশোধন asm-যুক্তি দিয়ে প্রমাণিত (এই ধাপে `uri` getter + ctor store নিজে পড়ে মিলিয়েছি) — কিন্তু ফোনের এক্সপোর্টে REQ decode না হলে (এখনো `(undecoded)`) ধরে নিতে হবে decode-এ আরও কিছু ভুল আছে, অফসেট-সংশোধন যথেষ্ট নয়।
+- **getter মার্কার sequence শুধু FIRST request-এ diagnostic।** Mako fresh install / clear data ছাড়া লগইন করলে getter-গুলো cache থেকে skip হবে — মার্কার না থাকা মানেই থামা নয়। এই সীমা ইচ্ছা করেই ডকুমেন্ট করা, প্যাচের বাগ নয়।
+- **toast-এর কোনো ফিক্স নেই — শুধু মাপা।** onRequest কোথায় থামছে জানা গেলেই ফিক্সের সিদ্ধান্ত হবে, পরের প্যাচে।
+
+## এই প্যাচ যা স্পষ্ট করে বলে
+- এখানে কম্পাইল করা হয়নি — প্রমাণ শুধু পরের সবুজ **extract-triggered** GitHub Actions বিল্ড + ফোনে Mako খুলে splash পেরিয়ে লগইন পর্যন্ত যাওয়া (কোনো crash ছাড়া) + toast-এর পরপরই নেওয়া fresh Diagnostics এক্সপোর্ট, যেখানে PROCEED-COLLAPSE-র কাছে নতুন `[MAKO-BASE]` GET/ENCRYPT লাইনগুলো থাকবে।
+
+## Patch 69 টেস্ট করার তালিকা (ফোনে)
+1. **সঠিক রানের APK ইনস্টল করতে হবে:** extract-triggered রান সবুজ হলে তার Artifact `CloneLab-debug-apk` ডাউনলোড করে ইনস্টল করবেন (upload-triggered রান পুরোনো কোড বানায় — P46-র শিক্ষা)। Mirror-সমস্যা (আগেরবারের 502-র মতো) হলে "Re-run failed jobs" চাপবেন — কোডের এরর নয়।
+2. Mako খুলুন — **splash (লোগো + ঘুরন্ত চাকা) পেরিয়ে লগইন স্ক্রিন আসতে হবে, কোনো crash ছাড়া।** নতুন ৭টা হুক বসার পর crash হলে সঙ্গে সঙ্গে জানাবেন (কোন হুকের পর, কত সেকেন্ড পর)।
+3. Live Trace-এ `[MAKO-GATE] libapp.so verified, waiting 10s before installing hooks (Patch 66 startup-delay)` লাইন খুঁজুন, তার ~১০ সেকেন্ড পরে `[MAKO-GATE] 22/22 hooks installed` — দুটোই থাকতে হবে। না থাকলে (যেমন 21/22) failed-এর নামটা জানাবেন।
+4. **FIRST request-টা ধরতে Mako fresh install করুন (বা CloneLab-এ Mako-র data clear করুন), তারপর লগইন চাপার আগে ~১০ সেকেন্ড অপেক্ষা করুন** (launch-এর পর), তারপর Email login (বা Skip) চাপুন যতক্ষণ "Network not stable" toast না আসে — **toast আসার পরপরই** Diagnostics export নিন। Repeat request-এর getter sequence diagnostic নয় — প্রথম login attempt-টাই আসল।
+5. Live Trace-এ PROCEED-COLLAPSE লাইনের ঠিক আগের `[MAKO-BASE]` লাইনগুলো পড়ুন — বিশেষ করে `GET platformUid called` → `GET platformModel called` → `GET getTimeZone called` → `GET getTimeZoneIdentifier called` → `GET getOsVersion called` → `GET apiHeaders called` → `ENCRYPT called` → `BASEURL-CALL`, আর `REQ baseUrl=... path=...` — কোন লাইন পর্যন্ত এল আর কোথায় থামল, উপরের সিদ্ধান্ত-তালিকা দিয়ে মেলান। কোন লাইনগুলো এল আর কোনগুলো এল না, সেটা জানাবেন।
+
 ## Patch 68 — P67-র crash-ফিক্স: onRequest decode বাদ, mincore hardening (2026-12-04)
 
 ## কেন
