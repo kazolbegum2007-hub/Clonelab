@@ -671,6 +671,9 @@ public class BActivityThread extends IBActivityThread.Stub {
         // Throwable internally and never throws, so this catch is
         // belt-and-braces only — it must not overwrite the per-hook
         // lines the method already recorded.
+        // Patch 80: the File.get*Space profile fake rides inside
+        // this install (same MethodHook as the P72 path swap — see
+        // hookPatch72FileMethod), not a second Pine.hook.
         try {
             installPatch72DataPathHooks(packageName, applicationInfo.dataDir);
         } catch (Throwable e) {
@@ -1998,6 +2001,126 @@ public class BActivityThread extends IBActivityThread.Stub {
     }
 
     // ------------------------------------------------------------------
+    // Patch 80 (STORAGE — File.get*Space profile totals)
+    // ------------------------------------------------------------------
+
+    /**
+     * Patch 80: which value the combined P72/P80 File hook returns
+     * from the P73 profile (see applyPatch80FileSpaceOverride).
+     */
+    private static final int PATCH80_SPACE_TOTAL = 0;
+    private static final int PATCH80_SPACE_FREE = 1;
+    private static final int PATCH80_SPACE_USABLE = 2;
+
+    /**
+     * Patch 80 (STORAGE — java.io.File.getFreeSpace() /
+     * getTotalSpace() / getUsableSpace() must return the PROFILE
+     * storage values, not the real host totals).
+     *
+     * ROUTING (corrected — the P80 brief's "Libcore.os" line was
+     * wrong; verified from the code, not assumed):
+     * AOSP ojluni java/io/File.java delegates the three methods to
+     * FileSystem.getSpace(this, SPACE_*), i.e. UnixFileSystem.getSpace
+     * -&gt; native getSpace0 (libjavacore) -&gt; bionic statvfs(3)
+     * directly. They NEVER pass through android.system.Os.statvfs —
+     * so the P73 Pine hook on Os.statvfs cannot see them, and the
+     * native GOT hook cannot either (it only patches /data/ libs,
+     * never /apex libcore — NativeIOHook.cpp). The only hook point
+     * left is the three Java methods themselves. (P72's own comment
+     * at hookPatch72FileMethod already says the same: getSpace0 is
+     * the native behind these methods.)
+     *
+     * DESIGN (audit-driven — NO second Pine.hook on these methods):
+     * P72 already Pine-hooks all three (beforeCall thisObject swap
+     * so the native getSpace0 runs on the real path). A second
+     * Pine.hook on the same method has no precedent in this codebase
+     * and Pine's chaining behaviour is unverifiable from the tree
+     * (pine-core is not vendored here), so this patch EXTENDS the
+     * existing P72 hook instead: the same MethodHook carries both
+     * the P72 beforeCall swap and this afterCall override. The
+     * install order (P73 before P72) can therefore never unhook
+     * either half. Called only from hookPatch72FileMethod's
+     * afterCall, only when the P73 profile was supplied.
+     *
+     * PRE-SWAP PATH: by the time afterCall runs, P72's beforeCall
+     * may already have replaced callFrame.thisObject with a
+     * real-path File (the CloneLab blackbox path — it must NEVER
+     * be logged). The scope test therefore runs on the
+     * caller-visible path, recovered with P72's own reverse map
+     * (fakeFileFor): a swapped File maps back to exactly the fake
+     * path the app passed; a never-swapped File maps to itself
+     * (unless the app literally holds a leaked real path, in which
+     * case it maps to the fake path — the scope outcome is the
+     * same, both are in-scope, and the path is never logged).
+     *
+     * ZERO-GUARD: unlike Os.statvfs (throws on a bad path, so
+     * P73's hasThrowable guard suffices), File's space methods
+     * return 0 and NEVER throw (JDK contract: 0L when the size
+     * cannot be obtained). An original result of 0 therefore means
+     * "nonexistent path" and passes through unforged — otherwise a
+     * nonexistent in-scope dir would report ~48 GiB instead of 0,
+     * breaking the API contract and itself a detectable anomaly.
+     *
+     * VALUES (same source as P73 — no second source of truth):
+     * total = profile.totalBlocks * 4096 (never jittered, identical
+     * on every read); free/avail = ONE fresh jittered pair per call
+     * (jitteredPatch73FreeBlocks), so the pair is self-consistent
+     * (avail &lt;= free) within the call. Cross-read agreement is the
+     * already-accepted P73 band: free/avail lie within
+     * [baseFree - 1%, baseFree + 1%] of total, so two reads can
+     * differ by up to 2% of total and a later getUsableSpace() can
+     * exceed an earlier getFreeSpace() by up to 1% — documented in
+     * CHANGES_BN.md / NOT_DONE.md, not assumed away.
+     *
+     * Never throws. No per-call LiveTrace line (these methods can
+     * be called in a loop); the single install line is emitted by
+     * installPatch72DataPathHooks.
+     */
+    private static void applyPatch80FileSpaceOverride(Pine.CallFrame callFrame,
+                                                      final Patch72Paths paths,
+                                                      final Patch73StatvfsProfile profile,
+                                                      int spaceKind) {
+        try {
+            if (callFrame.hasThrowable()) {
+                return;
+            }
+            Object result = callFrame.getResult();
+            if (!(result instanceof Long)) {
+                return;
+            }
+            long original = ((Long) result).longValue();
+            if (original == 0L) {
+                // Nonexistent path (see the ZERO-GUARD above) — the
+                // original 0 stands, unforged.
+                return;
+            }
+            Object target = callFrame.thisObject;
+            if (!(target instanceof File)) {
+                return;
+            }
+            // Caller-visible path: reverse the P72 swap (never log it).
+            String callerPath = fakeFileFor(paths, (File) target).getPath();
+            if (!isPatch73AppStoragePath(callerPath)) {
+                return;
+            }
+            long[] freeAvail = jitteredPatch73FreeBlocks(profile);
+            long value;
+            if (spaceKind == PATCH80_SPACE_TOTAL) {
+                value = profile.totalBlocks * 4096L;
+            } else if (spaceKind == PATCH80_SPACE_FREE) {
+                value = freeAvail[0] * 4096L;
+            } else if (spaceKind == PATCH80_SPACE_USABLE) {
+                value = freeAvail[1] * 4096L;
+            } else {
+                return;
+            }
+            callFrame.setResult(Long.valueOf(value));
+        } catch (Throwable ignored) {
+            // Fail open: the original (real-totals) result stands.
+        }
+    }
+
+    // ------------------------------------------------------------------
     // Patch 72 (Item 1: DATA PATH HIDING)
     // ------------------------------------------------------------------
 
@@ -2384,6 +2507,18 @@ public class BActivityThread extends IBActivityThread.Stub {
         } else {
             recordPatch72SkippedGetters("android.app.ContextImpl not found on this Android version");
         }
+        // Patch 80 (STORAGE — File.get*Space profile totals): the
+        // P73 profile, derived again here from the same seed (the
+        // derivation is deterministic — same profile Android ID -&gt;
+        // same total/base-free as the profile P73's own install
+        // derived, so the two installs can never disagree). No
+        // native push here: P73's install already pushed its
+        // profile, and this patch touches no native code. The
+        // profile rides into the three space-method hooks below
+        // (same MethodHook as the P72 path swap — no second
+        // Pine.hook); the other twelve File methods get null and
+        // keep their P72-only behaviour.
+        final Patch73StatvfsProfile spaceProfile = derivePatch73StatvfsProfile();
         // (B) java.io.File companions (native-method File ops — see
         // the method javadoc above for why each one is needed).
         if (hookPatch72FileMethod("exists", paths, "fake.DataPath.File.exists", new Class<?>[0])) {
@@ -2422,14 +2557,37 @@ public class BActivityThread extends IBActivityThread.Stub {
         if (hookPatch72FileMethod("setReadOnly", paths, "fake.DataPath.File.setReadOnly", new Class<?>[0])) {
             installedCount++;
         }
-        if (hookPatch72FileMethod("getFreeSpace", paths, "fake.DataPath.File.getFreeSpace", new Class<?>[0])) {
+        // Patch 80: the three space methods carry the profile fake
+        // as well (same MethodHook as the P72 swap — see
+        // hookPatch72FileMethod); spaceInstalledCount counts only
+        // the P80 half, for the single Patch80.FileSpace install
+        // line below.
+        int spaceInstalledCount = 0;
+        if (hookPatch72FileMethod("getFreeSpace", paths, "fake.DataPath.File.getFreeSpace",
+                spaceProfile, PATCH80_SPACE_FREE, new Class<?>[0])) {
             installedCount++;
+            spaceInstalledCount++;
         }
-        if (hookPatch72FileMethod("getTotalSpace", paths, "fake.DataPath.File.getTotalSpace", new Class<?>[0])) {
+        if (hookPatch72FileMethod("getTotalSpace", paths, "fake.DataPath.File.getTotalSpace",
+                spaceProfile, PATCH80_SPACE_TOTAL, new Class<?>[0])) {
             installedCount++;
+            spaceInstalledCount++;
         }
-        if (hookPatch72FileMethod("getUsableSpace", paths, "fake.DataPath.File.getUsableSpace", new Class<?>[0])) {
+        if (hookPatch72FileMethod("getUsableSpace", paths, "fake.DataPath.File.getUsableSpace",
+                spaceProfile, PATCH80_SPACE_USABLE, new Class<?>[0])) {
             installedCount++;
+            spaceInstalledCount++;
+        }
+        // Patch 80: one install line (never per call — these
+        // methods can be called in a loop). Only when at least one
+        // of the three landed; a fully-failed install stays silent
+        // here and the HookHealth fake.FileSpace.* rows carry it.
+        if (spaceInstalledCount > 0) {
+            LiveTrace.record("Patch80.FileSpace", "BY_DESIGN",
+                    "installed total=" + spaceProfile.totalGiB + "GiB free="
+                            + (spaceProfile.freePermille / 10) + "." + (spaceProfile.freePermille % 10)
+                            + "% (" + spaceInstalledCount + "/3)",
+                    true, "ok");
         }
         // (C) SQLiteDatabase.openDatabase (3 overloads, one key).
         if (hookPatch72SqliteOpenDatabase(paths, PATCH72_SQLITE_KEY)) {
@@ -2511,13 +2669,32 @@ public class BActivityThread extends IBActivityThread.Stub {
      * partial install is FAILED naming the missing overload(s);
      * all-overloads-missing-because-absent is SKIPPED. Returns true
      * iff at least one overload installed.
+     *
+     * Patch 80: the three space methods (getFreeSpace /
+     * getTotalSpace / getUsableSpace) ALSO carry the P73 profile
+     * fake in the SAME MethodHook (afterCall result override — see
+     * applyPatch80FileSpaceOverride), via the spaceProfile/spaceKind
+     * overload below. No second Pine.hook is ever made on these
+     * methods (a second hook has no precedent in this codebase and
+     * Pine's chaining is unverifiable from the tree). The other
+     * twelve File methods pass a null profile and keep their
+     * P72-only behaviour. The P80 half records its own HookHealth
+     * rows (fake.FileSpace.&lt;name&gt;) — never the P72 keys, which
+     * P72 records itself and would overwrite a shared key.
      */
     private boolean hookPatch72FileMethod(String name, final Patch72Paths paths, String key,
+                                          Class<?>[]... paramSets) {
+        return hookPatch72FileMethod(name, paths, key, null, -1, paramSets);
+    }
+
+    private boolean hookPatch72FileMethod(String name, final Patch72Paths paths, String key,
+                                          final Patch73StatvfsProfile spaceProfile, final int spaceKind,
                                           Class<?>[]... paramSets) {
         if (paramSets == null || paramSets.length == 0) {
             HookHealth.record(key, HookHealth.STATUS_FAILED, "no overloads requested");
             return false;
         }
+        final String spaceKey = spaceProfile != null ? "fake.FileSpace." + name : null;
         StringBuilder missing = new StringBuilder();
         boolean allMissing = true;
         int installed = 0;
@@ -2543,6 +2720,22 @@ public class BActivityThread extends IBActivityThread.Stub {
                             // fake path (and fails as it would unhooked).
                         }
                     }
+
+                    // Patch 80: the same hook also carries the
+                    // File.get*Space profile fake (afterCall result
+                    // override) — only for the three space methods,
+                    // which pass a non-null spaceProfile. All other
+                    // File methods pass null and this is a no-op.
+                    @Override
+                    public void afterCall(Pine.CallFrame callFrame) {
+                        try {
+                            if (spaceProfile != null) {
+                                applyPatch80FileSpaceOverride(callFrame, paths, spaceProfile, spaceKind);
+                            }
+                        } catch (Throwable ignored) {
+                            // Fail open: the original result stands.
+                        }
+                    }
                 });
                 installed++;
             } catch (Throwable e) {
@@ -2560,14 +2753,25 @@ public class BActivityThread extends IBActivityThread.Stub {
         if (installed == paramSets.length) {
             HookHealth.recordOk(key, "Pine hook installed on File." + name
                     + " (" + paramSets.length + " overload(s); beforeCall swaps thisObject to the real File)");
+            if (spaceKey != null) {
+                HookHealth.recordOk(spaceKey, "Pine hook installed on File." + name
+                        + " (afterCall returns P73 profile totals in scope; 0 passes through)");
+            }
             return true;
         }
         if (installed == 0 && allMissing) {
             HookHealth.recordSkipped(key, "File." + name + " not present on this Android version");
+            if (spaceKey != null) {
+                HookHealth.recordSkipped(spaceKey, "File." + name + " not present on this Android version");
+            }
             return false;
         }
         HookHealth.record(key, HookHealth.STATUS_FAILED,
                 installed + "/" + paramSets.length + " overload(s) installed; missing: " + missing.toString());
+        if (spaceKey != null) {
+            HookHealth.record(spaceKey, HookHealth.STATUS_FAILED,
+                    installed + "/" + paramSets.length + " overload(s) installed; missing: " + missing.toString());
+        }
         return installed > 0;
     }
 

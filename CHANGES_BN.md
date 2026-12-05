@@ -5,6 +5,36 @@
 একটাই জিপ। রেপো রুটে আনজিপ করলেই Replace / Add হয়ে যাবে। ভেতরে
 `Clonelab-main/Clonelab-main/` নেস্টেড ফোল্ডার নেই।
 
+## Patch 80 — File.getFreeSpace()/getTotalSpace()/getUsableSpace() এখন প্রোফাইল স্টোরেজ মান ফেরত দেয় (2026-12-05)
+
+## কেন — P73-র পরেও আসল host totals আসছিল
+- P73 `android.system.Os.statvfs`-এ Pine হুক বসিয়ে `android.os.StatFs`-র ছিদ্র বন্ধ করেছিল, কিন্তু `java.io.File`-র তিনটে মেথড এখনো আসল host totals ফেরত দিচ্ছিল। **রাউটিং সংশোধন (কোড পড়ে যাচাই, অনুমান নয় — ব্রিফের "Libcore.os / BlockGuardOs" লাইনটা ভুল ছিল):** AOSP ojluni `File.java` তিনটে মেথডকেই `FileSystem.getSpace(this, SPACE_*)`-এ পাঠায়, অর্থাৎ `UnixFileSystem.getSpace` → নেটিভ `getSpace0` (libjavacore) → bionic `statvfs(3)` সরাসরি। ওরা কখনো `android.system.Os.statvfs`-এর ভেতর দিয়ে যায় না — তাই P73-র হুক ওদের দেখতেই পায় না। নেটিভ GOT হুকও ধরতে পারে না (শুধু `/data/` lib প্যাচ করে, `/apex` libcore কখনো নয় — `NativeIOHook.cpp`)। একমাত্র হুক পয়েন্ট এই তিনটে Java মেথড নিজেই। (P72-র নিজের কমেন্টেও একই কথা লেখা আছে: এই মেথডগুলোর পেছনে `getSpace0` নেটিভ।)
+
+## কী বদলানো হয়েছে — ডাবল হুক নয়, P72-র হুকেরই সম্প্রসারণ
+- **দ্বিতীয় `Pine.hook` বসানো হয়নি — ইচ্ছা করে।** P72 এই তিনটে মেথডে আগেই Pine হুক বসিয়েছে (beforeCall thisObject-swap, যাতে নেটিভ `getSpace0` আসল পথে চলে)। একই মেথডে দ্বিতীয় `Pine.hook`-এর এই কোডবেসে কোনো নজির নেই, আর Pine-র chaining আচরণ গাছ থেকে যাচাই করা যায় না (pine-core এখানে vendored নেই)। তাই P80 P72-র হুকটাই বাড়িয়েছে: **একই MethodHook-এ P72-র beforeCall swap + P80-র afterCall result override** — ইনস্টল অর্ডার (P73 আগে, P72 পরে) কোনো অর্ধেককে কখনো unhook করতে পারে না।
+- `Bcore/src/main/java/top/niunaijun/blackbox/app/BActivityThread.java`:
+  - নতুন `applyPatch80FileSpaceOverride()` (Patch 80 সেকশন): scope-এ থাকা পথে একই কল থেকে একটা fresh jittered {free, avail} জোড়া নিয়ে মান বসায় — `getTotalSpace()` = totalBlocks×4096 (কখনো jitter নয়), `getFreeSpace()` = freeBlocks×4096, `getUsableSpace()` = availBlocks×4096 (avail = free − ১% reserved, একই জোড়া থেকে)। মানের উৎস P73-রটাই (`Patch73StatvfsProfile` + `jitteredPatch73FreeBlocks`) — দ্বিতীয় কোনো source of truth বানানো হয়নি; প্রোফাইলটা `installPatch72DataPathHooks`-এ একই seed থেকে আবার derive করা হয় (derivation deterministic — P73-র প্রোফাইলের সাথে total/base-free হুবহু মেলে), আর নেটিভে নতুন করে push করা হয়নি (P73 আগেই push করেছে)।
+  - **প্রি-সোয়াপ পথ:** afterCall চলার সময় P72-র beforeCall `thisObject`-কে আসল CloneLab পথের File-এ বদলে ফেলতে পারে — scope টেস্ট তাই caller-এর দেখা পথেই চলে, P72-র নিজের reverse map (`fakePathFor`) দিয়ে ফিরিয়ে এনে। সোয়াপ হওয়া File ঠিক যে fake পথটা অ্যাপ দিয়েছিল সেটাতেই ফেরে; সোয়াপ না-হওয়া File নিজেই থাকে। আসল পথ কখনো লগ হয় না (প্রতি কলে কোনো LiveTrace লাইনই লেখা হয় না)।
+  - **জিরো-গার্ড:** `Os.statvfs` খারাপ পথে throw করে (তাই P73-র hasThrowable গার্ডই যথেষ্ট), কিন্তু File-র মেথডগুলো 0 ফেরত দেয়, কখনো throw করে না (JDK চুক্তি: মান পাওয়া না গেলে 0L)। তাই আসল result 0 হলে সেটা "পথ নেই" মানে করে unforged পেরিয়ে যায় — নইলে in-scope-এ থাকা অস্তিত্বহীন ডিরেক্টরি 0-র বদলে ~৪৮ GiB দেখাত, API চুক্তি ভাঙত, আর নিজেই ধরা পড়ার মতো anomaly হতো।
+  - `hookPatch72FileMethod`-এ নতুন overload (profile + kind সহ): তিনটে space মেথড এই overload দিয়ে বসে, বাকি বারোটা File মেথড আগের মতো null profile নিয়ে P72-শুধু আচরণ রাখে। Fail-open আগের মতো: পুরো afterCall try/catch-এ, hasThrowable আগে, `setResult` শুধু try-র ভেতরে।
+  - ক্লোন শুরুতে একটাই `Patch80.FileSpace` LiveTrace লাইন (`installed total=128GiB free=38.0% (3/3)` — মান ৪৮ অক্ষরের cap-এর ভেতরে); প্রতি কলে কোনো লাইন নেই।
+  - P73-র হুক, নেটিভ statvfs হুক, JNI push — কিছুই ছোঁয়া হয়নি। `java.io.File`-র অন্য কোনো মেথড (exists, mkdir, list, delete, length ইত্যাদি) ছোঁয়া হয়নি — P72-র data-path redirect ওদের ওপর নির্ভর করে।
+- `Bcore/src/main/java/top/niunaijun/blackbox/app/HookHealth.java`: EXPECTED-এ "Data path" গ্রুপে তিনটে নতুন row — `fake.FileSpace.getFreeSpace` / `fake.FileSpace.getTotalSpace` / `fake.FileSpace.getUsableSpace`। P72-র `fake.DataPath.File.*` key গুলো reuse করা হয়নি ইচ্ছা করে: P72 ওই key-গুলোতে OK লেখে, আর পরে লিখলে P80-র status মুছে যেত — P80-র install failure লুকিয়ে যেত।
+- `Bcore/src/main/java/top/niunaijun/blackbox/app/LiveTrace.java`: header-এ `Patch80.FileSpace` ব্যাখ্যার এক লাইন (রাউটিং, scope, জিরো-গার্ড, agreement band)।
+
+## Agreement guarantee (জানা সীমা — চুপ করে ধরে নেওয়া হয়নি)
+- total প্রতিটা read-এ একদম এক (totalBlocks×4096, কখনো jitter নয়)।
+- একটাই read-এর {free, avail} জোড়া নিজের ভেতরে consistent (avail ≤ free — একই jittered জোড়া থেকে)।
+- কিন্তু দুটো আলাদা read-এর মধ্যে free/avail [baseFree−1%, baseFree+1%] band-এ ঘোরে — তাই দুটো read-এর মান ২% পর্যন্ত (১২৮ GiB-তে ২.৬ GiB) আলাদা হতে পারে, আর পরের `getUsableSpace()` আগের `getFreeSpace()`-এর চেয়ে ১% পর্যন্ত বড় হতে পারে (cross-read usable ≤ free গ্যারান্টি নেই)। এটা P73-র Java↔native agreement-এরই আগের থেকে মেনে নেওয়া band — নতুন কিছু নয়, শুধু এখানে লিখে রাখা হলো।
+
+## Patch 80 টেস্ট করার তালিকা (ফোনে)
+1. সবুজ extract-triggered GitHub Actions বিল্ড (upload-triggered রানের সবুজ বিল্ড প্রমাণ নয়)।
+2. P80 বিল্ড ফোনে রেখে fresh Mako (বা যেকোনো ক্লোন অ্যাপ) খুলে ~১৫ সেকেন্ড অপেক্ষা, তারপর সাথে সাথে Diagnostics এক্সপোর্ট।
+3. Hook Health-এ তিনটে নতুন row `fake.FileSpace.getFreeSpace` / `.getTotalSpace` / `.getUsableSpace` OK (আর পুরোনো `fake.DataPath.File.*` তিনটেও আগের মতো OK — দুটো সেটই একই হুকের দুই অর্ধেক)।
+4. LiveTrace-এ একটাই `Patch80.FileSpace` install লাইন (`installed total=...GiB free=...% (3/3)`); প্রতি কলে কোনো Patch80 লাইন নেই।
+5. Mako লগইন স্ক্রিনে যায় কিনা (আগের মতো — P80 file I/O বদলায় না, শুধু তিনটে space মান)।
+6. সিদ্ধান্তমূলক প্রমাণ (Diagnostics export-এর PROFILE FAKE CHECK / অ্যাপের নিজের storage পড়া): ক্লোনের ভেতরে `new File(getFilesDir().getPath()).getTotalSpace()` প্রোফাইল total (১২৮ বা ২৫৬ GiB) দেখায়, host-র আসল total নয়; `getFreeSpace()` / `getUsableSpace()` একই total-এর ভেতরে jitter করা মান দেখায়; আর অস্তিত্বহীন in-scope পথে `getFreeSpace()` 0 ফেরত দেয় (জিরো-গার্ড)।
+
 ## Patch 79 — P78-র use-after-free regression ফিক্স: RelocateInfo-র ফিল্ড এখন আসল std::string (2026-12-05)
 
 ## কী ভেঙেছিল — Diagnostics #31-র প্রমাণ

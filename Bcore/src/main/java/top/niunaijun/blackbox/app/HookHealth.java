@@ -294,6 +294,17 @@ public final class HookHealth {
             {"Data path", "fake.DataPath.File.getFreeSpace", "not attempted yet"},
             {"Data path", "fake.DataPath.File.getTotalSpace", "not attempted yet"},
             {"Data path", "fake.DataPath.File.getUsableSpace", "not attempted yet"},
+            // Patch 80: the File.get*Space profile fakes — the same
+            // three methods P72 already hooks for the path swap
+            // (fake.DataPath.File.* above) now ALSO carry the P73
+            // profile totals in afterCall, in the SAME MethodHook
+            // (no second Pine.hook — Pine chaining is unverified).
+            // Separate keys on purpose: P72 records OK on its own
+            // keys above, and would overwrite a shared key, hiding
+            // a P80 install failure.
+            {"Data path", "fake.FileSpace.getFreeSpace", "not attempted yet"},
+            {"Data path", "fake.FileSpace.getTotalSpace", "not attempted yet"},
+            {"Data path", "fake.FileSpace.getUsableSpace", "not attempted yet"},
             {"Data path", "fake.DataPath.SQLiteDatabase.openDatabase", "not attempted yet"},
             // Build (Audit C).
             {"Build", "build.BuildFields.apply", "phase-2 wiring pending (BActivityThread.handleBindApplication)"},
