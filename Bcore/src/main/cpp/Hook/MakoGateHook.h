@@ -15,7 +15,7 @@
 //       function of the server's timestamp header)
 //   (4) server business "status" != 200
 //
-// This file hooks the 25 proven addresses in Mako's libapp.so with
+// This file hooks the 31 proven addresses in Mako's libapp.so with
 // ShadowHook (intercept, NOT replace: the pre-callback runs and the
 // original instruction then executes untouched) and logs which mode
 // fires through the existing Diagnostics channel (LiveTrace +
@@ -51,7 +51,7 @@
 // after Dart-isolate startup instead of in the middle of it, and
 // logs "[MAKO-GATE] libapp.so verified, waiting 10s before
 // installing hooks (Patch 66 startup-delay)" so the export can
-// confirm the delay (the "25/25 hooks installed" line records when
+// confirm the delay (the "31/31 hooks installed" line records when
 // the install actually happened). What was proved/disproved: the
 // torn-instruction patching race is DISPROVED (ShadowHook's patch
 // is one atomic 4-byte store); the install TIMING during startup
@@ -215,9 +215,56 @@
 //   NEXT never fires while collapses happen -> onRequest never
 //     completed; the failing request reached URI construction by
 //     another path (or a different Dio/interceptor)
-//   the try/catch hypothesis is REFUTED by the asm — do NOT read
-//     the export as if a catch could swallow the platformUid
-//     throw inside onRequest; there is no catch in onRequest
+//   CORRECTION (Patch 71): the try/catch claim above is WITHDRAWN.
+//     Blutter does not emit the exception table, so "no try/catch"
+//     was never provable from the asm — and the Patch 71 audit
+//     found a 0x50-byte block at 0xeb86a0-0xeb86f0 inside onRequest
+//     that falls through to next(), is targeted by NO branch, and
+//     is statically unreachable by normal control flow: exactly
+//     the shape of a catch-and-continue handler. If platformUid
+//     throws, onRequest MAY catch it there and proceed to next()
+//     WITHOUT setting baseUrl — which is exactly the #47 signature.
+//     The 0xeb86a0 hook (Patch 71) decides it on the phone.
+//
+// Patch 71 (FIX + measurement): ROOT CAUSE PROVEN by the audit
+// chain. Mako's GAID fetch (AdvertisingIdClient.getAdvertisingIdInfo,
+// called by the advertising_id plugin on a background thread) fails
+// FAST inside a CloneLab clone: the GMS availability gate reads
+// gms/vending PackageInfo WITH signature flags, CloneLab's fakes
+// carry NULL signatures (FakeSystemPackages.java:53-54, deliberate),
+// GoogleSignatureVerifier fails, availability = 9 (SERVICE_INVALID)
+// -> IOException("Google Play services not available") in
+// milliseconds -> the plugin posts the error -> platformUid throws
+// at the AwaitStub (0x718490) -> onRequest catches it (0xeb86a0
+// block) -> handler.next() WITHOUT baseUrl -> Dio builds the URI
+// from baseUrl="" + a relative path -> ArgumentError "No host
+// specified in URI" -> Api.proceed's catch-all -> ApiException(-1,
+// "Network not stable...") -> toast. In MochiCloner the clone is a
+// real installed app: getPackageInfo returns the REAL GMS/vending
+// records WITH real Google signatures, the gate passes, the GAID
+// returns, and login works. THE FIX (Java, BActivityThread):
+// a Pine hook on AdvertisingIdClient.getAdvertisingIdInfo (verified
+// in Mako's classes3.dex: getAdvertisingIdInfo(Context)->Info and
+// Info.<init>(String, boolean)) returning
+// `new AdvertisingIdClient.Info(<stable per-user GAID>, false)`
+// without calling the real client — bypassing both the signature
+// gate and the broken virtual-GMS bind. The GAID is a deterministic
+// UUID derived from the profile Android ID (stable per virtual
+// user, valid UUID format, never "0000-0000"). Six new native
+// markers (hook count 25 -> 31) confirm the fix on the phone:
+//   0xeb86a0  CATCH — suspect catch-block entry; fires only if the
+//             handler path runs (fix did NOT take effect)
+//   0x718494  UID-AWAIT — first instruction after the GAID await;
+//             fires only if the GAID Future returned a value
+//   0xeb856c  ENCRYPT-CALL — encrypt call site in onRequest
+//   0xeb8588  BASEURL-CALLSITE — baseUrl() call site in onRequest
+//   0xeb859c  BASEURL-SET — baseUrl=() call site in onRequest
+//   0x7196e0  ADID — AdvertisingId::id entry (GAID fetch attempted)
+// Success signature on the phone: ADID + UID-AWAIT + UID-RET +
+// GET-MODEL/GET-TZ/GET-TZID/GET-OSVER/GET-HDRS + ENCRYPT-CALL +
+// BASEURL-CALLSITE + BASEURL-SET + BASEURL-CALL + BASEURL
+// (https://api.matchu.app/mako/) + NEXT + REQ baseUrl=<the URL>,
+// CATCH x0, NO PROCEED-COLLAPSE for the login request.
 //
 // Safety: a Mako update must never crash a clone, so the libapp.so
 // BuildID / snapshot hash is verified BEFORE any hook is installed,

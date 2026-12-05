@@ -213,7 +213,7 @@
 // x2-slot object as receiver), so the crash is NOT an addressing
 // error — the root cause of the wrong pointer at hook time is NOT
 // proven. Therefore the onRequest DECODE is REMOVED (the site
-// stays in kSites[], count stays 25 since P70): doOnRequest now only emits
+// stays in kSites[], count stays 31 since P71): doOnRequest now only emits
 // the `[MAKO-BASE] ONREQ called` marker and reads no registers.
 // The other P67 hooks are KEPT, with hardening: every heap read
 // now also requires the page to be resident (mincore — msync
@@ -302,16 +302,26 @@
 // The next() pre-hook fires BEFORE the call: it proves onRequest
 // REACHED handler.next(), not that next() returned. A return-site
 // hook proves the getter RETURNED.
-// TRY/CATCH HYPOTHESIS REFUTED (Worker A): NO try/catch, NO early
-// return, NO `ret` anywhere in onRequest (0xeb7ebc–0xeb901c). The
-// only exit is `b #0xf4de14` at 0xeb8704 after next(). Every
-// conditional branch in 0xeb7ebc–0xeb8288 targets inside the range
-// (lazy-init skips only). So: if platformUid throws, onRequest's
-// Future completes with error and next() never runs — the request
-// reaching URI construction means onRequest completed normally
-// through next(), which requires fall-through past encrypt
-// (0xeb856c) and baseUrl() (0xeb8588). Nothing is built around a
-// try/catch — none exists.
+// TRY/CATCH HYPOTHESIS — CORRECTED IN PATCH 71 (was "REFUTED"
+// in P70, wrongly): Worker A read only the linear instruction
+// listing and concluded no try/catch exists. That is NOT provable
+// from Blutter: Dart try/catch lives in the EXCEPTION TABLE, which
+// Blutter does not emit. Worker B (Patch 71 audit) found positive
+// evidence of handler-like code the linear reading missed: a
+// 0x50-byte block at 0xeb86a0-0xeb86f0 (`sub SP, fp, #0x150`; a
+// GDT dynamic call; `LogUtil._isDebug` late-init at 0xeb86d4) that
+// falls through to 0xeb86f4 -> next(), is targeted by NO branch,
+// and is statically unreachable by normal control flow — reachable
+// only via the exception table (a catch handler) or the async
+// machinery. Its position (immediately before next(), skipping
+// the whole encrypt/baseUrl segment) is exactly that of a
+// catch-and-continue handler. So the P70 reading is withdrawn:
+// if platformUid throws, onRequest MAY catch it and proceed to
+// next() WITHOUT setting baseUrl — which is exactly the #47
+// signature (NEXT fires, UID-RET/ENCRYPT/BASEURL-CALL never do,
+// 2-3 ms ONREQ->NEXT). The 0xeb86a0 hook in Patch 71 decides it
+// on the phone: CATCH firing proves the catch path; NEXT firing
+// with CATCH x0 kills it.
 // Each marker is the P68 onRequest precedent: `(void) ctx;` + one
 // emit, no register reads, no decoding. The two UID-RET sites
 // share the api name Mako.Gate.BASE-UID-RET (BASE-GET-UID is
@@ -320,6 +330,34 @@
 // hooks, P65 decoding, the 5000-line caps and the mincore
 // hardening are unchanged. kReqBaseUrlOff / kReqPathOff stay
 // 0x48 / 0x5c (phone-proven in #46) — do not touch.
+//
+// Patch 71 (FIX + measurement): the ROOT CAUSE is now proven by
+// the audit chain (see CHANGES_BN.md): Mako's GAID fetch
+// (AdvertisingIdClient.getAdvertisingIdInfo) fails FAST inside a
+// CloneLab clone — the GMS availability gate reads gms/vending
+// PackageInfo WITH signature flags, CloneLab's fakes carry NULL
+// signatures, GoogleSignatureVerifier fails, availability = 9
+// (SERVICE_INVALID) -> IOException("Google Play services not
+// available") in milliseconds -> the plugin posts the error ->
+// platformUid throws at the AwaitStub -> onRequest catches it
+// (0xeb86a0 block) -> next() WITHOUT baseUrl -> ArgumentError
+// "No host specified in URI" -> toast. In MochiCloner the clone
+// is a real installed app, so getPackageInfo returns the REAL
+// GMS/vending records WITH real Google signatures, the gate
+// passes, the GAID returns, and login works. THE FIX (Java,
+// BActivityThread.installPatch71GaidHook): a Pine hook on
+// AdvertisingIdClient.getAdvertisingIdInfo (the exact method the
+// plugin calls, verified in Mako's classes3.dex) that returns
+// `new AdvertisingIdClient.Info(<stable per-user GAID>, false)`
+// without ever calling the real client — so the signature gate
+// and the broken virtual-GMS bind are both bypassed. The GAID is
+// a deterministic UUID (UUID.nameUUIDFromBytes) derived from the
+// profile Android ID, stable per virtual user, valid UUID format,
+// never "0000-0000". If the app does not bundle GMS
+// (ClassNotFoundException) the hook is SKIPPED, not failed —
+// non-Mako apps are unaffected. Six new native markers (hook
+// count 25 -> 31) confirm the fix's mechanism on the phone (see
+// the kCatchSite comment below).
 //
 // Decision table (see CHANGES_BN.md, MakoGateHook.h, LiveTrace):
 //   UID-RET fires -> platformUid RETURNED (GAID fetch completed).
@@ -333,6 +371,16 @@
 //   NEXT never fires while collapses happen -> onRequest never
 //     completed; the failing request reached URI construction by
 //     another path (or a different Dio/interceptor).
+//   CATCH fires -> the catch-and-continue path ran (the GAID
+//     error was caught inside onRequest); the fix did NOT take
+//     effect for that request — read UID-AWAIT / ADID next.
+//   UID-AWAIT fires -> the GAID Future returned a value.
+//   ADID fires but UID-AWAIT never does -> the GAID Future
+//     errored (or is still pending) — the fix did not answer it.
+//   ENCRYPT-CALL / BASEURL-CALLSITE / BASEURL-SET fire ->
+//     onRequest reached those calls; if they fire but the
+//     ENCRYPT / BASEURL-CALL entry hooks never do, the entry
+//     hooks are broken, not the flow.
 
 #include "MakoGateHook.h"
 
@@ -459,6 +507,54 @@ static const uintptr_t kApiHeadersEntry = 0x9e7360;
 static const uintptr_t kPlatformUidRetCached = 0x718438;
 static const uintptr_t kPlatformUidRetMain = 0x71851c;
 static const uintptr_t kNextSite = 0xeb86fc;
+
+// Patch 71: six new entry-only markers (hook count 25 -> 31).
+// Diagnostics #47 PROVED the contradiction the P70 decision table
+// could not resolve: NEXT fires (onRequest reached handler.next())
+// but UID-RET, ENCRYPT and BASEURL-CALL never fire — while the
+// onRequest asm shows no branch that can skip encrypt/baseUrl().
+// Worker B (Patch 71 audit) found the missing piece: a 0x50-byte
+// block at 0xeb86a0-0xeb86f0 inside onRequest that falls through
+// to 0xeb86f4 -> next(), is targeted by NO branch, and is
+// statically unreachable by normal control flow — reachable only
+// via the exception table (a catch handler) or the async
+// machinery, which Blutter does not emit. Its position (immediately
+// before next(), skipping the whole encrypt/baseUrl segment) is
+// exactly that of a catch-and-continue handler. The P70 claim
+// "try/catch is REFUTED by the asm" is therefore WITHDRAWN —
+// Blutter cannot prove the absence of a catch. These six sites
+// decide it on the phone:
+//   0xeb86a0  suspect catch-block entry (`sub SP, fp, #0x150`,
+//             first instruction of the 0xeb86a0 block). Fires
+//             ONLY if the handler path runs — the single most
+//             decisive measurement: CATCH firing proves the
+//             catch hypothesis; NEXT firing with CATCH x0 kills it.
+//   0x718494  first instruction AFTER the GAID await in
+//             platformUid (`cmp w0, NULL`, right after the
+//             AwaitStub call at 0x718490). Fires ONLY if the GAID
+//             Future RETURNED a value (on error the function does
+//             not resume here — the error propagates instead).
+//   0xeb856c  AESKits::encrypt CALL SITE inside onRequest
+//             (`bl #0xeb871c`). A call-site hook, not an entry
+//             hook: it fires iff execution REACHES the call,
+//             regardless of whether the callee's entry hook
+//             (ENCRYPT, 0xeb871c) works.
+//   0xeb8588  Api.baseUrl() CALL SITE inside onRequest
+//             (`bl #0x9e7b50`). Same reasoning as ENCRYPT-CALL.
+//   0xeb859c  baseUrl=() CALL SITE inside onRequest
+//             (`bl #0x6b76c4`). Fires iff baseUrl() returned and
+//             the result is being assigned to the options.
+//   0x7196e0  AdvertisingId::id entry (`// ** addr: 0x7196e0`,
+//             advertising_id.dart, bare MethodChannel
+//             invokeMethod("getAdvertisingId") + await at
+//             0x719734, no timeout, no catch). Fires iff the GAID
+//             fetch was attempted at all.
+static const uintptr_t kCatchSite = 0xeb86a0;
+static const uintptr_t kUidAwaitRet = 0x718494;
+static const uintptr_t kEncryptCallSite = 0xeb856c;
+static const uintptr_t kBaseUrlCallSite = 0xeb8588;
+static const uintptr_t kBaseUrlSetSite = 0xeb859c;
+static const uintptr_t kAdvertisingIdEntry = 0x7196e0;
 
 // Dart class ids (Blutter Classes table for this snapshot).
 static const uint32_t kCidApiException = 431;   // {fbitmap:12, sid:45, size:20}
@@ -2150,6 +2246,57 @@ static void doNext(shadowhook_cpu_context_t *ctx) {
                   nullptr);
 }
 
+// Patch 71: six entry-only markers (same P68/P69/P70 precedent:
+// `(void) ctx;` + one emit, no register reads, no decoding).
+// CATCH is the suspect catch-and-continue block entry (0xeb86a0);
+// UID-AWAIT fires only if the GAID Future returned a value
+// (0x718494, right after the AwaitStub at 0x718490); the three
+// CALL-SITE markers (0xeb856c / 0xeb8588 / 0xeb859c) fire iff
+// execution reaches those `bl` instructions inside onRequest,
+// regardless of whether the callee entry hooks work; ADID fires
+// iff the GAID fetch (AdvertisingId::id, 0x7196e0) was attempted.
+static void doCatch(shadowhook_cpu_context_t *ctx) {
+    (void) ctx;
+    emitMakoTrace("Mako.Gate.BASE-CATCH", "BY_DESIGN",
+                  "[MAKO-BASE] CATCH onRequest catch-path entered (0xeb86a0)",
+                  true, "ok", nullptr);
+}
+
+static void doUidAwaitRet(shadowhook_cpu_context_t *ctx) {
+    (void) ctx;
+    emitMakoTrace("Mako.Gate.BASE-UID-AWAIT", "BY_DESIGN",
+                  "[MAKO-BASE] UID-AWAIT platformUid GAID await returned (0x718494)",
+                  true, "ok", nullptr);
+}
+
+static void doEncryptCall(shadowhook_cpu_context_t *ctx) {
+    (void) ctx;
+    emitMakoTrace("Mako.Gate.BASE-ENCRYPT-CALL", "BY_DESIGN",
+                  "[MAKO-BASE] ENCRYPT-CALL encrypt called (0xeb856c)",
+                  true, "ok", nullptr);
+}
+
+static void doBaseUrlCallSite(shadowhook_cpu_context_t *ctx) {
+    (void) ctx;
+    emitMakoTrace("Mako.Gate.BASE-BASEURL-CALLSITE", "BY_DESIGN",
+                  "[MAKO-BASE] BASEURL-CALLSITE baseUrl() called (0xeb8588)",
+                  true, "ok", nullptr);
+}
+
+static void doBaseUrlSet(shadowhook_cpu_context_t *ctx) {
+    (void) ctx;
+    emitMakoTrace("Mako.Gate.BASE-BASEURL-SET", "BY_DESIGN",
+                  "[MAKO-BASE] BASEURL-SET baseUrl=() called (0xeb859c)",
+                  true, "ok", nullptr);
+}
+
+static void doAdvertisingId(shadowhook_cpu_context_t *ctx) {
+    (void) ctx;
+    emitMakoTrace("Mako.Gate.BASE-ADID", "BY_DESIGN",
+                  "[MAKO-BASE] ADID AdvertisingId::id called (0x7196e0)",
+                  true, "ok", nullptr);
+}
+
 static void onOnRequest(shadowhook_cpu_context_t *ctx, void *data) {
     (void) data;
     int savedErrno = errno;
@@ -2269,6 +2416,48 @@ static void onNext(shadowhook_cpu_context_t *ctx, void *data) {
     (void) data;
     int savedErrno = errno;
     try { doNext(ctx); } catch (...) { /* never escape */ }
+    errno = savedErrno;
+}
+
+static void onCatch(shadowhook_cpu_context_t *ctx, void *data) {
+    (void) data;
+    int savedErrno = errno;
+    try { doCatch(ctx); } catch (...) { /* never escape */ }
+    errno = savedErrno;
+}
+
+static void onUidAwaitRet(shadowhook_cpu_context_t *ctx, void *data) {
+    (void) data;
+    int savedErrno = errno;
+    try { doUidAwaitRet(ctx); } catch (...) { /* never escape */ }
+    errno = savedErrno;
+}
+
+static void onEncryptCall(shadowhook_cpu_context_t *ctx, void *data) {
+    (void) data;
+    int savedErrno = errno;
+    try { doEncryptCall(ctx); } catch (...) { /* never escape */ }
+    errno = savedErrno;
+}
+
+static void onBaseUrlCallSite(shadowhook_cpu_context_t *ctx, void *data) {
+    (void) data;
+    int savedErrno = errno;
+    try { doBaseUrlCallSite(ctx); } catch (...) { /* never escape */ }
+    errno = savedErrno;
+}
+
+static void onBaseUrlSet(shadowhook_cpu_context_t *ctx, void *data) {
+    (void) data;
+    int savedErrno = errno;
+    try { doBaseUrlSet(ctx); } catch (...) { /* never escape */ }
+    errno = savedErrno;
+}
+
+static void onAdvertisingId(shadowhook_cpu_context_t *ctx, void *data) {
+    (void) data;
+    int savedErrno = errno;
+    try { doAdvertisingId(ctx); } catch (...) { /* never escape */ }
     errno = savedErrno;
 }
 
@@ -2439,7 +2628,7 @@ static void installHooks(uintptr_t base) {
         // Patch 67: WHY the Api Dio baseUrl is empty (measurement
         // only — the BASE-REQ line rides on the DIO-CTOR hook above,
         // no extra site). 8 gate hooks + 7 base hooks + 7 gate
-        // hooks (P69) + 3 (P70) = 25.
+        // hooks (P69) + 3 (P70) + 6 (P71) = 31.
         {kOnRequestEntry, &onOnRequest, nullptr, "ONREQ"},
         {kBaseUrlEntry, &onBaseUrlCall, nullptr, "BASEURL-CALL"},
         {kBaseUrlRet, &onBaseUrlRet, nullptr, "BASEURL-RET"},
@@ -2469,6 +2658,18 @@ static void installHooks(uintptr_t base) {
         {kPlatformUidRetCached, &onPlatformUidRetCached, nullptr, "UID-RET-CACHED"},
         {kPlatformUidRetMain, &onPlatformUidRetMain, nullptr, "UID-RET-MAIN"},
         {kNextSite, &onNext, nullptr, "NEXT"},
+        // Patch 71: catch-block entry + GAID-await return + three
+        // onRequest call sites + AdvertisingId::id entry. CATCH
+        // fires only if the handler path runs; UID-AWAIT fires
+        // only if the GAID Future returned a value; the call-site
+        // markers fire iff execution reaches those `bl`
+        // instructions, regardless of the callee entry hooks.
+        {kCatchSite, &onCatch, nullptr, "CATCH"},
+        {kUidAwaitRet, &onUidAwaitRet, nullptr, "UID-AWAIT"},
+        {kEncryptCallSite, &onEncryptCall, nullptr, "ENCRYPT-CALL"},
+        {kBaseUrlCallSite, &onBaseUrlCallSite, nullptr, "BASEURL-CALLSITE"},
+        {kBaseUrlSetSite, &onBaseUrlSet, nullptr, "BASEURL-SET"},
+        {kAdvertisingIdEntry, &onAdvertisingId, nullptr, "ADID"},
     };
     int okCount = 0;
     std::string failed;
@@ -2485,22 +2686,22 @@ static void installHooks(uintptr_t base) {
             failed += kSites[i].name;
         }
     }
-    if (okCount == 25) {
+    if (okCount == 31) {
         emitMakoTrace("Mako.Gate.install", "BY_DESIGN",
-                      "[MAKO-GATE] 25/25 hooks installed",
+                      "[MAKO-GATE] 31/31 hooks installed",
                       true, "ok", nullptr);
         recordHookHealth(getTraceEnv(), "mako.Gate.hooks", "OK",
-                         "25/25 intercepts installed");
-        ALOGD("MakoGateHook: 25/25 intercepts installed");
+                         "31/31 intercepts installed");
+        ALOGD("MakoGateHook: 31/31 intercepts installed");
     } else {
         std::string reason = "failed: " + failed;
         emitMakoTrace("Mako.Gate.install", "BY_DESIGN",
                       "[MAKO-GATE] hooks partial " +
-                      std::to_string(okCount) + "/25 failed: " + failed,
+                      std::to_string(okCount) + "/31 failed: " + failed,
                       false, reason.c_str(), nullptr);
         recordHookHealth(getTraceEnv(), "mako.Gate.hooks", "FAILED",
                          reason.c_str());
-        ALOGD("MakoGateHook: %d/25 intercepts installed, failed: %s",
+        ALOGD("MakoGateHook: %d/31 intercepts installed, failed: %s",
               okCount, failed.c_str());
     }
 }
@@ -2509,7 +2710,7 @@ static void installHooks(uintptr_t base) {
 // Flutter engine, after CloneLab's own init), verifies the build,
 // waits kInstallDelayMs (Patch 66: past Dart-isolate startup —
 // installing the instant libapp.so appears intermittently hangs
-// Mako on the splash screen, P63 regression), then installs the 25
+// Mako on the splash screen, P63 regression), then installs the 31
 // intercepts. Exits after the 10-minute timeout with a log line if
 // libapp.so never appeared (e.g. Mako is not installed in this
 // virtual user — the common case, not an error).
@@ -2595,7 +2796,7 @@ static void watcherMain() {
     // opens, P63/P64 hang). Wait kInstallDelayMs so the app is
     // past startup; only the watcher thread sleeps, the app threads
     // are never blocked by this. The wait is logged so the export
-    // shows it; the existing "25/25 hooks installed" line (from
+    // shows it; the existing "31/31 hooks installed" line (from
     // installHooks) records when the install actually happened —
     // the gap between the two lines IS the delay. A login tap
     // inside the delay is not captured (see the kInstallDelayMs

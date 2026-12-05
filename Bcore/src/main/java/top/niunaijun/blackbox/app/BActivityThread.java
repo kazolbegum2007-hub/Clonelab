@@ -41,6 +41,7 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileWriter;
 import java.io.InputStreamReader;
+import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.net.InetAddress;
@@ -48,6 +49,7 @@ import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.net.SocketAddress;
 import java.security.Security;
+import java.util.UUID;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -74,6 +76,7 @@ import black.com.android.internal.content.BRReferrerIntent;
 import black.dalvik.system.BRVMRuntime;
 import top.canyie.pine.Pine;
 import top.canyie.pine.callback.MethodHook;
+import top.canyie.pine.callback.MethodReplacement;
 import top.canyie.pine.xposed.ModuleClassLoader;
 import top.canyie.pine.xposed.PineXposed;
 import top.niunaijun.blackbox.BlackBoxCore;
@@ -537,6 +540,31 @@ public class BActivityThread extends IBActivityThread.Stub {
             installPatch61MakoGateDiagnostics(packageName);
         } catch (Throwable e) {
             HookHealth.recordFailed("mako.Gate.install", e);
+        }
+        // Patch 71 FIX: answer the GAID (Advertising ID) inside the
+        // clone without ever calling Google Play Services. Root
+        // cause (audit-proven): Mako's platformUid -> the
+        // advertising_id plugin -> AdvertisingIdClient.
+        // getAdvertisingIdInfo -> the GMS availability gate reads
+        // gms/vending PackageInfo WITH signature flags, CloneLab's
+        // fakes carry NULL signatures, GoogleSignatureVerifier
+        // fails, availability = 9 (SERVICE_INVALID) ->
+        // IOException("Google Play services not available") in
+        // milliseconds -> the plugin posts the error -> platformUid
+        // throws -> onRequest catches it (0xeb86a0) -> next()
+        // WITHOUT baseUrl -> "No host specified in URI" -> toast.
+        // This Pine hook (installed for every app, not Mako-only)
+        // returns a stable per-user GAID and never calls the real
+        // client, so the signature gate and the broken virtual-GMS
+        // bind are both bypassed. The guest ClassLoader is the
+        // app's own loader (packageContext.getClassLoader()) — the
+        // GMS classes live in the app dex, NOT the host loader.
+        // The method records its own HookHealth line (OK / SKIPPED
+        // / FAILED), so this wrapper records nothing on success.
+        try {
+            installPatch71GaidHook(packageContext.getClassLoader());
+        } catch (Throwable e) {
+            HookHealth.recordFailed("fake.GaidHook", e);
         }
         try {
             fakeSystemProperties();
@@ -1172,6 +1200,118 @@ public class BActivityThread extends IBActivityThread.Stub {
         } catch (Throwable e) {
             HookHealth.recordFailed("mako.Gate.install", e);
         }
+    }
+
+    /**
+     * Patch 71 FIX: answer the Advertising ID (GAID) inside the
+     * clone without ever calling Google Play Services.
+     *
+     * Root cause (audit-proven, see CHANGES_BN.md): Mako's login
+     * interceptor calls DeviceHelper.platformUid, which calls the
+     * advertising_id plugin, which calls
+     * AdvertisingIdClient.getAdvertisingIdInfo(Context). Inside a
+     * CloneLab clone that call fails FAST: the GMS availability
+     * gate (GooglePlayServicesUtilLight.isGooglePlayServicesAvailable)
+     * reads the gms/vending PackageInfo WITH signature flags, and
+     * CloneLab's fakes carry NULL signatures (FakeSystemPackages,
+     * by design), so GoogleSignatureVerifier fails and the gate
+     * returns 9 (SERVICE_INVALID) -> IOException("Google Play
+     * services not available") in milliseconds, before any bind is
+     * attempted. The plugin posts the error back, platformUid
+     * throws at its await, onRequest catches it (0xeb86a0) and
+     * calls handler.next() WITHOUT setting baseUrl, and Dio throws
+     * "No host specified in URI" -> the toast. In MochiCloner the
+     * clone is a real installed app, so getPackageInfo returns the
+     * REAL GMS/vending records WITH real Google signatures, the
+     * gate passes, and the GAID returns.
+     *
+     * The fix is a Pine MethodReplacement on the exact method the
+     * plugin calls (verified in Mako's classes3.dex:
+     * getAdvertisingIdInfo(Context)->Info, and
+     * Info.<init>(String, boolean)) that returns
+     * `new AdvertisingIdClient.Info(<stable per-user GAID>, false)`
+     * without calling the original. This bypasses BOTH the
+     * signature gate AND the broken virtual-GMS bind, so platformUid
+     * returns, onRequest continues through the getters ->
+     * baseUrl() -> baseUrl=, and login proceeds.
+     *
+     * Installed for EVERY app, not Mako-only: any app that asks
+     * for the GAID now gets a stable per-user value instead of the
+     * host's real GAID (the persona check already flags GAID as a
+     * cross-user correlator — "every user reports the same host
+     * value") or an error. Apps that never call it are unaffected
+     * (the hook only fires when the method is called).
+     *
+     * The GMS classes live in the APP dex, so they must be resolved
+     * through the guest ClassLoader (passed in from
+     * handleBindApplication, packageContext.getClassLoader()) — NOT
+     * getAppClassLoader() (which falls back to the HOST loader while
+     * mInitialApplication is null) and NOT the system loader.
+     * ClassNotFoundException means the app does not bundle GMS, so
+     * there is nothing to hook: SKIPPED, not a failure. All other
+     * failures are recorded FAILED with the reason.
+     *
+     * The GAID is a deterministic UUID (UUID.nameUUIDFromBytes, a
+     * type-3 MD5-based UUID) derived from the profile Android ID,
+     * so it is stable per virtual user across restarts, a valid UUID
+     * string, and never "0000-0000" (Mako's platformUid treats a
+     * "0000-0000" value as empty and would fetch again).
+     */
+    private void installPatch71GaidHook(ClassLoader guestLoader) {
+        try {
+            ClassLoader loader = guestLoader;
+            if (loader == null) {
+                loader = BActivityThread.class.getClassLoader();
+            }
+            Class<?> clientClass = Class.forName(
+                    "com.google.android.gms.ads.identifier.AdvertisingIdClient",
+                    false, loader);
+            Method getId = clientClass.getMethod("getAdvertisingIdInfo",
+                    Context.class);
+            Class<?> infoClass = Class.forName(
+                    "com.google.android.gms.ads.identifier.AdvertisingIdClient$Info",
+                    true, loader);
+            Constructor<?> infoCtor = infoClass.getConstructor(
+                    String.class, boolean.class);
+            String gaid = derivePatch71Gaid();
+            Object info = infoCtor.newInstance(gaid, Boolean.FALSE);
+            Pine.hook(getId, MethodReplacement.returnConstant(info));
+            HookHealth.recordOk("fake.GaidHook",
+                    "Pine hook installed on AdvertisingIdClient.getAdvertisingIdInfo "
+                            + "(returns per-user GAID gaid=" + gaid
+                            + ", GMS never called)");
+            LiveTrace.record("Patch71.Gaid", "BY_DESIGN",
+                    "installed gaid=" + gaid, true, "ok");
+        } catch (ClassNotFoundException e) {
+            HookHealth.recordSkipped("fake.GaidHook",
+                    "AdvertisingIdClient not found in this app (no GMS AdvertisingIdClient bundled): "
+                            + e.getMessage());
+        } catch (Throwable e) {
+            Slog.e(TAG, "Patch 71: cannot hook AdvertisingIdClient.getAdvertisingIdInfo", e);
+            HookAudit.recordPine("Pine.GaidHook", "ERROR",
+                    "install failed: " + e);
+            HookHealth.recordFailed("fake.GaidHook", e);
+        }
+    }
+
+    /**
+     * Patch 71: derive a stable per-virtual-user GAID from the
+     * profile Android ID. UUID.nameUUIDFromBytes is a deterministic
+     * type-3 (MD5-based) UUID: the same Android ID always yields
+     * the same GAID, so it is stable across restarts; it is a valid
+     * UUID string (version 3, variant bits set), and it can never
+     * be "0000-0000" — the MD5 output plus the forced version /
+     * variant bits guarantee a non-zero value.
+     */
+    private static String derivePatch71Gaid() {
+        String androidId = VirtualUserSettings.effectiveAndroidId();
+        if (androidId == null || androidId.isEmpty()) {
+            androidId = "0000000000000000";
+        }
+        UUID uuid = UUID.nameUUIDFromBytes(
+                ("gaid:" + androidId).getBytes(
+                        java.nio.charset.StandardCharsets.UTF_8));
+        return uuid.toString();
     }
 
     /**

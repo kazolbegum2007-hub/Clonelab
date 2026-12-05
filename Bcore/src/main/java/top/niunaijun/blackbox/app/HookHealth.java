@@ -184,6 +184,12 @@ public final class HookHealth {
             {"System properties / native", "fake.fakeSystemProperties", "phase-2 wiring pending (BActivityThread.handleBindApplication)"},
             {"System properties / native", "fake.fakeWlanMac", "phase-2 wiring pending (BActivityThread.handleBindApplication)"},
             {"System properties / native", "fake.fakeProcIdentityFiles", "phase-2 wiring pending (BActivityThread.handleBindApplication)"},
+            // Patch 71 FIX: the GAID hook — Pine MethodReplacement
+            // on AdvertisingIdClient.getAdvertisingIdInfo, returning
+            // a stable per-user GAID without calling GMS. Installed
+            // for every app (not Mako-only); an app that does not
+            // bundle GMS is SKIPPED, not failed.
+            {"System properties / native", "fake.GaidHook", "not attempted yet"},
             // Build (Audit C).
             {"Build", "build.BuildFields.apply", "phase-2 wiring pending (BActivityThread.handleBindApplication)"},
             // MediaDrm (Audit C).
@@ -238,7 +244,7 @@ public final class HookHealth {
             // side (watcher started / skipped-not-Mako / failed);
             // "mako.Gate.libapp" and "mako.Gate.hooks" are recorded
             // from native (libapp.so found + build check, and the
-            // 25 intercepts installed). Mako-only — every other
+            // 31 intercepts installed). Mako-only — every other
             // package stays SKIPPED on all three keys.
             {"Mako gate", "mako.Gate.install", "not attempted yet"},
             {"Mako gate", "mako.Gate.libapp", "not attempted yet"},
