@@ -353,6 +353,22 @@ void enableIO(JNIEnv *env, jclass clazz) {
         // only — HookHealth rewrites it with the live cumulative
         // counts on every file write).
         recordNativeSymbolHealth(env, "native.NativeIOHook.statvfs", "statvfs");
+        // Patch 76: mkdirat()/mkdir() — the Dart mkdirat that killed
+        // Mako's main() (Diagnostics #27: ENOENT on the fake data
+        // dir). "mkdirat" is the representative symbol — mkdir rides
+        // the same GOT patcher, and the coverage line's mkdir=N is
+        // the two symbols' slot sum. The wrapper also creates the
+        // missing parents of a redirected path (see my_mkdirat) and
+        // traces every call (NativeIO.mkdirat). Same verdict rules
+        // as getaddrinfo above.
+        recordNativeSymbolHealth(env, "native.NativeIOHook.mkdirat", "mkdirat");
+        // Patch 76: lstat64() — libflutter.so imports lstat64 but
+        // the table had only lstat, so a Dart/native lstat64 on a
+        // fake path read the host path (ENOENT). Same verdict rules
+        // as mkdirat above; the coverage line does not carry a
+        // separate lstat64 count (fstatat=N covers the Dart
+        // existence check; lstat64 rides the same patcher).
+        recordNativeSymbolHealth(env, "native.NativeIOHook.lstat64", "lstat64");
 #else
         recordHookHealth(env, "native.NativeIOHook.install", "SKIPPED",
                 "no GOT patch on this arch (arm64 / 32-bit ARM only)");
@@ -367,6 +383,10 @@ void enableIO(JNIEnv *env, jclass clazz) {
         recordHookHealth(env, "native.NativeIOHook.getaddrinfo", "SKIPPED",
                 "no GOT patch on this arch (arm64 / 32-bit ARM only)");
         recordHookHealth(env, "native.NativeIOHook.statvfs", "SKIPPED",
+                "no GOT patch on this arch (arm64 / 32-bit ARM only)");
+        recordHookHealth(env, "native.NativeIOHook.mkdirat", "SKIPPED",
+                "no GOT patch on this arch (arm64 / 32-bit ARM only)");
+        recordHookHealth(env, "native.NativeIOHook.lstat64", "SKIPPED",
                 "no GOT patch on this arch (arm64 / 32-bit ARM only)");
 #endif
         // Patch 26: shadowhook_init + bytehook_init + the four

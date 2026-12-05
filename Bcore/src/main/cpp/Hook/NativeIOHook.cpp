@@ -478,6 +478,7 @@ int (*real_open64)(const char *, int, ...);
 int (*real_openat64)(int, const char *, int, ...);
 int (*real_stat)(const char *, struct stat *);
 int (*real_lstat)(const char *, struct stat *);
+int (*real_lstat64)(const char *, struct stat64 *);  // Patch 76: libflutter.so imports lstat64 (readelf --dyn-syms); the table had only lstat.
 int (*real_stat64)(const char *, struct stat64 *);
 int (*real_fstat)(int, struct stat *);
 int (*real_fstat64)(int, struct stat64 *);
@@ -732,10 +733,63 @@ FILE *my_fopen(const char *path, const char *mode) {
     return f;
 }
 
+// Patch 76: create the missing parents of a REDIRECTED path before
+// the real mkdir/mkdirat call. Only ever called with redir != path,
+// i.e. a path the redirect rules already rewrote into the clone's own
+// blackbox tree — never for an unredirected (host) path. Walks the
+// path's parent prefixes shortest-first with real_mkdirat (direct
+// libc pointer, never the wrapper — no recursion, no redirect
+// re-check). Every failure is ignored (fail-open): if a parent cannot
+// be created, the real mkdir/mkdirat call below still runs and
+// returns its own errno, so the caller's errno semantics are
+// preserved. errno is saved/restored around the walk so a failed
+// parent probe never leaks a stale errno into a succeeding call.
+static void ensureRedirectedParents(const char *redir) {
+    if (redir == nullptr || redir[0] != '/' || real_mkdirat == nullptr) {
+        return;
+    }
+    int savedErrno = errno;
+    size_t len = strlen(redir);
+    char *buf = static_cast<char *>(malloc(len + 1));
+    if (buf == nullptr) {
+        errno = savedErrno;
+        return;
+    }
+    memcpy(buf, redir, len + 1);
+    // Start at 1: the '/' at 0 is the root, never a parent to create.
+    // Stop before the leaf (the last component is the caller's mkdir
+    // target, not a parent). Each '/' found truncates buf to that
+    // parent prefix for one real_mkdirat attempt.
+    for (size_t i = 1; i < len; ++i) {
+        if (buf[i] == '/') {
+            buf[i] = '\0';
+            real_mkdirat(AT_FDCWD, buf, 0777);
+            buf[i] = '/';
+        }
+    }
+    free(buf);
+    errno = savedErrno;
+}
+
 int my_mkdir(const char *path, mode_t mode) {
     const char *redir = tryRedirect(path);
+    // Patch 76: a redirected mkdir whose real parent does not exist
+    // yet fails ENOENT even though the leaf itself is creatable —
+    // exactly what killed Mako's Dart main() (Diagnostics #27:
+    // mkdirat on the fake /data/user/0/<pkg> failed ENOENT, not
+    // EACCES, so the call WAS redirected and died downstream).
+    // Create the missing parents of the REDIRECTED path first.
+    // All parents are inside the clone's own blackbox tree; an
+    // unredirected path (redir == path) is never touched, so nothing
+    // is ever created under host /data/user/0.
+    if (redir != nullptr && redir != path) {
+        ensureRedirectedParents(redir);
+    }
     int r = real_mkdir(redir, mode);
-    if (r != 0 && errno == EACCES) logDenied("mkdir", path);
+    int savedErrno = errno;  // Patch 49: logging below may clobber errno
+    if (r != 0 && savedErrno == EACCES) logDenied("mkdir", path);
+    traceOpen("NativeIO.mkdir", path, redir, r == 0, savedErrno);
+    errno = savedErrno;
     releaseRedirect(path, redir);
     return r;
 }
@@ -749,8 +803,20 @@ int my_mkdirat(int dirfd, const char *path, mode_t mode) {
     const char *effective = resolved != nullptr ? resolved : path;
     int useDirfd = resolved != nullptr ? AT_FDCWD : dirfd;
     const char *redir = tryRedirect(effective);
+    // Patch 76: 同 my_mkdir — Dart's Directory::Create is a
+    // single-level mkdirat(AT_FDCWD, fake, 0777); if the real parent
+    // (.../blackbox/data/user/0) is missing (e.g. the install was
+    // really an update, which never runs CreateUserExecutor), the
+    // redirected call fails ENOENT and Dart's main() dies before any
+    // UI builds. Create the redirected parents first (fail-open).
+    if (redir != nullptr && redir != effective) {
+        ensureRedirectedParents(redir);
+    }
     int r = real_mkdirat(useDirfd, redir, mode);
-    if (r != 0 && errno == EACCES) logDenied("mkdirat", path);
+    int savedErrno = errno;  // Patch 49: logging below may clobber errno
+    if (r != 0 && savedErrno == EACCES) logDenied("mkdirat", path);
+    traceOpen("NativeIO.mkdirat", effective, redir, r == 0, savedErrno);
+    errno = savedErrno;
     releaseRedirect(effective, redir);
     free(resolved);
     return r;
@@ -932,6 +998,22 @@ int my_lstat(const char *path, struct stat *buf) {
     int savedErrno = errno;  // Patch 49: logging below may clobber errno
     if (r != 0 && savedErrno == EACCES) logDenied("lstat", path);
     traceSensitivePath("NativeIO.lstat", path, redir, r == 0, savedErrno);
+    errno = savedErrno;
+    releaseRedirect(path, redir);
+    return r;
+}
+
+// Patch 76: lstat64 — same redirect as my_lstat. libflutter.so
+// imports lstat64 (readelf --dyn-syms: lstat64@LIBC) but the table
+// had only lstat, so any Dart/native lstat64 on a fake path read the
+// HOST path (ENOENT for /data/user/0/<pkg>). Same shape as my_lstat;
+// the 64-bit struct is the only difference.
+int my_lstat64(const char *path, struct stat64 *buf) {
+    const char *redir = tryRedirect(path);
+    int r = real_lstat64(redir, buf);
+    int savedErrno = errno;  // Patch 49: logging below may clobber errno
+    if (r != 0 && savedErrno == EACCES) logDenied("lstat64", path);
+    traceSensitivePath("NativeIO.lstat64", path, redir, r == 0, savedErrno);
     errno = savedErrno;
     releaseRedirect(path, redir);
     return r;
@@ -2154,6 +2236,14 @@ void *my_dlopen(const char *filename, int flags) {
         handle = real_dlopen(filename, flags);
     }
     if (handle != nullptr) {
+        // Patch 76: one logcat line per successful load (filename
+        // only — no addresses). This is the proof the next export
+        // needs that a library load went through the patched GOT
+        // slot: Diagnostics #27 could not tell whether libflutter.so
+        // was ever rescanned, because no rescan trigger logs its
+        // filename. The rescan itself (install() below) is unchanged.
+        ALOGD("NativeIOHook: dlopen %s -> rescan",
+              filename != nullptr ? filename : "(null)");
         // 先做 102 native 模块的注册/回调（模块 native_init 里可能经 hook_func
         // 请求补丁，自己会触发全量重扫），再常规刷新 IO 补丁
         LibXposedNative::onDlopen(filename, handle);
@@ -2170,6 +2260,9 @@ void *my_android_dlopen_ext(const char *filename, int flags, const android_dlext
         handle = real_android_dlopen_ext(filename, flags, info);
     }
     if (handle != nullptr) {
+        // Patch 76: 同 my_dlopen — 成功加载的文件名记一行（见上）。
+        ALOGD("NativeIOHook: android_dlopen_ext %s -> rescan",
+              filename != nullptr ? filename : "(null)");
         LibXposedNative::onDlopen(filename, handle);
         NativeIOHook::install();
     }
@@ -2219,6 +2312,7 @@ HookEntry g_entries[] = {
         {"openat64",         (void *) my_openat,             (void **) &real_openat64},
         {"stat",             (void *) my_stat,               (void **) &real_stat},
         {"lstat",            (void *) my_lstat,              (void **) &real_lstat},
+        {"lstat64",          (void *) my_lstat64,            (void **) &real_lstat64},
         {"stat64",           (void *) my_stat64,             (void **) &real_stat64},
         {"fstat",            (void *) my_fstat,              (void **) &real_fstat},
         {"fstat64",          (void *) my_fstat64,            (void **) &real_fstat64},
@@ -2723,6 +2817,13 @@ static void emitCoverageIfChanged(bool firstInstall) {
     // Patch 72: statvfs slots (statvfs + statvfs64) — same rule:
     // a rescan that only patches statvfs must still emit a line.
     int statvfsN = countFor("statvfs") + countFor("statvfs64");
+    // Patch 76: mkdir slots (mkdir + mkdirat) and fstatat slots
+    // (fstatat + fstatat64) — same rule: a rescan that only patches
+    // the Dart mkdirat/fstatat64 pair (the Mako black-screen pair)
+    // must still emit a line, or the next diagnosis is blind again
+    // (Diagnostics #27 had no mkdir/mkdirat/fstatat line at all).
+    int mkdirN = countFor("mkdir") + countFor("mkdirat");
+    int fstatatN = countFor("fstatat") + countFor("fstatat64");
     static int s_lastOpen = -1;
     static int s_lastOpenat = -1;
     static int s_lastFopen = -1;
@@ -2732,11 +2833,14 @@ static void emitCoverageIfChanged(bool firstInstall) {
     static int s_lastConnect = -1;
     static int s_lastDns = -1;
     static int s_lastStatvfs = -1;
+    static int s_lastMkdir = -1;
+    static int s_lastFstatat = -1;
     if (!firstInstall && openN == s_lastOpen && openatN == s_lastOpenat &&
         fopenN == s_lastFopen && ioctlN == s_lastIoctl &&
         getifaddrsN == s_lastGetifaddrs && netlinkN == s_lastNetlink &&
         connectN == s_lastConnect && dnsN == s_lastDns &&
-        statvfsN == s_lastStatvfs) {
+        statvfsN == s_lastStatvfs && mkdirN == s_lastMkdir &&
+        fstatatN == s_lastFstatat) {
         return;
     }
     // Value must fit LiveTrace's 120-char native preview cap, so the
@@ -2755,16 +2859,25 @@ static void emitCoverageIfChanged(bool firstInstall) {
     // the typical line is ~119 chars; worst case (two-digit slot
     // counts) snprintf still truncates safely at 127 and only the
     // trailing gif count is cut, which the P49 convention accepts.
-    char buf[128];
+    // Patch 76: mkdir sits between svfs and gif, fstatat between
+    // mkdir and gif, for the same reason — a truncation loses gif
+    // (known since Patch 49), never the new mkdir/fstatat counts.
+    // The buf grows 128 -> 160 so the full line survives in the
+    // export (typical ~137 chars); the 120-char LiveTrace preview
+    // may still cut the trailing gif on long lines, which the P49
+    // convention accepts. The same two counts are also carried in
+    // full by the HookHealth install-key line (coverageStatus
+    // aggregate, 256-byte buf, no preview cap).
+    char buf[160];
     snprintf(buf, sizeof(buf),
-            "installs=%d resc=%d scanned=%d patched=%d skipped=%d open=%d openat=%d fopen=%d ioctl=%d netlink=%d conn=%d dns=%d svfs=%d gif=%d",
+            "installs=%d resc=%d scanned=%d patched=%d skipped=%d open=%d openat=%d fopen=%d ioctl=%d netlink=%d conn=%d dns=%d svfs=%d mkdir=%d fstatat=%d gif=%d",
             s_installCount.load(std::memory_order_relaxed),
             s_installCount.load(std::memory_order_relaxed) > 0
                 ? s_installCount.load(std::memory_order_relaxed) - 1 : 0,
             s_libsScannedTotal.load(std::memory_order_relaxed),
             s_libsPatchedTotal.load(std::memory_order_relaxed),
             s_libsSkippedTotal.load(std::memory_order_relaxed),
-            openN, openatN, fopenN, ioctlN, netlinkN, connectN, dnsN, statvfsN, getifaddrsN);
+            openN, openatN, fopenN, ioctlN, netlinkN, connectN, dnsN, statvfsN, mkdirN, fstatatN, getifaddrsN);
     if (!emitCoverageTrace(std::string(buf))) return;  // tracing off — retry next scan
     s_lastOpen = openN;
     s_lastOpenat = openatN;
@@ -2775,6 +2888,8 @@ static void emitCoverageIfChanged(bool firstInstall) {
     s_lastConnect = connectN;
     s_lastDns = dnsN;
     s_lastStatvfs = statvfsN;
+    s_lastMkdir = mkdirN;
+    s_lastFstatat = fstatatN;
     s_coverageEmitted.fetch_add(1, std::memory_order_relaxed);
 }
 
@@ -2959,17 +3074,25 @@ std::string NativeIOHook::coverageStatus(const char *symbol) {
         // Patch 55: getaddrinfo slots (dns) added the same way.
         // Patch 72: statvfs slots (statvfs) = statvfs + statvfs64
         // slots, added the same way.
+        // Patch 76: mkdir slots (mkdir) = mkdir + mkdirat slots,
+        // fstatat slots (fstatat) = fstatat + fstatat64 slots — the
+        // Mako black-screen pair. This aggregate line has a
+        // 256-byte buf and no 120-char preview cap, so both counts
+        // always survive in full in the HookHealth section even
+        // when the LiveTrace coverage preview cuts its tail.
         char buf[256];
         snprintf(buf, sizeof(buf),
                 "installs=%d rescans=%d libs scanned=%d libs newly patched=%d libs skipped=%d; "
-                "slots open=%d openat=%d fopen=%d ioctl=%d getifaddrs=%d netlink=%d connect=%d dns=%d statvfs=%d",
+                "slots open=%d openat=%d fopen=%d ioctl=%d getifaddrs=%d netlink=%d connect=%d dns=%d statvfs=%d mkdir=%d fstatat=%d",
                 installs, rescans, scanned, patched, skipped,
                 patchedCount("open"), patchedCount("openat"), patchedCount("fopen"),
                 patchedCount("ioctl"), patchedCount("getifaddrs"),
                 patchedCount("sendmsg") + patchedCount("sendto") +
                 patchedCount("recvmsg") + patchedCount("recv"),
                 patchedCount("connect"), patchedCount("getaddrinfo"),
-                patchedCount("statvfs") + patchedCount("statvfs64"));
+                patchedCount("statvfs") + patchedCount("statvfs64"),
+                patchedCount("mkdir") + patchedCount("mkdirat"),
+                patchedCount("fstatat") + patchedCount("fstatat64"));
         return std::string(buf);
     }
     if (!isRealResolved(symbol)) return "NOT_RESOLVED";

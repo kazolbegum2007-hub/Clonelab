@@ -2315,6 +2315,31 @@ public class BActivityThread extends IBActivityThread.Stub {
             HookAudit.recordPine("Patch72.DataPath.probe", "ERROR", reason);
             return;
         }
+        // Patch 76 (belt-and-braces, Diagnostics #27 sub-case (i)):
+        // install-time CreateUserExecutor creates the real data dir
+        // on a FRESH install, but updatePackage never runs it — so
+        // if the 15:14:26 "install" was really an update over a
+        // previous install whose data dir had been removed, the real
+        // parent (.../blackbox/data/user/0) is missing and the
+        // redirected Dart mkdirat fails ENOENT before any UI builds.
+        // Ensure the real dir exists here, at every clone start,
+        // before any app code runs. This is the clone's own blackbox
+        // tree (paths.realDataDir) — never host /data/user/0. The
+        // fake getters below are unchanged: the app still sees only
+        // /data/user/0/<pkg>/... . Fail-silent: if creation fails,
+        // the native mkdirat parent-creation (Patch 76, my_mkdirat)
+        // is the second line of defence, and the hooks below still
+        // install.
+        try {
+            File realDir = new File(paths.realDataDir);
+            if (!realDir.exists()) {
+                boolean created = realDir.mkdirs();
+                LiveTrace.record("Patch72.DataPath", "BY_DESIGN",
+                        "realDir pre-create " + (created ? "ok" : "failed"), true, "ok");
+            }
+        } catch (Throwable ignored) {
+            // Never fail clone start for a best-effort pre-create.
+        }
         int installedCount = 0;
         int totalCount = PATCH72_GETTER_KEYS.length + PATCH72_FILE_KEYS.length + 1;
         // (A) ContextImpl path getters.

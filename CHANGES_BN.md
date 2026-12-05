@@ -5,6 +5,42 @@
 একটাই জিপ। রেপো রুটে আনজিপ করলেই Replace / Add হয়ে যাবে। ভেতরে
 `Clonelab-main/Clonelab-main/` নেস্টেড ফোল্ডার নেই।
 
+## Patch 76 — Mako black screen ফিক্স: redirected mkdirat-এর missing parent বানানো + fstatat/lstat64 যাচাই (2026-12-05)
+
+## কেন — Diagnostics #27
+- Mako-র Dart `main()` 15:14:33.522-এ মরে `PathNotFoundException` — `GetStorage._init` `/data/user/0/com.matchu.machat` (P72-র FAKE data dir) বানাতে গিয়ে `ENOENT` — কোনো UI তৈরির আগেই; SurfaceView 15:14:44.830-এ disconnect, একটা frame-ও আঁকেনি; FATAL 0।
+- ব্রিফের ধারণা ভুল ছিল: `my_mkdir`/`my_mkdirat`-এ কোনো LiveTrace লাইনই ছিল না, তাই "#27-এ native mkdir লাইন নেই" দিয়ে হুক ফায়ার করেছে কিনা বোঝা যায় না।
+- নির্ণায়ক errno: redirect না হলে fake পথে `mkdirat` দিত `EACCES` (parent `/data/user/0` আছে, clone UID-র write নেই)। দেখা errno 2 (`ENOENT`) — মানে হুক ফায়ার করেছিল, redirect হয়েছিল, তারপর ভেতরে ফেল করেছে। দুটো উপ-কারণ: (i) redirected real parent (`.../blackbox/data/user/0`) নেই — 15:14:26-র "install" আসলে update হলে `CreateUserExecutor` চলে না; (ii) redirected mkdirat `EEXIST` দিল, Dart আবার `Exists()` দিয়ে fake পথ stat করে `ENOENT` পেল — stat হুক redirect না করলে।
+- Dart VM Android-এ `Directory::Create` = `mkdirat(AT_FDCWD, path, 0777)` — একটাই single-level কল, তাই real parent না থাকলে fatal।
+
+## কী বদলানো হয়েছে (file:line)
+- **`Bcore/src/main/cpp/Hook/NativeIOHook.cpp`:**
+  - `ensureRedirectedParents()` (:747) — নতুন free ফাংশন (anonymous namespace-র ভেতরে, কোনো qualified member ডেফিনিশন নয়): redirect হওয়া পথের missing parent-গুলো `real_mkdirat` দিয়ে বানায়, fail-open, errno save/restore করে। শুধু redirect হওয়া পথেই ডাকা হয় — host `/data/user/0`-র নিচে কিছু বানানো হয় না।
+  - `my_mkdir` (:774) আর `my_mkdirat` (:797): redirect হলে (`redir != path`) আসল কলের আগে `ensureRedirectedParents(redir)`; দুটোতেই এখন `traceOpen("NativeIO.mkdir" / "NativeIO.mkdirat", ...)` লাইন আছে (fake→real, result) — পরের export-এ হুক ফায়ার করেছে কিনা দেখা যাবে। errno এখন `savedErrno` দিয়ে ধরা হয় (my_open-এর মতো)।
+  - `my_lstat64` (:1011) + `real_lstat64` (:481) + টেবিল এন্ট্রি (:2315) — নতুন GOT হুক। `readelf --dyn-syms libflutter.so` দেখিয়েছে libflutter `lstat64` import করে, কিন্তু টেবিলে শুধু `lstat` ছিল — fake পথে `lstat64` host পথ পড়ত (`ENOENT`)।
+  - `my_dlopen` (:2245) আর `my_android_dlopen_ext` (:2264): সফল load-এ ফাইলের নাম এক লাইন ALOGD — পরের বার libflutter load patched slot দিয়ে গেছে কিনা logcat-এ প্রমাণ থাকবে।
+  - coverage লাইন (:2825-2892): `mkdir=N` (mkdir+mkdirat slots) আর `fstatat=N` (fstatat+fstatat64 slots) যোগ — svfs আর gif-এর মাঝে, P52/P55/P72-র নিয়মে; buf 128→160। HookHealth install-key লাইন (`coverageStatus` aggregate) -এও দুটো count যোগ — ওখানে 256-byte buf, 120-char preview cap নেই, তাই পুরো মান সবসময় থাকে।
+- **`Bcore/src/main/java/top/niunaijun/blackbox/app/BActivityThread.java` — `installPatch72DataPathHooks` (:2318):** probe পাস করার পর প্রতি clone start-এ `new File(paths.realDataDir).mkdirs()` — update-এ `CreateUserExecutor` না চলার ফাঁক বন্ধ করে (sub-case (i)-র belt-and-braces)। শুধু clone-র নিজের blackbox tree; fake getter-গুলো অপরিবর্তিত — অ্যাপ এখনো শুধু `/data/user/0/<pkg>/...` দেখে। Fail-silent: বানাতে না পারলেও হুক বসে, native parent-creation দ্বিতীয় প্রতিরক্ষা।
+- **`Bcore/src/main/cpp/BoxCore.cpp` (:364, :371):** নতুন দুই HookHealth verdict — `native.NativeIOHook.mkdirat` ("mkdirat" representative symbol) আর `native.NativeIOHook.lstat64` (OK = real resolved, FAILED = dlsym NULL; non-ARM-এ SKIPPED)।
+- **`Bcore/src/main/java/top/niunaijun/blackbox/app/HookHealth.java` (:200-201, :400, :403, :804-805):** দুই নতুন EXPECTED row + live refresh (`mkdirat`, `lstat64` symbol দিয়ে `coverageStatus` থেকে)।
+- **`Bcore/src/main/java/top/niunaijun/blackbox/app/LiveTrace.java`:** coverage লাইনের header ডক আপডেট (mkdir/fstatat যোগ)।
+- **MakoGateHook.cpp ছোঁয়া হয়নি — P75-র মতো byte-identical।** 31/31 হুক অপরিবর্তিত।
+
+## readelf ফলাফল — `~/workspace/mako-apk/lib/libflutter.so` (arm64)
+- import করে: `mkdirat@LIBC`, `fstatat64@LIBC`, `stat@LIBC`, `fstat@LIBC`, `fstat64@LIBC`, `lstat64@LIBC`। plain `fstatat` import করে না।
+- **fstatat verdict (sub-case (ii)):** `fstatat64` আগে থেকেই GOT-হুক করা আর redirect করে (`my_fstatat64`, টেবিল :2206 — P75-তে ছিল; এই প্যাচে কোড-পড়ে যাচাই করা হয়েছে, নতুন করে যোগ করা হয়নি)। Dart-এর `Exists()` যে symbol-ই ডাকুক (`fstatat64`, যেটা libflutter আসলে import করে), সেটা redirect হয় — তাই mkdirat `EEXIST` দিলেও re-check fake পথে `ENOENT` দেবে না। `stat`/`lstat` আগেই redirect করত; শুধু `lstat64` বাদ ছিল — এই প্যাচে যোগ করা হয়েছে।
+
+## dlopen trigger — কেন watcher-এ rescan যোগ করা হয়নি (item 5, skip)
+- প্রমাণ কোড + export দুটো থেকেই: (1) `isDlopenOnlyLibPath` (:2437) + :2609-2612 — install-time scan-এ `/apex/com.android.art/`-র `libart.so`/`libnativeloader.so`-তে শুধু `dlopen`/`android_dlopen_ext` patch হয়; (2) `my_dlopen`/:2149 আর `my_android_dlopen_ext`/:2165 সফল load-এর পর `NativeIOHook::install()` ডাকে → `doInstallLocked` (:2782) → `dl_iterate_phdr` (:2801) — libflutter তখন load হয়ে গেছে; (3) কমেন্ট :2432-2436 — `System.loadLibrary`-র আসল dlopen libart/libnativeloader-তেই হয়, এই পথের জন্যই dlopen-only patch বানানো; (4) Diagnostics #48-এ installs 13→20 বেড়েছে লগইনের সময় (10:41:37–10:41:38), startup-র অনেক পরে — `rescanIOHook`-এর দুই call site (loadXposed :4398, onAfterApplicationOnCreate :4571) তখন অনেক আগেই চলে গেছে, named-hook add/remove startup-time কাজ — তাই ওই rescan-গুলো dlopen-triggered হতেই হবে। libflutter একই `System.loadLibrary` পথে load হয়, তাই একই slot ফায়ার করে। আর load-টা main thread-এ `System.loadLibrary("flutter")`-তে হয়, Dart isolate তার পরে শুরু হয় — rescan synchronous, mkdirat-এর আগেই libflutter patched থাকে।
+- তাই MakoGate watcher-এ `NativeIOHook::install()` যোগ করা হয়নি (500 ms poll-এর race-ও থাকত)। বদলে `my_dlopen`/`my_android_dlopen_ext`-এ filename ALOGD যোগ করা হয়েছে — পরের export/logcat-এ সরাসরি দেখা যাবে flutter load patched slot দিয়ে গেছে কিনা।
+
+## ফোনে যাচাই (প্রমাণের ধাপ)
+1. Extract-triggered GitHub Actions বিল্ড সবুজ হতে হবে (upload-triggered রান প্রমাণ নয়)।
+2. Mako fresh install করে খুলুন: login screen-এ পৌঁছাতে হবে, black screen নয়; logcat-এ `PathNotFoundException` থাকবে না।
+3. Fresh Diagnostics export-এ নির্ণায়ক লাইন: `NativeIO.mkdirat` fake→real (`/data/user/0/com.matchu.machat` → `.../blackbox/data/user/0/com.matchu.machat`) — প্রথম launch-এ একবার।
+4. Coverage লাইনে `mkdir=N` (N>0) আর Hook Health-এ `native.NativeIOHook.mkdirat` OK, `native.NativeIOHook.lstat64` OK; install-key লাইনে `mkdir=` আর `fstatat=` count।
+5. Repeat launch-ও খুলতে হবে (real dir এখন আছে — mkdirat `EEXIST` + fstatat64 re-check পথ)।
+
 ## Patch 75 — P74 বিল্ড ফেলের ফিক্স: setStatvfsProfile anonymous namespace-র ভেতরে লেখা ছিল (2026-12-05)
 
 ## কেন — P74-র build log (logs_128502279690.zip)

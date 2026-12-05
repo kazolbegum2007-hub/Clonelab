@@ -189,6 +189,16 @@ public final class HookHealth {
             {"System properties / native", "native.NativeIOHook.connect", "not attempted yet"},
             {"System properties / native", "native.NativeIOHook.getaddrinfo", "not attempted yet"},
             {"System properties / native", "native.NativeIOHook.statvfs", "not attempted yet"},
+            // Patch 76: mkdirat()/mkdir() — the Dart mkdirat that
+            // killed Mako's main() (Diagnostics #27: ENOENT on the
+            // fake data dir); the wrapper now creates the missing
+            // parents of a redirected path and traces every call.
+            // lstat64() — libflutter.so imports it but the table had
+            // only lstat. Both verdicts are recorded by BoxCore
+            // (recordNativeSymbolHealth) at enableIO; the refresh
+            // below rewrites the OK reason with live counts.
+            {"System properties / native", "native.NativeIOHook.mkdirat", "not attempted yet"},
+            {"System properties / native", "native.NativeIOHook.lstat64", "not attempted yet"},
             {"System properties / native", "native.NativePropertyHook.install", "not attempted yet"},
             {"System properties / native", "fake.fakeSystemProperties", "phase-2 wiring pending (BActivityThread.handleBindApplication)"},
             {"System properties / native", "fake.fakeWlanMac", "phase-2 wiring pending (BActivityThread.handleBindApplication)"},
@@ -384,6 +394,13 @@ public final class HookHealth {
      * getaddrinfo's own (the coverage line's dns=N is the same
      * count). Same refresh rules as ioctl. */
     private static final String NATIVE_IO_HOOK_GETADDRINFO_KEY = "native.NativeIOHook.getaddrinfo";
+    /** Patch 76: mkdirat() family — live per-symbol line is
+     * mkdirat's own (the coverage line's mkdir=N is the
+     * mkdir+mkdirat slot sum). Same refresh rules as ioctl. */
+    private static final String NATIVE_IO_HOOK_MKDIRAT_KEY = "native.NativeIOHook.mkdirat";
+    /** Patch 76: lstat64() — live per-symbol line is lstat64's own.
+     * Same refresh rules as ioctl. */
+    private static final String NATIVE_IO_HOOK_LSTAT64_KEY = "native.NativeIOHook.lstat64";
     /**
      * Longer cap for the native step detail — its steps must survive on one line.
      * Patch 46: 300 -> 600. The Patch 46 detail string (errmsg + errno +
@@ -784,6 +801,8 @@ public final class HookHealth {
             refreshNativeIOHookKeyLocked(NATIVE_IO_HOOK_NETLINK_KEY, "sendmsg");
             refreshNativeIOHookKeyLocked(NATIVE_IO_HOOK_CONNECT_KEY, "connect");
             refreshNativeIOHookKeyLocked(NATIVE_IO_HOOK_GETADDRINFO_KEY, "getaddrinfo");
+            refreshNativeIOHookKeyLocked(NATIVE_IO_HOOK_MKDIRAT_KEY, "mkdirat");
+            refreshNativeIOHookKeyLocked(NATIVE_IO_HOOK_LSTAT64_KEY, "lstat64");
         } catch (Throwable ignored) {
             // Never throw out of the health path.
         }
