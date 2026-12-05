@@ -80,6 +80,11 @@ public final class ProfileFakeCheck {
         FakeSystemPackages.WEBVIEW_PACKAGE,
         FakeSystemPackages.VENDING_PACKAGE,
         FakeSystemPackages.GMS_PACKAGE,
+        // Patch 73: two representative common-packages entries, so
+        // the self-check proves the list-gated generic fake works
+        // (not just the P53 fakes above).
+        "com.android.chrome",
+        "com.whatsapp",
     };
 
     /** GET_SIGNATURES — the flag whose miss made #29's own package flip PROFILE/EMPTY/REAL. */
@@ -302,12 +307,20 @@ public final class ProfileFakeCheck {
                         .append(" | host fall-through (not invoked by this check)\n");
                 return;
             }
-            PackageInfo generic = FakeSystemPackages.getGenericFakePackageInfo(packageName);
+            PackageInfo generic = null;
+            // Patch 73: same list gate as the hook — the generic
+            // fake is only an expected value for a listed common
+            // package. An unlisted package answers null here too,
+            // exactly as the hook does; the self-check must mirror
+            // the hook, not the old P54 catch-all.
+            if (FakeSystemPackages.isCommonPackage(packageName)) {
+                generic = FakeSystemPackages.getGenericFakePackageInfo(packageName);
+            }
             if (generic != null) {
-                appendPackage(out, label, generic, "generic fake (never EMPTY)");
+                appendPackage(out, label, generic, "generic fake (common-packages list)");
                 return;
             }
-            out.append("EMPTY | ").append(label).append(" | null (should not happen after Patch 54)\n");
+            out.append("EMPTY | ").append(label).append(" | null (not in the common-packages list — expected after Patch 73)\n");
         } catch (Throwable e) {
             out.append("SKIPPED | ").append(label).append(" | check failed: ").append(e).append("\n");
         }

@@ -164,6 +164,47 @@
                         android:text="@string/user_profile_generate" />
             </LinearLayout>
 
+            <!-- Patch 73: stored Firebase Installation ID. Empty
+                 means the ID is derived from the Android ID above;
+                 Generate fills a fresh random valid FID. -->
+            <TextView
+                    android:id="@+id/firebase_id_label"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="16dp"
+                    android:text="@string/user_profile_firebase_id"
+                    android:textSize="16sp" />
+
+            <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:text="@string/user_profile_firebase_id_hint"
+                    android:textSize="14sp" />
+
+            <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:orientation="horizontal">
+
+                <EditText
+                        android:id="@+id/firebase_id_edit"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:hint="@string/user_profile_firebase_id_hint_short"
+                        android:inputType="textNoSuggestions"
+                        android:maxLength="22" />
+
+                <Button
+                        android:id="@+id/generate_firebase_id_button"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="8dp"
+                        android:text="@string/user_profile_generate" />
+            </LinearLayout>
+
             <TextView
                     android:id="@+id/wifi_mac_label"
                     android:layout_width="match_parent"

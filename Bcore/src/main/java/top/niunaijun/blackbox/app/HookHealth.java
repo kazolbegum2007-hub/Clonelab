@@ -131,6 +131,14 @@ public final class HookHealth {
             // Location / Settings / PackageManager (Audit B).
             {"Location / Settings / PackageManager", "proxy.ILocationManagerProxy", "not attempted yet"},
             {"Location / Settings / PackageManager", "proxy.IPackageManagerProxy", "not attempted yet"},
+            // Patch 73: the common-packages list (per-user list of
+            // package names clones report as installed — P53 fakes
+            // take precedence, unlisted packages answer null/-1).
+            // Recorded by BlackBoxLoader.applyUserProfile at clone
+            // start with the list size; OK = the list was populated
+            // (stored list, or the built-in default when nothing is
+            // stored).
+            {"Location / Settings / PackageManager", "fake.CommonPackages", "not attempted yet"},
             {"Location / Settings / PackageManager", "proxy.IActivityManagerProxy", "not attempted yet"},
             {"Location / Settings / PackageManager", "proxy.IActivityTaskManagerProxy", "not attempted yet"},
             {"Location / Settings / PackageManager", "proxy.IActivityClientProxy", "not attempted yet"},
@@ -180,6 +188,7 @@ public final class HookHealth {
             {"System properties / native", "native.NativeIOHook.netlink", "not attempted yet"},
             {"System properties / native", "native.NativeIOHook.connect", "not attempted yet"},
             {"System properties / native", "native.NativeIOHook.getaddrinfo", "not attempted yet"},
+            {"System properties / native", "native.NativeIOHook.statvfs", "not attempted yet"},
             {"System properties / native", "native.NativePropertyHook.install", "not attempted yet"},
             {"System properties / native", "fake.fakeSystemProperties", "phase-2 wiring pending (BActivityThread.handleBindApplication)"},
             {"System properties / native", "fake.fakeWlanMac", "phase-2 wiring pending (BActivityThread.handleBindApplication)"},
@@ -190,6 +199,73 @@ public final class HookHealth {
             // for every app (not Mako-only); an app that does not
             // bundle GMS is SKIPPED, not failed.
             {"System properties / native", "fake.GaidHook", "not attempted yet"},
+            // Patch 72 FIX: the Firebase Installation ID (FID)
+            // hooks — Pine MethodReplacement on
+            // FirebaseInstallations.getId() and the legacy
+            // FirebaseInstanceId.getId(), each returning a
+            // completed Task carrying a stable per-user FID
+            // (22-char cdef-prefixed, derived from the profile
+            // Android ID) without calling the Firebase SDK.
+            // Installed for every app (not Mako-only); an app
+            // that does not bundle Firebase is SKIPPED, not failed.
+            {"System properties / native", "fake.FirebaseHook", "not attempted yet"},
+            {"System properties / native", "fake.FirebaseIidHook", "not attempted yet"},
+            // Patch 73: the stored-FID state — whether the FID the
+            // Firebase hooks serve came from the stored per-user
+            // profile value (regenerable from the profile screen)
+            // or from the P72 derivation (no stored value).
+            // Recorded by installPatch72FirebaseHook alongside
+            // fake.FirebaseHook / fake.FirebaseIidHook; an app
+            // with no Firebase stays SKIPPED on this row too,
+            // because no FID is actually served to it.
+            {"System properties / native", "fake.FirebaseId", "not attempted yet"},
+            // Patch 73 (STORAGE): the Java StatFs hole — a Pine
+            // afterCall hook on android.system.Os.statvfs (the single
+            // method every android.os.StatFs getter reads through)
+            // returns the same per-profile fake totals as the native
+            // statvfs hook (randomized total 128/256 GiB, base free
+            // 35-60% + ±1% per-read jitter, seeded from the profile
+            // Android ID), and pushes that profile to the native hook
+            // so the two sides agree. Installed for every app (not
+            // Mako-only); an Android version without Os.statvfs is
+            // SKIPPED, not failed.
+            {"System properties / native", "fake.StatFsHook", "not attempted yet"},
+            // Patch 72 FIX: data-path hiding — the clone's own
+            // data dir contains "com.clonelab.app" and "blackbox"
+            // in the path the app sees. Ten Context getters
+            // (getDataDir etc.) are rewritten to the real-looking
+            // /data/user/0/<pkg>/... path, fifteen java.io.File
+            // methods operate on the real path, and three
+            // SQLiteDatabase.openDatabase overloads rewrite their
+            // String path argument. Each hook records its own row
+            // below; all three groups are installed by one call
+            // (installPatch72DataPathHooks) at clone start.
+            {"Data path", "fake.DataPath.Context.getDataDir", "not attempted yet"},
+            {"Data path", "fake.DataPath.Context.getFilesDir", "not attempted yet"},
+            {"Data path", "fake.DataPath.Context.getCacheDir", "not attempted yet"},
+            {"Data path", "fake.DataPath.Context.getDatabasePath", "not attempted yet"},
+            {"Data path", "fake.DataPath.Context.getCodeCacheDir", "not attempted yet"},
+            {"Data path", "fake.DataPath.Context.getNoBackupFilesDir", "not attempted yet"},
+            {"Data path", "fake.DataPath.Context.getDir", "not attempted yet"},
+            {"Data path", "fake.DataPath.Context.getExternalFilesDir", "not attempted yet"},
+            {"Data path", "fake.DataPath.Context.getExternalCacheDir", "not attempted yet"},
+            {"Data path", "fake.DataPath.Context.getObbDir", "not attempted yet"},
+            {"Data path", "fake.DataPath.File.exists", "not attempted yet"},
+            {"Data path", "fake.DataPath.File.isDirectory", "not attempted yet"},
+            {"Data path", "fake.DataPath.File.isFile", "not attempted yet"},
+            {"Data path", "fake.DataPath.File.mkdir", "not attempted yet"},
+            {"Data path", "fake.DataPath.File.list", "not attempted yet"},
+            {"Data path", "fake.DataPath.File.createNewFile", "not attempted yet"},
+            {"Data path", "fake.DataPath.File.lastModified", "not attempted yet"},
+            {"Data path", "fake.DataPath.File.setReadable", "not attempted yet"},
+            {"Data path", "fake.DataPath.File.setWritable", "not attempted yet"},
+            {"Data path", "fake.DataPath.File.setExecutable", "not attempted yet"},
+            {"Data path", "fake.DataPath.File.setLastModified", "not attempted yet"},
+            {"Data path", "fake.DataPath.File.setReadOnly", "not attempted yet"},
+            {"Data path", "fake.DataPath.File.getFreeSpace", "not attempted yet"},
+            {"Data path", "fake.DataPath.File.getTotalSpace", "not attempted yet"},
+            {"Data path", "fake.DataPath.File.getUsableSpace", "not attempted yet"},
+            {"Data path", "fake.DataPath.SQLiteDatabase.openDatabase", "not attempted yet"},
             // Build (Audit C).
             {"Build", "build.BuildFields.apply", "phase-2 wiring pending (BActivityThread.handleBindApplication)"},
             // MediaDrm (Audit C).

@@ -118,6 +118,14 @@ import java.util.TimeZone
  * value (see rerollSystemIdForNewModel); a blank systemId needs
  * no re-roll — it auto-derives from the current model at runtime.
  * Country does not drive the systemId (a model has no country).
+ *
+ * Patch 73: the common-packages list — the package names clones
+ * report as installed. A comma-separated field (built
+ * programmatically, like the Patch 22 fields) shows the effective
+ * list; its Generate button restores the built-in default of 22
+ * common packages. Empty means "use the default" — the list is
+ * stored per user in VirtualProfileStore and seeded into the
+ * engine at clone start.
  */
 class UserProfileActivity : LoadingActivity() {
 
@@ -131,6 +139,10 @@ class UserProfileActivity : LoadingActivity() {
     private lateinit var operatorNameEdit: EditText
     private lateinit var scanSsidsEdit: EditText
     private lateinit var fakeSimText: TextView
+
+    // Patch 73 field, built programmatically in
+    // addPatch73CommonPackagesFields (no layout view exists for it).
+    private lateinit var commonPackagesEdit: EditText
 
     // Patch 24 fields, built programmatically in
     // addPatch24DeviceFields (no layout views exist for them yet).
@@ -331,6 +343,8 @@ class UserProfileActivity : LoadingActivity() {
         addPatch22ProfileFields()
         // Patch 24 fields (device identity) — same reason.
         addPatch24DeviceFields()
+        // Patch 73 fields (common packages) — same reason.
+        addPatch73CommonPackagesFields()
 
         val settings = VirtualProfileStore.getSettings(this, currentUserID())
         viewBinding.languageSpinner.setSelection(indexOf(languageOptions, settings.languageTag))
@@ -366,6 +380,11 @@ class UserProfileActivity : LoadingActivity() {
         pendingLongitude = settings.locationLongitude
         updateLocationText()
         viewBinding.androidIdEdit.setText(settings.androidId ?: "")
+        // Patch 73: stored Firebase Installation ID. Empty means
+        // the ID is derived from the Android ID above at clone
+        // start (the P72 derivation); Generate fills a fresh
+        // random valid FID, changing only the Firebase identity.
+        viewBinding.firebaseIdEdit.setText(settings.firebaseId ?: "")
         viewBinding.wifiMacEdit.setText(settings.wifiMac ?: "")
         viewBinding.proxyHostEdit.setText(settings.proxyHost ?: "")
         viewBinding.proxyPortEdit.setText(settings.proxyPort?.toString() ?: "")
@@ -379,6 +398,12 @@ class UserProfileActivity : LoadingActivity() {
         viewBinding.proxyCountryEdit.setText(settings.proxyCountry ?: "")
         viewBinding.generateAndroidIdButton.setOnClickListener {
             viewBinding.androidIdEdit.setText(generateAndroidId())
+        }
+        // Patch 73: regenerating the Firebase ID changes only
+        // the Firebase identity — the Android ID above is left
+        // alone, so every other identity keeps its value.
+        viewBinding.generateFirebaseIdButton.setOnClickListener {
+            viewBinding.firebaseIdEdit.setText(generateFirebaseId())
         }
         viewBinding.generateMacButton.setOnClickListener {
             viewBinding.wifiMacEdit.setText(generateMac())
@@ -452,6 +477,12 @@ class UserProfileActivity : LoadingActivity() {
         operatorNameEdit.setText(settings.operatorName ?: "")
         scanSsidsEdit.setText(settings.scanSsids ?: "")
         updateFakeSimText()
+        // Patch 73: stored common-packages list. An empty field
+        // means "the built-in default list" — the field shows the
+        // effective list (stored, or the default when nothing is
+        // stored) so the user sees what clones report.
+        commonPackagesEdit.setText(settings.commonPackages
+            ?: VirtualUserSettings.defaultCommonPackages().joinToString(", "))
         // Patch 24: stored device-identity overrides. An empty field
         // means "the per-user derived value from the device table".
         modelEdit.setText(settings.model ?: "")
@@ -511,6 +542,8 @@ class UserProfileActivity : LoadingActivity() {
             pendingLongitude = null
             updateLocationText()
             viewBinding.androidIdEdit.setText("")
+            // Patch 73: stored Firebase Installation ID.
+            viewBinding.firebaseIdEdit.setText("")
             viewBinding.wifiMacEdit.setText("")
             viewBinding.proxyHostEdit.setText("")
             viewBinding.proxyPortEdit.setText("")
@@ -533,6 +566,7 @@ class UserProfileActivity : LoadingActivity() {
             viewBinding.wifiSsidEdit.setText("")
             operatorNameEdit.setText("")
             scanSsidsEdit.setText("")
+            commonPackagesEdit.setText("")
             updateFakeSimText()
             modelEdit.setText("")
             brandEdit.setText("")
@@ -825,6 +859,11 @@ class UserProfileActivity : LoadingActivity() {
      */
     private fun fillEmptyIdentityFields() {
         if (viewBinding.androidIdEdit.text.isNullOrBlank()) viewBinding.androidIdEdit.setText(generateAndroidId())
+        // Patch 73: a fresh profile gets a stored random FID on
+        // a country pick, so the Firebase identity is its own
+        // value from the start instead of tracking the Android
+        // ID. A field the user already filled is never touched.
+        if (viewBinding.firebaseIdEdit.text.isNullOrBlank()) viewBinding.firebaseIdEdit.setText(generateFirebaseId())
         if (viewBinding.wifiMacEdit.text.isNullOrBlank()) viewBinding.wifiMacEdit.setText(generateMac())
         if (viewBinding.imeiEdit.text.isNullOrBlank()) viewBinding.imeiEdit.setText(generateImei())
         if (viewBinding.meidEdit.text.isNullOrBlank()) viewBinding.meidEdit.setText(generateMeid())
@@ -886,6 +925,16 @@ class UserProfileActivity : LoadingActivity() {
         java.security.SecureRandom().nextBytes(bytes)
         return bytes.joinToString("") { "%02x".format(it) }
     }
+
+    /**
+     * Patch 73: a fresh random valid Firebase Installation ID
+     * (22 chars, first char c/d/e/f — see
+     * VirtualUserSettings.generateRandomFirebaseId). Random, not
+     * derived from the Android ID, so it breaks any link to the
+     * previous Firebase identity.
+     */
+    private fun generateFirebaseId(): String =
+        VirtualUserSettings.generateRandomFirebaseId()
 
     private fun generateMac(): String {
         val bytes = ByteArray(6)
@@ -1543,6 +1592,47 @@ class UserProfileActivity : LoadingActivity() {
         container.addView(scanSsidsEdit, insertAt++)
     }
 
+    /**
+     * Patch 73: common-packages section — the package names clones
+     * report as installed (instead of null). Built programmatically
+     * like the Patch 22 fields (no layout views exist for them).
+     * The field shows the effective list (stored list, or the
+     * built-in default when nothing is stored); Generate restores
+     * the default list in the field (Save persists it). An empty
+     * field means "use the built-in default" — there is no way to
+     * express an empty list.
+     */
+    private fun addPatch73CommonPackagesFields() {
+        val container = profileFormContainer() ?: return
+        val saveRow = viewBinding.saveButton.parent as? ViewGroup ?: return
+        var insertAt = container.indexOfChild(saveRow).takeIf { it >= 0 } ?: container.childCount
+
+        container.addView(sectionLabel("Common packages (what clones report as installed)"), insertAt++)
+        container.addView(sectionHint("Comma-separated package names clones report as installed, instead of answering null. Empty means the built-in list of common apps (Play Services, Play Store, WebView, Chrome, YouTube, Gmail, Maps, Facebook, WhatsApp, Instagram, and more) is used."), insertAt++)
+        val commonRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        commonPackagesEdit = EditText(this).apply {
+            layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+            hint = "e.g. com.android.chrome, com.whatsapp"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+            minLines = 3
+        }
+        val commonGenerateButton = android.widget.Button(this).apply {
+            layoutParams = LinearLayout.LayoutParams(-2, -2).apply {
+                marginStart = dp(8)
+            }
+            text = getString(R.string.user_profile_generate)
+            setOnClickListener {
+                commonPackagesEdit.setText(
+                    VirtualUserSettings.defaultCommonPackages().joinToString(", "))
+            }
+        }
+        commonRow.addView(commonPackagesEdit)
+        commonRow.addView(commonGenerateButton)
+        container.addView(commonRow.apply {
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) }
+        }, insertAt++)
+    }
+
     /** The form's vertical LinearLayout: root ConstraintLayout -> ScrollView -> LinearLayout. */
     private fun profileFormContainer(): ViewGroup? {
         val root = viewBinding.root
@@ -1700,6 +1790,14 @@ class UserProfileActivity : LoadingActivity() {
             toast(R.string.user_profile_invalid_android_id)
             return
         }
+        // Patch 73: a stored Firebase ID must be a valid FID
+        // (^[cdef][\w-]{21}$); empty means "derive it from the
+        // Android ID above", exactly as before this patch.
+        val firebaseId = viewBinding.firebaseIdEdit.text.toString().trim()
+        if (firebaseId.isNotEmpty() && !VirtualUserSettings.isValidFirebaseId(firebaseId)) {
+            toast(R.string.user_profile_invalid_firebase_id)
+            return
+        }
         val wifiMac = viewBinding.wifiMacEdit.text.toString().trim().toLowerCase()
         if (wifiMac.isNotEmpty() && !wifiMac.matches(Regex("([0-9a-f]{2}:){5}[0-9a-f]{2}"))) {
             toast(R.string.user_profile_invalid_mac)
@@ -1776,6 +1874,16 @@ class UserProfileActivity : LoadingActivity() {
         val scanSsidList = VirtualProfileStore.parseScanSsids(scanSsidsEdit.text.toString())
         if (scanSsidList.any { it.length > 32 }) {
             toast("Each scan network name must be 32 characters or fewer.")
+            return
+        }
+        // Patch 73: common-packages list. Every non-empty entry
+        // must be a package name (com.example.app); an empty field
+        // stores null, which means "the built-in default list"
+        // (same blank-means-default rule as the scan networks).
+        val commonEntries = commonPackagesEdit.text.toString()
+            .split(",").map { it.trim() }.filter { it.isNotEmpty() }
+        if (commonEntries.any { !VirtualProfileStore.isValidPackageName(it) }) {
+            toast("Each common package name must look like com.example.app.")
             return
         }
         // Patch 24: device-identity overrides. Lengths match the
@@ -1891,6 +1999,8 @@ class UserProfileActivity : LoadingActivity() {
             locationLatitude = pendingLatitude,
             locationLongitude = pendingLongitude,
             androidId = androidId.ifEmpty { null },
+            // Patch 73: stored Firebase Installation ID.
+            firebaseId = firebaseId.ifEmpty { null },
             wifiMac = wifiMac.ifEmpty { null },
             proxyHost = proxyHost.ifEmpty { null },
             proxyPort = if (proxyHost.isEmpty()) null else (proxyPort ?: 8080),
@@ -1921,6 +2031,7 @@ class UserProfileActivity : LoadingActivity() {
             configured = true,
             operatorName = operatorName.ifEmpty { null },
             scanSsids = if (scanSsidList.isEmpty()) null else scanSsidList.joinToString(", "),
+            commonPackages = if (commonEntries.isEmpty()) null else commonEntries.joinToString(", "),
             model = model.ifEmpty { null },
             brand = brand.ifEmpty { null },
             device = device.ifEmpty { null },

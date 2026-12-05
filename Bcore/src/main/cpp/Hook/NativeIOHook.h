@@ -41,6 +41,17 @@
 // লাইনে dns=N যোগ হয়েছে। Java-স্তরের DNS (InetAddress) এই
 // native hook-এর scope-এর বাইরে — /apex libcore-এর কল GOT
 // patcher দেখে না।
+// Patch 72: 同一 GOT 补丁现也覆盖 statvfs()/statvfs64() —
+// profile-based storage totals (Patch 73: randomized per-profile
+// total 128/256 GiB, base free 35–60% + fresh ±1% jitter per read,
+// pushed from Java with setStatvfsProfile — see NativeIOHook.cpp)
+// for in-scope paths only（clone 自身 data dir / /data /
+// emulated storage）；其余路径保持 real totals。数值是 per-profile
+// seed（profile Android ID 的 "statfs:" hash），不再是 P72 的 fixed
+// constant。Java android.os.StatFs 走 /apex libcore，不在此 scope
+// 内——Patch 73 用 Pine hook 盖 android.system.Os.statvfs，
+// 与这里用同一套 profile；coverage line carries statvfs=N
+// (statvfs + statvfs64 slots)。
 
 #ifndef BLACKBOX_NATIVEIOHOOK_H
 #define BLACKBOX_NATIVEIOHOOK_H
@@ -74,6 +85,14 @@ public:
     // ran in this process, "NOT_RESOLVED" when the symbol's real was
     // never resolved. Never throws, never blocks (atomics only).
     static std::string coverageStatus(const char *symbol);
+
+    // Patch 73: push the per-profile storage totals (4096-byte
+    // blocks) derived in Java from the profile Android ID into the
+    // statvfs/statvfs64 fill. Until called, the fill keeps the P72
+    // fixed fallback (128 GiB, 38% free). Non-positive values, or a
+    // base free outside (0, total), are ignored. Thread-safe
+    // (atomics); callable any time after load.
+    static void setStatvfsProfile(long long totalBlocks, long long baseFreeBlocks);
 
     // libxposed 102 native 模块的 hook_func：按 func 真实地址反查导出符号名，
     // 对 /data 下所有库（含后续加载的）改写 GOT 指向 replace，backup 带回真实

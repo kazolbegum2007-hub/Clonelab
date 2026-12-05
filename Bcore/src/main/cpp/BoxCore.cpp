@@ -341,6 +341,18 @@ void enableIO(JNIEnv *env, jclass clazz) {
         // resolved IP, log-only). Same verdict rules; the coverage
         // line's dns=N is this symbol's slot count.
         recordNativeSymbolHealth(env, "native.NativeIOHook.getaddrinfo", "getaddrinfo");
+        // Patch 72: statvfs()/statvfs64() — profile-based storage
+        // totals for in-scope paths only (Patch 73: randomized
+        // per-profile total 128/256 GiB, base free 35-60% + fresh
+        // ±1% jitter per read, pushed from Java — see the Patch 72
+        // block in NativeIOHook.cpp). "statvfs" is the representative
+        // symbol — statvfs64 rides the same GOT patcher, and the
+        // coverage line's statvfs=N is the two symbols' slot sum. Same
+        // verdict rules as getaddrinfo above (OK = real resolved;
+        // the slot count is the install-time count for statvfs
+        // only — HookHealth rewrites it with the live cumulative
+        // counts on every file write).
+        recordNativeSymbolHealth(env, "native.NativeIOHook.statvfs", "statvfs");
 #else
         recordHookHealth(env, "native.NativeIOHook.install", "SKIPPED",
                 "no GOT patch on this arch (arm64 / 32-bit ARM only)");
@@ -353,6 +365,8 @@ void enableIO(JNIEnv *env, jclass clazz) {
         recordHookHealth(env, "native.NativeIOHook.connect", "SKIPPED",
                 "no GOT patch on this arch (arm64 / 32-bit ARM only)");
         recordHookHealth(env, "native.NativeIOHook.getaddrinfo", "SKIPPED",
+                "no GOT patch on this arch (arm64 / 32-bit ARM only)");
+        recordHookHealth(env, "native.NativeIOHook.statvfs", "SKIPPED",
                 "no GOT patch on this arch (arm64 / 32-bit ARM only)");
 #endif
         // Patch 26: shadowhook_init + bytehook_init + the four
@@ -399,6 +413,8 @@ void enableIO(JNIEnv *env, jclass clazz) {
         recordHookHealth(env, "native.NativeIOHook.connect", "SKIPPED",
                 "disabled for this app (LibcHookConfig)");
         recordHookHealth(env, "native.NativeIOHook.getaddrinfo", "SKIPPED",
+                "disabled for this app (LibcHookConfig)");
+        recordHookHealth(env, "native.NativeIOHook.statvfs", "SKIPPED",
                 "disabled for this app (LibcHookConfig)");
         recordHookHealth(env, "native.NativePropertyHook.install", "SKIPPED",
                 "disabled for this app (LibcHookConfig)");
@@ -544,6 +560,18 @@ jstring getNativeIOHookCoverageStatus(JNIEnv *env, jclass clazz, jstring symbol)
     return env->NewStringUTF(NativeIOHook::coverageStatus(sym).c_str());
 }
 
+// Patch 73: JNI for NativeCore.setStatvfsProfile(long, long).
+// Pushes the per-profile storage totals (4096-byte blocks) derived
+// in Java from the profile Android ID into the native statvfs/
+// statvfs64 fill. Until called, the native hook keeps the P72 fixed
+// fallback (128 GiB, 38% free). Invalid (non-positive) values are
+// ignored by the native side. Never throws.
+void setStatvfsProfile(JNIEnv *env, jclass clazz, jlong totalBlocks, jlong baseFreeBlocks) {
+    (void) env;
+    (void) clazz;
+    NativeIOHook::setStatvfsProfile((long long) totalBlocks, (long long) baseFreeBlocks);
+}
+
 static JNINativeMethod gMethods[] = {
         {"hideXposed", "()V",                                     (void *) hideXposed},
         {"addIORule",  "(Ljava/lang/String;Ljava/lang/String;)V", (void *) addIORule},
@@ -551,6 +579,7 @@ static JNINativeMethod gMethods[] = {
         {"enableIO",   "()V",                                     (void *) enableIO},
         {"installMakoGateHook", "()V",                             (void *) installMakoGateHook},
         {"rescanIOHook", "()V",                                   (void *) rescanIOHook},
+        {"setStatvfsProfile", "(JJ)V",                             (void *) setStatvfsProfile},
         {"patchUnityCompat", "(Ljava/lang/String;)Z",             (void *) patchUnityCompat},
         {"addXposedNativeLibs", "([Ljava/lang/String;)V",         (void *) addXposedNativeLibs},
         {"getNativePropertyHookStatus", "()Ljava/lang/String;",   (void *) getNativePropertyHookStatus},

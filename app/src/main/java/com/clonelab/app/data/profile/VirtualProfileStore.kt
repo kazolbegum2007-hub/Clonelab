@@ -2,6 +2,7 @@ package com.clonelab.app.data.profile
 
 import android.content.Context
 import java.util.UUID
+import top.niunaijun.blackbox.app.VirtualUserSettings
 
 /**
  * Stores one stable identity per virtual user. The profileId is not a
@@ -38,6 +39,13 @@ object VirtualProfileStore {
         val locationLatitude: Double?,
         val locationLongitude: Double?,
         val androidId: String?,
+        // Patch 73: stored Firebase Installation ID (null = the
+        // P72 derivation from the effective Android ID at hook
+        // time). A stored value wins only when it is a valid FID
+        // (^[cdef][\w-]{21}$ — see VirtualUserSettings
+        // .isValidFirebaseId); the profile screen regenerates it
+        // with Generate, changing only the Firebase identity.
+        val firebaseId: String? = null,
         val wifiMac: String?,
         val proxyHost: String?,
         val proxyPort: Int?,
@@ -72,6 +80,13 @@ object VirtualProfileStore {
         // (null/blank = country-coded per-user defaults are derived).
         val operatorName: String? = null,
         val scanSsids: String? = null,
+        // Patch 73: common-packages list override as one
+        // comma-separated string (null/blank = the built-in
+        // default list from VirtualUserSettings applies). The
+        // profile screen shows the effective list and its
+        // Generate button restores the default; see
+        // parseCommonPackages / regenerateCommonPackages.
+        val commonPackages: String? = null,
         // Patch 24: device-identity overrides (null = the per-user
         // derived value from VirtualUserSettings' device table).
         // A model has no country of its own, so these are not
@@ -148,6 +163,8 @@ object VirtualProfileStore {
             locationLatitude = if (hasLocation) latitude else null,
             locationLongitude = if (hasLocation) longitude else null,
             androidId = prefs.getString("${key}_android_id", null)?.takeIf { it.isNotBlank() },
+            // Patch 73: stored Firebase Installation ID.
+            firebaseId = prefs.getString("${key}_firebase_id", null)?.takeIf { it.isNotBlank() },
             wifiMac = prefs.getString("${key}_wifi_mac", null)?.takeIf { it.isNotBlank() },
             imei = prefs.getString("${key}_imei", null)?.takeIf { it.isNotBlank() },
             meid = prefs.getString("${key}_meid", null)?.takeIf { it.isNotBlank() },
@@ -169,6 +186,7 @@ object VirtualProfileStore {
             configured = prefs.getBoolean("${key}_configured", false),
             operatorName = prefs.getString("${key}_operator_name", null)?.takeIf { it.isNotBlank() },
             scanSsids = prefs.getString("${key}_scan_ssids", null)?.takeIf { it.isNotBlank() },
+            commonPackages = prefs.getString("${key}_common_packages", null)?.takeIf { it.isNotBlank() },
             model = prefs.getString("${key}_device_model", null)?.takeIf { it.isNotBlank() },
             brand = prefs.getString("${key}_device_brand", null)?.takeIf { it.isNotBlank() },
             device = prefs.getString("${key}_device_codename", null)?.takeIf { it.isNotBlank() },
@@ -213,6 +231,50 @@ object VirtualProfileStore {
         return seen.toList()
     }
 
+    /**
+     * Patch 73: parses a comma-separated common-packages field
+     * into the package list the engine fakes as installed: split
+     * on commas, trim, drop empties, invalid names and duplicates
+     * (keeping first-seen order). A null or blank value parses to
+     * the built-in default list — never an empty list — so a fresh
+     * profile always gets the default packages. A value that
+     * parses to nothing (only invalid names) also falls back to
+     * the default: the clone process must never end up with no
+     * list at all because of a typo.
+     */
+    fun parseCommonPackages(raw: String?): List<String> {
+        if (raw.isNullOrBlank()) return VirtualUserSettings.defaultCommonPackages()
+        val seen = LinkedHashSet<String>()
+        for (part in raw.split(",")) {
+            val pkg = part.trim()
+            if (pkg.isNotEmpty() && isValidPackageName(pkg)) seen.add(pkg)
+        }
+        return if (seen.isEmpty()) VirtualUserSettings.defaultCommonPackages() else seen.toList()
+    }
+
+    /** A package name: dot-separated segments, each starting with a letter. */
+    fun isValidPackageName(name: String): Boolean {
+        return name.matches(Regex("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z0-9_]+)+"))
+    }
+
+    /**
+     * Patch 73: regenerate action — writes the built-in default
+     * common-packages list back to this user's stored profile and
+     * returns it. The profile screen's Generate button fills the
+     * field from the same default (and Save persists it); this is
+     * the programmatic form for callers that want the reset to
+     * land immediately.
+     */
+    @Synchronized
+    fun regenerateCommonPackages(context: Context, userId: Int): List<String> {
+        val defaults = VirtualUserSettings.defaultCommonPackages()
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        prefs.edit()
+            .putString("user_${userId}_common_packages", defaults.joinToString(", "))
+            .commit()
+        return defaults
+    }
+
     @Synchronized
     fun saveSettings(context: Context, settings: Settings): Boolean {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -233,6 +295,10 @@ object VirtualProfileStore {
         }
         if (settings.androidId.isNullOrBlank()) edit.remove("${key}_android_id")
         else edit.putString("${key}_android_id", settings.androidId)
+        // Patch 73: stored Firebase Installation ID, same
+        // blank-removes rule as the Android ID above.
+        if (settings.firebaseId.isNullOrBlank()) edit.remove("${key}_firebase_id")
+        else edit.putString("${key}_firebase_id", settings.firebaseId)
         if (settings.wifiMac.isNullOrBlank()) edit.remove("${key}_wifi_mac")
         else edit.putString("${key}_wifi_mac", settings.wifiMac)
         if (settings.proxyHost.isNullOrBlank()) edit.remove("${key}_proxy_host")
@@ -276,6 +342,9 @@ object VirtualProfileStore {
         else edit.putString("${key}_operator_name", settings.operatorName)
         if (settings.scanSsids.isNullOrBlank()) edit.remove("${key}_scan_ssids")
         else edit.putString("${key}_scan_ssids", settings.scanSsids)
+        // Patch 73: common-packages list, same blank-removes rule.
+        if (settings.commonPackages.isNullOrBlank()) edit.remove("${key}_common_packages")
+        else edit.putString("${key}_common_packages", settings.commonPackages)
         // Patch 24: device-identity overrides, same blank-removes rule.
         if (settings.model.isNullOrBlank()) edit.remove("${key}_device_model")
         else edit.putString("${key}_device_model", settings.model)

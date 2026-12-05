@@ -170,6 +170,22 @@ public class NativeCore {
     public static native String getNativeIOHookCoverageStatus(String symbol);
 
     /**
+     * Patch 73: push the per-profile storage totals to the native
+     * statvfs/statvfs64 hook (NativeIOHook.cpp) — totalBlocks and
+     * baseFreeBlocks in 4096-byte blocks, derived in Java from the
+     * profile Android ID (BActivityThread.derivePatch73StatvfsProfile).
+     * The native fill applies its own per-read jitter around the
+     * pushed base free, the same way the Java Os.statvfs hook does,
+     * so Java and native agree on the total and the base free
+     * fraction and differ only inside the ±1% jitter band. Until
+     * this is called the native hook keeps the P72 fixed fallback
+     * (128 GiB, 38% free). Non-positive values are ignored by the
+     * native side. Registered in BoxCore.cpp gMethods.
+     * Never throws into Java.
+     */
+    public static native void setStatvfsProfile(long totalBlocks, long baseFreeBlocks);
+
+    /**
      * Patch 61: starts the Mako login-gate watcher (MakoGateHook.cpp).
      * Mako-only — the Java side gates on the package name before
      * calling; the native side polls for libapp.so, verifies the

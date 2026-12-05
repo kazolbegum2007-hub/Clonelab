@@ -120,6 +120,61 @@ public final class FakeSystemPackages {
     }
 
     /**
+     * Patch 73 — the deterministic fake appId for a package: the
+     * same value getPackageUid returns for a listed common package
+     * and the uid the fake PackageInfo's ApplicationInfo carries,
+     * so the two queries agree. 10000 + (hash % 40000) — the
+     * regular-app range (AID_APP_START is 10000); never 0 (no real
+     * app runs as uid 0) and stable per package + profile serial,
+     * because stableHash mixes in the serial. Two listed packages
+     * can share a uid only on a hash collision mod 40000 — harmless
+     * for query-only fakes (getPackagesForUid reads the virtual PM,
+     * never these records).
+     */
+    public static int fakeUidForPackage(String packageName) {
+        return 10000 + (stableHash(packageName) % 40000);
+    }
+
+    /**
+     * Patch 73 — true when the package is on this user's
+     * common-packages list (VirtualUserSettings): the only
+     * non-virtual packages getPackageInfo fakes. The three P53
+     * packages are in the list too, but their P53 record is
+     * returned first by the proxy — this is only the gate for the
+     * generic fake. Never throws.
+     */
+    public static boolean isCommonPackage(String packageName) {
+        try {
+            return VirtualUserSettings.isCommonPackage(packageName);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    /**
+     * Patch 73 — the generic hash fake, but ONLY for a listed
+     * common package; null for anything else. This replaces the
+     * P54 unconditional catch-all at the proxy call site: P54
+     * answered a fake for ANY package (an app branching on "is X
+     * installed?" always saw X as installed); only the common
+     * list is faked now, everything else answers null again.
+     * getGenericFakePackageInfo itself stays ungated — it is a
+     * pure builder — the gate lives here and at the proxy, so a
+     * direct builder call still returns a record for any name.
+     * Never throws.
+     */
+    public static PackageInfo getCommonFakePackageInfo(String packageName) {
+        try {
+            if (!isCommonPackage(packageName)) {
+                return null;
+            }
+            return getGenericFakePackageInfo(packageName);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    /**
      * Patch 54 — the catch-all: a deterministic plausible
      * PackageInfo for ANY package name, so getPackageInfo never
      * answers EMPTY again (user rule, Diagnostics #29: the own
@@ -140,6 +195,11 @@ public final class FakeSystemPackages {
      * system app — only the three known fakes carry
      * FLAG_SYSTEM), sourceDir in the standard AOSP installed
      * layout /data/app/&lt;pkg&gt;-&lt;hash&gt;/base.apk. Never throws.
+     *
+     * Patch 73: the proxy no longer calls this for every package
+     * — it calls getCommonFakePackageInfo, which gates on the
+     * common-packages list. This builder is unchanged (any name
+     * still builds a record); only its call sites are gated.
      */
     public static PackageInfo getGenericFakePackageInfo(String packageName) {
         try {
@@ -189,9 +249,14 @@ public final class FakeSystemPackages {
             }
             PackageInfo expected = getFakePackageInfo(info.packageName);
             if (expected == null) {
-                // Patch 54: the generic catch-all fake (any other
-                // package) is also an expected value — an exact
-                // match reads PROFILE, anything else still REAL.
+                // Patch 73: the generic fake is an expected value
+                // only for a listed common package — an unlisted
+                // package's generic-shaped record is no longer
+                // something the proxy returns, so it must not read
+                // PROFILE here.
+                if (!isCommonPackage(info.packageName)) {
+                    return false;
+                }
                 expected = getGenericFakePackageInfo(info.packageName);
             }
             if (expected == null) {
@@ -284,6 +349,11 @@ public final class FakeSystemPackages {
         appInfo.flags = flags;
         appInfo.enabled = true;
         appInfo.sourceDir = sourceDir;
+        // Patch 73: a deterministic fake appId (same value
+        // getPackageUid returns for a listed common package), so
+        // the fake record and the uid query agree. uid 0 (the old
+        // default) is itself a tell — no real app runs as uid 0.
+        appInfo.uid = fakeUidForPackage(packageName);
         info.applicationInfo = appInfo;
         return info;
     }

@@ -6,6 +6,8 @@ import android.content.res.Configuration
 import android.util.Log
 import top.niunaijun.blackbox.BlackBoxCore
 import top.niunaijun.blackbox.app.BActivityThread
+import top.niunaijun.blackbox.app.HookHealth
+import top.niunaijun.blackbox.app.LiveTrace
 import top.niunaijun.blackbox.app.VirtualUserSettings
 import top.niunaijun.blackbox.app.configuration.AppLifecycleCallback
 import top.niunaijun.blackbox.fake.hook.ProxyHook
@@ -165,6 +167,14 @@ class BlackBoxLoader {
             settings.androidId?.let { id ->
                 VirtualUserSettings.setAndroidId(id)
             } ?: VirtualUserSettings.setAndroidId(null)
+            // Patch 73: stored Firebase Installation ID (null =
+            // the P72 derivation from the effective Android ID at
+            // hook time). The holder validates it when the hook
+            // reads it, so a bad stored value falls back instead
+            // of being served.
+            settings.firebaseId?.let { id ->
+                VirtualUserSettings.setFirebaseId(id)
+            } ?: VirtualUserSettings.setFirebaseId(null)
             settings.wifiMac?.let { mac ->
                 VirtualUserSettings.setMacAddress(mac)
             } ?: VirtualUserSettings.setMacAddress(null)
@@ -193,6 +203,20 @@ class BlackBoxLoader {
             } ?: VirtualUserSettings.setOperatorName(null)
             VirtualUserSettings.setScanSsids(
                 VirtualProfileStore.parseScanSsids(settings.scanSsids))
+            // Patch 73: common-packages list into the holder
+            // (stored list, or the built-in default when nothing
+            // is stored) — IPackageManagerProxy fakes exactly
+            // these packages as installed. One HookHealth row (OK
+            // + count) and one LiveTrace line per clone start
+            // prove the list was populated; both calls are safe
+            // before HookHealth.begin (record buffers) and when
+            // tracing is off (record is a no-op).
+            val commonPackages = VirtualProfileStore.parseCommonPackages(settings.commonPackages)
+            VirtualUserSettings.setCommonPackages(commonPackages)
+            HookHealth.recordOk("fake.CommonPackages",
+                "${commonPackages.size} common packages for user $userId")
+            LiveTrace.record("Patch73.CommonPackages", "PROFILE",
+                "${commonPackages.size} packages", true, "ok")
             // Patch 24: device-identity overrides (null = the
             // per-user derived value from the device table).
             // Same pattern as the operator name above — without

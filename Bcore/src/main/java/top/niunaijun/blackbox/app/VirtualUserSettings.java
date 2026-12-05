@@ -4,7 +4,9 @@ import android.hardware.Sensor;
 
 import java.net.InetSocketAddress;
 import java.net.Proxy;
+import java.security.SecureRandom;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 import java.util.Random;
@@ -70,6 +72,9 @@ public class VirtualUserSettings {
     private static volatile Double sLocationLongitude;
     private static volatile String sOperatorName;
     private static volatile List<String> sScanSsids;
+    // Patch 73: per-user common-packages list (see the Patch 73
+    // section before clear()). Null = never seeded / nothing stored.
+    private static volatile List<String> sCommonPackages;
     private static volatile String sModel;
     private static volatile String sBrand;
     private static volatile String sDevice;
@@ -195,6 +200,141 @@ public class VirtualUserSettings {
             return "0000000000000000";
         }
         return md5.substring(0, 16).toLowerCase(Locale.US);
+    }
+
+    // ------------------------------------------------------------------
+    // Patch 73: per-user Firebase Installation ID (FID), changeable.
+    //
+    // The P72 hook derived the FID from the profile Android ID at
+    // every clone start (SHA-256("fid:" + androidId), 0x70 header,
+    // base64url — see BActivityThread.derivePatch72Fid). That value
+    // is stable but NOT changeable on its own: regenerating the
+    // Android ID changes every other identity too. Patch 73 stores
+    // the FID as its own per-user profile value, so the user can
+    // regenerate JUST the Firebase identity.
+    //
+    // Rules, in order (the hook in BActivityThread applies them):
+    // - A stored value wins, but only when it is a valid FID
+    //   (^[cdef][\w-]{21}$, 22 chars — the official Firebase
+    //   format, see isValidFirebaseId); an invalid stored value
+    //   is ignored, never served.
+    // - No stored value -> the P72 derivation from the effective
+    //   Android ID, so existing users keep exactly the FID they
+    //   already had: no migration, no behaviour change until the
+    //   user regenerates.
+    // - A regenerated value is RANDOM (SecureRandom 16 bytes, 0x70
+    //   header, base64url — same construction as the P72
+    //   derivation), never derived from the Android ID, so it
+    //   cannot be re-derived by anyone who knows the Android ID.
+    //
+    // The holder is process-local, like every other setting here:
+    // the profile screen persists the value in VirtualProfileStore
+    // ("user_<id>_firebase_id") and BlackBoxLoader.applyUserProfile
+    // loads it into the holder at clone start. regenerateFirebaseId()
+    // below only changes the LIVE process value; the profile screen
+    // is what makes a regenerated value survive a restart (it
+    // writes the new value into the field and saves it).
+    // ------------------------------------------------------------------
+    private static volatile String sFirebaseId;
+
+    public static void setFirebaseId(String firebaseId) {
+        sFirebaseId = firebaseId;
+    }
+
+    public static String getFirebaseId() {
+        return sFirebaseId;
+    }
+
+    /**
+     * True iff the value is a valid Firebase Installation ID:
+     * exactly 22 base64url characters ([A-Za-z0-9_-]), the first
+     * one c, d, e or f (the official Firebase format — the first
+     * 4 bits of the first byte are 0111, so the base64url first
+     * character can only be one of those four). The profile screen
+     * and the P72 hook share this check, so a saved value is
+     * always one the hook will actually use.
+     */
+    public static boolean isValidFirebaseId(String fid) {
+        if (fid == null || fid.length() != 22) {
+            return false;
+        }
+        char first = fid.charAt(0);
+        if (first != 'c' && first != 'd' && first != 'e' && first != 'f') {
+            return false;
+        }
+        for (int i = 1; i < 22; i++) {
+            char c = fid.charAt(i);
+            boolean ok = (c >= 'A' && c <= 'Z')
+                    || (c >= 'a' && c <= 'z')
+                    || (c >= '0' && c <= '9')
+                    || c == '_' || c == '-';
+            if (!ok) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * A fresh random valid FID: 16 SecureRandom bytes with the
+     * official 0111 header bits forced on the first byte (same
+     * 0x70-header + base64url construction as the P72 derivation),
+     * so the result always matches ^[cdef][\w-]{21}$. Random, not
+     * derived from the Android ID — regenerating it breaks any
+     * link to the previous Firebase identity.
+     */
+    public static String generateRandomFirebaseId() {
+        byte[] bytes = new byte[16];
+        new SecureRandom().nextBytes(bytes);
+        bytes[0] = (byte) (0x70 | (bytes[0] & 0x0F));
+        return encodeFirebaseIdBase64Url(bytes);
+    }
+
+    /**
+     * Picks a new random valid FID, stores it in the holder, and
+     * returns it. Process-local only: callers that need the new
+     * value to survive a restart must persist it (the profile
+     * screen saves it through VirtualProfileStore). The P72 hook
+     * reads the holder at clone start, so a regenerated value
+     * takes effect at the next clone start.
+     */
+    public static String regenerateFirebaseId() {
+        String fid = generateRandomFirebaseId();
+        sFirebaseId = fid;
+        return fid;
+    }
+
+    /**
+     * Base64url-encode 16 bytes with no padding -> exactly 22
+     * characters in [A-Za-z0-9_-]. Same algorithm as
+     * BActivityThread.encodePatch72Base64Url (kept local because
+     * that one is private to BActivityThread); java.util.Base64
+     * is API 26+ and Bcore has minSdk 21 with no
+     * coreLibraryDesugaring. 16 bytes = 5 full 3-byte groups
+     * (20 chars) + 1 leftover byte (2 chars); the last char
+     * carries only 2 real bits, so it is always one of A/Q/g/w.
+     */
+    private static String encodeFirebaseIdBase64Url(byte[] bytes) {
+        final String alphabet =
+                "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+        StringBuilder out = new StringBuilder(22);
+        int i = 0;
+        while (i + 3 <= bytes.length) {
+            int b0 = bytes[i] & 0xFF;
+            int b1 = bytes[i + 1] & 0xFF;
+            int b2 = bytes[i + 2] & 0xFF;
+            out.append(alphabet.charAt(b0 >> 2));
+            out.append(alphabet.charAt(((b0 & 0x03) << 4) | (b1 >> 4)));
+            out.append(alphabet.charAt(((b1 & 0x0F) << 2) | (b2 >> 6)));
+            out.append(alphabet.charAt(b2 & 0x3F));
+            i += 3;
+        }
+        if (i < bytes.length) {
+            int b0 = bytes[i] & 0xFF;
+            out.append(alphabet.charAt(b0 >> 2));
+            out.append(alphabet.charAt((b0 & 0x03) << 4));
+        }
+        return out.toString();
     }
 
     public static void setMacAddress(String macAddress) {
@@ -639,10 +779,143 @@ public class VirtualUserSettings {
         return sScreenDensityDpi;
     }
 
+    // ------------------------------------------------------------------
+    // Patch 73: common-packages list (per virtual user).
+    //
+    // Why: P72 R25 answered null for every non-virtual package, and
+    // P54's catch-all answered a generic fake for ANY package — both
+    // extremes are tells. A real phone always has the same ~20
+    // universal apps (Play Services, Play Store, WebView, Chrome,
+    // YouTube, ...), so a clone that answers null for Chrome looks
+    // emptier than any real phone, while a clone that claims EVERY
+    // package is installed looks wrong the other way. The middle
+    // ground is this bounded, per-user list: only its packages get
+    // a fake record; anything else still answers null/-1.
+    //
+    // Storage: the list is a stored per-user value
+    // (VirtualProfileStore "user_<id>_common_packages",
+    // comma-separated — same pattern as the scan-SSID override).
+    // The holder below is the clone-process copy, seeded by
+    // BlackBoxLoader.applyUserProfile at clone start. A null/blank
+    // stored value means "never customised": the built-in default
+    // below applies (same blank-means-default rule as the scan
+    // networks). There is no way to express an empty list — blank
+    // always falls back to the default; remove individual packages
+    // instead. The profile screen shows the effective list and its
+    // Generate button restores the default
+    // (VirtualProfileStore.regenerateCommonPackages writes it back
+    // to prefs); regenerateCommonPackages() here only resets this
+    // process's holder copy.
+    //
+    // Precedence (IPackageManagerProxy): the virtual record first,
+    // then the P53 fakes (gms/vending/webview — all three are in
+    // this list, but their P53 record wins over the generic hash
+    // fake), then host-visible packages (system packages + the
+    // user's host-apps.conf pass-through list), then the common
+    // list's generic fake, then null/-1.
+    // ------------------------------------------------------------------
+
+    /**
+     * The built-in default common-packages list (22 packages):
+     * the P53 fakes, the Google apps preinstalled on virtually
+     * every GMS phone, the Meta social apps, and the other most-
+     * installed apps worldwide. Every name below is a real
+     * package name (TikTok com.zhiliaoapp.musically, WhatsApp
+     * com.whatsapp, Facebook com.facebook.katana and Instagram
+     * com.instagram.android verified against APK listings; the
+     * rest are the standard Play listings). The list is the same
+     * for every user — per-user variation comes from the fake
+     * versions/uids, which hash in the profile serial.
+     */
+    private static final String[] DEFAULT_COMMON_PACKAGES = {
+            // P53 fakes — Play Services, Play Store, WebView (their
+            // P53 record takes precedence over the generic hash fake).
+            "com.google.android.gms",
+            "com.android.vending",
+            "com.google.android.webview",
+            // Google apps preinstalled on virtually every GMS phone.
+            "com.android.chrome",
+            "com.google.android.youtube",
+            "com.google.android.gm",
+            "com.google.android.apps.maps",
+            "com.google.android.apps.photos",
+            "com.google.android.apps.messaging",
+            "com.google.android.contacts",
+            "com.google.android.calendar",
+            "com.google.android.apps.docs",
+            "com.google.android.gsf",
+            // Meta social apps — among the most-installed apps worldwide.
+            "com.facebook.katana",
+            "com.instagram.android",
+            "com.whatsapp",
+            // Other top apps by worldwide installs.
+            "com.twitter.android",
+            "com.zhiliaoapp.musically",
+            "com.spotify.music",
+            "com.netflix.mediaclient",
+            "com.snapchat.android",
+            "com.amazon.mShop.android.shopping",
+    };
+
+    /** One defensive copy of the built-in default list. */
+    public static List<String> defaultCommonPackages() {
+        return new ArrayList<String>(Arrays.asList(DEFAULT_COMMON_PACKAGES));
+    }
+
+    /**
+     * The stored common-packages list for this process (null =
+     * never seeded, or nothing is stored). A defensive copy is
+     * stored, so later edits to the caller's list cannot change
+     * the holder.
+     */
+    public static void setCommonPackages(List<String> packages) {
+        sCommonPackages = packages == null ? null : new ArrayList<String>(packages);
+    }
+
+    public static List<String> getCommonPackages() {
+        return sCommonPackages == null ? null : new ArrayList<String>(sCommonPackages);
+    }
+
+    /**
+     * The list a clone reports as installed: the stored list when
+     * it is non-empty, else the built-in default. Never null, never
+     * empty — a blank stored value means "use the default" (same
+     * rule as the scan networks), so a fresh profile always gets
+     * the default 22 packages.
+     */
+    public static List<String> effectiveCommonPackages() {
+        if (sCommonPackages != null && !sCommonPackages.isEmpty()) {
+            return new ArrayList<String>(sCommonPackages);
+        }
+        return defaultCommonPackages();
+    }
+
+    /** True when the package is on this user's common-packages list. */
+    public static boolean isCommonPackage(String packageName) {
+        if (packageName == null || packageName.isEmpty()) {
+            return false;
+        }
+        return effectiveCommonPackages().contains(packageName);
+    }
+
+    /**
+     * Regenerate this process's list: forget any stored override
+     * and go back to the built-in default. The persisted copy is
+     * reset by VirtualProfileStore.regenerateCommonPackages (the
+     * profile screen's Generate button saves through there); this
+     * only resets the holder, for callers that already hold the
+     * new list in memory.
+     */
+    public static void regenerateCommonPackages() {
+        sCommonPackages = defaultCommonPackages();
+    }
+
     public static void clear() {
         sLocaleTag = null;
         sCountryCode = null;
         sAndroidId = null;
+        // Patch 73: stored Firebase Installation ID.
+        sFirebaseId = null;
         sMacAddress = null;
         sImei = null;
         sMeid = null;
@@ -661,6 +934,8 @@ public class VirtualUserSettings {
         sLocationLongitude = null;
         sOperatorName = null;
         sScanSsids = null;
+        // Patch 73: per-user common-packages list.
+        sCommonPackages = null;
         sModel = null;
         sBrand = null;
         sDevice = null;

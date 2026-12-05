@@ -15,6 +15,7 @@
 
 #include <cctype>
 #include <cstdarg>
+#include <cstddef>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -39,6 +40,7 @@
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -517,6 +519,10 @@ int (*real_connect)(int, const struct sockaddr *, socklen_t);
 // hooked; bionic's internal __getaddrinfo is left alone.
 int (*real_getaddrinfo)(const char *, const char *, const struct addrinfo *,
                         struct addrinfo **);
+// Patch 72: statvfs/statvfs64 — profile-based storage totals (see the
+// Patch 72 block after my_getaddrinfo for the numbers and scope).
+int (*real_statvfs)(const char *, struct statvfs *);
+int (*real_statvfs64)(const char *, struct statvfs64 *);
 
 // redirectPath 命中规则时返回 malloc 的新串，否则原样返回入参
 inline const char *tryRedirect(const char *path) {
@@ -1823,6 +1829,306 @@ int my_getaddrinfo(const char *node, const char *service,
     return r;
 }
 
+// ---------------------------------------------------------------------------
+// Patch 72: statvfs/statvfs64 — profile-based storage totals.
+//
+// A cloned app that reads storage totals through statvfs() from its
+// own .so (Unity/Flutter engine, native SDK, JNI code) sees the REAL
+// host phone's /data totals, because the clone's data dir lives on
+// the host's /data partition. These wrappers call the real statvfs
+// on the (redirected) path, then overwrite ONLY the size fields
+// with profile-based totals when the path is one an app uses to ask
+// "how much space do I / the user have": its own data dir or the
+// emulated storage. Every other path keeps the real values.
+//
+// Why the real call still runs first:
+//  (a) its error behaviour is preserved exactly — a nonexistent
+//      path still fails with the real errno, never a faked success;
+//  (b) f_fsid/f_flag/f_namemax stay real (f_namemax=255 is correct
+//      for ext4/f2fs either way, and the mount flags are not
+//      identifying); only the six size fields and the two block
+//      sizes are overwritten.
+//
+// Numbers — Patch 73 (P72 used one fixed total for every profile):
+// NO storage-size field exists in the profile (DEVICE_TABLE columns
+// are model/brand/device/manufacturer/product/version/build-id/
+// incremental/systemId/Widevine-level; CPU_TABLE columns are
+// model/max-freq/min-freq/RAM-MB/kernel — neither has storage),
+// so Java derives the profile from the profile Android ID
+// (BActivityThread.derivePatch73StatvfsProfile, seed "statfs:") and
+// pushes totalBlocks + baseFreeBlocks here with
+// NativeIOHook::setStatvfsProfile:
+//   total 128 or 256 GiB — every one of the six DEVICE_TABLE models
+//   ships a 128 GB storage variant (A54 128/256, Pixel 7a 128,
+//   Redmi Note 12 128/256, S23 128/256/512, Y17s 64/128,
+//   11R 128/256), so both values are plausible for every profile.
+//   f_bsize = f_frsize = 4096.
+//   f_blocks = total / 4096 (33,554,432 for 128 GiB).
+//   f_bfree  = base free (35–60% of total, seeded per profile)
+//              plus a fresh per-read jitter of at most ±1% of the
+//              total, so EVERY read gives a new value.
+//   f_bavail = f_bfree minus a 1% reserved slice.
+//   f_files  = 8,388,608 inodes (PLAUSIBLE, not read from a real
+//              device — same honesty rule as CPU_TABLE's min freq).
+//   f_ffree = f_favail = 6,291,456 (75% of inodes free).
+// The Java Os.statvfs hook applies the SAME total / base free /
+// jitter scheme, so Java and native agree on the total and the
+// base free fraction and differ only inside the ±1% jitter band.
+// Invariants: f_bfree <= f_blocks, f_bavail <= f_bfree, never zero
+// free — the framework's own in-clone free-space checks (an app's
+// download guard, Chromium's cache eviction) always see tens of GiB
+// available, so nothing ever refuses for "out of disk" because of
+// this fake. The real disk can still fill: writes then fail with
+// the real ENOSPC, exactly as on a real phone.
+//
+// Scope (path-based, narrower than global): fake only when the
+// caller-visible (pre-redirect) path is the clone's own data dir
+// (/data/data/<pkg>, /data/user[/_de]/0/<pkg>), the data partition
+// itself (exact "/data" — Environment.getDataDirectory()), or the
+// emulated storage (/storage/..., /sdcard...). /system, /vendor,
+// /product, /apex, /cache, /data/misc and everything else keep
+// real totals, so no framework/system free-space logic ever sees
+// a fake number. A relative path is resolved against the real cwd
+// (the clone's cwd is its data dir); a cwd already inside the
+// virtual tree (IO::redirectPath's own "/blackbox/" marker) also
+// counts as in-scope.
+//
+// What this does NOT cover (honest gaps, see the packet's RISKS):
+// fstatvfs/fstatvfs64 (fd-based, no path to scope on) and statfs/
+// fstatfs (older sibling syscalls) are not hooked. Java
+// android.os.StatFs WAS in this list in P72 (it calls
+// libcore.io.Linux.statvfs in /apex libcore, which the GOT patcher
+// never touches) — Patch 73 closes it with a Pine hook on
+// android.system.Os.statvfs, the single method every StatFs getter
+// reads through (see BActivityThread.installPatch73StatFsHook).
+// ---------------------------------------------------------------------------
+
+// Patch 72: profile storage totals, in 4096-byte blocks (see above).
+// Patch 73: the total / base free are NO LONGER fixed constants —
+// Java derives them per profile from the profile Android ID
+// (BActivityThread.derivePatch73StatvfsProfile: total 128 or
+// 256 GiB, base free 35–60%) and pushes them here with
+// NativeIOHook::setStatvfsProfile before any app code runs.
+// The values below are only the fallback used until the push
+// lands (the P72 fixed profile: 128 GiB, 38% free), so a clone
+// that never pushes still fakes instead of leaking real totals.
+// The per-read jitter (±1% of total, fresh on every call) is
+// applied in fillProfileStatvfs on both the Java and the native
+// side, so the two agree on the total and the base free fraction
+// and differ only inside the jitter band.
+static const unsigned long kStatvfsBlockSize = 4096;
+static std::atomic<long long> s_statvfsTotalBlocks{33554432};    // 128 GiB fallback
+static std::atomic<long long> s_statvfsBaseFreeBlocks{12750684}; // 38% fallback
+static const fsfilcnt_t kStatvfsTotalFiles = 8388608;
+static const fsfilcnt_t kStatvfsFreeFiles = 6291456;      // 75% of total
+
+// Patch 73: xorshift64* state for the per-read statvfs jitter.
+// rand()/random() would need locking on the hot path; a torn
+// 64-bit read here is harmless (it only perturbs the jitter),
+// so a plain atomic load/store pair is enough. Seeded lazily
+// from the monotonic clock on first use.
+static std::atomic<unsigned long long> s_statvfsJitterState{0};
+
+static unsigned long long nextStatvfsJitterU64() {
+    unsigned long long state = s_statvfsJitterState.load(std::memory_order_relaxed);
+    if (state == 0) {
+        struct timespec ts;
+        clock_gettime(CLOCK_MONOTONIC, &ts);
+        state = (unsigned long long) ts.tv_nsec ^ ((unsigned long long) getpid() << 32);
+        if (state == 0) state = 0x9E3779B97F4A7C15ULL;
+    }
+    // xorshift64* — one step per call, state stored back.
+    state ^= state >> 12;
+    state ^= state << 25;
+    state ^= state >> 27;
+    s_statvfsJitterState.store(state, std::memory_order_relaxed);
+    return state * 0x2545F4914F6CDD1DULL;
+}
+
+// Patch 73: JNI-pushed profile (see NativeCore.setStatvfsProfile).
+// Invalid values (non-positive, or base free outside (0, total))
+// are ignored — the current profile stands.
+void NativeIOHook::setStatvfsProfile(long long totalBlocks, long long baseFreeBlocks) {
+    if (totalBlocks <= 0 || baseFreeBlocks <= 0 || baseFreeBlocks >= totalBlocks) return;
+    s_statvfsTotalBlocks.store(totalBlocks, std::memory_order_relaxed);
+    s_statvfsBaseFreeBlocks.store(baseFreeBlocks, std::memory_order_relaxed);
+}
+
+// bionic's struct statvfs64 is field-for-field identical to struct
+// statvfs (same fields, same order, same types — verified against
+// AOSP libc/include/sys/statvfs.h), so one fill helper serves both
+// wrappers. The asserts below make a future bionic layout change a
+// compile error instead of silent corruption.
+static_assert(sizeof(struct statvfs) == sizeof(struct statvfs64),
+              "Patch 72: bionic statvfs/statvfs64 must stay layout-identical");
+static_assert(offsetof(struct statvfs, f_blocks) == offsetof(struct statvfs64, f_blocks),
+              "Patch 72: statvfs/statvfs64 f_blocks offset mismatch");
+static_assert(offsetof(struct statvfs, f_fsid) == offsetof(struct statvfs64, f_fsid),
+              "Patch 72: statvfs/statvfs64 f_fsid offset mismatch");
+
+// Overwrite only the size fields of a successful statvfs result.
+// f_fsid/f_flag/f_namemax are left exactly as the real call left
+// them. Called only for in-scope paths, only on success.
+// Patch 73: the total / base free come from the pushed per-profile
+// values (fallback: the P72 fixed 128 GiB / 38%); each call adds a
+// fresh uniform jitter of at most ±1% of the total to free (avail
+// stays free minus the 1% reserved slice), so EVERY read gives a
+// new value while a before/after-write comparison never sees a
+// wild jump. The Java Os.statvfs hook applies the same scheme
+// around the same base values, so the two sides agree on the total
+// and the base free fraction and differ only inside the jitter band.
+static void fillProfileStatvfs(struct statvfs *buf) {
+    if (buf == nullptr) return;
+    long long total = s_statvfsTotalBlocks.load(std::memory_order_relaxed);
+    long long baseFree = s_statvfsBaseFreeBlocks.load(std::memory_order_relaxed);
+    if (total <= 0) total = 33554432;
+    if (baseFree <= 0 || baseFree >= total) baseFree = total * 38 / 100;
+    long long jitterRange = total / 100;
+    long long jitter = 0;
+    if (jitterRange > 0) {
+        unsigned long long r = nextStatvfsJitterU64();
+        // Uniform in [-jitterRange, +jitterRange]; the modulo bias
+        // is irrelevant for jitter (the span is ~2.6M blocks wide).
+        long long span = 2 * jitterRange + 1;
+        jitter = (long long) (r % (unsigned long long) span) - jitterRange;
+    }
+    long long freeBlocks = baseFree + jitter;
+    if (freeBlocks < 1) freeBlocks = 1;
+    if (freeBlocks > total - 1) freeBlocks = total - 1;
+    long long availBlocks = freeBlocks - total / 100;
+    if (availBlocks < 0) availBlocks = 0;
+    if (availBlocks > freeBlocks) availBlocks = freeBlocks;
+    buf->f_bsize = kStatvfsBlockSize;
+    buf->f_frsize = kStatvfsBlockSize;
+    buf->f_blocks = (fsblkcnt_t) total;
+    buf->f_bfree = (fsblkcnt_t) freeBlocks;
+    buf->f_bavail = (fsblkcnt_t) availBlocks;
+    buf->f_files = kStatvfsTotalFiles;
+    buf->f_ffree = kStatvfsFreeFiles;
+    buf->f_favail = kStatvfsFreeFiles;
+}
+
+// True when the caller-visible absolute path is an app-storage path
+// whose totals get faked (see the block comment above).
+static bool isAppStorageAbsPath(const char *path) {
+    if (path == nullptr) return false;
+    if (strcmp(path, "/data") == 0) return true;
+    return startsWithStr(path, "/data/data/") ||
+           startsWithStr(path, "/data/user/") ||
+           startsWithStr(path, "/data/user_de/") ||
+           startsWithStr(path, "/storage/") ||
+           startsWithStr(path, "/sdcard");
+}
+
+// Scope test on the caller-visible (pre-redirect) path. Absolute
+// paths are tested directly; relative paths are resolved against
+// the real cwd first (saved real pointer — never the wrapper, which
+// would redirect/recurse). A cwd already inside the virtual tree
+// (IO::redirectPath's own "/blackbox/" marker) counts as in-scope
+// even when the joined path matches no app-visible prefix, because
+// the clone's cwd IS its virtual data dir. Anything unresolvable
+// passes through real (fail-open).
+static bool isAppStoragePath(const char *path) {
+    if (path == nullptr || path[0] == '\0') return false;
+    if (path[0] == '/') return isAppStorageAbsPath(path);
+    if (real_getcwd == nullptr) return false;
+    char cwd[PATH_MAX];
+    if (real_getcwd(cwd, sizeof(cwd)) == nullptr) return false;
+    if (strstr(cwd, "/blackbox/") != nullptr) return true;
+    size_t cwdLen = strlen(cwd);
+    size_t pathLen = strlen(path);
+    if (cwdLen + 1 + pathLen + 1 > sizeof(cwd)) return false;
+    char joined[PATH_MAX];
+    snprintf(joined, sizeof(joined), "%s/%s", cwd, path);
+    return isAppStorageAbsPath(joined);
+}
+
+// One LiveTrace line per (path) per second, only for in-scope
+// paths: source NATIVE-FAKE when the values were overwritten,
+// NATIVE-ERROR when the real call failed (errno in value).
+// Out-of-scope paths that pass through real stay silent — the
+// coverage line's statvfs=N proves the hook landed; per-call
+// lines prove faking. Counts against the same 5000/process native
+// cap (emitNativeTrace). The value carries the faked totals in
+// human-readable form (Patch 73: the ACTUAL per-read values from
+// buf, not constants — free moves ±1% on every read).
+static void traceStatvfs(const char *path, bool faked, bool succeeded, int savedErrno,
+                         const struct statvfs *buf) {
+    if (path == nullptr) return;
+    if (!traceGate()) return;
+    std::string value(path);
+    if (value.size() > 48u) value.resize(48u);
+    if (faked && buf != nullptr) {
+        char totals[64];
+        snprintf(totals, sizeof(totals), " total=%.1fGiB free=%.1fGiB avail=%.1fGiB",
+                 (double) buf->f_blocks * (double) buf->f_frsize / 1073741824.0,
+                 (double) buf->f_bfree * (double) buf->f_frsize / 1073741824.0,
+                 (double) buf->f_bavail * (double) buf->f_frsize / 1073741824.0);
+        value += totals;
+    } else if (!succeeded) {
+        value += " errno=";
+        const char *en = errnoName(savedErrno);
+        if (en != nullptr) {
+            value += en;
+        } else {
+            value += std::to_string(savedErrno);
+        }
+    }
+    std::string key = std::string("NativeIO.statvfs|") + path;
+    emitNativeTrace("NativeIO.statvfs", faked ? "NATIVE-FAKE" : "NATIVE-ERROR",
+                    value, succeeded, "ok", key);
+}
+
+int my_statvfs(const char *path, struct statvfs *buf) {
+    if (real_statvfs == nullptr) {
+        errno = ENOSYS;
+        return -1;
+    }
+    if (path == nullptr) {
+        return real_statvfs(path, buf);
+    }
+    const char *redir = tryRedirect(path);
+    int r = real_statvfs(redir, buf);
+    int savedErrno = errno;  // Patch 49: logging below may clobber errno
+    bool inScope = isAppStoragePath(path);
+    if (r == 0 && inScope) {
+        fillProfileStatvfs(buf);
+    }
+    if (inScope) {
+        traceStatvfs(path, r == 0, r == 0, savedErrno, buf);
+    }
+    errno = savedErrno;
+    releaseRedirect(path, redir);
+    return r;
+}
+
+int my_statvfs64(const char *path, struct statvfs64 *buf) {
+    if (real_statvfs64 == nullptr) {
+        errno = ENOSYS;
+        return -1;
+    }
+    if (path == nullptr) {
+        return real_statvfs64(path, buf);
+    }
+    const char *redir = tryRedirect(path);
+    int r = real_statvfs64(redir, buf);
+    int savedErrno = errno;  // Patch 49: logging below may clobber errno
+    bool inScope = isAppStoragePath(path);
+    if (r == 0 && inScope) {
+        // Same fill helper: the structs are layout-identical (see
+        // the static_asserts above), so the cast cannot misplace
+        // a field.
+        fillProfileStatvfs(reinterpret_cast<struct statvfs *>(buf));
+    }
+    if (inScope) {
+        traceStatvfs(path, r == 0, r == 0, savedErrno,
+                     reinterpret_cast<const struct statvfs *>(buf));
+    }
+    errno = savedErrno;
+    releaseRedirect(path, redir);
+    return r;
+}
+
 // Patch 26 故意未加的符号（不要半挂）:
 //   - statx：compileSdkVersion 28 的 NDK 头文件里没有 statx() 声明与
 //     struct statx（要 API 30+）；手写内核 UAPI 结构体 + 原型有 ABI
@@ -1840,6 +2146,11 @@ int my_getaddrinfo(const char *node, const char *service,
 //   - /proc/self/maps：不伪造（见任务要求与研究报告：内核实时生成
 //     的 VMA 列表，静态 fake 文件瞬间过时，且会破坏 xhook 自身的
 //     ELF 解析；只做到不引入新的 .so 名字——本补丁没有新 .so）。
+//   - statfs/fstatfs/fstatvfs/fstatvfs64：Patch 72 只挂 statvfs/
+//     statvfs64。statfs 是更老的同类调用（struct statfs 不同，
+//     需另写 fill）；fstatvfs/fstatvfs64 只有 fd、无路径可分 scope，
+//     全局 fake 会把 /system 等系统路径的 totals 也改掉。两者都
+//     是已知的漏网（见 Patch 72 packet 的 RISKS），不是遗漏。
 
 // 运行期动态加载的库（QQ 的插件 so、librealm-jni 等）在加载完成那一刻还
 // 没有被补丁；已被补丁的库再 dlopen 新库时会经过这里，立即对新库补丁。
@@ -1939,6 +2250,12 @@ HookEntry g_entries[] = {
         // Patch 55: getaddrinfo() — DNS hostname -> first resolved IP,
         // log-only. Same GOT patcher; coverage line carries dns=N.
         {"getaddrinfo",      (void *) my_getaddrinfo,        (void **) &real_getaddrinfo},
+        // Patch 72: statvfs()/statvfs64() — profile-based storage
+        // totals for in-scope paths only (see the Patch 72 block
+        // after my_getaddrinfo). Same GOT patcher; coverage line
+        // carries statvfs=N (both symbols' slot sum).
+        {"statvfs",          (void *) my_statvfs,            (void **) &real_statvfs},
+        {"statvfs64",        (void *) my_statvfs64,          (void **) &real_statvfs64},
 };
 
 // Patch 49: GOT slots rewritten per g_entries symbol, for BoxCore's
@@ -2412,6 +2729,9 @@ static void emitCoverageIfChanged(bool firstInstall) {
     // Patch 55: getaddrinfo slots — same rule: a rescan that only
     // patches getaddrinfo must still emit a line.
     int dnsN = countFor("getaddrinfo");
+    // Patch 72: statvfs slots (statvfs + statvfs64) — same rule:
+    // a rescan that only patches statvfs must still emit a line.
+    int statvfsN = countFor("statvfs") + countFor("statvfs64");
     static int s_lastOpen = -1;
     static int s_lastOpenat = -1;
     static int s_lastFopen = -1;
@@ -2420,10 +2740,12 @@ static void emitCoverageIfChanged(bool firstInstall) {
     static int s_lastNetlink = -1;
     static int s_lastConnect = -1;
     static int s_lastDns = -1;
+    static int s_lastStatvfs = -1;
     if (!firstInstall && openN == s_lastOpen && openatN == s_lastOpenat &&
         fopenN == s_lastFopen && ioctlN == s_lastIoctl &&
         getifaddrsN == s_lastGetifaddrs && netlinkN == s_lastNetlink &&
-        connectN == s_lastConnect && dnsN == s_lastDns) {
+        connectN == s_lastConnect && dnsN == s_lastDns &&
+        statvfsN == s_lastStatvfs) {
         return;
     }
     // Value must fit LiveTrace's 120-char native preview cap, so the
@@ -2437,16 +2759,21 @@ static void emitCoverageIfChanged(bool firstInstall) {
     // Patch 55: dns sits between conn and gif for the same reason —
     // a truncation loses gif, never the new dns count. Typical
     // values keep the line at ~111 chars, inside the 120 cap.
+    // Patch 72: svfs sits between dns and gif for the same reason —
+    // a truncation loses gif, never the new svfs count. With svfs
+    // the typical line is ~119 chars; worst case (two-digit slot
+    // counts) snprintf still truncates safely at 127 and only the
+    // trailing gif count is cut, which the P49 convention accepts.
     char buf[128];
     snprintf(buf, sizeof(buf),
-            "installs=%d resc=%d scanned=%d patched=%d skipped=%d open=%d openat=%d fopen=%d ioctl=%d netlink=%d conn=%d dns=%d gif=%d",
+            "installs=%d resc=%d scanned=%d patched=%d skipped=%d open=%d openat=%d fopen=%d ioctl=%d netlink=%d conn=%d dns=%d svfs=%d gif=%d",
             s_installCount.load(std::memory_order_relaxed),
             s_installCount.load(std::memory_order_relaxed) > 0
                 ? s_installCount.load(std::memory_order_relaxed) - 1 : 0,
             s_libsScannedTotal.load(std::memory_order_relaxed),
             s_libsPatchedTotal.load(std::memory_order_relaxed),
             s_libsSkippedTotal.load(std::memory_order_relaxed),
-            openN, openatN, fopenN, ioctlN, netlinkN, connectN, dnsN, getifaddrsN);
+            openN, openatN, fopenN, ioctlN, netlinkN, connectN, dnsN, statvfsN, getifaddrsN);
     if (!emitCoverageTrace(std::string(buf))) return;  // tracing off — retry next scan
     s_lastOpen = openN;
     s_lastOpenat = openatN;
@@ -2456,6 +2783,7 @@ static void emitCoverageIfChanged(bool firstInstall) {
     s_lastNetlink = netlinkN;
     s_lastConnect = connectN;
     s_lastDns = dnsN;
+    s_lastStatvfs = statvfsN;
     s_coverageEmitted.fetch_add(1, std::memory_order_relaxed);
 }
 
@@ -2626,16 +2954,19 @@ std::string NativeIOHook::coverageStatus(const char *symbol) {
         // Patch 51: netlink = sendmsg+sendto+recvmsg+recv slots.
         // Patch 52: connect slots added the same way.
         // Patch 55: getaddrinfo slots (dns) added the same way.
+        // Patch 72: statvfs slots (statvfs) = statvfs + statvfs64
+        // slots, added the same way.
         char buf[256];
         snprintf(buf, sizeof(buf),
                 "installs=%d rescans=%d libs scanned=%d libs newly patched=%d libs skipped=%d; "
-                "slots open=%d openat=%d fopen=%d ioctl=%d getifaddrs=%d netlink=%d connect=%d dns=%d",
+                "slots open=%d openat=%d fopen=%d ioctl=%d getifaddrs=%d netlink=%d connect=%d dns=%d statvfs=%d",
                 installs, rescans, scanned, patched, skipped,
                 patchedCount("open"), patchedCount("openat"), patchedCount("fopen"),
                 patchedCount("ioctl"), patchedCount("getifaddrs"),
                 patchedCount("sendmsg") + patchedCount("sendto") +
                 patchedCount("recvmsg") + patchedCount("recv"),
-                patchedCount("connect"), patchedCount("getaddrinfo"));
+                patchedCount("connect"), patchedCount("getaddrinfo"),
+                patchedCount("statvfs") + patchedCount("statvfs64"));
         return std::string(buf);
     }
     if (!isRealResolved(symbol)) return "NOT_RESOLVED";

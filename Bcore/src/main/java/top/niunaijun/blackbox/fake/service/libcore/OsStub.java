@@ -349,10 +349,23 @@ public class OsStub extends ClassInvocationStub {
         if (callUid > 0 && callUid <= Process.FIRST_APPLICATION_UID)
             return callUid;
 //            Log.d(TAG, "getuid: " + BActivityThread.getAppPackageName() + ", " + BActivityThread.getAppUid());
-        if (BActivityThread.isThreadInit() && BActivityThread.currentActivityThread().isInit()) {
-            return BActivityThread.getBAppId();
-        } else {
-            return BlackBoxCore.getHostUid();
+        // Patch 72 (R28): the fake UID is cached eagerly in
+        // BActivityThread.initProcess() — the first moment the
+        // clone's identity is known — so this no longer waits for
+        // bindApplication (isInit()). The old gate returned the
+        // REAL host UID for every getuid()/stat call between hook
+        // install (doAttachBaseContext) and bind, including any
+        // clone code that ran before its Application was bound.
+        // Before initProcess there is no clone identity at all in
+        // this process (only framework/host code runs), so the
+        // host UID remains the only honest answer there. Reading
+        // the static cache also avoids currentActivityThread(),
+        // which would CREATE the BActivityThread singleton as a
+        // side effect before initProcess.
+        int fakeUid = BActivityThread.getFakeUid();
+        if (fakeUid > 0) {
+            return fakeUid;
         }
+        return BlackBoxCore.getHostUid();
     }
 }

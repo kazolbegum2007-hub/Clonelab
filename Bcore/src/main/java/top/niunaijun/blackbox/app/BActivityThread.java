@@ -16,6 +16,9 @@ import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ProviderInfo;
 import android.content.pm.ServiceInfo;
+import android.database.CursorFactory;
+import android.database.DatabaseErrorHandler;
+import android.database.sqlite.SQLiteDatabase;
 import android.net.ConnectivityManager;
 import android.net.Network;
 import android.net.NetworkCapabilities;
@@ -56,6 +59,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Random;
 
 import black.android.app.ActivityThreadAppBindDataContext;
 import black.android.app.BRActivity;
@@ -125,6 +129,19 @@ public class BActivityThread extends IBActivityThread.Stub {
     public static final String TAG = "BActivityThread";
 
     private static BActivityThread sBActivityThread;
+    /**
+     * Patch 72 (R28): the fake virtual UID, cached eagerly at
+     * initProcess() time — the first moment the clone's identity
+     * (userId + appId) is known in this process. OsStub.getFakeUid()
+     * reads this instead of waiting for bindApplication (isInit()),
+     * so getuid()/stat return the fake UID from clone start, not
+     * the real host UID. -1 while no AppConfig has arrived (only
+     * framework/host code runs in that window). Never cleared:
+     * initProcess() runs once per clone identity, and the
+     * DeathRecipient that nulls mAppConfig must not revive the
+     * host UID for a still-running clone.
+     */
+    private static volatile int sFakeUid = -1;
     private AppBindData mBoundApplication;
     private Application mInitialApplication;
     private AppConfig mAppConfig;
@@ -206,6 +223,23 @@ public class BActivityThread extends IBActivityThread.Stub {
         return BUserHandle.getAppId(getBUid());
     }
 
+    /**
+     * Patch 72 (R28): the fake UID OsStub.getFakeUid() returns, or
+     * -1 when this process has no clone identity yet (before
+     * initProcess delivers the AppConfig). The appId — the same
+     * value getBAppId() and ApplicationInfo.uid carry — deliberately,
+     * so Process.myUid(), getPackageUid() and ApplicationInfo.uid
+     * agree for every user. (The full per-user UID
+     * userId * 100000 + appId would be the Android-correct value,
+     * but it would disagree with ApplicationInfo.uid for user > 0;
+     * switching is the one-line change sFakeUid =
+     * BUserHandle.getUid(appConfig.userId, appConfig.buid) in
+     * initProcess below.)
+     */
+    public static int getFakeUid() {
+        return sFakeUid;
+    }
+
     public static int getCallingBUid() {
         return getAppConfig() == null ? BlackBoxCore.getHostUid() : getAppConfig().callingBUid;
     }
@@ -225,6 +259,26 @@ public class BActivityThread extends IBActivityThread.Stub {
                 throw new RuntimeException("reject init process: " + appConfig.processName + ", this process is : " + this.mAppConfig.processName);
             }
             this.mAppConfig = appConfig;
+            // Patch 72 (R28): cache the fake UID eagerly, the
+            // moment the identity is known — before bindApplication
+            // and before any clone code runs. AppConfig.buid is the
+            // appId, cached as-is deliberately: it is the value
+            // getBAppId() and ApplicationInfo.uid carry, so
+            // Process.myUid(), getPackageUid() and
+            // ApplicationInfo.uid agree for every user. (The full
+            // per-user UID BUserHandle.getUid(userId, buid) would be
+            // the Android-correct value but would disagree with
+            // ApplicationInfo.uid for user > 0.) One recordPine line,
+            // once per process, so the phone export proves the cache
+            // was set.
+            sFakeUid = appConfig.buid;
+            try {
+                HookAudit.recordPine("BActivityThread.initProcess", "FAKE",
+                        "fakeUid=" + sFakeUid);
+            } catch (Throwable ignored) {
+                // Never throw out of init (recordPine itself never
+                // throws; this is belt-and-braces).
+            }
             IBinder iBinder = asBinder();
             try {
                 iBinder.linkToDeath(new DeathRecipient() {
@@ -565,6 +619,64 @@ public class BActivityThread extends IBActivityThread.Stub {
             installPatch71GaidHook(packageContext.getClassLoader());
         } catch (Throwable e) {
             HookHealth.recordFailed("fake.GaidHook", e);
+        }
+        // Patch 72 FIX: answer the Firebase Installation ID (FID)
+        // inside the clone without ever calling Firebase. Root
+        // cause (see NOT_DONE.md, Audit 8): the FID is currently
+        // NOT faked — the app gets a fresh random one per clone
+        // install, not tied to the profile, so every Firebase
+        // backend (Analytics, Crashlytics, Remote Config, FCM)
+        // sees a per-install value instead of a stable per-user
+        // one. This Pine hook (installed for every app, not
+        // Mako-only) returns a completed Task carrying a stable
+        // per-user FID and never calls the real SDK, so no
+        // registration network call is made for the fake ID. The
+        // guest ClassLoader is the app's own loader
+        // (packageContext.getClassLoader()) — the Firebase classes
+        // live in the app dex, NOT the host loader (same as P71).
+        // The method records its own HookHealth lines (OK / SKIPPED
+        // / FAILED, one key per API), so this wrapper records
+        // nothing on success.
+        try {
+            installPatch72FirebaseHook(packageContext.getClassLoader());
+        } catch (Throwable e) {
+            HookHealth.recordFailed("fake.FirebaseHook", e);
+        }
+        // Patch 73 (STORAGE — Java StatFs + randomized free space):
+        // P72's native statvfs hook covers only the app's own /data
+        // libs; Java android.os.StatFs routes through /apex libcore
+        // (Os.statvfs), which the GOT patcher never sees, so Java
+        // callers still read the real host totals. This Pine hook on
+        // android.system.Os.statvfs (the single choke point every
+        // StatFs getter reads through — see installPatch73StatFsHook)
+        // returns the same per-profile fake totals as the native
+        // hook, and pushes the profile (total + base free) to the
+        // native hook so the two can never disagree on the total.
+        // Installed for every app (not Mako-only). The method records
+        // its own HookHealth line (OK / SKIPPED / FAILED), so this
+        // wrapper records nothing on success.
+        try {
+            installPatch73StatFsHook();
+        } catch (Throwable e) {
+            HookHealth.recordFailed("fake.StatFsHook", e);
+        }
+        // Patch 72 (Item 1: DATA PATH HIDING) — make the clone see
+        // /data/user/<hostUid>/<pkg>/... instead of the CloneLab
+        // blackbox data path. Must run AFTER IOCore.enableRedirect
+        // above (the install probes for the reverse redirect rule
+        // and installs nothing if it is missing) and BEFORE
+        // makeApplication below (no app code may ever see a real
+        // path). The method records its own HookHealth lines
+        // (OK / SKIPPED / FAILED per hook), so this wrapper records
+        // nothing on success. installPatch72DataPathHooks catches
+        // Throwable internally and never throws, so this catch is
+        // belt-and-braces only — it must not overwrite the per-hook
+        // lines the method already recorded.
+        try {
+            installPatch72DataPathHooks(packageName, applicationInfo.dataDir);
+        } catch (Throwable e) {
+            Slog.e(TAG, "Patch 72: installPatch72DataPathHooks threw", e);
+            HookAudit.recordPine("Patch72.DataPath.install", "ERROR", "threw: " + e);
         }
         try {
             fakeSystemProperties();
@@ -1312,6 +1424,1230 @@ public class BActivityThread extends IBActivityThread.Stub {
                 ("gaid:" + androidId).getBytes(
                         java.nio.charset.StandardCharsets.UTF_8));
         return uuid.toString();
+    }
+
+    /**
+     * Patch 72 FIX: answer the Firebase Installation ID (FID)
+     * inside the clone without ever calling Firebase.
+     *
+     * The FID is currently NOT faked: the app gets a fresh random
+     * one per clone install, not tied to the profile (NOT_DONE.md,
+     * Audit 8). This installs two Pine MethodReplacements that
+     * return a stable per-user FID and never call the original:
+     *
+     * (1) FirebaseInstallations.getId() — returns Task<String>, so
+     * the hook returns a COMPLETED Task carrying the fake FID,
+     * built by buildPatch72CompletedTask() from the guest's own
+     * play-services-tasks classes (Tasks.forResult, with a
+     * TaskCompletionSource fallback). Callers that await the Task
+     * (including the Firebase Dart/Flutter plugin path and
+     * Analytics/Crashlytics/Remote Config) get the fake FID
+     * immediately, with no registration network call.
+     *
+     * (2) Legacy FirebaseInstanceId.getId() — returns String
+     * directly, so the hook returns the fake FID as a constant.
+     * Mako does not bundle this class (verified in Mako.apk —
+     * only FirebaseInstanceIdReceiver and the
+     * FirebaseInstanceIdInternal interface are present), so this
+     * sub-hook is SKIPPED on Mako. It is installed anyway for
+     * older apps that still bundle firebase-iid: that class
+     * exposes the same FID namespace, and leaving it unhooked
+     * would leak the real ID through the legacy path.
+     *
+     * Installed for EVERY app, not Mako-only. The Firebase
+     * classes live in the APP dex, so they are resolved through
+     * the guest ClassLoader (passed in from handleBindApplication,
+     * packageContext.getClassLoader()) — NOT getAppClassLoader()
+     * and NOT the system loader (same as P71).
+     * ClassNotFoundException means the app does not bundle that
+     * Firebase API, so there is nothing to hook: SKIPPED, not a
+     * failure. Each API has its own HookHealth key so Diagnostics
+     * shows them independently. The FID value is NEVER logged in
+     * full — only its first 8 characters (plus "...") appear in
+     * the HookHealth reason and the LiveTrace line.
+     *
+     * The FID is a deterministic function of the profile Android
+     * ID (see derivePatch72Fid): stable per virtual user across
+     * restarts, different per user, and in valid FID format
+     * (^[cdef][\w-]{21}$, 22 chars — see the format note in
+     * derivePatch72Fid; the brief's plain base64url of the UUID
+     * bytes would fail the first-character rule ~94% of the
+     * time, so the official 0111 header bits are forced).
+     *
+     * Patch 73: the FID is now CHANGEABLE. A stored per-user FID
+     * (VirtualUserSettings, loaded from the profile store by
+     * BlackBoxLoader.applyUserProfile) wins when it is a valid
+     * FID; otherwise the P72 derivation above still applies, so
+     * existing users with no stored value keep exactly the FID
+     * they already had. The user regenerates it from the profile
+     * screen (Firebase ID -> Generate), which stores a fresh
+     * random valid FID — only the Firebase identity changes,
+     * nothing else. HookHealth fake.FirebaseId records which
+     * source the served FID came from (stored vs derived).
+     */
+    private void installPatch72FirebaseHook(ClassLoader guestLoader) {
+        ClassLoader loader = guestLoader;
+        if (loader == null) {
+            loader = BActivityThread.class.getClassLoader();
+        }
+        // Patch 73: stored value first, P72 derivation as fallback.
+        String storedFid = VirtualUserSettings.getFirebaseId();
+        boolean storedFidUsed =
+                VirtualUserSettings.isValidFirebaseId(storedFid);
+        String fid = storedFidUsed ? storedFid : derivePatch72Fid();
+        String fidSource = storedFidUsed
+                ? "stored profile value (regenerable from the profile screen)"
+                : "P72 derivation (no stored value)";
+        String fidPreview = fid.substring(0, 8) + "...";
+        // ---- (1) Modern API: FirebaseInstallations.getId() ----
+        try {
+            Class<?> installationsClass = Class.forName(
+                    "com.google.firebase.installations.FirebaseInstallations",
+                    false, loader);
+            Method getId = installationsClass.getMethod("getId");
+            Object completedTask = buildPatch72CompletedTask(loader, fid);
+            Pine.hook(getId, MethodReplacement.returnConstant(completedTask));
+            HookHealth.recordOk("fake.FirebaseHook",
+                    "Pine hook installed on FirebaseInstallations.getId "
+                            + "(returns per-user FID fid=" + fidPreview
+                            + ", Firebase never called)");
+            // Patch 73: which source the served FID came from.
+            HookHealth.recordOk("fake.FirebaseId",
+                    "FID served by the hook is the " + fidSource
+                            + " fid=" + fidPreview);
+            LiveTrace.record("Patch72.Firebase", "BY_DESIGN",
+                    "installed fid=" + fidPreview, true, "ok");
+        } catch (ClassNotFoundException e) {
+            HookHealth.recordSkipped("fake.FirebaseHook",
+                    "FirebaseInstallations not found in this app (no Firebase Installations bundled): "
+                            + e.getMessage());
+        } catch (Throwable e) {
+            Slog.e(TAG, "Patch 72: cannot hook FirebaseInstallations.getId", e);
+            HookAudit.recordPine("Pine.FirebaseHook", "ERROR",
+                    "install failed: " + e);
+            HookHealth.recordFailed("fake.FirebaseHook", e);
+        }
+        // ---- (2) Legacy API: FirebaseInstanceId.getId() ----
+        try {
+            Class<?> iidClass = Class.forName(
+                    "com.google.firebase.iid.FirebaseInstanceId",
+                    false, loader);
+            Method getId = iidClass.getMethod("getId");
+            Pine.hook(getId, MethodReplacement.returnConstant(fid));
+            HookHealth.recordOk("fake.FirebaseIidHook",
+                    "Pine hook installed on FirebaseInstanceId.getId "
+                            + "(returns per-user FID fid=" + fidPreview
+                            + ", Firebase never called)");
+            // Patch 73: same stored/derived source as the modern hook.
+            HookHealth.recordOk("fake.FirebaseId",
+                    "FID served by the hook is the " + fidSource
+                            + " fid=" + fidPreview);
+            LiveTrace.record("Patch72.FirebaseIid", "BY_DESIGN",
+                    "installed fid=" + fidPreview, true, "ok");
+        } catch (ClassNotFoundException e) {
+            HookHealth.recordSkipped("fake.FirebaseIidHook",
+                    "FirebaseInstanceId not found in this app (no legacy firebase-iid bundled): "
+                            + e.getMessage());
+        } catch (Throwable e) {
+            Slog.e(TAG, "Patch 72: cannot hook FirebaseInstanceId.getId", e);
+            HookAudit.recordPine("Pine.FirebaseIidHook", "ERROR",
+                    "install failed: " + e);
+            HookHealth.recordFailed("fake.FirebaseIidHook", e);
+        }
+    }
+
+    /**
+     * Patch 72: build an already-completed Task carrying the fake
+     * FID, using only the guest's own play-services-tasks classes
+     * (resolved through the guest loader — Bcore does not depend
+     * on play-services, so everything here is reflection; no
+     * compile-time reference to any GMS class exists).
+     *
+     * Primary: Tasks.forResult(fid) — verified present in Mako's
+     * dex (classes3/4/5.dex, proto (Object)Task). Fallback: a
+     * fresh TaskCompletionSource with setResult(fid), then
+     * getTask() — verified present in Mako's dex. The fallback
+     * matters because R8 can strip the static Tasks.forResult
+     * helper from an app that never calls it directly, while
+     * TaskCompletionSource survives (FirebaseInstallations itself
+     * builds its Tasks that way). Throws IllegalStateException
+     * if both fail; the caller records FAILED. The returned Task
+     * is completed before any app code sees it, so listeners
+     * attached later fire immediately on the attaching thread.
+     */
+    private static Object buildPatch72CompletedTask(ClassLoader loader, String fid) throws Exception {
+        Throwable tasksFailure = null;
+        try {
+            Class<?> tasksClass = Class.forName(
+                    "com.google.android.gms.tasks.Tasks", false, loader);
+            Method forResult = tasksClass.getMethod("forResult", Object.class);
+            Object task = forResult.invoke(null, fid);
+            if (task != null) {
+                return task;
+            }
+        } catch (Throwable e) {
+            tasksFailure = e;
+        }
+        try {
+            Class<?> tcsClass = Class.forName(
+                    "com.google.android.gms.tasks.TaskCompletionSource",
+                    false, loader);
+            Constructor<?> tcsCtor = tcsClass.getConstructor();
+            Object tcs = tcsCtor.newInstance();
+            Method setResult = tcsClass.getMethod("setResult", Object.class);
+            setResult.invoke(tcs, fid);
+            Method getTask = tcsClass.getMethod("getTask");
+            Object task = getTask.invoke(tcs);
+            if (task == null) {
+                throw new IllegalStateException(
+                        "TaskCompletionSource.getTask() returned null");
+            }
+            return task;
+        } catch (Throwable e) {
+            throw new IllegalStateException(
+                    "Patch 72: cannot build completed Task: Tasks.forResult failed with "
+                            + tasksFailure
+                            + "; TaskCompletionSource failed with " + e);
+        }
+    }
+
+    /**
+     * Patch 72: derive a stable per-virtual-user Firebase
+     * Installation ID (FID) from the profile Android ID.
+     * UUID.nameUUIDFromBytes is a deterministic type-3 (MD5-based)
+     * UUID: the same Android ID always yields the same FID, so it
+     * is stable across restarts. The seed "fid:" keeps this
+     * namespace separate from P71's "gaid:" seed.
+     *
+     * FORMAT (verified, not assumed): a valid FID is exactly 22
+     * base64url characters matching ^[cdef][\w-]{21}$ — the
+     * official Firebase JS SDK validates exactly that pattern
+     * (VALID_FID_PATTERN) and its generateFid() forces the first
+     * 4 bits of the first byte to 0111; the iOS SDK does the same.
+     * So after taking the 16 UUID bytes we force those header
+     * bits (keeping the low 4 bits of the derived byte, so the
+     * value stays a pure function of the profile Android ID) and
+     * then base64url-encode with no padding: 16 bytes -> 22 chars
+     * (5 full 3-byte groups = 20 chars + 1 leftover byte = 2
+     * chars). A plain encoding of the UUID bytes would start with
+     * an arbitrary alphabet character and fail the ^[cdef] rule
+     * ~94% of the time.
+     */
+    private static String derivePatch72Fid() {
+        String androidId = VirtualUserSettings.effectiveAndroidId();
+        if (androidId == null || androidId.isEmpty()) {
+            androidId = "0000000000000000";
+        }
+        UUID uuid = UUID.nameUUIDFromBytes(
+                ("fid:" + androidId).getBytes(
+                        java.nio.charset.StandardCharsets.UTF_8));
+        byte[] bytes = new byte[16];
+        long msb = uuid.getMostSignificantBits();
+        long lsb = uuid.getLeastSignificantBits();
+        for (int i = 0; i < 8; i++) {
+            bytes[i] = (byte) (msb >> (56 - 8 * i));
+            bytes[8 + i] = (byte) (lsb >> (56 - 8 * i));
+        }
+        // FID header: the first 4 bits MUST be 0111 (official
+        // generateFid in the Firebase JS/iOS SDKs; the backend and
+        // the JS SDK validate ^[cdef][\w-]{21}$). Keep the low 4
+        // bits of the derived byte so the value stays a pure
+        // function of the profile Android ID.
+        bytes[0] = (byte) (0x70 | (bytes[0] & 0x0F));
+        return encodePatch72Base64Url(bytes);
+    }
+
+    /**
+     * Patch 72: base64url-encode 16 bytes with no padding ->
+     * exactly 22 characters in [A-Za-z0-9_-]. Hand-rolled on
+     * purpose: java.util.Base64 is API 26+ and Bcore has minSdk
+     * 21 with no coreLibraryDesugaring, so it would throw
+     * NoClassDefFoundError on API 21-25 devices. 16 bytes = 5
+     * full 3-byte groups (20 chars) + 1 leftover byte (2 chars);
+     * the last char carries only 2 real bits, so it is always
+     * one of A/Q/g/w. Only Java stdlib is used (StringBuilder).
+     */
+    private static String encodePatch72Base64Url(byte[] bytes) {
+        final String alphabet =
+                "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+        StringBuilder out = new StringBuilder(22);
+        int i = 0;
+        while (i + 3 <= bytes.length) {
+            int b0 = bytes[i] & 0xFF;
+            int b1 = bytes[i + 1] & 0xFF;
+            int b2 = bytes[i + 2] & 0xFF;
+            out.append(alphabet.charAt(b0 >> 2));
+            out.append(alphabet.charAt(((b0 & 0x03) << 4) | (b1 >> 4)));
+            out.append(alphabet.charAt(((b1 & 0x0F) << 2) | (b2 >> 6)));
+            out.append(alphabet.charAt(b2 & 0x3F));
+            i += 3;
+        }
+        if (i < bytes.length) {
+            int b0 = bytes[i] & 0xFF;
+            out.append(alphabet.charAt(b0 >> 2));
+            out.append(alphabet.charAt((b0 & 0x03) << 4));
+        }
+        return out.toString();
+    }
+
+    // ------------------------------------------------------------------
+    // Patch 73 (Item 2: STORAGE — Java StatFs + randomized free space)
+    // ------------------------------------------------------------------
+
+    /**
+     * Patch 73: HookHealth key for the Java StatFs hook (one row —
+     * the Os.statvfs hook covers every StatFs getter at once).
+     */
+    private static final String PATCH73_STATFS_KEY = "fake.StatFsHook";
+
+    /**
+     * Patch 73: one shared source of fake storage totals for the
+     * Java Os.statvfs hook below AND the native statvfs/statvfs64
+     * hooks (NativeIOHook.cpp — the profile is pushed there with
+     * NativeCore.setStatvfsProfile, so the two sides can never
+     * disagree on the total or the base free fraction; only the
+     * per-read jitter differs, and it is bounded the same way on
+     * both sides).
+     *
+     * Derivation (same style as P71's "gaid:" / P72's "fid:" seeds):
+     * UUID.nameUUIDFromBytes("statfs:" + effectiveAndroidId) is a
+     * deterministic type-3 UUID — the same profile Android ID always
+     * yields the same profile, so totals are stable per virtual user
+     * across restarts and different per user.
+     *   total: 128 GiB when the seed's first bit is 0, else 256 GiB
+     *     (both are real storage options for the six DEVICE_TABLE
+     *     models — P72's note — so either value is plausible).
+     *   base free: 35% + (seed byte 1 / 255) * 25% -> 35.0–60.0%
+     *     of total (seeded random, never fixed).
+     *   avail: free minus a 1% reserved slice (P72 rule — applied
+     *     per read in jitteredPatch73FreeBlocks, so avail always
+     *     tracks the jittered free).
+     * f_files/f_ffree/f_favail keep the P72 documented constants
+     * (8,388,608 inodes, 75% free) — inodes are not fingerprinted
+     * the way block totals are, and P72 already documented them.
+     */
+    private static final class Patch73StatvfsProfile {
+        final long totalBlocks;     // 4096-byte blocks
+        final long baseFreeBlocks;  // before per-read jitter
+        final int totalGiB;
+        final int freePermille;     // base free fraction, 350..600
+
+        Patch73StatvfsProfile(long totalBlocks, long baseFreeBlocks,
+                              int totalGiB, int freePermille) {
+            this.totalBlocks = totalBlocks;
+            this.baseFreeBlocks = baseFreeBlocks;
+            this.totalGiB = totalGiB;
+            this.freePermille = freePermille;
+        }
+    }
+
+    /**
+     * Patch 73: derive the per-profile storage totals from the
+     * profile Android ID (see Patch73StatvfsProfile). Never null;
+     * falls back to the P72 fixed profile (128 GiB, 38% free) if
+     * the Android ID is unreadable, so a derivation failure can
+     * never leave the hook with no values.
+     */
+    private static Patch73StatvfsProfile derivePatch73StatvfsProfile() {
+        int totalGiB = 128;
+        int freePermille = 380;
+        try {
+            String androidId = VirtualUserSettings.effectiveAndroidId();
+            if (androidId == null || androidId.isEmpty()) {
+                androidId = "0000000000000000";
+            }
+            UUID uuid = UUID.nameUUIDFromBytes(
+                    ("statfs:" + androidId).getBytes(
+                            java.nio.charset.StandardCharsets.UTF_8));
+            byte[] bytes = new byte[16];
+            long msb = uuid.getMostSignificantBits();
+            long lsb = uuid.getLeastSignificantBits();
+            for (int i = 0; i < 8; i++) {
+                bytes[i] = (byte) (msb >> (56 - 8 * i));
+                bytes[8 + i] = (byte) (lsb >> (56 - 8 * i));
+            }
+            totalGiB = (bytes[0] & 0x01) == 0 ? 128 : 256;
+            freePermille = 350 + ((bytes[1] & 0xFF) * 250 / 255);
+        } catch (Throwable ignored) {
+            // Fall back to the P72 fixed profile (see above).
+            totalGiB = 128;
+            freePermille = 380;
+        }
+        long totalBlocks = (long) totalGiB * 1024L * 1024L * 1024L / 4096L;
+        long baseFreeBlocks = totalBlocks * freePermille / 1000L;
+        return new Patch73StatvfsProfile(totalBlocks, baseFreeBlocks,
+                totalGiB, freePermille);
+    }
+
+    /** Patch 73: per-read jitter source (java.util.Random is thread-safe). */
+    private static final Random PATCH73_JITTER_RANDOM = new Random();
+
+    /**
+     * Patch 73: one read's free/avail blocks — the profile base free
+     * plus a fresh uniform jitter of at most ±1% of the total, so
+     * EVERY read gives a new value while a before/after-write
+     * comparison never sees a wild jump (a real disk's free space
+     * also moves between reads). Returns {freeBlocks, availBlocks};
+     * clamped so free stays in [1, total - 1] and avail stays in
+     * [0, free]. The native hook applies the same ±1% band around
+     * the same base values, so the two sides agree on the total and
+     * the base free fraction and differ only inside the jitter band.
+     */
+    private static long[] jitteredPatch73FreeBlocks(Patch73StatvfsProfile profile) {
+        long jitterRange = profile.totalBlocks / 100L;
+        long jitter = 0L;
+        if (jitterRange > 0L) {
+            double u = PATCH73_JITTER_RANDOM.nextDouble() * 2.0 - 1.0;
+            jitter = (long) (u * jitterRange);
+        }
+        long freeBlocks = profile.baseFreeBlocks + jitter;
+        if (freeBlocks < 1L) {
+            freeBlocks = 1L;
+        } else if (freeBlocks > profile.totalBlocks - 1L) {
+            freeBlocks = profile.totalBlocks - 1L;
+        }
+        long availBlocks = freeBlocks - profile.totalBlocks / 100L;
+        if (availBlocks < 0L) {
+            availBlocks = 0L;
+        } else if (availBlocks > freeBlocks) {
+            availBlocks = freeBlocks;
+        }
+        return new long[]{freeBlocks, availBlocks};
+    }
+
+    /** Patch 73: format a 4096-byte block count as GiB with one decimal (e.g. "48.6"). */
+    private static String formatPatch73GiB(long blocks) {
+        long tenths = blocks * 4096L * 10L / (1024L * 1024L * 1024L);
+        return (tenths / 10L) + "." + (tenths % 10L);
+    }
+
+    /**
+     * Patch 73: true iff the path is an app-storage path whose
+     * totals get faked — the same scope as the native statvfs hook
+     * (NativeIOHook.cpp isAppStoragePath): the clone's own data dir
+     * (/data/data/<pkg>, /data/user[/_de]/0/<pkg>), the data
+     * partition itself (exact "/data"), or the emulated storage
+     * (/storage/..., /sdcard...). /system, /vendor, /product,
+     * /apex, /cache, /data/misc and everything else keep real
+     * totals. Relative paths are resolved against the process cwd
+     * (new File(path).getAbsolutePath()) — the same resolution the
+     * native hook does with getcwd.
+     *
+     * NOTE: after P72's data-path hooks, the path an app passes is
+     * usually the FAKE data path (/data/user/<hostUid>/<pkg>/...) —
+     * it still matches the "/data/user/" prefix, so it is faked.
+     */
+    private static boolean isPatch73AppStoragePath(String path) {
+        if (path == null || path.isEmpty()) {
+            return false;
+        }
+        String abs = path;
+        if (!abs.startsWith("/")) {
+            try {
+                abs = new File(path).getAbsolutePath();
+            } catch (Throwable ignored) {
+                return false;
+            }
+        }
+        if ("/data".equals(abs)) {
+            return true;
+        }
+        return abs.startsWith("/data/data/")
+                || abs.startsWith("/data/user/")
+                || abs.startsWith("/data/user_de/")
+                || abs.startsWith("/storage/")
+                || abs.startsWith("/sdcard");
+    }
+
+    /**
+     * Patch 73 (Item 2: STORAGE) — close the Java StatFs hole and
+     * randomize free space, on BOTH sides of the Java/native line.
+     *
+     * HOOK POINT (chosen by code reading, not guessing):
+     * AOSP android.os.StatFs (verified against the API 30 source
+     * and the current AOSP master — the file is unchanged in shape):
+     * the constructor and restat() both go through ONE private
+     * static method, doStat(path), which calls
+     * android.system.Os.statvfs(path); and ALL eleven public
+     * getters (getBlockSize/Long, getBlockCount/Long,
+     * getFreeBlocks/Long, getFreeBytes, getAvailableBlocks/Long,
+     * getAvailableBytes, getTotalBytes) read the StructStatVfs
+     * that doStat returned — they read its fields directly, they
+     * do NOT delegate to each other. So hooking
+     * android.system.Os.statvfs(String) — one public static method
+     * — covers every StatFs instance, every getter, restat, AND
+     * direct Os.statvfs callers, with the path in hand (args[0])
+     * so out-of-scope paths can pass through to the original.
+     *
+     * WHY NOT the alternatives:
+     *  - Pine on the eleven StatFs getters: the getters cannot see
+     *    the path (mStat is private, StatFs has no getPath), so a
+     *    /system StatFs would get the same fake totals as a /data
+     *    one; eleven hooks instead of one.
+     *  - Pine on private StatFs.doStat: it is a private framework
+     *    method — reflective access from app code is blocked by the
+     *    hidden-API enforcement for targetSdk 30+ apps, so the
+     *    install would fail on exactly the apps that matter.
+     *  - A native GOT hook on /apex libcore (libjavacore.so, where
+     *    Linux.statvfs lives): the GOT patcher only scans /data/
+     *    libs (+ libart/libnativeloader) — NativeIOHook.cpp line
+     *    ~2352 — so it provably never sees libcore, and widening
+     *    it to patch a system lib's GOT could corrupt framework
+     *    calls. Rejected.
+     *
+     * HOW IT WORKS: a Pine MethodHook (afterCall) on
+     * Os.statvfs(String). The original runs first, so a bad path
+     * still throws ErrnoException (StatFs still throws
+     * IllegalArgumentException) and the real f_fsid/f_flag/
+     * f_namemax are available to copy into the fake struct. Only
+     * when the original succeeded AND the path is in scope is the
+     * result replaced with a new StructStatVfs carrying the fake
+     * size fields (public constructor, public final fields — all
+     * public API since API 21, no hidden-API access anywhere).
+     * The fake values come from derivePatch73StatvfsProfile (same
+     * seed as the native hook — see below) plus a fresh per-read
+     * jitter, so Java and native agree on the total and the base
+     * free fraction and differ only inside the ±1% jitter band.
+     *
+     * NATIVE PUSH: the profile (totalBlocks + baseFreeBlocks) is
+     * pushed to the native hook with
+     * NativeCore.setStatvfsProfile BEFORE the Pine hook installs,
+     * so the native my_statvfs/my_statvfs64 fill uses the same
+     * randomized profile instead of the P72 fixed constants. The
+     * push is best-effort (a JNI failure is recorded in the reason
+     * but does not fail the Java hook — the native side then keeps
+     * the P72 fixed fallback). The native hook is already installed
+     * by this point (IOCore.enableRedirect -> NativeCore.enableIO
+     * runs earlier in handleBindApplication), so the push lands on
+     * live hooks.
+     *
+     * Installed for every app (not Mako-only). Never throws.
+     */
+    private void installPatch73StatFsHook() {
+        final Patch73StatvfsProfile profile = derivePatch73StatvfsProfile();
+        // (1) Push the profile to the native hook first.
+        String nativePush = "native push skipped";
+        try {
+            NativeCore.setStatvfsProfile(profile.totalBlocks, profile.baseFreeBlocks);
+            nativePush = "native profile pushed (total=" + profile.totalGiB + "GiB)";
+        } catch (Throwable e) {
+            nativePush = "native push failed (" + e + ") — native keeps P72 fixed totals";
+            Slog.e(TAG, "Patch 73: NativeCore.setStatvfsProfile failed", e);
+        }
+        // (2) Pine afterCall hook on android.system.Os.statvfs(String).
+        try {
+            Method statvfs = android.system.Os.class.getMethod("statvfs", String.class);
+            Pine.hook(statvfs, new MethodHook() {
+                @Override
+                public void afterCall(Pine.CallFrame callFrame) {
+                    try {
+                        if (callFrame.hasThrowable()) {
+                            return;
+                        }
+                        Object[] args = callFrame.args;
+                        if (args == null || args.length < 1 || !(args[0] instanceof String)) {
+                            return;
+                        }
+                        String path = (String) args[0];
+                        if (!isPatch73AppStoragePath(path)) {
+                            return;
+                        }
+                        Object result = callFrame.getResult();
+                        if (!(result instanceof android.system.StructStatVfs)) {
+                            return;
+                        }
+                        android.system.StructStatVfs real =
+                                (android.system.StructStatVfs) result;
+                        long[] freeAvail = jitteredPatch73FreeBlocks(profile);
+                        android.system.StructStatVfs fake =
+                                new android.system.StructStatVfs(
+                                        4096L, 4096L,
+                                        profile.totalBlocks,
+                                        freeAvail[0], freeAvail[1],
+                                        8388608L, 6291456L, 6291456L,
+                                        real.f_fsid, real.f_flag, real.f_namemax);
+                        callFrame.setResult(fake);
+                        LiveTrace.recordSampled("Patch73.StatFs", "PROFILE",
+                                path + " total=" + formatPatch73GiB(profile.totalBlocks)
+                                        + "GiB free=" + formatPatch73GiB(freeAvail[0])
+                                        + "GiB avail=" + formatPatch73GiB(freeAvail[1]) + "GiB",
+                                true, "ok", "Patch73.StatFs|" + path);
+                    } catch (Throwable ignored) {
+                        // Fail open: the original (real-totals) result stands.
+                    }
+                }
+            });
+            HookHealth.recordOk(PATCH73_STATFS_KEY,
+                    "Pine hook installed on android.system.Os.statvfs "
+                            + "(afterCall returns per-profile fake totals for in-scope paths: total="
+                            + profile.totalGiB + "GiB free="
+                            + (profile.freePermille / 10) + "." + (profile.freePermille % 10)
+                            + "% + per-read jitter; " + nativePush + ")");
+            LiveTrace.record("Patch73.StatFs", "BY_DESIGN",
+                    "installed total=" + profile.totalGiB + "GiB free="
+                            + (profile.freePermille / 10) + "." + (profile.freePermille % 10)
+                            + "% jitter=1% (" + nativePush + ")",
+                    true, "ok");
+        } catch (NoSuchMethodException e) {
+            HookHealth.recordSkipped(PATCH73_STATFS_KEY,
+                    "android.system.Os.statvfs not present on this Android version");
+        } catch (Throwable e) {
+            Slog.e(TAG, "Patch 73: cannot hook android.system.Os.statvfs", e);
+            HookAudit.recordPine("Pine.StatFsHook", "ERROR", "install failed: " + e);
+            HookHealth.recordFailed(PATCH73_STATFS_KEY, e);
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Patch 72 (Item 1: DATA PATH HIDING)
+    // ------------------------------------------------------------------
+
+    /**
+     * Patch 72: HookHealth keys for the data-path hooks. One key per
+     * hook (per method name — a File method's overloads share its
+     * key). The probe-failure and bad-input paths record FAILED on
+     * every key here, so a clone that installs nothing still shows
+     * all 26 lines.
+     */
+    private static final String[] PATCH72_GETTER_KEYS = {
+            "fake.DataPath.getDataDir",
+            "fake.DataPath.getFilesDir",
+            "fake.DataPath.getCacheDir",
+            "fake.DataPath.getDatabasePath",
+            "fake.DataPath.getCodeCacheDir",
+            "fake.DataPath.getNoBackupFilesDir",
+            "fake.DataPath.getDir",
+            "fake.DataPath.getExternalFilesDir",
+            "fake.DataPath.getExternalCacheDir",
+            "fake.DataPath.getObbDir",
+    };
+
+    private static final String[] PATCH72_FILE_KEYS = {
+            "fake.DataPath.File.exists",
+            "fake.DataPath.File.isDirectory",
+            "fake.DataPath.File.isFile",
+            "fake.DataPath.File.mkdir",
+            "fake.DataPath.File.list",
+            "fake.DataPath.File.createNewFile",
+            "fake.DataPath.File.lastModified",
+            "fake.DataPath.File.setReadable",
+            "fake.DataPath.File.setWritable",
+            "fake.DataPath.File.setExecutable",
+            "fake.DataPath.File.setLastModified",
+            "fake.DataPath.File.setReadOnly",
+            "fake.DataPath.File.getFreeSpace",
+            "fake.DataPath.File.getTotalSpace",
+            "fake.DataPath.File.getUsableSpace",
+    };
+
+    private static final String PATCH72_SQLITE_KEY = "fake.DataPath.SQLite.openDatabase";
+
+    /**
+     * Patch 72: the six path prefixes the hooks rewrite between.
+     * Immutable; one instance is captured by every hook installed
+     * for this clone process. A null real external / obb base means
+     * "no rewrite for that family" (the external getters already
+     * return clean paths on stock Android, so they pass through).
+     */
+    private static final class Patch72Paths {
+        final String realDataDir;
+        final String fakeDataDir;
+        final String realExternalBase;
+        final String fakeExternalBase;
+        final String realObbBase;
+        final String fakeObbBase;
+
+        Patch72Paths(String realDataDir, String fakeDataDir,
+                     String realExternalBase, String fakeExternalBase,
+                     String realObbBase, String fakeObbBase) {
+            this.realDataDir = realDataDir;
+            this.fakeDataDir = fakeDataDir;
+            this.realExternalBase = realExternalBase;
+            this.fakeExternalBase = fakeExternalBase;
+            this.realObbBase = realObbBase;
+            this.fakeObbBase = fakeObbBase;
+        }
+    }
+
+    /** Patch 72: strip one trailing slash (never the root "/"). */
+    private static String stripTrailingSlash(String path) {
+        if (path != null && path.length() > 1 && path.endsWith("/")) {
+            return path.substring(0, path.length() - 1);
+        }
+        return path;
+    }
+
+    /**
+     * Patch 72: true iff path is exactly prefix, or prefix + "/...".
+     * The boundary check matters: without it, a real data dir of
+     * ".../user/0/com.foo" would also match ".../user/0/com.foobar".
+     */
+    private static boolean startsWithDir(String path, String prefix) {
+        if (path == null || prefix == null) {
+            return false;
+        }
+        if (!path.startsWith(prefix)) {
+            return false;
+        }
+        return path.length() == prefix.length()
+                || path.charAt(prefix.length()) == '/';
+    }
+
+    /** Patch 72: real path -> fake path, or the input unchanged. */
+    private static String fakePathFor(Patch72Paths paths, String realPath) {
+        if (realPath == null || paths == null) {
+            return realPath;
+        }
+        if (startsWithDir(realPath, paths.realDataDir)) {
+            return paths.fakeDataDir + realPath.substring(paths.realDataDir.length());
+        }
+        if (startsWithDir(realPath, paths.realExternalBase)) {
+            return paths.fakeExternalBase + realPath.substring(paths.realExternalBase.length());
+        }
+        if (startsWithDir(realPath, paths.realObbBase)) {
+            return paths.fakeObbBase + realPath.substring(paths.realObbBase.length());
+        }
+        return realPath;
+    }
+
+    /** Patch 72: fake path -> real path, or the input unchanged. */
+    private static String realPathFor(Patch72Paths paths, String fakePath) {
+        if (fakePath == null || paths == null) {
+            return fakePath;
+        }
+        if (startsWithDir(fakePath, paths.fakeDataDir)) {
+            return paths.realDataDir + fakePath.substring(paths.fakeDataDir.length());
+        }
+        if (startsWithDir(fakePath, paths.fakeExternalBase)) {
+            if (paths.realExternalBase == null) {
+                return fakePath;
+            }
+            return paths.realExternalBase + fakePath.substring(paths.fakeExternalBase.length());
+        }
+        if (startsWithDir(fakePath, paths.fakeObbBase)) {
+            if (paths.realObbBase == null) {
+                return fakePath;
+            }
+            return paths.realObbBase + fakePath.substring(paths.fakeObbBase.length());
+        }
+        return fakePath;
+    }
+
+    /** Patch 72: real File -> fake File, or the input unchanged. */
+    private static File fakeFileFor(Patch72Paths paths, File real) {
+        if (real == null) {
+            return null;
+        }
+        String abs = real.getAbsolutePath();
+        String fake = fakePathFor(paths, abs);
+        if (fake.equals(abs)) {
+            return real;
+        }
+        return new File(fake);
+    }
+
+    /**
+     * Patch 72: build the rewrite prefixes for this clone. The fake
+     * user id is the HOST Android user id, so the fake data prefix
+     * is exactly the key IOCore.enableRedirect already registers
+     * (/data/user/<hostUid>/<pkg> -> real data dir). Returns null
+     * (after recording FAILED on every key) when the inputs are
+     * unusable. The external / obb real bases are best-effort: if
+     * they cannot be computed, those families pass through
+     * unchanged instead of failing the whole install.
+     */
+    private static Patch72Paths buildPatch72Paths(String packageName, String realDataDir) {
+        if (packageName == null || packageName.isEmpty()) {
+            recordPatch72FailedAll("missing packageName");
+            return null;
+        }
+        String real = realDataDir;
+        if (real == null || real.isEmpty()) {
+            // Fall back to the same computation
+            // PackageManagerCompat uses for ApplicationInfo.dataDir.
+            try {
+                real = BEnvironment.getDataDir(packageName, BActivityThread.getUserId()).getAbsolutePath();
+            } catch (Throwable ignored) {
+                real = null;
+            }
+        }
+        if (real == null || real.isEmpty()) {
+            recordPatch72FailedAll("missing realDataDir");
+            return null;
+        }
+        real = stripTrailingSlash(real);
+        int hostUserId = BlackBoxCore.getHostUserId();
+        String fakeDataDir = "/data/user/" + hostUserId + "/" + packageName;
+        String fakeExternalBase = "/storage/emulated/" + hostUserId + "/Android/data/" + packageName;
+        String fakeObbBase = "/storage/emulated/" + hostUserId + "/Android/obb/" + packageName;
+        String realExternalBase = null;
+        String realObbBase = null;
+        try {
+            realExternalBase = stripTrailingSlash(
+                    BEnvironment.getExternalDataDir(packageName, BActivityThread.getUserId()).getAbsolutePath());
+            realObbBase = stripTrailingSlash(
+                    new File(BEnvironment.getExternalUserDir(BActivityThread.getUserId()),
+                            "Android/obb/" + packageName).getAbsolutePath());
+        } catch (Throwable ignored) {
+            // Best-effort only (see the method javadoc): without
+            // the external bases those getters pass through
+            // unchanged. Never fail the whole install for this.
+            realExternalBase = null;
+            realObbBase = null;
+        }
+        return new Patch72Paths(real, fakeDataDir, realExternalBase, fakeExternalBase,
+                realObbBase, fakeObbBase);
+    }
+
+    /** Patch 72: record FAILED on every data-path key. */
+    private static void recordPatch72FailedAll(String reason) {
+        for (int i = 0; i < PATCH72_GETTER_KEYS.length; i++) {
+            HookHealth.record(PATCH72_GETTER_KEYS[i], HookHealth.STATUS_FAILED, reason);
+        }
+        for (int i = 0; i < PATCH72_FILE_KEYS.length; i++) {
+            HookHealth.record(PATCH72_FILE_KEYS[i], HookHealth.STATUS_FAILED, reason);
+        }
+        HookHealth.record(PATCH72_SQLITE_KEY, HookHealth.STATUS_FAILED, reason);
+    }
+
+    /** Patch 72: record SKIPPED on the ten Context-getter keys. */
+    private static void recordPatch72SkippedGetters(String reason) {
+        for (int i = 0; i < PATCH72_GETTER_KEYS.length; i++) {
+            HookHealth.recordSkipped(PATCH72_GETTER_KEYS[i], reason);
+        }
+    }
+
+    /**
+     * Patch 72 (Item 1: DATA PATH HIDING) — make the clone see the
+     * real-looking data path /data/user/<hostUid>/<pkg>/... instead
+     * of the CloneLab path <host-data>/blackbox/data/user/<vuid>/<pkg>/...
+     * (which contains "com.clonelab.app" and "blackbox").
+     *
+     * Root cause: PackageManagerCompat.generateApplicationInfo sets
+     * ApplicationInfo.dataDir to BEnvironment.getDataDir() (the
+     * blackbox path), and the framework builds every Context path
+     * getter from it, so the app reads the CloneLab path from
+     * getDataDir() / getFilesDir() / getCacheDir() / getDatabasePath()
+     * / getCodeCacheDir() / getNoBackupFilesDir() / getDir().
+     *
+     * Design (three parts):
+     *  (A) Pine afterCall hooks on the ten android.app.ContextImpl
+     *      path getters: the original runs first (so the framework
+     *      creates / validates the REAL directory), then the returned
+     *      File is replaced with the fake-path File. A throw from the
+     *      original passes through untouched.
+     *  (B) Pine beforeCall hooks on the java.io.File methods whose
+     *      work is a NATIVE call from libjavacore (exists /
+     *      isDirectory / isFile / mkdir / list / createNewFile /
+     *      lastModified / setReadable / setWritable / setExecutable /
+     *      setLastModified / setReadOnly / getFreeSpace /
+     *      getTotalSpace / getUsableSpace). Those natives never reach
+     *      the IO redirect — NativeIOHook only patches /data/ libs,
+     *      and libjavacore is a system lib — so they would operate
+     *      on the fake path literally and fail (exists() false,
+     *      mkdir() false, list() null). The hook swaps thisObject to
+     *      a real-path File for the call; the app never sees the
+     *      swapped object (its own File still holds the fake path,
+     *      and listFiles() builds its children from it). FileInput /
+     *      FileOutputStream / RandomAccessFile / delete / rename /
+     *      length / canRead need NO hook: they go through libcore Os
+     *      (OsStub rewrites the path) or are pure string ops.
+     *      File.getCanonicalPath needs NO hook either: it is a native
+     *      realpath(3) on the given string, which fails on the
+     *      non-existent fake dir and falls back to the lexical
+     *      absolute path — the fake path, never the real one.
+     *  (C) Pine beforeCall hooks on the three
+     *      SQLiteDatabase.openDatabase overloads: SQLite opens the
+     *      database in native code (libsqlite via libandroid_runtime
+     *      — a system lib NativeIOHook never patches), so a fake
+     *      database path would fail with SQLITE_CANTOPEN. The hook
+     *      rewrites a fake path back to the real one before the
+     *      native open. openOrCreateDatabase delegates to
+     *      openDatabase, so it is covered.
+     *
+     * The reverse redirect (fake prefix -> real CloneLab path) is
+     * NOT new: IOCore.enableRedirect already registers
+     * /data/user/<hostUid>/<pkg> -> dataDir on both the Java side
+     * (TrieTree) and the native side (IO::redirectPath), and it runs
+     * earlier in handleBindApplication. This install PROBES for it
+     * (redirectPath(fake + "/probe") must equal real + "/probe") and
+     * installs nothing if the rule is missing — fail closed, leak
+     * the real path rather than break file I/O.
+     *
+     * The fake user id is the HOST Android user id
+     * (BlackBoxCore.getHostUserId()), so the fake prefix is exactly
+     * the existing redirect rule's key — and it is also what a real
+     * app on that Android user would see. The real data dir is the
+     * ApplicationInfo.dataDir passed in (== BEnvironment.getDataDir).
+     *
+     * ApplicationInfo.dataDir itself is NOT changed (deliberate):
+     * IOCore.enableRedirect uses it as the redirect TARGET, the
+     * framework builds mDataDir and every private dir from it, and
+     * SQLite / ART / File's natives would break on a fake mDataDir.
+     * Direct field reads (getApplicationInfo().dataDir,
+     * nativeLibraryDir, sourceDir, deviceProtectedDataDir) still
+     * leak the real path — a known gap for a later item, NOT fixed
+     * here.
+     *
+     * Installed for every app (not Mako-only), after
+     * IOCore.enableRedirect and before makeApplication, so no app
+     * code ever sees a real path. Every hook is fail-open
+     * individually (a Pine.hook throw is FAILED on that key only);
+     * only a missing reverse redirect fails the whole install.
+     * The method records its own HookHealth lines, so the call site
+     * records nothing on success. It never throws.
+     */
+    private void installPatch72DataPathHooks(String packageName, String realDataDir) {
+        final Patch72Paths paths = buildPatch72Paths(packageName, realDataDir);
+        if (paths == null) {
+            return;
+        }
+        // Fail-closed probe: the reverse redirect must already exist
+        // (IOCore.enableRedirect runs earlier in handleBindApplication).
+        // Without it, returning fake paths would break every file
+        // operation that goes through the redirect — leak the real
+        // path instead of breaking the app.
+        String probeFake = paths.fakeDataDir + "/probe";
+        String probeReal = IOCore.get().redirectPath(probeFake);
+        if (!((paths.realDataDir + "/probe").equals(probeReal))) {
+            String reason = "reverse redirect missing: " + probeFake + " did not map to "
+                    + paths.realDataDir + "/probe (IOCore.enableRedirect must run first)";
+            recordPatch72FailedAll(reason);
+            HookAudit.recordPine("Patch72.DataPath.probe", "ERROR", reason);
+            return;
+        }
+        int installedCount = 0;
+        int totalCount = PATCH72_GETTER_KEYS.length + PATCH72_FILE_KEYS.length + 1;
+        // (A) ContextImpl path getters.
+        Class<?> contextImpl = null;
+        try {
+            contextImpl = Class.forName("android.app.ContextImpl");
+        } catch (Throwable e) {
+            Slog.e(TAG, "Patch 72: android.app.ContextImpl not found", e);
+            HookAudit.recordPine("Pine.ContextImpl", "ERROR", "Class.forName failed: " + e);
+        }
+        if (contextImpl != null) {
+            if (hookPatch72ContextGetter(contextImpl, "getDataDir", paths, "fake.DataPath.getDataDir")) {
+                installedCount++;
+            }
+            if (hookPatch72ContextGetter(contextImpl, "getFilesDir", paths, "fake.DataPath.getFilesDir")) {
+                installedCount++;
+            }
+            if (hookPatch72ContextGetter(contextImpl, "getCacheDir", paths, "fake.DataPath.getCacheDir")) {
+                installedCount++;
+            }
+            if (hookPatch72ContextGetter(contextImpl, "getDatabasePath", paths, "fake.DataPath.getDatabasePath", String.class)) {
+                installedCount++;
+            }
+            if (hookPatch72ContextGetter(contextImpl, "getCodeCacheDir", paths, "fake.DataPath.getCodeCacheDir")) {
+                installedCount++;
+            }
+            if (hookPatch72ContextGetter(contextImpl, "getNoBackupFilesDir", paths, "fake.DataPath.getNoBackupFilesDir")) {
+                installedCount++;
+            }
+            if (hookPatch72ContextGetter(contextImpl, "getDir", paths, "fake.DataPath.getDir", String.class, int.class)) {
+                installedCount++;
+            }
+            if (hookPatch72ContextGetter(contextImpl, "getExternalFilesDir", paths, "fake.DataPath.getExternalFilesDir", String.class)) {
+                installedCount++;
+            }
+            if (hookPatch72ContextGetter(contextImpl, "getExternalCacheDir", paths, "fake.DataPath.getExternalCacheDir")) {
+                installedCount++;
+            }
+            if (hookPatch72ContextGetter(contextImpl, "getObbDir", paths, "fake.DataPath.getObbDir")) {
+                installedCount++;
+            }
+        } else {
+            recordPatch72SkippedGetters("android.app.ContextImpl not found on this Android version");
+        }
+        // (B) java.io.File companions (native-method File ops — see
+        // the method javadoc above for why each one is needed).
+        if (hookPatch72FileMethod("exists", paths, "fake.DataPath.File.exists", new Class<?>[0])) {
+            installedCount++;
+        }
+        if (hookPatch72FileMethod("isDirectory", paths, "fake.DataPath.File.isDirectory", new Class<?>[0])) {
+            installedCount++;
+        }
+        if (hookPatch72FileMethod("isFile", paths, "fake.DataPath.File.isFile", new Class<?>[0])) {
+            installedCount++;
+        }
+        if (hookPatch72FileMethod("mkdir", paths, "fake.DataPath.File.mkdir", new Class<?>[0])) {
+            installedCount++;
+        }
+        if (hookPatch72FileMethod("list", paths, "fake.DataPath.File.list", new Class<?>[0])) {
+            installedCount++;
+        }
+        if (hookPatch72FileMethod("createNewFile", paths, "fake.DataPath.File.createNewFile", new Class<?>[0])) {
+            installedCount++;
+        }
+        if (hookPatch72FileMethod("lastModified", paths, "fake.DataPath.File.lastModified", new Class<?>[0])) {
+            installedCount++;
+        }
+        if (hookPatch72FileMethod("setReadable", paths, "fake.DataPath.File.setReadable", new Class<?>[]{boolean.class}, new Class<?>[]{boolean.class, boolean.class})) {
+            installedCount++;
+        }
+        if (hookPatch72FileMethod("setWritable", paths, "fake.DataPath.File.setWritable", new Class<?>[]{boolean.class}, new Class<?>[]{boolean.class, boolean.class})) {
+            installedCount++;
+        }
+        if (hookPatch72FileMethod("setExecutable", paths, "fake.DataPath.File.setExecutable", new Class<?>[]{boolean.class}, new Class<?>[]{boolean.class, boolean.class})) {
+            installedCount++;
+        }
+        if (hookPatch72FileMethod("setLastModified", paths, "fake.DataPath.File.setLastModified", new Class<?>[]{long.class})) {
+            installedCount++;
+        }
+        if (hookPatch72FileMethod("setReadOnly", paths, "fake.DataPath.File.setReadOnly", new Class<?>[0])) {
+            installedCount++;
+        }
+        if (hookPatch72FileMethod("getFreeSpace", paths, "fake.DataPath.File.getFreeSpace", new Class<?>[0])) {
+            installedCount++;
+        }
+        if (hookPatch72FileMethod("getTotalSpace", paths, "fake.DataPath.File.getTotalSpace", new Class<?>[0])) {
+            installedCount++;
+        }
+        if (hookPatch72FileMethod("getUsableSpace", paths, "fake.DataPath.File.getUsableSpace", new Class<?>[0])) {
+            installedCount++;
+        }
+        // (C) SQLiteDatabase.openDatabase (3 overloads, one key).
+        if (hookPatch72SqliteOpenDatabase(paths, PATCH72_SQLITE_KEY)) {
+            installedCount++;
+        }
+        // Install line — only if at least one hook landed (a bare
+        // "installed" line on a fully-failed install would lie).
+        // The value is capped at 48 chars by LiveTrace, so the fake
+        // prefix comes first and the count may be cut on long
+        // package names.
+        if (installedCount > 0) {
+            LiveTrace.record("Patch72.DataPath", "BY_DESIGN",
+                    "fake=" + paths.fakeDataDir + " " + installedCount + "/" + totalCount + " installed",
+                    true, "ok");
+        }
+    }
+
+    /**
+     * Patch 72 (A): hook one ContextImpl path getter (afterCall
+     * result rewrite). The original runs first (so the framework
+     * creates / validates the REAL directory), then the returned
+     * File is replaced with the fake-path File. A throw from the
+     * original passes through untouched — never turn a failure into
+     * a fake success. A missing method (old API level — getDataDir
+     * needs API 24) is SKIPPED, a Pine.hook throw is FAILED.
+     * Returns true iff the hook installed.
+     */
+    private boolean hookPatch72ContextGetter(Class<?> contextImpl, String name,
+                                             final Patch72Paths paths, String key,
+                                             Class<?>... params) {
+        try {
+            Method method = contextImpl.getMethod(name, params);
+            Pine.hook(method, new MethodHook() {
+                @Override
+                public void afterCall(Pine.CallFrame callFrame) {
+                    try {
+                        if (callFrame.hasThrowable()) {
+                            return;
+                        }
+                        Object result = callFrame.getResult();
+                        if (result instanceof File) {
+                            File fake = fakeFileFor(paths, (File) result);
+                            if (fake != result) {
+                                callFrame.setResult(fake);
+                            }
+                        }
+                    } catch (Throwable ignored) {
+                        // Fail open: the original (real-path) result stands.
+                    }
+                }
+            });
+            HookHealth.recordOk(key, "Pine hook installed on ContextImpl." + name
+                    + " (afterCall returns the fake-path File)");
+            return true;
+        } catch (NoSuchMethodException e) {
+            HookHealth.recordSkipped(key, "ContextImpl." + name + " not present on this Android version");
+            return false;
+        } catch (Throwable e) {
+            Slog.e(TAG, "Patch 72: cannot hook ContextImpl." + name, e);
+            HookAudit.recordPine("Pine.ContextImpl." + name, "ERROR", "install failed: " + e);
+            HookHealth.recordFailed(key, e);
+            return false;
+        }
+    }
+
+    /**
+     * Patch 72 (B): hook one java.io.File method by name (beforeCall
+     * thisObject swap), all its overloads. The File methods listed
+     * here do their work in a NATIVE call from libjavacore
+     * (UnixFileSystem.getBooleanAttributes0 / createDirectory0 /
+     * list0 / createFileExclusively0 / getLastModifiedTime0 /
+     * setPermission0 / setLastModifiedTime0 / setReadOnly0 /
+     * getSpace0 — AOSP ojluni java/io/UnixFileSystem.java), which
+     * never reaches the IO redirect, so they would operate on the
+     * fake path literally and fail. The swap runs the original
+     * against a real-path File instead; only paths under this
+     * clone's fake prefix are swapped, every other File passes
+     * through untouched. OK only when every overload lands; a
+     * partial install is FAILED naming the missing overload(s);
+     * all-overloads-missing-because-absent is SKIPPED. Returns true
+     * iff at least one overload installed.
+     */
+    private boolean hookPatch72FileMethod(String name, final Patch72Paths paths, String key,
+                                          Class<?>[]... paramSets) {
+        if (paramSets == null || paramSets.length == 0) {
+            HookHealth.record(key, HookHealth.STATUS_FAILED, "no overloads requested");
+            return false;
+        }
+        StringBuilder missing = new StringBuilder();
+        boolean allMissing = true;
+        int installed = 0;
+        for (int i = 0; i < paramSets.length; i++) {
+            Class<?>[] params = paramSets[i];
+            try {
+                Method method = File.class.getMethod(name, params);
+                Pine.hook(method, new MethodHook() {
+                    @Override
+                    public void beforeCall(Pine.CallFrame callFrame) {
+                        try {
+                            Object target = callFrame.thisObject;
+                            if (target instanceof File) {
+                                File file = (File) target;
+                                String abs = file.getAbsolutePath();
+                                String real = realPathFor(paths, abs);
+                                if (!real.equals(abs)) {
+                                    callFrame.thisObject = new File(real);
+                                }
+                            }
+                        } catch (Throwable ignored) {
+                            // Fail open: the original call runs on the
+                            // fake path (and fails as it would unhooked).
+                        }
+                    }
+                });
+                installed++;
+            } catch (Throwable e) {
+                if (!(e instanceof NoSuchMethodException)) {
+                    allMissing = false;
+                }
+                if (missing.length() > 0) {
+                    missing.append("; ");
+                }
+                missing.append("overload ").append(i).append(": ").append(e.toString());
+                Slog.e(TAG, "Patch 72: cannot hook File." + name, e);
+                HookAudit.recordPine("Pine.File." + name, "ERROR", "install failed: " + e);
+            }
+        }
+        if (installed == paramSets.length) {
+            HookHealth.recordOk(key, "Pine hook installed on File." + name
+                    + " (" + paramSets.length + " overload(s); beforeCall swaps thisObject to the real File)");
+            return true;
+        }
+        if (installed == 0 && allMissing) {
+            HookHealth.recordSkipped(key, "File." + name + " not present on this Android version");
+            return false;
+        }
+        HookHealth.record(key, HookHealth.STATUS_FAILED,
+                installed + "/" + paramSets.length + " overload(s) installed; missing: " + missing.toString());
+        return installed > 0;
+    }
+
+    /**
+     * Patch 72 (C): hook the three SQLiteDatabase.openDatabase
+     * overloads (beforeCall arg rewrite). SQLite opens the database
+     * in native code (libsqlite via libandroid_runtime — a system
+     * lib NativeIOHook never patches), so a fake database path
+     * would fail with SQLITE_CANTOPEN. The rewrite converts a fake
+     * path back to the real one before the native open; every other
+     * path passes through untouched. openOrCreateDatabase delegates
+     * to openDatabase, so it is covered. Returns true iff at least
+     * one overload installed.
+     */
+    private boolean hookPatch72SqliteOpenDatabase(final Patch72Paths paths, String key) {
+        int installed = 0;
+        int total = 3;
+        StringBuilder missing = new StringBuilder();
+        try {
+            Method openString3 = SQLiteDatabase.class.getMethod("openDatabase",
+                    String.class, CursorFactory.class, int.class);
+            Pine.hook(openString3, new MethodHook() {
+                @Override
+                public void beforeCall(Pine.CallFrame callFrame) {
+                    rewritePatch72SqliteStringArg(callFrame, paths);
+                }
+            });
+            installed++;
+        } catch (Throwable e) {
+            missing.append("String/3-arg: ").append(e.toString());
+            Slog.e(TAG, "Patch 72: cannot hook SQLiteDatabase.openDatabase(String,3)", e);
+            HookAudit.recordPine("Pine.SQLiteDatabase.openDatabase", "ERROR", "install failed: " + e);
+        }
+        try {
+            Method openString4 = SQLiteDatabase.class.getMethod("openDatabase",
+                    String.class, CursorFactory.class, int.class, DatabaseErrorHandler.class);
+            Pine.hook(openString4, new MethodHook() {
+                @Override
+                public void beforeCall(Pine.CallFrame callFrame) {
+                    rewritePatch72SqliteStringArg(callFrame, paths);
+                }
+            });
+            installed++;
+        } catch (Throwable e) {
+            if (missing.length() > 0) {
+                missing.append("; ");
+            }
+            missing.append("String/4-arg: ").append(e.toString());
+            Slog.e(TAG, "Patch 72: cannot hook SQLiteDatabase.openDatabase(String,4)", e);
+            HookAudit.recordPine("Pine.SQLiteDatabase.openDatabase", "ERROR", "install failed: " + e);
+        }
+        try {
+            Method openFile = SQLiteDatabase.class.getMethod("openDatabase",
+                    File.class, SQLiteDatabase.OpenParams.class);
+            Pine.hook(openFile, new MethodHook() {
+                @Override
+                public void beforeCall(Pine.CallFrame callFrame) {
+                    try {
+                        Object[] args = callFrame.args;
+                        if (args != null && args.length > 0 && args[0] instanceof File) {
+                            File file = (File) args[0];
+                            String abs = file.getAbsolutePath();
+                            String real = realPathFor(paths, abs);
+                            if (!real.equals(abs)) {
+                                args[0] = new File(real);
+                            }
+                        }
+                    } catch (Throwable ignored) {
+                        // Fail open: the call proceeds with the fake path.
+                    }
+                }
+            });
+            installed++;
+        } catch (Throwable e) {
+            if (missing.length() > 0) {
+                missing.append("; ");
+            }
+            missing.append("File/OpenParams: ").append(e.toString());
+            Slog.e(TAG, "Patch 72: cannot hook SQLiteDatabase.openDatabase(File,OpenParams)", e);
+            HookAudit.recordPine("Pine.SQLiteDatabase.openDatabase", "ERROR", "install failed: " + e);
+        }
+        if (installed == total) {
+            HookHealth.recordOk(key, "Pine hook installed on SQLiteDatabase.openDatabase (3 overloads; beforeCall rewrites fake path to real)");
+            return true;
+        }
+        HookHealth.record(key, HookHealth.STATUS_FAILED,
+                installed + "/" + total + " overload(s) installed; missing: " + missing.toString());
+        return installed > 0;
+    }
+
+    /** Patch 72: shared String-arg rewrite for the openDatabase(String, ...) overloads. */
+    private static void rewritePatch72SqliteStringArg(Pine.CallFrame callFrame, Patch72Paths paths) {
+        try {
+            Object[] args = callFrame.args;
+            if (args != null && args.length > 0 && args[0] instanceof String) {
+                String path = (String) args[0];
+                String real = realPathFor(paths, path);
+                if (real != null && !real.equals(path)) {
+                    args[0] = real;
+                }
+            }
+        } catch (Throwable ignored) {
+            // Fail open: the call proceeds with the fake path.
+        }
     }
 
     /**

@@ -190,6 +190,22 @@ public class IPackageManagerProxy extends BinderInvocationStub {
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             String packageName = (String) args[0];
             int flag = MethodParameterUtils.toIntValue(args[1]);
+            // Patch 72 (R25): the host package is NOT in the virtual
+            // installed list — the service's host-pkg branch would
+            // answer the REAL host record here (real version, uid,
+            // sourceDir), and the clone can learn the host package
+            // name from its own process name (hostPkg + ":p" + bPid).
+            // A clone asking about the host package gets null ("not
+            // installed"), exactly like any other non-virtual
+            // package. The service branch itself stays untouched:
+            // host-side callers (CloneLab UI) depend on it, and this
+            // proxy only runs in clone processes. Slog, not
+            // recordPine: a probe is rare, and it matches the S5-D5
+            // deny precedent in this file.
+            if (BlackBoxCore.getHostPkg().equals(packageName)) {
+                Slog.d(TAG, "R25 deny getPackageInfo (host package): " + packageName);
+                return null;
+            }
             // Patch 41: the audit line for getPackageInfo could not say
             // WHICH package was queried (value was just
             // PackageInfo{...}) — attach pkg + flags; the dispatcher
@@ -238,15 +254,20 @@ public class IPackageManagerProxy extends BinderInvocationStub {
             if (AppSystemEnv.isHostVisiblePackage(packageName)) {
                 return method.invoke(who, args);
             }
-            // Patch 54: never EMPTY — the deterministic generic
-            // fake (see FakeSystemPackages) answers every other
-            // package, including the own package when even the
-            // flag-0 virtual lookup misses. Only a null/empty
-            // name still returns null (there is nothing to fake).
+            // Patch 73: P54's unconditional generic fake is now
+            // list-gated — only a package on this user's
+            // common-packages list gets a fake record here (see
+            // FakeSystemPackages.getCommonFakePackageInfo). An
+            // unlisted package answers null again ("not installed"),
+            // as in P72 R25: faking EVERY package made "is X
+            // installed?" always true, which is itself a tell.
+            // P53 fakes were already returned above and take
+            // precedence where they overlap (all three P53 names
+            // are in the list, but their P53 record wins).
             if (packageName != null && !packageName.isEmpty()) {
-                PackageInfo generic = FakeSystemPackages.getGenericFakePackageInfo(packageName);
-                if (generic != null) {
-                    return generic;
+                PackageInfo common = FakeSystemPackages.getCommonFakePackageInfo(packageName);
+                if (common != null) {
+                    return common;
                 }
             }
             return null;
@@ -257,8 +278,52 @@ public class IPackageManagerProxy extends BinderInvocationStub {
     public static class GetPackageUid extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            MethodParameterUtils.replaceFirstAppPkg(args);
-            return method.invoke(who, args);
+            // Patch 72 (R25): NEVER consult the host PackageManager
+            // here. The old code replaced the queried name with the
+            // host package and invoked the host PM unconditionally,
+            // so getPackageUid() returned the REAL host UID for any
+            // package — including the clone's own package and any
+            // package installed on the phone but not in the virtual
+            // list. Answer from the virtual list only: the virtual
+            // appId for a package installed in this virtual user, -1
+            // otherwise. -1 is the not-found signal
+            // ApplicationPackageManager turns into
+            // NameNotFoundException (its uid < 0 check), so no
+            // exception has to cross the Pine proxy. The isInstalled()
+            // gate is what excludes the host package and the P53/P54
+            // fakes (neither is in mPackages); the uid > 0 check is
+            // belt-and-braces for a virtual record with a degenerate
+            // uid (real virtual appIds are always >= 10000, fake
+            // records carry uid 0). The appId (not the full per-user
+            // UID) is returned deliberately: it is the value
+            // Process.myUid() reports in the clone (R28 cache) and
+            // the value ApplicationInfo.uid carries, so the three
+            // agree for every user; the full-UID form would disagree
+            // with ApplicationInfo.uid for user > 0.
+            if (args == null || args.length == 0 || !(args[0] instanceof String)) {
+                return -1;
+            }
+            String packageName = (String) args[0];
+            int userId = BActivityThread.getUserId();
+            if (packageName != null && BlackBoxCore.get().isInstalled(packageName, userId)) {
+                PackageInfo packageInfo = BlackBoxCore.getBPackageManager().getPackageInfo(packageName, 0, userId);
+                if (packageInfo != null && packageInfo.applicationInfo != null
+                        && packageInfo.applicationInfo.uid > 0) {
+                    return packageInfo.applicationInfo.uid;
+                }
+            }
+            // Patch 73: a listed common package gets a deterministic
+            // fake appId — the same value its fake PackageInfo's
+            // ApplicationInfo carries (FakeSystemPackages
+            // .fakeUidForPackage) — so getPackageUid agrees with
+            // getPackageInfo instead of answering -1 for a package
+            // the clone is told is installed. Unlisted packages
+            // still answer -1, as in P72. The host package is not
+            // in the list, so the host guard above is preserved.
+            if (packageName != null && FakeSystemPackages.isCommonPackage(packageName)) {
+                return FakeSystemPackages.fakeUidForPackage(packageName);
+            }
+            return -1;
         }
     }
 
@@ -358,9 +423,54 @@ public class IPackageManagerProxy extends BinderInvocationStub {
 //            if (ClientSystemEnv.isFakePackage(packageName)) {
 //                packageName = BlackBoxCore.getHostPkg();
 //            }
+            // Patch 72 (R25): host-package guard, same reason as
+            // GetPackageInfo (change 1b) — the service's host-pkg
+            // branch would answer the REAL host ApplicationInfo.
+            if (BlackBoxCore.getHostPkg().equals(packageName)) {
+                Slog.d(TAG, "R25 deny getApplicationInfo (host package): " + packageName);
+                return null;
+            }
             ApplicationInfo applicationInfo = BlackBoxCore.getBPackageManager().getApplicationInfo(packageName, flags, BActivityThread.getUserId());
             if (applicationInfo != null) {
                 return applicationInfo;
+            }
+            // Patch 72 (R25): mirror the GetPackageInfo P53 fake for
+            // the profile-implied system packages, so
+            // getApplicationInfo agrees with getPackageInfo instead
+            // of leaking the host record — EXCEPT WebView: the
+            // framework loads the real WebView APK through this
+            // record (sourceDir / nativeLibraryDir), and the fake's
+            // fictional sourceDir would break WebView. WebView
+            // therefore keeps the host-visible fall-through below
+            // (documented exception). Patch 73 extends the same
+            // agreement to the common-packages list (see below):
+            // P72's "no generic fake here" (a fictional sourceDir
+            // is load-bearing) is outweighed by the inconsistency
+            // of getPackageInfo saying "installed" while
+            // getApplicationInfo says null — and a query result is
+            // only data: the framework loads an app's code from
+            // the PM record of the app being launched, never from
+            // a record a caller queried about another package.
+            PackageInfo fakeInfo = FakeSystemPackages.getFakePackageInfo(packageName);
+            if (fakeInfo != null && fakeInfo.applicationInfo != null
+                    && !FakeSystemPackages.WEBVIEW_PACKAGE.equals(packageName)) {
+                return fakeInfo.applicationInfo;
+            }
+            // Patch 73: a listed common package gets the generic
+            // fake's ApplicationInfo, so getApplicationInfo agrees
+            // with getPackageInfo (which fakes it). WebView keeps
+            // the P72 exception above — the framework loads the
+            // real WebView APK through this record, so it still
+            // falls through to the host below. Query-only: the
+            // fake sourceDir is fictional and the package is not
+            // launchable from it; returning the record only answers
+            // "installed?" queries.
+            if (packageName != null
+                    && !FakeSystemPackages.WEBVIEW_PACKAGE.equals(packageName)) {
+                PackageInfo common = FakeSystemPackages.getCommonFakePackageInfo(packageName);
+                if (common != null && common.applicationInfo != null) {
+                    return common.applicationInfo;
+                }
             }
             if (AppSystemEnv.isHostVisiblePackage(packageName)) {
                 return method.invoke(who, args);
@@ -411,8 +521,14 @@ public class IPackageManagerProxy extends BinderInvocationStub {
             String authority = (String) args[0];
             int flags = MethodParameterUtils.toIntValue(args[1]);
             ProviderInfo providerInfo = BlackBoxCore.getBPackageManager().resolveContentProvider(authority, flags, BActivityThread.getUserId());
+            // Patch 72 (R25): NEVER fall through to the host PM.
+            // The old code returned a REAL host ProviderInfo for
+            // ANY authority the virtual resolver did not know,
+            // disclosing host-installed providers to the clone.
+            // Null is the framework's own "no such provider"
+            // answer; callers already handle it.
             if (providerInfo == null) {
-                return method.invoke(who, args);
+                return null;
             }
             return providerInfo;
         }
