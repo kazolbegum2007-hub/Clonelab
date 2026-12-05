@@ -215,6 +215,8 @@
 // proven. Therefore the onRequest DECODE is REMOVED (the site
 // stays in kSites[], count stays 31 since P71): doOnRequest now only emits
 // the `[MAKO-BASE] ONREQ called` marker and reads no registers.
+// (Patch 77: the delayed group is still 31 — the 10 P77 startup
+// markers install early in a separate group, see Patch 77 below.)
 // The other P67 hooks are KEPT, with hardening: every heap read
 // now also requires the page to be resident (mincore — msync
 // alone passes on mapped-but-PROT_NONE pages, which is exactly
@@ -556,6 +558,105 @@ static const uintptr_t kBaseUrlCallSite = 0xeb8588;
 static const uintptr_t kBaseUrlSetSite = 0xeb859c;
 static const uintptr_t kAdvertisingIdEntry = 0x7196e0;
 
+// Patch 77 (MEASUREMENT ONLY — pin the Mako black-screen stall):
+// Diagnostics #28: Mako stays BLACK after P76, profile-independent
+// (user 1 PROFILE-SKIPPED still black), zero FATAL, zero flutter
+// exceptions, zero Mako.Gate events, zero Toast, zero SurfaceView.
+// The stall is AFTER libapp.so loads and BEFORE any Dart activity:
+// #48 (P71, known-good) explodes into Dart activity ~0.6 s after
+// libapp verification; #28 never does. P76's GetStorage crash fix
+// WORKED (#28:729: a GOT-hooked mkdir/mkdirat fires on the data
+// dir returning EEXIST; coverage mkdir=1 at install #5) and all
+// P76 changes were ruled OUT as hang causes from code reading.
+// The P72 data-path fake is the prime suspect region (the #27
+// crash proved Dart's first file op targets the fake path), but
+// the EXACT await that hangs is NOT proven — hence measurement,
+// not a fix. Ten new ENTRY-ONLY markers (same P68/P69/P70/P71
+// precedent: `(void) ctx;` + one emit, no register reads, no
+// decoding), all re-verified against the Blutter asm
+// (~/workspace/mako-apk/blutter-out/asm/whisper/main.dart and
+// get_storage/src/storage/io.dart):
+//   0x9e15e0  ::main entry (EnterFrame, `// ** addr: 0x9e15e0`)
+//             — proves the Dart isolate entered main().
+//   0x9e1660  first instruction AFTER the setPreferredOrientations
+//             await (AwaitStub at 0x9e165c) — `bl
+//             setEnabledSystemUIMode`. Fires iff that await
+//             returned. (P71 UID-AWAIT precedent: an await-return
+//             marker is the first instruction AFTER the `bl
+//             AwaitStub`, never the `bl` itself.)
+//   0x9e1670  first instruction AFTER the setEnabledSystemUIMode
+//             await (AwaitStub at 0x9e166c) — SystemUiOverlayStyle
+//             load. Fires iff that await returned.
+//   0x9e16d0  first instruction AFTER the CryptoWorker.init await
+//             (AwaitStub at 0x9e16cc) — MkStore static-field load.
+//             Fires iff CryptoWorker.init returned.
+//   0x9e1704  first instruction AFTER the MkStore.init await
+//             (AwaitStub at 0x9e1700) — `bl FaceVerify::configure`.
+//             Fires iff MkStore.init (GetStorage.init x2) returned.
+//   0x9e1780  runApp() call site (`bl #0x9e5f08`) — fires iff
+//             main() reached runApp (everything after MkStore.init
+//             is sync/fire-and-forget until here).
+//   0xb64150  _SplashScreenState.build entry (EnterFrame,
+//             `// ** addr: 0xb64150`, whisper/main.dart) — CONTROL:
+//             fires iff a first frame was built. The splash is
+//             WHITE (Container colour all-1.0 + app icon), so a
+//             hang after the first frame would show white, not
+//             black — black means no first frame.
+//   0x6a45cc  first instruction AFTER the _getImplicitDir await in
+//             StorageImpl._fileDb (AwaitStub at 0x6a45c8, io.dart).
+//             CORRECTION to the brief's 0x6a45c8: 0x6a45c8 IS the
+//             `bl AwaitStub` — hooking it would fire when the
+//             await is ENTERED, before _getImplicitDir returns,
+//             which cannot distinguish "platform channel never
+//             replied" from "create never returned". The return
+//             site is 0x6a45cc (the P71 UID-AWAIT convention).
+//             Fires iff _getImplicitDir returned.
+//   0x6a4558  GetStorage _getFile exists==TRUE branch (fall-through
+//             of `tbz w0, #4, #0x6a4578` at 0x6a4554, io.dart) —
+//             the file exists, so _getFile calls create().
+//   0x6a4578  GetStorage _getFile exists==FALSE branch (the tbz
+//             target at 0x6a4554, io.dart) — the file does not
+//             exist, so _getFile returns it directly.
+// The flutter_callback_cache.json ENOENT in #28 is BENIGN (fresh
+// install, also in #27 where Dart continued past it).
+// INSTALL SPLIT (why the 31-count does NOT become 41): the 10 s
+// P66 delay stays for the 31 login-gate hooks, but main() runs
+// ~0.6 s after libapp verification — a 10 s-delayed install would
+// land AFTER main() finished, so NONE of these 10 markers could
+// ever fire. The 10 startup markers therefore install IMMEDIATELY
+// after libapp verification (installStartupMarkers, same verify +
+// same shadowhook-init preamble), and the 31 delayed hooks are
+// untouched (still 31/31, still after the 10 s delay). Two install
+// lines in the export: "[MAKO-GATE] 10/10 startup markers
+// installed" (immediate) and "[MAKO-GATE] 31/31 hooks installed"
+// (~10 s later). The early install re-enters the P63 question
+// (install during isolate startup intermittently hung Mako on the
+// splash) — but P66's own analysis DISPROVED the torn-instruction
+// mechanism (one atomic 4-byte store), the callbacks are the
+// lightest possible (one emit, no register reads), and the
+// alternative (delayed install) is markers that provably never
+// fire. If P77 hangs at the splash where P76 opened, the early
+// install itself is the suspect — report the install line time.
+// RACE CAVEAT (read the export this way): a marker that FIRES is
+// decisive; a marker that does NOT fire is decisive ONLY if the
+// "10/10 startup markers installed" line's timestamp PRECEDES
+// main()'s run (~0.6 s after libapp verification). If the install
+// line lands after main() already ran, an absent early marker
+// proves nothing (installed too late) — only the markers after
+// the install time are readable. The watcher poll is tightened
+// 500 ms -> 100 ms (kWatcherPollMs) to shrink this race; the 10 s
+// delay for the 31 gate hooks is unchanged.
+static const uintptr_t kMainEntry = 0x9e15e0;
+static const uintptr_t kMainAfterOrient = 0x9e1660;
+static const uintptr_t kMainAfterUiMode = 0x9e1670;
+static const uintptr_t kMainAfterCrypto = 0x9e16d0;
+static const uintptr_t kMainAfterMkStore = 0x9e1704;
+static const uintptr_t kMainRunApp = 0x9e1780;
+static const uintptr_t kSplashBuildEntry = 0xb64150;
+static const uintptr_t kGstorDirOk = 0x6a45cc;
+static const uintptr_t kGstorExistsYes = 0x6a4558;
+static const uintptr_t kGstorExistsNo = 0x6a4578;
+
 // Dart class ids (Blutter Classes table for this snapshot).
 static const uint32_t kCidApiException = 431;   // {fbitmap:12, sid:45, size:20}
 static const uint32_t kCidResponse = 2778;      // {fbitmap:0, size:44}
@@ -650,9 +751,14 @@ static const size_t kValueMax = 120;
 // Per-process cap on Mako-Gate lines (own counter, Patch 61).
 static const int kMakoTraceCap = 500;
 
-// Watcher: poll every 500 ms, up to 10 minutes.
-static const int kWatcherTries = 1200;
-static const int kWatcherPollMs = 500;
+// Watcher: poll every 100 ms, up to 10 minutes. Patch 77: 500 ms ->
+// 100 ms — the 10 P77 startup markers must install BEFORE main()
+// runs (~0.6 s after libapp verification), so a 500 ms poll could
+// land the install after main() already started. The 10 s P66
+// delay for the 31 gate hooks is unchanged (the wait starts from
+// verification, not from the poll).
+static const int kWatcherTries = 6000;
+static const int kWatcherPollMs = 100;
 
 // Patch 66: delay between libapp.so being verified and the intercepts
 // being installed (milliseconds). The watcher used to call
@@ -2297,6 +2403,121 @@ static void doAdvertisingId(shadowhook_cpu_context_t *ctx) {
                   true, "ok", nullptr);
 }
 
+// Patch 77: ten entry-only startup markers (same P68/P69/P70/P71
+// precedent: `(void) ctx;` + one emit, no register reads, no
+// decoding). Each marker ALSO records its own HookHealth row once
+// (first fire) — so Hook Health shows which markers fired even if
+// a LiveTrace line was folded by the ring. One JNI up-call per
+// marker per process; the LiveTrace line carries the address, the
+// HookHealth reason repeats it. Sample key is null (record every
+// fire — each marker fires at most a few times per process).
+static void recordMarkerHealthOnce(std::atomic<bool> &fired,
+                                   const char *key, const char *reason) {
+    bool expected = false;
+    if (!fired.compare_exchange_strong(expected, true)) return;
+    recordHookHealth(getTraceEnv(), key, "OK", reason);
+}
+
+static std::atomic<bool> s_firedMainEntry{false};
+static void doMainEntry(shadowhook_cpu_context_t *ctx) {
+    (void) ctx;
+    emitMakoTrace("Mako.Gate.MAIN-ENTRY", "BY_DESIGN",
+                  "[MAKO-MAIN] MAIN-ENTRY main() entered (0x9e15e0)",
+                  true, "ok", nullptr);
+    recordMarkerHealthOnce(s_firedMainEntry, "mako.Gate.MAIN-ENTRY",
+                           "fired 0x9e15e0");
+}
+
+static std::atomic<bool> s_firedMainAfterOrient{false};
+static void doMainAfterOrient(shadowhook_cpu_context_t *ctx) {
+    (void) ctx;
+    emitMakoTrace("Mako.Gate.MAIN-AFTER-ORIENT", "BY_DESIGN",
+                  "[MAKO-MAIN] MAIN-AFTER-ORIENT setPreferredOrientations await returned (0x9e1660)",
+                  true, "ok", nullptr);
+    recordMarkerHealthOnce(s_firedMainAfterOrient, "mako.Gate.MAIN-AFTER-ORIENT",
+                           "fired 0x9e1660");
+}
+
+static std::atomic<bool> s_firedMainAfterUiMode{false};
+static void doMainAfterUiMode(shadowhook_cpu_context_t *ctx) {
+    (void) ctx;
+    emitMakoTrace("Mako.Gate.MAIN-AFTER-UIMODE", "BY_DESIGN",
+                  "[MAKO-MAIN] MAIN-AFTER-UIMODE setEnabledSystemUIMode await returned (0x9e1670)",
+                  true, "ok", nullptr);
+    recordMarkerHealthOnce(s_firedMainAfterUiMode, "mako.Gate.MAIN-AFTER-UIMODE",
+                           "fired 0x9e1670");
+}
+
+static std::atomic<bool> s_firedMainAfterCrypto{false};
+static void doMainAfterCrypto(shadowhook_cpu_context_t *ctx) {
+    (void) ctx;
+    emitMakoTrace("Mako.Gate.MAIN-AFTER-CRYPTO", "BY_DESIGN",
+                  "[MAKO-MAIN] MAIN-AFTER-CRYPTO CryptoWorker.init await returned (0x9e16d0)",
+                  true, "ok", nullptr);
+    recordMarkerHealthOnce(s_firedMainAfterCrypto, "mako.Gate.MAIN-AFTER-CRYPTO",
+                           "fired 0x9e16d0");
+}
+
+static std::atomic<bool> s_firedMainAfterMkStore{false};
+static void doMainAfterMkStore(shadowhook_cpu_context_t *ctx) {
+    (void) ctx;
+    emitMakoTrace("Mako.Gate.MAIN-AFTER-MKSTORE", "BY_DESIGN",
+                  "[MAKO-MAIN] MAIN-AFTER-MKSTORE MkStore.init await returned (0x9e1704)",
+                  true, "ok", nullptr);
+    recordMarkerHealthOnce(s_firedMainAfterMkStore, "mako.Gate.MAIN-AFTER-MKSTORE",
+                           "fired 0x9e1704");
+}
+
+static std::atomic<bool> s_firedMainRunApp{false};
+static void doMainRunApp(shadowhook_cpu_context_t *ctx) {
+    (void) ctx;
+    emitMakoTrace("Mako.Gate.MAIN-RUNAPP", "BY_DESIGN",
+                  "[MAKO-MAIN] MAIN-RUNAPP runApp() called (0x9e1780)",
+                  true, "ok", nullptr);
+    recordMarkerHealthOnce(s_firedMainRunApp, "mako.Gate.MAIN-RUNAPP",
+                           "fired 0x9e1780");
+}
+
+static std::atomic<bool> s_firedSplashBuild{false};
+static void doSplashBuild(shadowhook_cpu_context_t *ctx) {
+    (void) ctx;
+    emitMakoTrace("Mako.Gate.SPLASH-BUILD", "BY_DESIGN",
+                  "[MAKO-SPLASH] SPLASH-BUILD _SplashScreenState.build entered (0xb64150)",
+                  true, "ok", nullptr);
+    recordMarkerHealthOnce(s_firedSplashBuild, "mako.Gate.SPLASH-BUILD",
+                           "fired 0xb64150");
+}
+
+static std::atomic<bool> s_firedGstorDirOk{false};
+static void doGstorDirOk(shadowhook_cpu_context_t *ctx) {
+    (void) ctx;
+    emitMakoTrace("Mako.Gate.GSTOR-DIR-OK", "BY_DESIGN",
+                  "[MAKO-GSTOR] GSTOR-DIR-OK _getImplicitDir await returned (0x6a45cc)",
+                  true, "ok", nullptr);
+    recordMarkerHealthOnce(s_firedGstorDirOk, "mako.Gate.GSTOR-DIR-OK",
+                           "fired 0x6a45cc");
+}
+
+static std::atomic<bool> s_firedGstorExistsYes{false};
+static void doGstorExistsYes(shadowhook_cpu_context_t *ctx) {
+    (void) ctx;
+    emitMakoTrace("Mako.Gate.GSTOR-EXISTS-YES", "BY_DESIGN",
+                  "[MAKO-GSTOR] GSTOR-EXISTS-YES _getFile file exists, create() path (0x6a4558)",
+                  true, "ok", nullptr);
+    recordMarkerHealthOnce(s_firedGstorExistsYes, "mako.Gate.GSTOR-EXISTS-YES",
+                           "fired 0x6a4558");
+}
+
+static std::atomic<bool> s_firedGstorExistsNo{false};
+static void doGstorExistsNo(shadowhook_cpu_context_t *ctx) {
+    (void) ctx;
+    emitMakoTrace("Mako.Gate.GSTOR-EXISTS-NO", "BY_DESIGN",
+                  "[MAKO-GSTOR] GSTOR-EXISTS-NO _getFile file missing, direct return (0x6a4578)",
+                  true, "ok", nullptr);
+    recordMarkerHealthOnce(s_firedGstorExistsNo, "mako.Gate.GSTOR-EXISTS-NO",
+                           "fired 0x6a4578");
+}
+
 static void onOnRequest(shadowhook_cpu_context_t *ctx, void *data) {
     (void) data;
     int savedErrno = errno;
@@ -2461,6 +2682,78 @@ static void onAdvertisingId(shadowhook_cpu_context_t *ctx, void *data) {
     errno = savedErrno;
 }
 
+// Patch 77: wrappers for the ten startup markers (same pattern as
+// the P69/P70/P71 wrappers above: save errno, try/catch, restore).
+static void onMainEntry(shadowhook_cpu_context_t *ctx, void *data) {
+    (void) data;
+    int savedErrno = errno;
+    try { doMainEntry(ctx); } catch (...) { /* never escape */ }
+    errno = savedErrno;
+}
+
+static void onMainAfterOrient(shadowhook_cpu_context_t *ctx, void *data) {
+    (void) data;
+    int savedErrno = errno;
+    try { doMainAfterOrient(ctx); } catch (...) { /* never escape */ }
+    errno = savedErrno;
+}
+
+static void onMainAfterUiMode(shadowhook_cpu_context_t *ctx, void *data) {
+    (void) data;
+    int savedErrno = errno;
+    try { doMainAfterUiMode(ctx); } catch (...) { /* never escape */ }
+    errno = savedErrno;
+}
+
+static void onMainAfterCrypto(shadowhook_cpu_context_t *ctx, void *data) {
+    (void) data;
+    int savedErrno = errno;
+    try { doMainAfterCrypto(ctx); } catch (...) { /* never escape */ }
+    errno = savedErrno;
+}
+
+static void onMainAfterMkStore(shadowhook_cpu_context_t *ctx, void *data) {
+    (void) data;
+    int savedErrno = errno;
+    try { doMainAfterMkStore(ctx); } catch (...) { /* never escape */ }
+    errno = savedErrno;
+}
+
+static void onMainRunApp(shadowhook_cpu_context_t *ctx, void *data) {
+    (void) data;
+    int savedErrno = errno;
+    try { doMainRunApp(ctx); } catch (...) { /* never escape */ }
+    errno = savedErrno;
+}
+
+static void onSplashBuild(shadowhook_cpu_context_t *ctx, void *data) {
+    (void) data;
+    int savedErrno = errno;
+    try { doSplashBuild(ctx); } catch (...) { /* never escape */ }
+    errno = savedErrno;
+}
+
+static void onGstorDirOk(shadowhook_cpu_context_t *ctx, void *data) {
+    (void) data;
+    int savedErrno = errno;
+    try { doGstorDirOk(ctx); } catch (...) { /* never escape */ }
+    errno = savedErrno;
+}
+
+static void onGstorExistsYes(shadowhook_cpu_context_t *ctx, void *data) {
+    (void) data;
+    int savedErrno = errno;
+    try { doGstorExistsYes(ctx); } catch (...) { /* never escape */ }
+    errno = savedErrno;
+}
+
+static void onGstorExistsNo(shadowhook_cpu_context_t *ctx, void *data) {
+    (void) data;
+    int savedErrno = errno;
+    try { doGstorExistsNo(ctx); } catch (...) { /* never escape */ }
+    errno = savedErrno;
+}
+
 // ---------------------------------------------------------------------------
 // Patch 61: libapp.so build verification. A Mako update changes the
 // offsets, so hooking an unverified build could crash the clone —
@@ -2585,6 +2878,78 @@ struct SiteDef {
     const char *name;
 };
 
+// Patch 77: the 10 startup markers install IMMEDIATELY after
+// libapp verification — main() runs ~0.6 s after verification, so
+// the 10 s P66 delay would make every one of them dead code. Same
+// shadowhook-init preamble as installHooks below (duplicated, not
+// shared: a failure here is attributed to mako.Gate.startup, a
+// failure there to mako.Gate.hooks), same intercept-not-replace
+// semantics, same entry-only marker callbacks. Runs on the watcher
+// thread; the Dart thread is never blocked by this.
+static void installStartupMarkers(uintptr_t base) {
+    int initErrno = shadowhook_get_init_errno();
+    if (initErrno != SHADOWHOOK_ERRNO_OK) {
+        if (initErrno == SHADOWHOOK_ERRNO_UNINIT) {
+            shadowhook_init(SHADOWHOOK_MODE_SHARED, false);
+            initErrno = shadowhook_get_init_errno();
+        }
+        if (initErrno != SHADOWHOOK_ERRNO_OK) {
+            char buf[96];
+            std::snprintf(buf, sizeof(buf),
+                          "shadowhook init failed, init_errno=%d", initErrno);
+            emitMakoTrace("Mako.Gate.install", "BY_DESIGN",
+                          "[MAKO-GATE] startup markers not installed: shadowhook not initialised",
+                          false, buf, nullptr);
+            recordHookHealth(getTraceEnv(), "mako.Gate.startup", "FAILED", buf);
+            return;
+        }
+    }
+
+    static const SiteDef kStartupSites[] = {
+        {kMainEntry, &onMainEntry, nullptr, "MAIN-ENTRY"},
+        {kMainAfterOrient, &onMainAfterOrient, nullptr, "MAIN-AFTER-ORIENT"},
+        {kMainAfterUiMode, &onMainAfterUiMode, nullptr, "MAIN-AFTER-UIMODE"},
+        {kMainAfterCrypto, &onMainAfterCrypto, nullptr, "MAIN-AFTER-CRYPTO"},
+        {kMainAfterMkStore, &onMainAfterMkStore, nullptr, "MAIN-AFTER-MKSTORE"},
+        {kMainRunApp, &onMainRunApp, nullptr, "MAIN-RUNAPP"},
+        {kSplashBuildEntry, &onSplashBuild, nullptr, "SPLASH-BUILD"},
+        {kGstorDirOk, &onGstorDirOk, nullptr, "GSTOR-DIR-OK"},
+        {kGstorExistsYes, &onGstorExistsYes, nullptr, "GSTOR-EXISTS-YES"},
+        {kGstorExistsNo, &onGstorExistsNo, nullptr, "GSTOR-EXISTS-NO"},
+    };
+    int okCount = 0;
+    std::string failed;
+    for (size_t i = 0; i < sizeof(kStartupSites) / sizeof(kStartupSites[0]); ++i) {
+        void *stub = shadowhook_intercept_instr_addr(
+            (void *) (base + kStartupSites[i].offset), kStartupSites[i].pre,
+            kStartupSites[i].data, SHADOWHOOK_INTERCEPT_DEFAULT);
+        if (stub != nullptr) {
+            ++okCount;
+        } else {
+            if (!failed.empty()) failed += ",";
+            failed += kStartupSites[i].name;
+        }
+    }
+    if (okCount == 10) {
+        emitMakoTrace("Mako.Gate.install", "BY_DESIGN",
+                      "[MAKO-GATE] 10/10 startup markers installed",
+                      true, "ok", nullptr);
+        recordHookHealth(getTraceEnv(), "mako.Gate.startup", "OK",
+                         "10/10 startup markers installed");
+        ALOGD("MakoGateHook: 10/10 startup markers installed");
+    } else {
+        std::string reason = "failed: " + failed;
+        emitMakoTrace("Mako.Gate.install", "BY_DESIGN",
+                      "[MAKO-GATE] startup markers partial " +
+                      std::to_string(okCount) + "/10 failed: " + failed,
+                      false, reason.c_str(), nullptr);
+        recordHookHealth(getTraceEnv(), "mako.Gate.startup", "FAILED",
+                         reason.c_str());
+        ALOGD("MakoGateHook: %d/10 startup markers installed, failed: %s",
+              okCount, failed.c_str());
+    }
+}
+
 static void installHooks(uintptr_t base) {
     // ShadowHook must already be initialised: NativePropertyHook::install()
     // calls shadowhook_init(SHADOWHOOK_MODE_SHARED, false) during
@@ -2628,7 +2993,12 @@ static void installHooks(uintptr_t base) {
         // Patch 67: WHY the Api Dio baseUrl is empty (measurement
         // only — the BASE-REQ line rides on the DIO-CTOR hook above,
         // no extra site). 8 gate hooks + 7 base hooks + 7 gate
-        // hooks (P69) + 3 (P70) + 6 (P71) = 31.
+        // hooks (P69) + 3 (P70) + 6 (P71) = 31. Patch 77: this table
+        // is the DELAYED group only — the 10 startup markers live
+        // in kStartupSites[] below and install immediately after
+        // libapp verification (see the Patch 77 comment at the
+        // kMainEntry constants), so the 31/31 line below is still
+        // the delayed group's count, not 41.
         {kOnRequestEntry, &onOnRequest, nullptr, "ONREQ"},
         {kBaseUrlEntry, &onBaseUrlCall, nullptr, "BASEURL-CALL"},
         {kBaseUrlRet, &onBaseUrlRet, nullptr, "BASEURL-RET"},
@@ -2708,12 +3078,14 @@ static void installHooks(uintptr_t base) {
 
 // Watcher thread: polls for libapp.so (Mako loads it lazily via the
 // Flutter engine, after CloneLab's own init), verifies the build,
-// waits kInstallDelayMs (Patch 66: past Dart-isolate startup —
-// installing the instant libapp.so appears intermittently hangs
-// Mako on the splash screen, P63 regression), then installs the 31
-// intercepts. Exits after the 10-minute timeout with a log line if
-// libapp.so never appeared (e.g. Mako is not installed in this
-// virtual user — the common case, not an error).
+// installs the 10 Patch 77 startup markers IMMEDIATELY (main() runs
+// ~0.6 s after verification — the 10 s delay below would make them
+// dead code), waits kInstallDelayMs (Patch 66: past Dart-isolate
+// startup — installing the instant libapp.so appears intermittently
+// hangs Mako on the splash screen, P63 regression), then installs
+// the 31 delayed intercepts. Exits after the 10-minute timeout with
+// a log line if libapp.so never appeared (e.g. Mako is not installed
+// in this virtual user — the common case, not an error).
 static void watcherMain() {
     // Patch 63: the watcher polls with xdl_open, not dlopen(RTLD_NOLOAD).
     // Diagnostics #39 proved dlopen can never match: libapp.so has no
@@ -2789,6 +3161,12 @@ static void watcherMain() {
                                    : "snapshot-hash verified");
     ALOGD("MakoGateHook: libapp.so build verified (%s), base=%p",
           verified == 1 ? "build-id" : "snapshot-hash", (void *) base);
+    // Patch 77: install the 10 startup markers NOW, before the 10 s
+    // delay below. main() runs ~0.6 s after this verification line;
+    // waiting would install the markers after main() finished, so
+    // none of them could ever fire. The 31 delayed hooks still wait
+    // the full 10 s (P66) — only the startup markers are early.
+    installStartupMarkers(base);
     // Patch 66: do NOT install the intercepts yet. libapp.so has
     // just appeared, which is while the Flutter engine is starting
     // the Dart isolate — installing here intermittently hangs Mako
@@ -2797,10 +3175,13 @@ static void watcherMain() {
     // past startup; only the watcher thread sleeps, the app threads
     // are never blocked by this. The wait is logged so the export
     // shows it; the existing "31/31 hooks installed" line (from
-    // installHooks) records when the install actually happened —
-    // the gap between the two lines IS the delay. A login tap
-    // inside the delay is not captured (see the kInstallDelayMs
-    // comment) — the user taps login again after the splash clears.
+    // installHooks) records when the delayed install actually
+    // happened — the gap between the two lines IS the delay. (Patch
+    // 77: the "10/10 startup markers installed" line is BEFORE this
+    // wait — it records the early install, not the delayed one.)
+    // A login tap inside the delay is not captured (see the
+    // kInstallDelayMs comment) — the user taps login again after
+    // the splash clears.
     emitMakoTrace("Mako.Gate.install", "BY_DESIGN",
                   "[MAKO-GATE] libapp.so verified, waiting " +
                   std::to_string(kInstallDelayMs / 1000) +

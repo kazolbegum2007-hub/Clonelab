@@ -5,6 +5,73 @@
 একটাই জিপ। রেপো রুটে আনজিপ করলেই Replace / Add হয়ে যাবে। ভেতরে
 `Clonelab-main/Clonelab-main/` নেস্টেড ফোল্ডার নেই।
 
+## Patch 77 — Mako black screen-এর stall পিন করা: MEASUREMENT ONLY, ফিক্স নয় (2026-12-05)
+
+## কেন — Diagnostics #28
+- P76-র পরেও Mako BLACK — profile-স্বাধীন (user 1 PROFILE-SKIPPED-ও black), FATAL 0, flutter exception 0, Mako.Gate ইভেন্ট 0, Toast 0, SurfaceView লাইন 0।
+- stall-টা libapp.so load-এর পরে, কোনো Dart activity-র আগে: #48 (P71, known-good) libapp verify-র ~০.৬ সেকেন্ড পরেই Dart activity-তে ফেটে পড়ে (DNS, connect, access sweep, Adjust/Netease, sensor, Toast); #28 কখনো করে না। divergence শুরু হয় verify-র ~০.৬ সেকেন্ড পরে — অর্থাৎ Dart `main()`-এর pre-runApp phase বা isolate/engine startup-এর ভেতরে।
+- P76-র GetStorage crash ফিক্স কাজ করেছে: #28:729-এ GOT-হুক করা mkdir/mkdirat data dir-এ ফায়ার করে `EEXIST` ফেরত দিয়েছে, coverage mkdir=1 (install #5)। P76-র সব বদল কোড-পড়ে hang-এর কারণ হিসেবে বাতিল। P72 data-path fake-ই প্রধান সন্দেহের অঞ্চল (#27-র crash প্রমাণ করেছে Dart-এর প্রথম file op-ই fake পথে যায়), কিন্তু ঠিক কোন await আটকে আছে তা প্রমাণিত নয় — তাই measurement, ফিক্স নয়।
+- Mako `main()` (Blutter asm, `whisper/main.dart`, `::main` 0x9e15e0) runApp-এর আগে ক্রমানুসারে await করে: `SystemChrome.setPreferredOrientations`, `SystemChrome.setEnabledSystemUIMode`, `CryptoWorker.init` (Isolate.spawn), `MkStore.init` (GetStorage.init ×2)। MkStore.init-এর পর runApp পর্যন্ত সব sync/fire-and-forget। splash WHITE (Container colour all-1.0 + app icon) — প্রথম frame-এর পরে আটকালে সাদা দেখাত, কালো নয় — কালো মানে প্রথম frame-ই হয়নি।
+- `flutter_callback_cache.json` ENOENT BENIGN (fresh install, #27-তেও ছিল যেখানে Dart তার পরে এগিয়েছিল)।
+
+## ঠিকানা যাচাই (সবগুলো Blutter asm থেকে নিজে পড়ে যাচাই করা)
+| মার্কার | ঠিকানা | asm প্রমাণ |
+|---|---|---|
+| MAIN-ENTRY | 0x9e15e0 | `::main` EnterFrame (`// ** addr: 0x9e15e0`) |
+| MAIN-AFTER-ORIENT | 0x9e1660 | setPreferredOrientations-এর AwaitStub (0x9e165c)-এর পরের প্রথম নির্দেশ — `bl setEnabledSystemUIMode` |
+| MAIN-AFTER-UIMODE | 0x9e1670 | setEnabledSystemUIMode-এর AwaitStub (0x9e166c)-এর পরের প্রথম নির্দেশ |
+| MAIN-AFTER-CRYPTO | 0x9e16d0 | CryptoWorker.init-এর AwaitStub (0x9e16cc)-এর পরের প্রথম নির্দেশ |
+| MAIN-AFTER-MKSTORE | 0x9e1704 | MkStore.init-এর AwaitStub (0x9e1700)-এর পরের প্রথম নির্দেশ — `bl FaceVerify::configure` |
+| MAIN-RUNAPP | 0x9e1780 | `bl runApp` call site |
+| SPLASH-BUILD | 0xb64150 | `_SplashScreenState.build` EnterFrame (`// ** addr: 0xb64150`) — control: প্রথম frame হলেই ফায়ার করে |
+| GSTOR-DIR-OK | 0x6a45cc | `_fileDb`-তে `_getImplicitDir`-এর AwaitStub (0x6a45c8)-এর পরের প্রথম নির্দেশ |
+| GSTOR-EXISTS-YES | 0x6a4558 | `_getFile`-এ `tbz w0, #4, #0x6a4578` (0x6a4554)-এর fall-through — exists==true, create() পথ |
+| GSTOR-EXISTS-NO | 0x6a4578 | একই tbz-র target — exists==false, সরাসরি return |
+- **সংশোধন (একটা ঠিকানা বদলেছে, drop করা হয়নি):** ব্রিফে GSTOR-DIR-OK 0x6a45c8 দেওয়া ছিল — কিন্তু 0x6a45c8 আসলে `bl AwaitStub` নিজেই। ওটায় হুক বসালে await ENTER করার সময় ফায়ার করত — `_getImplicitDir` ফেরার আগে — যা ব্রিফের উদ্দেশ্য ("platform channel কখনো reply করেনি" বনাম "create কখনো ফেরেনি" আলাদা করা) পূরণ করত না। P71-র UID-AWAIT নজির অনুযায়ী (0x718494 = AwaitStub 0x718490-এর পরের প্রথম নির্দেশ) return site 0x6a45cc ব্যবহার করা হয়েছে। কোড-কমেন্ট, LiveTrace header আর NOT_DONE.md-তে এই সংশোধন লেখা আছে।
+- কোনো মার্কার drop করা হয়নি — ১০টার ১০টাই asm-এ যাচাই হয়েছে।
+
+## সবচেয়ে বড় সিদ্ধান্ত — install split (ব্রিফের "31 → 41 সব জায়গায়" নির্দেশ মানা হয়নি, কারণ সহ)
+- ব্রিফ বলেছিল 10 s P66 delay থাকবে, আর install-count literal 31 → নতুন total (41) হবে সব জায়গায়। এই দুটো নির্দেশ একসাথে মানা যায় না: `main()` চলে libapp verify-র ~০.৬ সেকেন্ড পরে — 10 s delay-এ install করলে main() শেষ হওয়ার অনেক পরে হুক বসত, ১০টা মার্কারের একটাও কখনো ফায়ার করতে পারত না। delay-সহ 41-count প্যাচ হতো মৃত কোড।
+- তাই install দুই ভাগে: **১০টা startup মার্কার verify-র পরপরই বসে** (`installStartupMarkers`, একই BuildID/snapshot যাচাই + একই shadowhook-init preamble), আর **৩১টা login-gate হুক আগের মতোই 10 s delay-র পরে বসে** (অপরিবর্তিত, এখনো 31/31)। একটাই 41/41 লাইন কখনো সত্য হতো না — দুই গ্রুপ দুই সময়ে বসে — তাই count আলাদা রাখা হয়েছে: `"[MAKO-GATE] 10/10 startup markers installed"` (immediate) + `"[MAKO-GATE] 31/31 hooks installed"` (~১০ সেকেন্ড পরে)।
+- Early install P63-র প্রশ্নটা আবার তোলে (isolate startup-এর সময় install করলে মাঝে মাঝে splash-এ hang)। কিন্তু P66-র নিজের বিশ্লেষণেই torn-instruction mechanism বাতিল (একটাই atomic 4-byte store), callback-গুলো সবচেয়ে হালকা (একটা emit, register read নেই), আর বিকল্পটা (delayed install) নিশ্চিতভাবে মৃত মার্কার। P77-তে splash-এ hang হলে early install-ই সন্দেহভাজন — install লাইনের timestamp দেখে জানা যাবে।
+- Race caveat (export পড়ার নিয়ম): ফায়ার করা মার্কার নির্ণায়ক; না-ফায়ার করা মার্কার নির্ণায়ক শুধু তখনই, যখন `"10/10 startup markers installed"` লাইনের timestamp main()-এর run-এর (~verify-র ০.৬ সেকেন্ড পরে) আগে। install main()-এর পরে পড়লে আগের মার্কারের অনুপস্থিতি কিছুই প্রমাণ করে না (দেরিতে install)। এই race ছোট করতে watcher poll 500 ms → 100 ms করা হয়েছে (10 মিনিট timeout একই: 6000 × 100 ms); ৩১টা gate হুকের 10 s delay অপরিবর্তিত।
+
+## কী বদলানো হয়েছে (file:line)
+- **`Bcore/src/main/cpp/Hook/MakoGateHook.cpp`:**
+  - নতুন ১০ ঠিকানার constant (`kMainEntry` 0x9e15e0 … `kGstorExistsNo` 0x6a4578) + Patch 77 কমেন্ট ব্লক (stall প্রমাণ, GSTOR-DIR-OK সংশোধন, install split-এর কারণ)।
+  - নতুন ১০টা entry-only marker callback (`doMainEntry` … `doGstorExistsNo`) — P68/P69/P70/P71 নজির: `(void) ctx;` + একটা `emitMakoTrace`, register read নেই, decode নেই; sample key null (প্রতিটা fire লেখা হয়)। প্রতিটা marker প্রথম fire-এ নিজের HookHealth row-ও একবার লেখে (`recordMarkerHealthOnce`, atomic flag — প্রতি marker প্রতি process-এ একটাই JNI up-call)।
+  - নতুন ১০টা `on*` wrapper (errno save/restore + try/catch, আগের wrapper-গুলোর মতো)।
+  - নতুন `kStartupSites[]` + `installStartupMarkers(base)` — 10/10 install লাইন + HookHealth `mako.Gate.startup` verdict (OK "10/10 startup markers installed" / FAILED "failed: ...")।
+  - `watcherMain`: verify-র পরপরই `installStartupMarkers(base)` ডাকা হয়, তারপর আগের মতো 10 s sleep, তারপর `installHooks(base)` (৩১টা, অপরিবর্তিত — 31/31 লাইন, reason আর ALOGD একই)।
+  - `kWatcherPollMs` 500 → 100, `kWatcherTries` 1200 → 6000 (timeout ১০ মিনিট একই)।
+- **`Bcore/src/main/cpp/Hook/MakoGateHook.h`:** "31 proven addresses" → 41 মোট (৩১ delayed + ১০ early); Patch 77 অনুচ্ছেদ (১০ ঠিকানা + decision table + install split); P66 অনুচ্ছেদে 31/31 লাইনের ব্যাখ্যা (delayed install-এর সময়)।
+- **`Bcore/src/main/cpp/Hook/NativeIOHook.cpp`:**
+  - `traceMkdirEntry()` (নতুন) + `my_mkdir` / `my_mkdirat`-এর একদম শুরুতে ডাক — tryRedirect/ensureRedirectedParents-এর আগে। নিজের per-(api,path) key (`NativeIO.mkdir-entry|…` / `NativeIO.mkdirat-entry|…`), shared `NativeIO.mundane` 1/sec bucket-এ ফেলা হয় না — একটা Dart mkdirat-ও সবসময় একটা লাইন দেয়। post-call `traceOpen` লাইন আগের মতোই আছে।
+  - Per-library patch logging: `recordPatchLib()` (mkdir/mkdirat/lstat64/fstatat64 slot patch হলে `"<basename> <symbol>"` — যেমন `libflutter.so mkdirat` — bounded vector-এ রাখে, ১২৮ max, dedup) + `emitPatchLibTrace()` / `emitPatchLibIfNew()` (scan-এর পরে `doInstallLocked` থেকে flush — LiveTrace api `NativeIO.patchlib`, null key, coverage cap-এর বাইরে)। Recording `dl_iterate_phdr` callback-এর ভেতরে — শুধু strcmp + push_back, JNI/file I/O নেই; flush scan-এর বাইরে। ALOGD বাতিল: #28-এ একটাও `NativeIOHook:` logcat লাইন নেই — ALOGD export-এ পৌঁছাত না।
+- **`Bcore/src/main/cpp/BoxCore.cpp`:** দুই নতুন HookHealth verdict — `native.NativeIOHook.mkdir-entry` আর `native.NativeIOHook.patchlib` (OK = real resolved, FAILED = dlsym NULL; non-ARM-এ SKIPPED)।
+- **`Bcore/src/main/java/top/niunaijun/blackbox/app/HookHealth.java`:** ১৩ নতুন EXPECTED row — `mako.Gate.startup` + ১০ marker key (`mako.Gate.MAIN-ENTRY` … `mako.Gate.GSTOR-EXISTS-NO`) + `native.NativeIOHook.mkdir-entry` + `native.NativeIOHook.patchlib`। না-ফায়ার করা marker "not attempted yet"-ই থাকে — সেটাই diagnosis (install লাইনের timestamp-এর সাথে পড়তে হবে)।
+- **`Bcore/src/main/java/top/niunaijun/blackbox/app/LiveTrace.java`:** header ডকে Patch 77 — দুই install লাইন, ১০ মার্কার + decision table, race caveat; coverage অনুচ্ছেদে mkdir-entry + patchlib লাইনের ব্যাখ্যা।
+- **MakoGate ছাড়া আর কোনো আচরণ বদলায়নি:** BuildID + snapshot-hash যাচাই একই, 10 s delay একই, 5000-line cap একই, P72/P73 হুক একই।
+
+## ফোনে যাচাই (প্রমাণের ধাপ) + decision table
+1. Extract-triggered GitHub Actions বিল্ড সবুজ হতে হবে (upload-triggered রান প্রমাণ নয়)।
+2. Mako fresh install করে খুলুন, ~১৫ সেকেন্ড অপেক্ষা করুন, তারপরপরই Diagnostics export নিন (দেরি করলে ring buffer থেকে মুহূর্তটা হারিয়ে যাবে)।
+3. প্রথমে দুই install লাইনের timestamp দেখুন: `"[MAKO-GATE] libapp.so build verified …"` → তারপর `"[MAKO-GATE] 10/10 startup markers installed"` (verify-র ~০.১–০.৫ সেকেন্ড পরে হওয়া উচিত) → ~১০ সেকেন্ড পরে `"[MAKO-GATE] 31/31 hooks installed"`। 10/10 লাইন না থাকলে startup মার্কার বসেইনি — সেটাই প্রথম সমস্যা।
+4. তারপর marker sequence পড়ুন — **শেষ যে marker ফায়ার করেছে, সেটাই stall point:**
+   - MAIN-ENTRY কখনো ফায়ার করেনি (আর 10/10 লাইন main()-এর আগেই ছিল) → isolate কখনো main()-এ ঢোকেনি।
+   - MAIN-AFTER-ORIENT ফায়ার করেছে, MAIN-AFTER-UIMODE করেনি → stall `setPreferredOrientations` await-এ।
+   - MAIN-AFTER-UIMODE ফায়ার করেছে, MAIN-AFTER-CRYPTO করেনি → stall `setEnabledSystemUIMode` await-এ।
+   - MAIN-AFTER-CRYPTO ফায়ার করেছে, MAIN-AFTER-MKSTORE করেনি → stall `CryptoWorker.init` (Isolate.spawn) বা `MkStore.init` — GSTOR লাইন দেখুন: GSTOR-DIR-OK ফায়ার করলে `_getImplicitDir` ফিরেছে, stall তার পরে (`_getPath`/create); GSTOR-DIR-OK না ফায়ার করলে platform channel reply-ই আসেনি; GSTOR-EXISTS-YES/NO দেখায় `_getFile` কোন শাখা নিয়েছে।
+   - MAIN-AFTER-MKSTORE ফায়ার করেছে, MAIN-RUNAPP করেনি → stall sync stretch-এ (`FaceVerify.configure` / `Get.put` / `ThemeService.load`)।
+   - MAIN-RUNAPP ফায়ার করেছে, SPLASH-BUILD করেনি → runApp চলেছে কিন্তু প্রথম frame হয়নি।
+   - SPLASH-BUILD ফায়ার করেছে → প্রথম frame তৈরি হয়েছিল — black-screen রিপোর্টটা আবার যাচাই করতে হবে (হয়তো splash-এর পরের screen-এ stall)।
+5. `NativeIO.patchlib` লাইনে `libflutter.so mkdirat` / `libflutter.so lstat64` আছে কিনা দেখুন — থাকলে slot libflutter-এ পড়েছে প্রমাণিত; না থাকলে + mkdir=0 হলে slot কখনো libflutter-এ পড়েনি। `NativeIO.mkdirat-entry` লাইনে Dart-এর mkdirat কলটা (fake পথ) দেখা যাবে।
+6. Hook Health-এ `mako.Gate.startup` OK + ফায়ার করা marker-গুলোর row OK থাকবে; না-ফায়ার করা marker "not attempted yet"।
+
+## প্রমাণের অবস্থা (সৎভাবে)
+- **এখানে কম্পাইল করা হয়নি; প্রমাণ শুধু পরের সবুজ extract-triggered GitHub Actions বিল্ড + ফোনে fresh Diagnostics এক্সপোর্ট।** এই VM-এ JDK/Android SDK/NDK নেই।
+- **এই প্যাচ black screen সারায় না — শুধু মাপে।** দাবি শুধু "কোড লেখা, স্ক্যান করা, zip যাচাই করা" — "কাজ করে" নয়। কোন marker ফায়ার করে, সেটাই পরের ফিক্সের সিদ্ধান্ত দেবে।
+
 ## Patch 76 — Mako black screen ফিক্স: redirected mkdirat-এর missing parent বানানো + fstatat/lstat64 যাচাই (2026-12-05)
 
 ## কেন — Diagnostics #27

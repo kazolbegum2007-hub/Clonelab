@@ -427,6 +427,30 @@ static void traceOpen(const char *api, const char *orig, const char *redir,
     }
 }
 
+// Patch 77: entry trace for mkdir/mkdirat — emitted at the VERY TOP
+// of the wrapper, BEFORE tryRedirect/ensureRedirectedParents runs.
+// The post-call traceOpen above files the path under the shared
+// "NativeIO.mundane" 1/sec bucket when it is mundane, so a single
+// Dart mkdirat is routinely swallowed — #28 has no mkdir line
+// despite the hook firing (#28:729 shows the GOT-hooked call
+// returning EEXIST). The entry line uses its OWN per-(api,path)
+// key, never the mundane bucket, so one call always produces one
+// line. Same 5000/process native cap as the other native lines;
+// the value is the caller's path only (no redirect target — the
+// redirect has not run yet; the post-call line still carries it).
+// For mkdirat the raw path is logged (a dirfd-relative path stays
+// relative here — the post-call line shows the resolved absolute
+// path). No libc call that could set errno happens here, and the
+// emit runs before any errno-meaningful work.
+static void traceMkdirEntry(const char *api, const char *path) {
+    if (path == nullptr || isDiagnosticsPath(path)) return;
+    if (!traceGate()) return;  // cheap pre-check before building strings
+    std::string value(path);
+    if (value.size() > 48u) value.resize(48u);
+    std::string key = std::string(api) + "|" + path;
+    emitNativeTrace(api, "BY_DESIGN", value, true, "entry", key);
+}
+
 // Same as traceOpen, but only for sensitive paths — stat/access on a
 // mundane path stays silent (volume: stat is called on every file the
 // app touches). Sample key is always per (api,path).
@@ -772,6 +796,8 @@ static void ensureRedirectedParents(const char *redir) {
 }
 
 int my_mkdir(const char *path, mode_t mode) {
+    // Patch 77: entry trace BEFORE tryRedirect (see traceMkdirEntry).
+    traceMkdirEntry("NativeIO.mkdir-entry", path);
     const char *redir = tryRedirect(path);
     // Patch 76: a redirected mkdir whose real parent does not exist
     // yet fails ENOENT even though the leaf itself is creatable —
@@ -795,6 +821,8 @@ int my_mkdir(const char *path, mode_t mode) {
 }
 
 int my_mkdirat(int dirfd, const char *path, mode_t mode) {
+    // Patch 77: entry trace BEFORE resolveAtPath/tryRedirect.
+    traceMkdirEntry("NativeIO.mkdirat-entry", path);
     if (path == nullptr) {
         return real_mkdirat(dirfd, path, mode);
     }
@@ -2353,6 +2381,46 @@ HookEntry g_entries[] = {
 // holding g_installMutex) + install-time snapshot below, so the
 // export can show "install-time: N" next to the live total.
 static std::atomic<int> g_entryPatchCounts[sizeof(g_entries) / sizeof(g_entries[0])] = {};
+// Patch 77: per-library patch log for the four Mako black-screen
+// symbols (mkdir/mkdirat/lstat64/fstatat64). The aggregate counters
+// cannot answer "did the slot land in libflutter.so?" — #28's
+// "mkdirat slots patched: 0 total" at install-time vs "mkdir=1" in
+// a later coverage line proved the aggregates are unreadable
+// without the lib name. One entry per (lib, symbol), recorded in
+// hookCallback when the slot is patched, flushed as LiveTrace
+// lines (api NativeIO.patchlib, value "<basename> <symbol>") after
+// the scan in doInstallLocked. ALOGD was REJECTED for this:
+// Diagnostics #28 contains zero "NativeIOHook:" logcat lines, so
+// an ALOGD line would never reach the export. Bounded: 128 entries
+// max (one per lib per symbol — a lib has at most one GOT slot per
+// symbol, and the sentinel cache skips already-patched libs, so
+// re-patching only happens after dlclose). Recording runs inside
+// dl_iterate_phdr (linker lock held): only strcmp + a bounded
+// vector push_back, no JNI, no file I/O — the flush does the JNI,
+// outside the scan.
+static std::vector<std::string> g_patchLibLog;
+static size_t s_patchLibFlushed = 0;
+static const size_t kPatchLibLogMax = 128;
+
+// Patch 77: record one (lib, symbol) patch event. Only the four
+// symbols above; anything else returns before allocating. The lib
+// name is the basename only ("/data/app/.../lib/arm64/libflutter.so"
+// -> "libflutter.so") so the LiveTrace value stays short.
+static void recordPatchLib(const char *path, const char *symbol) {
+    if (path == nullptr || symbol == nullptr) return;
+    if (strcmp(symbol, "mkdir") != 0 && strcmp(symbol, "mkdirat") != 0 &&
+        strcmp(symbol, "lstat64") != 0 && strcmp(symbol, "fstatat64") != 0) {
+        return;
+    }
+    const char *base = strrchr(path, '/');
+    base = base != nullptr ? base + 1 : path;
+    std::string entry = std::string(base) + " " + symbol;
+    for (size_t i = 0; i < g_patchLibLog.size(); ++i) {
+        if (g_patchLibLog[i] == entry) return;  // already logged
+    }
+    if (g_patchLibLog.size() >= kPatchLibLogMax) return;
+    g_patchLibLog.push_back(entry);
+}
 // Per-symbol counts right after the FIRST install() scan finished.
 // Written once, under g_installMutex, before s_installRan is stored
 // (release) — readers that see s_installRan==true (acquire) see the
@@ -2713,6 +2781,9 @@ int hookCallback(struct dl_phdr_info *info, size_t, void *data) {
                     writeGotEntry(got, e.hook);
                     // Patch 49: per-symbol patch count for HookHealth.
                     g_entryPatchCounts[&e - g_entries]++;
+                    // Patch 77: per-lib patch log (mkdir/mkdirat/
+                    // lstat64/fstatat64 only — see recordPatchLib).
+                    recordPatchLib(path, e.name);
                     if (firstGot == 0) {
                         firstGot = reinterpret_cast<uintptr_t>(got);
                         firstVal = e.hook;
@@ -2775,6 +2846,52 @@ static bool emitCoverageTrace(const std::string &value) {
     }
     s_inNativeLog = false;
     return emitted;
+}
+
+// Patch 77: one NativeIO.patchlib LiveTrace line per newly patched
+// (lib, symbol) pair — same JNI up-call as emitCoverageTrace (null
+// sample key: always writes, never sampled), but its own api so the
+// lines are greppable, and NOT counted against the coverage
+// emission cap (the entries are already bounded at 128 total).
+// Returns true iff the up-call ran; false (tracing off) leaves the
+// entries unflushed so the next scan retries them.
+static bool emitPatchLibTrace(const std::string &value) {
+    if (s_inNativeLog) return false;
+    if (!traceGate()) return false;
+    s_inNativeLog = true;
+    bool emitted = false;
+    JNIEnv *env = getTraceEnv();
+    if (env != nullptr && g_liveTraceClass != nullptr && g_recordSampledMid != nullptr) {
+        jstring japi = env->NewStringUTF("NativeIO.patchlib");
+        jstring jsource = env->NewStringUTF("BY_DESIGN");
+        jstring jvalue = env->NewStringUTF(value.c_str());
+        jstring jreason = env->NewStringUTF("patchlib");
+        if (japi != nullptr && jsource != nullptr && jvalue != nullptr && jreason != nullptr) {
+            env->CallStaticVoidMethod(g_liveTraceClass, g_recordSampledMid,
+                                      japi, jsource, jvalue,
+                                      JNI_TRUE, jreason, nullptr);
+            emitted = true;
+        }
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        if (japi != nullptr) env->DeleteLocalRef(japi);
+        if (jsource != nullptr) env->DeleteLocalRef(jsource);
+        if (jvalue != nullptr) env->DeleteLocalRef(jvalue);
+        if (jreason != nullptr) env->DeleteLocalRef(jreason);
+    }
+    s_inNativeLog = false;
+    return emitted;
+}
+
+// Patch 77: flush patch-lib entries recorded since the last flush.
+// Only runs under g_installMutex from doInstallLocked (after the
+// scan, outside dl_iterate_phdr). Stops at the first failed emit
+// so the remainder is retried on the next scan.
+static void emitPatchLibIfNew() {
+    if (!s_traceReady.load(std::memory_order_acquire)) return;
+    while (s_patchLibFlushed < g_patchLibLog.size()) {
+        if (!emitPatchLibTrace(g_patchLibLog[s_patchLibFlushed])) return;
+        ++s_patchLibFlushed;
+    }
 }
 
 // Patch 50: emit a coverage line after a scan, but only when the
@@ -2923,6 +3040,9 @@ void doInstallLocked() {
     }
     ALOGD("NativeIOHook: scanned %d libraries (%d new)", counters.processed, counters.newLibs);
     emitCoverageIfChanged(firstInstall);
+    // Patch 77: flush per-lib patch lines recorded by this scan
+    // (NativeIO.patchlib — "libflutter.so mkdirat" etc.).
+    emitPatchLibIfNew();
 }
 
 } // namespace

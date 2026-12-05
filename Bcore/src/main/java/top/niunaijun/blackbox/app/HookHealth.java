@@ -199,6 +199,18 @@ public final class HookHealth {
             // below rewrites the OK reason with live counts.
             {"System properties / native", "native.NativeIOHook.mkdirat", "not attempted yet"},
             {"System properties / native", "native.NativeIOHook.lstat64", "not attempted yet"},
+            // Patch 77: mkdir/mkdirat ENTRY tracing — the
+            // top-of-wrapper emit (NativeIO.mkdir-entry /
+            // NativeIO.mkdirat-entry) that proves the wrapper fired
+            // even when the post-call line folds into the mundane
+            // bucket; and per-library patch logging — one
+            // NativeIO.patchlib LiveTrace line per newly patched
+            // (lib, symbol) pair for mkdir/mkdirat/lstat64/
+            // fstatat64. Both verdicts are recorded by BoxCore
+            // (recordNativeSymbolHealth) at enableIO; the
+            // LiveTrace lines themselves are the proof they fire.
+            {"System properties / native", "native.NativeIOHook.mkdir-entry", "not attempted yet"},
+            {"System properties / native", "native.NativeIOHook.patchlib", "not attempted yet"},
             {"System properties / native", "native.NativePropertyHook.install", "not attempted yet"},
             {"System properties / native", "fake.fakeSystemProperties", "phase-2 wiring pending (BActivityThread.handleBindApplication)"},
             {"System properties / native", "fake.fakeWlanMac", "phase-2 wiring pending (BActivityThread.handleBindApplication)"},
@@ -330,11 +342,31 @@ public final class HookHealth {
             // side (watcher started / skipped-not-Mako / failed);
             // "mako.Gate.libapp" and "mako.Gate.hooks" are recorded
             // from native (libapp.so found + build check, and the
-            // 31 intercepts installed). Mako-only — every other
-            // package stays SKIPPED on all three keys.
+            // 31 delayed intercepts installed). Mako-only — every
+            // other package stays SKIPPED on all three keys.
+            // Patch 77: the 10 startup markers (main() awaits +
+            // splash build + GetStorage._fileDb) install IMMEDIATELY
+            // after libapp verification — "mako.Gate.startup" is
+            // their install verdict (10/10), and each marker
+            // records its own row once when it first fires (OK +
+            // address); a marker that never fires stays "not
+            // attempted yet", which is itself the diagnosis (stall
+            // before it — read it together with the install line's
+            // timestamp, see the LiveTrace header).
             {"Mako gate", "mako.Gate.install", "not attempted yet"},
             {"Mako gate", "mako.Gate.libapp", "not attempted yet"},
             {"Mako gate", "mako.Gate.hooks", "not attempted yet"},
+            {"Mako gate", "mako.Gate.startup", "not attempted yet"},
+            {"Mako gate", "mako.Gate.MAIN-ENTRY", "not attempted yet"},
+            {"Mako gate", "mako.Gate.MAIN-AFTER-ORIENT", "not attempted yet"},
+            {"Mako gate", "mako.Gate.MAIN-AFTER-UIMODE", "not attempted yet"},
+            {"Mako gate", "mako.Gate.MAIN-AFTER-CRYPTO", "not attempted yet"},
+            {"Mako gate", "mako.Gate.MAIN-AFTER-MKSTORE", "not attempted yet"},
+            {"Mako gate", "mako.Gate.MAIN-RUNAPP", "not attempted yet"},
+            {"Mako gate", "mako.Gate.SPLASH-BUILD", "not attempted yet"},
+            {"Mako gate", "mako.Gate.GSTOR-DIR-OK", "not attempted yet"},
+            {"Mako gate", "mako.Gate.GSTOR-EXISTS-YES", "not attempted yet"},
+            {"Mako gate", "mako.Gate.GSTOR-EXISTS-NO", "not attempted yet"},
     };
 
     /** Group for one dynamic Xposed module line. */

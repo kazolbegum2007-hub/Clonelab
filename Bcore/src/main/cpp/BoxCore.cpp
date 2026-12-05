@@ -369,6 +369,21 @@ void enableIO(JNIEnv *env, jclass clazz) {
         // separate lstat64 count (fstatat=N covers the Dart
         // existence check; lstat64 rides the same patcher).
         recordNativeSymbolHealth(env, "native.NativeIOHook.lstat64", "lstat64");
+        // Patch 77: mkdir/mkdirat ENTRY tracing — the top-of-wrapper
+        // emit (NativeIO.mkdir-entry / NativeIO.mkdirat-entry) that
+        // proves the wrapper fired even when the post-call line is
+        // folded into the mundane bucket. Same verdict rules as
+        // mkdirat above ("mkdirat" representative — the entry emit
+        // lives in both my_mkdir and my_mkdirat); the first entry
+        // line in LiveTrace is the proof it fires.
+        recordNativeSymbolHealth(env, "native.NativeIOHook.mkdir-entry", "mkdirat");
+        // Patch 77: per-library patch logging — one NativeIO.patchlib
+        // LiveTrace line per newly patched (lib, symbol) pair for
+        // mkdir/mkdirat/lstat64/fstatat64 (flushed by doInstallLocked
+        // after each scan). Same verdict rules; "mkdirat" is the
+        // representative symbol and the patchlib lines themselves
+        // are the proof it fires.
+        recordNativeSymbolHealth(env, "native.NativeIOHook.patchlib", "mkdirat");
 #else
         recordHookHealth(env, "native.NativeIOHook.install", "SKIPPED",
                 "no GOT patch on this arch (arm64 / 32-bit ARM only)");
@@ -387,6 +402,10 @@ void enableIO(JNIEnv *env, jclass clazz) {
         recordHookHealth(env, "native.NativeIOHook.mkdirat", "SKIPPED",
                 "no GOT patch on this arch (arm64 / 32-bit ARM only)");
         recordHookHealth(env, "native.NativeIOHook.lstat64", "SKIPPED",
+                "no GOT patch on this arch (arm64 / 32-bit ARM only)");
+        recordHookHealth(env, "native.NativeIOHook.mkdir-entry", "SKIPPED",
+                "no GOT patch on this arch (arm64 / 32-bit ARM only)");
+        recordHookHealth(env, "native.NativeIOHook.patchlib", "SKIPPED",
                 "no GOT patch on this arch (arm64 / 32-bit ARM only)");
 #endif
         // Patch 26: shadowhook_init + bytehook_init + the four
