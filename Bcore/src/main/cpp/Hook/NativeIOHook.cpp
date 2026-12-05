@@ -440,8 +440,11 @@ static void traceOpen(const char *api, const char *orig, const char *redir,
 // redirect has not run yet; the post-call line still carries it).
 // For mkdirat the raw path is logged (a dirfd-relative path stays
 // relative here — the post-call line shows the resolved absolute
-// path). No libc call that could set errno happens here, and the
-// emit runs before any errno-meaningful work.
+// path). Patch 79: the old claim that no libc call here could set
+// errno was wrong — traceGate's ::access can set it (and std::string
+// allocation can too). Harmless: the emit runs before any
+// errno-meaningful work, and the wrappers recapture errno after the
+// real call (savedErrno).
 static void traceMkdirEntry(const char *api, const char *path) {
     if (path == nullptr || isDiagnosticsPath(path)) return;
     if (!traceGate()) return;  // cheap pre-check before building strings
@@ -464,8 +467,11 @@ static bool isDataPath(const char *path) {
 // "NativeIO.mundane" 1/sec bucket), so one Dart call always
 // produces one line. The value is the caller's path only (no
 // redirect target — the redirect has not run yet at entry; the
-// post-call line still carries it). No libc call that could set
-// errno happens here.
+// post-call line still carries it). Patch 79: the old claim that no
+// libc call here could set errno was wrong — traceGate's ::access
+// can set it (and std::string allocation can too). Harmless: this
+// entry trace runs before the real call, and the wrappers recapture
+// errno after it (savedErrno).
 static void traceDataPathEntry(const char *api, const char *path) {
     if (path == nullptr || !isDataPath(path) || isDiagnosticsPath(path)) return;
     if (!traceGate()) return;  // cheap pre-check before building strings
@@ -2554,6 +2560,20 @@ static size_t dynSymCount(uintptr_t symtabAddr, uintptr_t strtabAddr,
                     }
                     if (static_cast<size_t>(idx) + 1 > highest) {
                         highest = static_cast<size_t>(idx) + 1;
+                    }
+                    // Patch 79: bound the chain read by the dynsym count
+                    // already derived above (layout upper bound / DT_HASH
+                    // nchain are exact). A corrupt chain whose terminator
+                    // bit never sets would otherwise walk idx up to ~1M
+                    // and read up to ~4 MB past the chains array — past a
+                    // small lib's mapping (SIGSEGV in the install thread).
+                    // A genuine hashed index is always < the true dynsym
+                    // count, so idx >= count means corrupt. When count == 0
+                    // the GNU walk is the only source — keep the step cap
+                    // and accept the residual risk.
+                    if (count != 0 && static_cast<size_t>(idx) >= count) {
+                        ok = false;  // corrupt table — ignore this source
+                        break;
                     }
                     if ((chains[idx - symoffset] & 1u) != 0) break;
                     ++idx;

@@ -164,10 +164,16 @@ void init(JNIEnv *env, jobject clazz, jint api_level) {
 
 void addIORule(JNIEnv *env, jclass clazz, jstring target_path,
                jstring relocate_path) {
-    // Patch 78: the two GetStringUTFChars buffers were never
-    // released (leaked once per rule at setup). IO::addRule copies
-    // both strings into RelocateInfo (std::string assignment), so
-    // the buffers may be released right after the call.
+    // Patch 79 (fixes the P78 regression): the two GetStringUTFChars
+    // buffers may be released here ONLY because IO::addRule copies
+    // both strings into RelocateInfo — and since Patch 79 the
+    // fields really are std::string, so the assignment copies.
+    // P78 released the buffers on a false claim ("std::string
+    // assignment") while the fields were still raw const char*:
+    // addRule stored the pointers, the release freed them, and
+    // redirectPath's strstr never matched again — the whole native
+    // redirect died (Diagnostics #31). Never release these buffers
+    // unless RelocateInfo owns a copy of the strings.
     const char *targetChars = env->GetStringUTFChars(target_path, JNI_FALSE);
     const char *relocateChars = env->GetStringUTFChars(relocate_path, JNI_FALSE);
     IO::addRule(targetChars, relocateChars);

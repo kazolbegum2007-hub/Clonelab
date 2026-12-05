@@ -5,6 +5,31 @@
 একটাই জিপ। রেপো রুটে আনজিপ করলেই Replace / Add হয়ে যাবে। ভেতরে
 `Clonelab-main/Clonelab-main/` নেস্টেড ফোল্ডার নেই।
 
+## Patch 79 — P78-র use-after-free regression ফিক্স: RelocateInfo-র ফিল্ড এখন আসল std::string (2026-12-05)
+
+## কী ভেঙেছিল — Diagnostics #31-র প্রমাণ
+- P78 বসানোর পর Mako আর লগইন স্ক্রিনে যায় না: fresh Mako-তে `libflutter.so fstatat64` + `libflutter.so lstat64` patchlib লাইন আসে (dynSymCount কাজ করছে — প্রমাণিত), কিন্তু native redirect মৃত: fake data পথে fstatat64 → ENOENT, mkdirat → EACCES (x227 কল), আর logcat-এ পরিষ্কার throw: `PathAccessException: Creation failed, path = '/data/user/0/com.matchu.machat' (OS Error: Permission denied, errno = 13)` — `GetStorage._init:49 ← MkStore.init:16 ← main:72`। CREATE-PATH ফায়ার করে; CREATE-RET / OPEN-DONE / MKSTORE / RUNAPP / SPLASH কখনো ফায়ার করে না।
+- **আসল কারণ (কোড নিজে পড়ে যাচাই, অনুমান নয়):** `IO.h`-তে `struct RelocateInfo { const char *targetPath; const char *relocatePath; };` — RAW pointer, std::string নয়। `IO.cpp`-র `IO::addRule` শুধু pointer দুটো store করে (`info.targetPath = targetPath;` — কোনো copy নেই)। আর P78-র `BoxCore.cpp`-র `addIORule` `IO::addRule(...)`-র ঠিক পরেই দুটো `ReleaseStringUTFChars` বসিয়েছিল, কমেন্টে দাবি করে "IO::addRule copies both strings into RelocateInfo (std::string assignment)" — এই দাবি **মিথ্যা**। Release করতেই rule-গুলো যে মেমোরির দিকে তাকিয়ে ছিল, সেটা free হয়ে যায় → use-after-free → `redirectPath`-এর `strstr(__path, info.targetPath)` আর কখনো match করে না → প্রতিটা পথ untranslated পেরিয়ে যায় → redirect মৃত। P78-র NOT_DONE-তে লেখা ছিল "যাচাই করা হয়েছে (`IO.cpp`-তে `std::string` assignment)" — সেটাও ভুল ছিল; `IO.cpp`-তে কোনো std::string ছিলই না।
+- P78-র `g_relocateMutex` নির্দোষ — ছোঁয়া হয়নি। `dynSymCount` ফিক্স প্রমাণিতভাবে কাজ করছে — ছোঁয়া হয়নি। GSTOR rename + OPEN-DONE কাজ করছে — ছোঁয়া হয়নি।
+
+## কী বদলানো হয়েছে — অপশন (b) PROPER, কারণ call-site মাত্র দুটো
+- `RelocateInfo`-র দুই ফিল্ড পড়ে এমন জায়গা গোটা কোডবেসে (working copy + base দুটোতেই grep) মাত্র দুটো: `IO.cpp`-র `redirectPath` (strstr + `replace` কল) আর `IO::addRule` (assignment)। কোনো জায়গা ফিল্ডগুলোর address নেয় না, pointer store করে না। `replace()`-র signature `const char*` — তাই `.c_str()` দিলেই হয়। এই কারণে (b) নিরাপদ; (a) minimal (leak ফিরিয়ে আনা) দরকার পড়েনি।
+- `Bcore/src/main/cpp/IO.h` (base থেকে নেওয়া, working copy-তে ছিল না — নতুন ফাইল হিসেবে delta-তে যাচ্ছে): `#include <string>` যোগ, দুই ফিল্ড `const char*` → `std::string`। এখন `addRule`-র assignment আসলেই string copy করে, তাই JNI buffer release করা নিরাপদ। কেন buffer কখনো release করা যাবে না (যদি field আবার raw pointer হয়) — সেই সতর্কতা কমেন্টে লেখা আছে।
+- `Bcore/src/main/cpp/IO.cpp`: `redirectPath`-এ দুটো জায়গায় `info.targetPath.c_str()` / `info.relocatePath.c_str()`; `addRule`-তে Patch 79 কমেন্ট — assignment এখন copy করে, এটাই `addIORule`-র release-কে নিরাপদ করে।
+- `Bcore/src/main/cpp/BoxCore.cpp`: `addIORule`-র ভুল কমেন্ট বদলে সত্যিটা লেখা — buffer release নিরাপদ **শুধু** RelocateInfo string-এর কপি রাখে বলেই; ভবিষ্যতে কেউ field আবার raw pointer করলে release করা যাবে না। Release কল দুটো যেমন ছিল তেমনই আছে (এখন নিরাপদ)। এর বাইরে `BoxCore.cpp` / `IO.cpp` / `IO.h`-তে আর কিছু বদলানো হয়নি।
+- নতুন কোনো হুক নেই, তাই HookHealth-এ নতুন row নেই — EXPECTED list ছোঁয়া হয়নি।
+- কোঅর্ডিনেটর-স্তরের বাড়তি ফিক্স (অডিটের F2): `dynSymCount()`-র DT_GNU_HASH chain walk-এ guard বসানো — corrupt chain-এ terminator bit না এলে `idx` ~1M পর্যন্ত হেঁটে chains array-র ~4 MB পরের মেমোরি পড়ত (ছোট lib-এর mapping পেরিয়ে install thread-এ SIGSEGV হতো)। এখন আগে বের করা dynsym count দিয়ে বাঁধা (`count != 0` হলে `idx >= count` মানেই corrupt)। `count == 0` হলে পুরোনো step cap-ই থাকে — residual risk NOT_DONE-এ।
+- x227-র সমাধান (অডিট প্রমাণিত, ফিক্স লাগেনি): x227 আসলে `NativeIO.mundane` aggregate bucket-এর fold count — একটাই mkdirat হয়েছিল, বাকি 226টা ছিল আগের ১ সেকেন্ডের উইন্ডোতে চাপা পড়া অন্য mundane কল (font storm)। Dart retry নয় (mkdirat-entry লাইন একটাই), re-entrancy loop নয় (`ensureRedirectedParents` wrapper-কে re-enter করে না)।
+- ডক নিট: LiveTrace-এর RACE CAVEAT-এ "10/10" → "11/11"; `NativeIO.mkdirat` লাইনের xN যে পুরো mundane bucket-এর count (mkdirat কলের নয়) — সেই বাক্যটা header-এ যোগ করা; `traceMkdirEntry`/`traceDataPathEntry`-র ভুল errno কমেন্ট ঠিক করা।
+
+## Patch 79 টেস্ট করার তালিকা (ফোনে)
+1. সবুজ extract-triggered GitHub Actions বিল্ড (upload-triggered রানের সবুজ বিল্ড প্রমাণ নয়)।
+2. P79 বিল্ড ফোনে রেখে fresh Mako খুলে ~১৫ সেকেন্ড অপেক্ষা, তারপর সাথে সাথে Diagnostics এক্সপোর্ট।
+3. Mako লগইন স্ক্রিনে যায় কিনা — এটাই সিদ্ধান্তমূলক প্রমাণ।
+4. সহায়ক প্রমাণ: `libflutter.so fstatat64` + `libflutter.so lstat64` patchlib লাইন (P78-তেও ছিল), আর এবার CREATE-RET + OPEN-DONE ফায়ার করে কিনা — CREATE-RET ফায়ার করলেই redirect আবার বেঁচে আছে।
+5. Mako-র `Network not stable` toast না থাকা, আর `GetStorage` PathAccessException আর না আসা।
+6. redirectTarget লাইনগুলো আবার পরিষ্কার কিনা — #31-তে redirect করা পথগুলোতে অদ্ভুত অক্ষর (garble) ঢুকেছিল (dangling rule buffer-এর চিহ্ন); P79-তে সেটা আর থাকার কথা নয়।
+
 ## Patch 78 — Mako black screen ফিক্স: GOT scan-এর ভুল সীমা (STRSZ) সারানো + fstatat64/lstat64 slot libflutter-এ বসানো (2026-12-05)
 
 ## কেন — Diagnostics #30-র smoking gun

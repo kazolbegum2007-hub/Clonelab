@@ -62,8 +62,10 @@ const char *IO::redirectPath(const char *__path) {
     list<IO::RelocateInfo>::iterator iterator;
     for (iterator = relocate_rule.begin(); iterator != relocate_rule.end(); ++iterator) {
         IO::RelocateInfo info = *iterator;
-        if (strstr(__path, info.targetPath) && !strstr(__path, "/blackbox/")) {
-            char *ret = replace(__path, info.targetPath, info.relocatePath);
+        // Patch 79: RelocateInfo fields are std::string now — pass
+        // c_str() where replace()/strstr() need const char*.
+        if (strstr(__path, info.targetPath.c_str()) && !strstr(__path, "/blackbox/")) {
+            char *ret = replace(__path, info.targetPath.c_str(), info.relocatePath.c_str());
             // ALOGD("redirectPath %s  => %s", __path, ret);
             return ret;
         }
@@ -92,6 +94,12 @@ jobject IO::redirectPath(JNIEnv *env, jobject path) {
 void IO::addRule(const char *targetPath, const char *relocatePath) {
     // Patch 78: locked (see g_relocateMutex) — redirectPath may be
     // iterating on an app thread while setup adds a rule.
+    // Patch 79: RelocateInfo fields are std::string, so these two
+    // assignments COPY the strings into the rule. That is what
+    // makes BoxCore.cpp's addIORule safe to release its JNI
+    // buffers right after this call — with the old raw pointers
+    // the release freed the rule strings (use-after-free, P78
+    // regression; Diagnostics #31).
     std::lock_guard<std::mutex> lock(g_relocateMutex);
     IO::RelocateInfo info{};
     info.targetPath = targetPath;
