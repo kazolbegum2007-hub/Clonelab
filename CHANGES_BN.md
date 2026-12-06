@@ -5,6 +5,30 @@
 একটাই জিপ। রেপো রুটে আনজিপ করলেই Replace / Add হয়ে যাবে। ভেতরে
 `Clonelab-main/Clonelab-main/` নেস্টেড ফোল্ডার নেই।
 
+## Patch 84 — shared-storage কলে সবসময় host uid (vcam ভিডিও সেটের documents ব্লক) (2026-12-06)
+
+## কেন — Diagnostics #14/#15-র প্রমাণ
+- P83-র গেট খোলা — Mako-র `activevideo/current` query ok=OK, `diagnostics/events` insert ok=OK, কোনো "Denied caller" নেই। কিন্তু ভিডিও সেট হয় না, তাই `openFile` লাইন আসে না। #15-তে একই ভিডিও (469300) আবার বাছা হয়েছে (13:35:17): documents query ok=FAIL → `ContentProviderStub.query` ERROR `java.lang.SecurityException: Calling uid: 10812 doesn't match source uid: 10002` → `ContentProviderStub.openTypedAssetFile` ERROR (একই)। #15-তে "has no access" লাইন আর একটাও নেই — অর্থাৎ Photos/videos অনুমতি ফিরিয়ে দেওয়া হয়েছে, MediaStore-র বাধা গেছে; **uid mismatch-টাই এখন ভিডিও সেটের একমাত্র বাধা।**
+- **মেকানিজম (কোড পড়ে যাচাই):** আসল সিস্টেম provider (ফোনের MediaStore / documents provider) system প্রসেসে চলে — সেখানে Binder hook নেই, তাই তার `enforceCallingUid()` আসল caller uid (host uid 10812) দেখে। AttributionSource-এ 10002 (কলারের virtual uid) থাকলে ঠিক এই SecurityException। #12-তে একই ভিডিওর documents query ok=OK হয়েছিল (P81, অনুমতি দেওয়া) — delegate পথের stub কোড P81→P83 হুবহু এক, তাই #14/#15-তে 10002 কেন এলো তা কোড পড়ে ধরা যায়নি। সেই জন্য ফিক্সটা acquisition পথে নয়, **stub-এর ভেতরে** — কোন wrapper stub-টা বানিয়েছে তা আর matter করে না।
+- **ছোঁয়া হয়নি (ইচ্ছে করে):** `ContentProviderDelegate.update`-এ documents authority-গুলোকে `SystemProviderStub`-এর দিকে ঘোরানো হয়নি — ওটা শুধু delegate পথ ঠিক করত, আর ব্যর্থ stub-টা delegate-র ছিল কিনা তা অপ্রমাণিত। stub-লেভেল ফিক্স দুই পথই ঢাকে। `NativeCore.getCallingUid` (P83 hook), `IActivityManagerProxy`-র wrapper কল, `SystemProviderStub` (আগেই host uid), vcam অ্যাপ, কোনো allow-list, কোনো authority তালিকা — কিছুই ছোঁয়া হয়নি।
+
+## কী বদলানো হয়েছে
+- `Bcore/src/main/java/top/niunaijun/blackbox/fake/service/context/providers/ContentProviderStub.java` (`fixProviderArgs` — একটাই ফাইল): uid বাছার আগে args থেকে প্রথম `android.net.Uri` খোঁজা হয় (একই ফাইলের `traceProviderCall`/`firstUri`-র মতো — position-independent, কারণ arg layout Android ভার্সনভেদে বদলায়)। Uri-র authority shared-storage তালিকায় থাকলে (`media`, `downloads`, `com.android.externalstorage.documents`, `com.android.providers.media.documents`, `com.android.providers.downloads.documents` — আগের `isSharedStorageAuthority()`, নতুন কিছু নয়) uid জোর করে `BlackBoxCore.getHostUid()`। নইলে P83-র নীতি হুবহু বহাল (`mCallerBUid > 0` হলে সেটা, নইলে UDC+ হলে host uid, নইলে কলারের BUid)। Uri না থাকা কল (`call()`) P83-র নীতিতেই পড়ে, আগের মতো। `args[0]` callingPkg বদল (`mAppPkg`) আগের মতোই।
+- vcam provider-এর authority (`com.bestforme.vcam.activevideo`, `com.bestforme.vcam.diagnostics`) shared-storage তালিকায় নেই — তাই Mako→vcam পথে P83-র caller-BUid নীতি অটুট থাকে (framework চেক পাস + `enforceCaller` ALLOW)।
+
+## জানা সীমা — চুপ করে ধরে নেওয়া হয়নি
+- **ফিক্সটা সঠিক জায়গায়, কিন্তু ফোন-প্রমাণ ছাড়া নিশ্চিত নয়।** যা প্রমাণিত: (1) ব্যর্থ কলগুলো `ContentProviderStub.invoke`-এর ভেতর দিয়ে গেছে (HookAudit ERROR লাইন) — আর `fixProviderArgs` ওই invoke-এর শুরুতেই চলে, তাই নতুন নীতি ঠিক এই কলগুলোতেই লাগবে; (2) `isSharedStorageAuthority()`-র তালিকায় কোনো virtual provider authority নেই (grep করে যাচাই — vcam authority-গুলো CloneLab গাছে নেই, ওগুলো vcam APK-র manifest-এ); (3) `Uri.getAuthority()` null হলে `"media".equals(null)` false ফেরে — NPE নেই; (4) `firstUri` আর `Uri` import একই ফাইলে আগেই আছে। যা প্রমাণিত নয়: P84 বিল্ডে documents query আসলেই ok=OK হয় কিনা, ভিডিও সেট হয়ে `openFile` লাইন আসে কিনা — সেটা শুধু P84 export-ই বলবে।
+- **ইনস্টল করলেই CloneLab-এর host "Photos and videos" অনুমতি RESET হয়।** P83-র টেস্টে এটাই কামড়েছিল (host uid 10808 → 10812, নতুন ইনস্টল)। P84 ইনস্টলের পর ভিডিও বাছার আগে অনুমতি আবার দিতে হবে — নইলে MediaStore fallback "has no access"-এ আটকাবে।
+- **ভিডিও সেট হলেও injector-এর পরের ধাপ এখনো অপরীক্ষিত।** `openFile` এলেই শুধু প্রমাণ হবে ভিডিও পড়া যাচ্ছে — Camera2 injector-এর downstream বাগগুলো (1280x720 hardcode, read-only Image plane, encoder Surface, per-pixel YUV, Agora content:// URI, audio Java-only, MediaPlayer leak) আলাদা ধাপ, এখনো ঠিক করা হয়নি।
+
+## Patch 84 টেস্ট করার তালিকা (ফোনে)
+1. সবুজ extract-triggered GitHub Actions বিল্ড (upload-triggered রানের সবুজ বিল্ড প্রমাণ নয়)।
+2. **আগে CloneLab-কে "Photos and videos" অনুমতি দাও** (Settings → Apps → CloneLab → Permissions) — ইনস্টলে রিসেট হয়।
+3. vcam খুলে ভিডিও বাছো — "ভিডিও প্রস্তুত।" স্ট্যাটাস আসা পর্যন্ত (SAF কপি `source=documents`-এ SUCCESS)।
+4. Mako (user 0) খুলে ~১৫ সেকেন্ড অপেক্ষা, তারপর সাথে সাথে Diagnostics এক্সপোর্ট।
+5. সিদ্ধান্তমূলক প্রমাণ: `ContentProvider.query` — `content://com.bestforme.vcam.activevideo/current` ok=OK; `ContentProvider.insert` — `com.bestforme.vcam.diagnostics/events` ok=OK; আর নতুনটা — `activevideo/current`-এর একটা `ContentProvider.openFile` লাইন (প্রমাণ: ভিডিও সেট আছে আর পড়া যাচ্ছে)।
+6. Regression চেক: Mako আগের মতো খোলে, লগইন রিকোয়েস্ট সার্ভারে পৌঁছায় (BASEURL `https://api.matchu.app/mako/` + NEXT); SAF ভিডিও কপি `source=documents`-এ কাজ করে।
+
 ## Patch 83 — vcam provider: প্রতি কলে আসল কলারের virtual uid (per-call caller identity) (2026-12-06)
 
 ## কেন — Diagnostics #13-র প্রমাণ

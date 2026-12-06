@@ -249,7 +249,24 @@ public class ContentProviderStub extends ClassInvocationStub implements BContent
      * ContentProviderDelegate instances wrapping REAL system
      * providers, whose Binder.getCallingUid() really is the host
      * uid) the old policy stays: Android 14+: host uid, below:
-     * the caller's own virtual uid. Best effort: on Android 10
+     * the caller's own virtual uid.
+     *
+     * Patch 84 — shared-storage override (Diagnostics #14/#15):
+     * the policy above is NOT enough for the phone's shared store.
+     * The documents query/openTypedAssetFile failed with
+     * "Calling uid: 10812 doesn't match source uid: 10002" even
+     * though the delegate's 2-arg wrapper should have given the
+     * host uid on Android 14+ — the wrapper that produced the
+     * failing stub was never pinned from code. So the uid for a
+     * shared-storage authority (media / downloads / the three
+     * documents providers) is forced to the host uid HERE, in the
+     * stub, whatever wrapper created it. A real system provider
+     * runs in the system process (no hook), so its
+     * enforceCallingUid() always sees the real caller uid; the
+     * source must agree. Virtual providers are not shared-storage
+     * authorities, so the Patch 83 caller-BUid policy still
+     * applies to them (Mako→vcam unchanged).
+     * Best effort: on Android 10
      * and below there is no AttributionSource at all, and if the
      * fix itself fails the call below still runs under its own
      * fail-open catch.
@@ -264,7 +281,30 @@ public class ContentProviderStub extends ClassInvocationStub implements BContent
         try {
             String attributionSourceClassName = BRAttributionSource.getRealClass().getName();
             int uid;
-            if (mCallerBUid > 0) {
+            // Patch 84 — shared storage always gets the HOST uid.
+            // A real system provider (the phone's MediaStore /
+            // documents providers) runs in the system process, where
+            // there is no Binder hook: its enforceCallingUid() sees
+            // the REAL caller uid (the host uid), so the source must
+            // carry the host uid or the check throws — Diagnostics
+            // #14/#15: the documents query/openTypedAssetFile failed
+            // with "Calling uid: 10812 doesn't match source uid:
+            // 10002" because the source carried the caller's virtual
+            // uid. The Uri is found the same way traceProviderCall
+            // finds it (firstUri — position-independent, because the
+            // arg layout differs by Android version). This is decided
+            // HERE, in the stub, so it holds no matter which wrapper
+            // created this stub (the delegate's 2-arg wrapper or the
+            // 3-arg virtual-provider wrapper) — the wrapper that
+            // produced the #14/#15 stub was never pinned from code.
+            // Virtual providers (vcam, other clones) are NOT shared
+            // storage authorities, so they keep the Patch 83 policy
+            // below. A call with no Uri (call()) falls through to
+            // the Patch 83 policy unchanged.
+            Uri uri = firstUri(args);
+            if (uri != null && isSharedStorageAuthority(uri.getAuthority())) {
+                uid = BlackBoxCore.getHostUid();
+            } else if (mCallerBUid > 0) {
                 uid = mCallerBUid;
             } else if (BuildCompat.isUpsideDownCake()) {
                 uid = BlackBoxCore.getHostUid();
