@@ -5,6 +5,35 @@
 একটাই জিপ। রেপো রুটে আনজিপ করলেই Replace / Add হয়ে যাবে। ভেতরে
 `Clonelab-main/Clonelab-main/` নেস্টেড ফোল্ডার নেই।
 
+## Patch 83 — vcam provider: প্রতি কলে আসল কলারের virtual uid (per-call caller identity) (2026-12-06)
+
+## কেন — Diagnostics #13-র প্রমাণ
+- P82 অর্ধেক কাজ করেছিল: ফ্রেমওয়ার্কের AttributionSource চেক পাস করে ("doesn't match source uid" আর কোথাও নেই), Mako-র `diagnostics/events` insert ok=OK (x72 + x11)। কিন্তু `activevideo/current` query এখনো FAIL — এবার vcam-এর নিজের `enforceCaller` আটকায়: `Denied caller actualBinderUid=10002 ... packagesForSameUid=[com.bestforme.vcam]` (allow-তালিকায় `com.matchu.machat:10001` আছে)। Mako fakeUid=10001, vcam fakeUid=10002।
+- **মেকানিজম (কোড পড়ে যাচাই):** P82 যে `callingBUid` ব্যবহার করত সেটা প্রসেস শুরুর সময়ের স্থির মান — প্রসেসকে যে শুরু করেছে তার uid। সাধারণ ব্যবহারে (ব্যবহারকারী vcam খুলে, তারপর Mako) vcam প্রসেসটা vcam নিজেই চালু করেছে, তাই hook করা `Binder.getCallingUid()` সব কলারকে vcam (10002) হিসেবে দেখায় — provider আসল কলারকে (Mako 10001) চিনতেই পারে না। P82 শুধু তখনই কাজ করত যখন provider প্রসেসটা কলার অ্যাপই চালু করেছে (#12-র অবস্থা)।
+- **আসল কলার চেনার উপায় (কোড পড়ে যাচাই):** `Binder.getCallingPid()` কোথাও hook করা নেই (আসল Linux pid), আর মূল প্রসেসের `BProcessManagerService` প্রতিটা চলমান virtual প্রসেসের আসল pid জানে (`findProcessByPid`) — pid দিয়ে তার virtual uid (appId) বের করা যায়।
+
+## কী বদলানো হয়েছে
+- `Bcore/src/main/java/top/niunaijun/blackbox/core/NativeCore.java` (`getCallingUid` — JNI hook-এর Java দিক): host uid দেখলে এখন প্রতি কলে আসল কলার বের করে — `Binder.getCallingPid()` → `getBUidByPid()` → pid-টা virtual প্রসেসের হলে তার buid ফেরত। lookup ব্যর্থ হলে (virtual অ্যাপ নয়, যেমন হোস্ট প্রসেস নিজে — তার AttributionSource-এ আসলেই host uid থাকে) fallback আসল uid-ই, starter uid নয়। কখনো throw করে না — যেকোনো ব্যর্থতায় fallback।
+- `Bcore/src/main/aidl/.../am/IBActivityManagerService.aidl` (নতুন ফাইল — আগে zip-এ ছিল না): শেষে `int getBUidByPid(int pid);` যোগ — আগের transaction code বদলায়নি।
+- `Bcore/src/main/java/.../am/BActivityManagerService.java` (নতুন ফাইল): `getBUidByPid` বাস্তবায়ন — `findProcessByPid` → `record.buid`, না পেলে -1। শুধু memory lookup, কলারের দিকে কোনো callback নেই।
+- `Bcore/src/main/java/.../fake/frameworks/BActivityManager.java` (নতুন ফাইল): client-side `getBUidByPid` (RemoteException হলে -1)।
+- `Bcore/src/main/java/.../providers/ContentProviderStub.java`: P82-র `mProviderCallingBUid` ফিল্ড এখন `mCallerBUid` — 3-arg wrapper দিয়ে কলারের নিজের BUid আসে; `fixProviderArgs()` virtual provider-এর ক্ষেত্রে সেটাই AttributionSource-এ বসায়। 2-arg wrapper (ContentProviderDelegate — আসল সিস্টেম provider) আগের নীতি বহাল (UDC+ host uid)।
+- `Bcore/src/main/java/.../fake/service/IActivityManagerProxy.java` (`GetContentProvider`, virtual-provider শাখা): P82-র hoist (`providerCallingBUid`) তুলে দেওয়া হয়েছে — wrapper-এ এখন `BActivityThread.getBUid()` (কলার প্রসেসের নিজের uid) পাস হয়।
+- ছোঁয়া হয়নি: `SystemProviderStub` (আসল সিস্টেম provider — সবসময় host uid), `ContextCompat.fix()` (Context-এর নিজের AttributionSource — host-passthrough আর stub বাইপাস করা পথে host uid-ই ঠিক), `BinderHook.cpp`/`BoxCore.cpp` (native দিক বদলায়নি — hook আগের মতো `NativeCore.getCallingUid`-কে ডাকে), vcam অ্যাপ, Mako, কোনো provider authority তালিকা।
+
+## জানা সীমা — চুপ করে ধরে নেওয়া হয়নি
+- এই ফিক্স ধরে নেয় `Binder.getCallingPid()` আসল pid দেয় — কোড-পড়ায় তাই (কোথাও hook নেই, grep করে যাচাই)। আর AMS lookup মূল প্রসেসের memory থেকে পড়ে — provider প্রসেস থেকে একটা Binder round-trip লাগে প্রতি `getCallingUid()` কলে (host uid দেখলেই); cache নেই — pid reuse-এর stale মানের ঝুঁকি নেওয়া হয়নি।
+- Hook-এর ভেতর থেকে AMS-কে ডাকা: recursion নেই — hook শুধু virtual প্রসেসে বসে (NativeCore.init শুধু BActivityThread.bindApplication থেকে ডাকে), মূল প্রসেসে hook নেই, আর `getBUidByPid` handler শুধু memory lookup করে (কলারের দিকে callback নেই, `Binder.getCallingUid()` ডাকে না)।
+- Transaction-এর বাইরে `getCallingUid()` ডাকলে `getCallingPid()` নিজের pid দেয় → নিজের buid ফেরত (আগে P82-তে starter uid আসত)। vcam নিজে নিজের provider-কে in-process ডাকে না (ActiveVideoStore সরাসরি File I/O করে), তাই এতে কিছু ভাঙার কথা নয় — ফোন-প্রমাণ ছাড়া ধারণা।
+- pid-চেক (`enforceCallingPid`) আগের মতোই আসল pid দুই পাশে — uid বদলে pid বদলায়নি।
+- **#9-এ একই কল কেন পাস করেছিল, তা এখনো অজানা।** P83-র ফিক্স ওই রহস্যের ওপর নির্ভর করে না (দুই পাশ এখন আসল কলারের uid পড়ে)।
+
+## Patch 83 টেস্ট করার তালিকা (ফোনে)
+1. সবুজ extract-triggered GitHub Actions বিল্ড (upload-triggered রানের সবুজ বিল্ড প্রমাণ নয়)।
+2. P83 বিল্ড ফোনে রেখে Mako (user 0) খুলে ~১৫ সেকেন্ড অপেক্ষা, তারপর সাথে সাথে Diagnostics এক্সপোর্ট।
+3. সিদ্ধান্তমূলক প্রমাণ: `ContentProvider.query` — `content://com.bestforme.vcam.activevideo/current` ok=OK (আর কোনো SecurityException নেই); `ContentProvider.insert` — `com.bestforme.vcam.diagnostics/events` ok=OK; আর একটা `ContentProvider.openFile` লাইন `activevideo/current`-এর জন্য।
+4. Regression চেক: Mako আগের মতো খোলে, লগইন রিকোয়েস্ট সার্ভারে পৌঁছায় (BASEURL `https://api.matchu.app/mako/` + NEXT); settings/media পথ আগের মতো চলে (SAF ভিডিও কপি `source=documents`-এ কাজ করে)।
+
 ## Patch 82 — vcam provider UID-ব্লক ফিক্স: virtual provider-এর AttributionSource uid এখন provider প্রসেসের callingBUid (2026-12-06)
 
 ## কেন — Diagnostics #12-র প্রমাণ

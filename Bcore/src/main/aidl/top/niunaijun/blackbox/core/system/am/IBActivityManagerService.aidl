@@ -63,4 +63,11 @@ interface IBActivityManagerService {
     // 避免代理 Intent 过 system_server 时被递归解包，解坏分身自定义 Parcelable）
     String putPendingTargetIntent(in Intent intent);
     Intent getPendingTargetIntent(String token);
+
+    // Patch 83: pid -> virtual uid (appId) for the per-call caller
+    // identity (NativeCore.getCallingUid). Returns the virtual app's
+    // buid for a running virtual process pid, -1 if the pid is not
+    // a virtual process. Appended at the end — existing transaction
+    // codes are unchanged.
+    int getBUidByPid(int pid);
 }

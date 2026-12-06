@@ -29,19 +29,26 @@ public class ContentProviderStub extends ClassInvocationStub implements BContent
     private IInterface mBase;
     private String mAppPkg;
 
-    // Patch 82: provider 进程上报的调用者虚拟 uid（ProcessRecord.callingBUid，
-    // 由 IActivityManagerProxy.GetContentProvider 在拿到 provider 时传进来）。
-    // 0 = 未知——ContentProviderDelegate 包真实系统 provider 的实例保持老行为。
-    private int mProviderCallingBUid;
+    // Patch 83: the CALLER's own virtual uid (appId), passed in by
+    // IActivityManagerProxy.GetContentProvider when the provider is
+    // acquired. 0 = unknown — the ContentProviderDelegate instances
+    // wrapping REAL system providers keep the old policy. The value
+    // is the caller process's own BActivityThread.getBUid(), i.e.
+    // the same appId the provider-side hook resolves per call
+    // (NativeCore.getCallingUid -> getBUidByPid), so the two sides
+    // agree on the actual caller — not the process starter
+    // (callingBUid, Patch 82), which identified the wrong app
+    // whenever the provider process was started by someone else.
+    private int mCallerBUid;
 
     public IInterface wrapper(final IInterface contentProviderProxy, final String appPkg) {
         return wrapper(contentProviderProxy, appPkg, 0);
     }
 
-    public IInterface wrapper(final IInterface contentProviderProxy, final String appPkg, final int providerCallingBUid) {
+    public IInterface wrapper(final IInterface contentProviderProxy, final String appPkg, final int callerBUid) {
         mBase = contentProviderProxy;
         mAppPkg = appPkg;
-        mProviderCallingBUid = providerCallingBUid;
+        mCallerBUid = callerBUid;
         injectHook();
         return (IInterface) getProxyInvocation();
     }
@@ -222,22 +229,23 @@ public class ContentProviderStub extends ClassInvocationStub implements BContent
      * Replaces the callingPkg String (args[0], as before) and fixes
      * every AttributionSource found anywhere in args.
      *
-     * Patch 82 — uid policy: the uid must be the one the provider
+     * Patch 83 — uid policy: the uid must be the one the provider
      * process's Binder.getCallingUid() returns, because AOSP
      * AttributionSource.enforceCallingUid() (run when the source is
      * unparcelled in the provider process) throws SecurityException
      * ("Calling uid doesn't match source uid") on any mismatch.
-     * For a VIRTUAL provider that value is the provider process's
-     * callingBUid (ProcessRecord.callingBUid — the uid of whoever
-     * started that process, as the JNI Binder hook reports it), NOT
-     * the host uid: GetContentProvider passes it in through the
-     * 3-arg wrapper, and it is the same ProcessRecord field the
-     * provider process itself reads, so the two sides agree no
-     * matter who started the provider process (Diagnostics #12:
-     * "Calling uid: 10003 doesn't match source uid: 10808" — the
-     * stub had fixed the source to the host uid 10808 while the
-     * hooked Binder call reported Mako's virtual uid 10003).
-     * When the provider uid is unknown (0 — the
+     * For a VIRTUAL provider that value is the ACTUAL caller's
+     * virtual uid: the hook resolves it per call from the calling
+     * pid (NativeCore.getCallingUid -> getBUidByPid), and this stub
+     * fixes the source to the caller process's own
+     * BActivityThread.getBUid() (passed in through the 3-arg
+     * wrapper) — the same appId on both sides. Patch 82 used the
+     * provider process's callingBUid instead; that is the uid of
+     * whoever STARTED the provider process, so in the normal pattern
+     * (user opens vcam, then Mako) the provider saw caller 10002
+     * (itself) instead of Mako 10001, and vcam's enforceCaller
+     * denied the query (Diagnostics #13) even though the framework
+     * check passed. When the caller uid is unknown (0 — the
      * ContentProviderDelegate instances wrapping REAL system
      * providers, whose Binder.getCallingUid() really is the host
      * uid) the old policy stays: Android 14+: host uid, below:
@@ -256,8 +264,8 @@ public class ContentProviderStub extends ClassInvocationStub implements BContent
         try {
             String attributionSourceClassName = BRAttributionSource.getRealClass().getName();
             int uid;
-            if (mProviderCallingBUid > 0) {
-                uid = mProviderCallingBUid;
+            if (mCallerBUid > 0) {
+                uid = mCallerBUid;
             } else if (BuildCompat.isUpsideDownCake()) {
                 uid = BlackBoxCore.getHostUid();
             } else {

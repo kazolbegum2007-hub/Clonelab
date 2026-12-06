@@ -335,6 +335,24 @@ public class BActivityManagerService extends IBActivityManagerService.Stub imple
         return processRecord.getClientConfig();
     }
 
+    /**
+     * Patch 83: pid -> virtual uid (appId) for the per-call caller
+     * identity. The provider process asks who is calling it right
+     * now (NativeCore.getCallingUid -> Binder.getCallingPid); the
+     * record holds the real Linux pid of every running virtual
+     * process, so this is the actual caller — not the process
+     * starter (callingBUid, Patch 82). Returns -1 when the pid is
+     * not a virtual process (host process, system, dead caller).
+     * Pure in-memory lookup, no callback into the caller.
+     */
+    @Override
+    public int getBUidByPid(int pid) throws RemoteException {
+        ProcessRecord process = BProcessManagerService.get().findProcessByPid(pid);
+        if (process == null)
+            return -1;
+        return process.buid;
+    }
+
     @Override
     public void restartProcess(String packageName, String processName, int userId) throws RemoteException {
         BProcessManagerService.get().restartAppProcess(packageName, processName, userId);

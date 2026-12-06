@@ -1,6 +1,7 @@
 package top.niunaijun.blackbox.core;
 
 
+import android.os.Binder;
 import android.os.Process;
 
 import androidx.annotation.Keep;
@@ -106,8 +107,29 @@ public class NativeCore {
             return origCallingUid;
 
         if (origCallingUid == BlackBoxCore.getHostUid()) {
-//            Log.d(TAG, "origCallingUid: " + origCallingUid + " => " + BActivityThread.getCallingBUid());
-            return BActivityThread.getCallingBUid();
+            // Patch 83 — per-call caller identity. The caller is a
+            // virtual app process (every clone runs as the host uid),
+            // so the stored starter uid (getCallingBUid, Patch 82)
+            // identifies the wrong app whenever the provider process
+            // was started by someone else — Diagnostics #13: the vcam
+            // provider saw caller 10002 (itself) instead of Mako
+            // 10001, and enforceCaller denied the query. Resolve the
+            // ACTUAL caller per call: Binder.getCallingPid() is NOT
+            // hooked anywhere (real Linux pid), and the main process
+            // maps pid -> virtual uid (getBUidByPid). If the lookup
+            // fails the caller is not a virtual app (e.g. the host
+            // process itself, whose AttributionSource really carries
+            // the host uid) — fall back to the real uid, not the
+            // starter uid, so the framework check still agrees.
+            // Never throws: any failure degrades to the real uid.
+            try {
+                int callingPid = Binder.getCallingPid();
+                int buid = BlackBoxCore.getBActivityManager().getBUidByPid(callingPid);
+                if (buid > 0)
+                    return buid;
+            } catch (Throwable ignored) {
+            }
+            return origCallingUid;
         }
         return origCallingUid;
     }

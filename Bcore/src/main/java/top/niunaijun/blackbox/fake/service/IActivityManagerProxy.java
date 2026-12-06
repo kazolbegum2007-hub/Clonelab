@@ -153,10 +153,8 @@ public class IActivityManagerProxy extends ClassInvocationStub {
 
                     Log.d(TAG, "hook app: " + auth);
                     IBinder providerBinder = null;
-                    int providerCallingBUid = 0;
                     if (BActivityThread.getAppPid() != -1) {
                         AppConfig appConfig = BlackBoxCore.getBActivityManager().initProcess(providerInfo.packageName, providerInfo.processName, BActivityThread.getUserId());
-                        providerCallingBUid = appConfig.callingBUid;
                         if (appConfig.bpid != BActivityThread.getAppPid()) {
                             providerBinder = BlackBoxCore.getBActivityManager().acquireContentProviderClient(providerInfo);
                         }
@@ -170,18 +168,20 @@ public class IActivityManagerProxy extends ClassInvocationStub {
                     Reflector.with(content)
                             .field("info")
                             .set(providerInfo);
-                    // Patch 82: pass the provider process's callingBUid
-                    // (the uid of whoever started that process — the
-                    // value its hooked Binder.getCallingUid() returns)
-                    // so the stub fixes the call's AttributionSource
-                    // uid to exactly what the provider-side AOSP
-                    // enforceCallingUid() check compares against.
-                    // Diagnostics #12 failed with "Calling uid: 10003
-                    // doesn't match source uid: 10808" because the
-                    // stub used the host uid instead.
+                    // Patch 83: pass the CALLER's own virtual uid
+                    // (BActivityThread.getBUid() — this process) so the
+                    // stub fixes the call's AttributionSource uid to
+                    // the actual caller, matching what the
+                    // provider-side hook resolves per call
+                    // (NativeCore.getCallingUid -> getBUidByPid).
+                    // Patch 82 passed the provider process's
+                    // callingBUid (the starter's uid) instead — in
+                    // the normal pattern the provider saw itself
+                    // (10002) instead of Mako (10001) and vcam's
+                    // enforceCaller denied the query (#13).
                     Reflector.with(content)
                             .field("provider")
-                            .set(new ContentProviderStub().wrapper(BRContentProviderNative.get().asInterface(providerBinder), BActivityThread.getAppPackageName(), providerCallingBUid));
+                            .set(new ContentProviderStub().wrapper(BRContentProviderNative.get().asInterface(providerBinder), BActivityThread.getAppPackageName(), BActivityThread.getBUid()));
                 }
 
                 return content;

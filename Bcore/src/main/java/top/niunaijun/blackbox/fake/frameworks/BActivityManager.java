@@ -46,6 +46,20 @@ public class BActivityManager extends BlackManager<IBActivityManagerService> {
         return null;
     }
 
+    /**
+     * Patch 83: pid -> virtual uid (appId) for the per-call caller
+     * identity (NativeCore.getCallingUid). -1 when the pid is not a
+     * running virtual process (or the AMS call fails).
+     */
+    public int getBUidByPid(int pid) {
+        try {
+            return getService().getBUidByPid(pid);
+        } catch (RemoteException e) {
+            e.printStackTrace();
+        }
+        return -1;
+    }
+
     public void restartProcess(String packageName, String processName, int userId) {
         try {
             getService().restartProcess(packageName, processName, userId);
