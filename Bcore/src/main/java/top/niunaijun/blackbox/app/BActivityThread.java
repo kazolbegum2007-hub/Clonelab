@@ -79,7 +79,6 @@ import black.com.android.internal.content.BRReferrerIntent;
 import black.dalvik.system.BRVMRuntime;
 import top.canyie.pine.Pine;
 import top.canyie.pine.callback.MethodHook;
-import top.canyie.pine.callback.MethodReplacement;
 import top.canyie.pine.xposed.ModuleClassLoader;
 import top.canyie.pine.xposed.PineXposed;
 import top.niunaijun.blackbox.BlackBoxCore;
@@ -1339,7 +1338,7 @@ public class BActivityThread extends IBActivityThread.Stub {
      * REAL GMS/vending records WITH real Google signatures, the
      * gate passes, and the GAID returns.
      *
-     * The fix is a Pine MethodReplacement on the exact method the
+     * The fix is a Pine MethodHook (beforeCall) on the exact method the
      * plugin calls (verified in Mako's classes3.dex:
      * getAdvertisingIdInfo(Context)->Info, and
      * Info.<init>(String, boolean)) that returns
@@ -1381,6 +1380,15 @@ public class BActivityThread extends IBActivityThread.Stub {
      * random UUID — only the advertising identity changes,
      * nothing else. HookHealth fake.GaidId records which source
      * the served GAID came from (stored vs derived).
+     *
+     * Patch 86: the value is resolved at CALL time (MethodHook.
+     * beforeCall), not install time. The install-time computation
+     * froze the GAID from the still-empty holder — the hook
+     * installs in handleBindApplication, BEFORE
+     * onBeforeCreateApplication loads the profile — so every user
+     * on every phone got the identical derived GAID and a stored
+     * value could never take effect (Diagnostics #12 vs export
+     * "2" vs #3 vs #4). The same shape as the Widevine hooks.
      */
     private void installPatch71GaidHook(ClassLoader guestLoader) {
         try {
@@ -1398,26 +1406,54 @@ public class BActivityThread extends IBActivityThread.Stub {
                     true, loader);
             Constructor<?> infoCtor = infoClass.getConstructor(
                     String.class, boolean.class);
-            // Patch 85: stored value first, P71 derivation as fallback.
-            String storedGaid = VirtualUserSettings.getGaid();
-            boolean storedGaidUsed =
-                    VirtualUserSettings.isValidGaid(storedGaid);
-            String gaid = storedGaidUsed ? storedGaid : derivePatch71Gaid();
-            String gaidSource = storedGaidUsed
-                    ? "stored profile value (regenerable from the profile screen)"
-                    : "P71 derivation (no stored value)";
-            Object info = infoCtor.newInstance(gaid, Boolean.FALSE);
-            Pine.hook(getId, MethodReplacement.returnConstant(info));
+            // Patch 86: resolve the GAID at CALL time, not install
+            // time. This hook installs in handleBindApplication,
+            // BEFORE onBeforeCreateApplication loads the profile
+            // into the holder (BlackBoxLoader.applyUserProfile).
+            // P71/P85 computed the GAID once here and froze it with
+            // returnConstant — from the still-empty holder (sUserId
+            // 0, no Android ID), so every user on every phone got
+            // the identical derived GAID and a stored value could
+            // never take effect (Diagnostics #12 vs export "2" vs
+            // #3 vs #4). A MethodHook.beforeCall runs after the
+            // profile is loaded, so it reads the live holder value
+            // (stored first, else the P71 derivation) on every
+            // call — the same shape as the Widevine hooks below.
+            final Constructor<?> gaidInfoCtor = infoCtor;
+            Pine.hook(getId, new MethodHook() {
+                @Override
+                public void beforeCall(Pine.CallFrame callFrame) {
+                    try {
+                        String servedGaid = currentPatch71Gaid();
+                        Object info = gaidInfoCtor.newInstance(servedGaid, Boolean.FALSE);
+                        callFrame.setResult(info);
+                        recordPatch71GaidServed(servedGaid);
+                    } catch (Throwable e) {
+                        // Never fall through to the real GMS call
+                        // (it throws SERVICE_INVALID in a clone —
+                        // the P71 bug itself). Fall back to the
+                        // derived GAID; if even that cannot be
+                        // built, leave the call unanswered and the
+                        // original runs (throwing as before P71).
+                        try {
+                            Object info = gaidInfoCtor.newInstance(derivePatch71Gaid(), Boolean.FALSE);
+                            callFrame.setResult(info);
+                        } catch (Throwable ignored) {
+                        }
+                        Slog.e(TAG, "Patch 71: lazy GAID failed", e);
+                    }
+                }
+            });
             HookHealth.recordOk("fake.GaidHook",
                     "Pine hook installed on AdvertisingIdClient.getAdvertisingIdInfo "
-                            + "(returns per-user GAID gaid=" + gaid
-                            + ", GMS never called)");
-            // Patch 85: which source the served GAID came from.
+                            + "(GAID resolves at call time from the loaded profile, GMS never called)");
+            // Patch 86: the served value is recorded on the first
+            // call that serves it (see recordPatch71GaidServed) —
+            // this row only says the hook resolves at call time.
             HookHealth.recordOk("fake.GaidId",
-                    "GAID served by the hook is the " + gaidSource
-                            + " gaid=" + gaid);
+                    "GAID resolves at call time (stored profile value when present, else P71 derivation)");
             LiveTrace.record("Patch71.Gaid", "BY_DESIGN",
-                    "installed gaid=" + gaid, true, "ok");
+                    "installed (call-time resolution)", true, "ok");
         } catch (ClassNotFoundException e) {
             HookHealth.recordSkipped("fake.GaidHook",
                     "AdvertisingIdClient not found in this app (no GMS AdvertisingIdClient bundled): "
@@ -1451,12 +1487,60 @@ public class BActivityThread extends IBActivityThread.Stub {
     }
 
     /**
+     * Patch 86: the GAID to serve RIGHT NOW — stored per-user
+     * value first (valid UUID only), else the P71 derivation.
+     * Called from the hook's beforeCall, i.e. after
+     * applyUserProfile loaded the profile — never at install
+     * time, when the holder is still empty.
+     */
+    private static String currentPatch71Gaid() {
+        String storedGaid = VirtualUserSettings.getGaid();
+        if (VirtualUserSettings.isValidGaid(storedGaid)) {
+            return storedGaid;
+        }
+        return derivePatch71Gaid();
+    }
+
+    // Patch 86: last GAID the hook served (per process). The
+    // fake.GaidId row is updated only when the served value
+    // changes, so the HookHealth file is not rewritten on every
+    // call (record() rewrites the whole file under a lock).
+    private static volatile String sPatch71GaidServed = null;
+
+    /**
+     * Patch 86: record which value the hook actually served, on
+     * the first call serving it (or when it changes, e.g. a
+     * recycled process for another user). This is the proof the
+     * P85 checklist wants: "stored profile value" appears here
+     * only when a stored GAID was really served.
+     */
+    private static void recordPatch71GaidServed(String gaid) {
+        try {
+            if (gaid == null || gaid.equals(sPatch71GaidServed)) {
+                return;
+            }
+            sPatch71GaidServed = gaid;
+            String storedGaid = VirtualUserSettings.getGaid();
+            boolean stored = VirtualUserSettings.isValidGaid(storedGaid)
+                    && gaid.equals(storedGaid);
+            HookHealth.recordOk("fake.GaidId",
+                    "GAID served by the hook is the "
+                            + (stored ? "stored profile value (regenerable from the profile screen)"
+                                    : "P71 derivation (no stored value)")
+                            + " gaid=" + gaid);
+            LiveTrace.record("Patch71.Gaid", "BY_DESIGN",
+                    "served gaid=" + gaid, true, "ok");
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /**
      * Patch 72 FIX: answer the Firebase Installation ID (FID)
      * inside the clone without ever calling Firebase.
      *
      * The FID is currently NOT faked: the app gets a fresh random
      * one per clone install, not tied to the profile (NOT_DONE.md,
-     * Audit 8). This installs two Pine MethodReplacements that
+     * Audit 8). This installs two Pine MethodHooks (beforeCall) that
      * return a stable per-user FID and never call the original:
      *
      * (1) FirebaseInstallations.getId() — returns Task<String>, so
@@ -1508,39 +1592,56 @@ public class BActivityThread extends IBActivityThread.Stub {
      * random valid FID — only the Firebase identity changes,
      * nothing else. HookHealth fake.FirebaseId records which
      * source the served FID came from (stored vs derived).
+     *
+     * Patch 86: the value is resolved at CALL time (MethodHook.
+     * beforeCall), not install time — same install-time freeze
+     * as P71 (see installPatch71GaidHook). The completed Task
+     * is built fresh per call from the live holder value.
      */
     private void installPatch72FirebaseHook(ClassLoader guestLoader) {
         ClassLoader loader = guestLoader;
         if (loader == null) {
             loader = BActivityThread.class.getClassLoader();
         }
-        // Patch 73: stored value first, P72 derivation as fallback.
-        String storedFid = VirtualUserSettings.getFirebaseId();
-        boolean storedFidUsed =
-                VirtualUserSettings.isValidFirebaseId(storedFid);
-        String fid = storedFidUsed ? storedFid : derivePatch72Fid();
-        String fidSource = storedFidUsed
-                ? "stored profile value (regenerable from the profile screen)"
-                : "P72 derivation (no stored value)";
-        String fidPreview = fid.substring(0, 8) + "...";
+        // Patch 86: resolve the FID at CALL time, not install time
+        // (same install-time freeze as P71 — see
+        // installPatch71GaidHook). The completed Task is built
+        // fresh per call from the live holder value.
+        final ClassLoader fidLoader = loader;
         // ---- (1) Modern API: FirebaseInstallations.getId() ----
         try {
             Class<?> installationsClass = Class.forName(
                     "com.google.firebase.installations.FirebaseInstallations",
                     false, loader);
             Method getId = installationsClass.getMethod("getId");
-            Object completedTask = buildPatch72CompletedTask(loader, fid);
-            Pine.hook(getId, MethodReplacement.returnConstant(completedTask));
+            Pine.hook(getId, new MethodHook() {
+                @Override
+                public void beforeCall(Pine.CallFrame callFrame) {
+                    try {
+                        String servedFid = currentPatch72Fid();
+                        Object completedTask = buildPatch72CompletedTask(fidLoader, servedFid);
+                        callFrame.setResult(completedTask);
+                        recordPatch72FidServed(servedFid);
+                    } catch (Throwable e) {
+                        try {
+                            Object completedTask = buildPatch72CompletedTask(fidLoader, derivePatch72Fid());
+                            callFrame.setResult(completedTask);
+                        } catch (Throwable ignored) {
+                        }
+                        Slog.e(TAG, "Patch 72: lazy FID failed", e);
+                    }
+                }
+            });
             HookHealth.recordOk("fake.FirebaseHook",
                     "Pine hook installed on FirebaseInstallations.getId "
-                            + "(returns per-user FID fid=" + fidPreview
-                            + ", Firebase never called)");
-            // Patch 73: which source the served FID came from.
+                            + "(FID resolves at call time from the loaded profile, Firebase never called)");
+            // Patch 86: the served value is recorded on the first
+            // call that serves it (see recordPatch72FidServed) —
+            // this row only says the hook resolves at call time.
             HookHealth.recordOk("fake.FirebaseId",
-                    "FID served by the hook is the " + fidSource
-                            + " fid=" + fidPreview);
+                    "FID resolves at call time (stored profile value when present, else P72 derivation)");
             LiveTrace.record("Patch72.Firebase", "BY_DESIGN",
-                    "installed fid=" + fidPreview, true, "ok");
+                    "installed (call-time resolution)", true, "ok");
         } catch (ClassNotFoundException e) {
             HookHealth.recordSkipped("fake.FirebaseHook",
                     "FirebaseInstallations not found in this app (no Firebase Installations bundled): "
@@ -1557,17 +1658,29 @@ public class BActivityThread extends IBActivityThread.Stub {
                     "com.google.firebase.iid.FirebaseInstanceId",
                     false, loader);
             Method getId = iidClass.getMethod("getId");
-            Pine.hook(getId, MethodReplacement.returnConstant(fid));
+            // Patch 86: same call-time resolution as the modern
+            // hook above — no frozen value.
+            Pine.hook(getId, new MethodHook() {
+                @Override
+                public void beforeCall(Pine.CallFrame callFrame) {
+                    try {
+                        String servedFid = currentPatch72Fid();
+                        callFrame.setResult(servedFid);
+                        recordPatch72FidServed(servedFid);
+                    } catch (Throwable e) {
+                        try {
+                            callFrame.setResult(derivePatch72Fid());
+                        } catch (Throwable ignored) {
+                        }
+                        Slog.e(TAG, "Patch 72: lazy legacy FID failed", e);
+                    }
+                }
+            });
             HookHealth.recordOk("fake.FirebaseIidHook",
                     "Pine hook installed on FirebaseInstanceId.getId "
-                            + "(returns per-user FID fid=" + fidPreview
-                            + ", Firebase never called)");
-            // Patch 73: same stored/derived source as the modern hook.
-            HookHealth.recordOk("fake.FirebaseId",
-                    "FID served by the hook is the " + fidSource
-                            + " fid=" + fidPreview);
+                            + "(FID resolves at call time from the loaded profile, Firebase never called)");
             LiveTrace.record("Patch72.FirebaseIid", "BY_DESIGN",
-                    "installed fid=" + fidPreview, true, "ok");
+                    "installed (call-time resolution)", true, "ok");
         } catch (ClassNotFoundException e) {
             HookHealth.recordSkipped("fake.FirebaseIidHook",
                     "FirebaseInstanceId not found in this app (no legacy firebase-iid bundled): "
@@ -1679,6 +1792,54 @@ public class BActivityThread extends IBActivityThread.Stub {
         // function of the profile Android ID.
         bytes[0] = (byte) (0x70 | (bytes[0] & 0x0F));
         return encodePatch72Base64Url(bytes);
+    }
+
+    /**
+     * Patch 86: the FID to serve RIGHT NOW — stored per-user
+     * value first (valid FID only), else the P72 derivation.
+     * Called from the hook's beforeCall, i.e. after
+     * applyUserProfile loaded the profile — never at install
+     * time, when the holder is still empty.
+     */
+    private static String currentPatch72Fid() {
+        String storedFid = VirtualUserSettings.getFirebaseId();
+        if (VirtualUserSettings.isValidFirebaseId(storedFid)) {
+            return storedFid;
+        }
+        return derivePatch72Fid();
+    }
+
+    // Patch 86: last FID the hook served (per process). The
+    // fake.FirebaseId row is updated only when the served value
+    // changes, so the HookHealth file is not rewritten on every
+    // call (record() rewrites the whole file under a lock).
+    private static volatile String sPatch72FidServed = null;
+
+    /**
+     * Patch 86: record which value the hook actually served, on
+     * the first call serving it (or when it changes, e.g. a
+     * recycled process for another user). Only the first 8
+     * characters are logged, as before.
+     */
+    private static void recordPatch72FidServed(String fid) {
+        try {
+            if (fid == null || fid.equals(sPatch72FidServed)) {
+                return;
+            }
+            sPatch72FidServed = fid;
+            String storedFid = VirtualUserSettings.getFirebaseId();
+            boolean stored = VirtualUserSettings.isValidFirebaseId(storedFid)
+                    && fid.equals(storedFid);
+            String fidPreview = fid.substring(0, 8) + "...";
+            HookHealth.recordOk("fake.FirebaseId",
+                    "FID served by the hook is the "
+                            + (stored ? "stored profile value (regenerable from the profile screen)"
+                                    : "P72 derivation (no stored value)")
+                            + " fid=" + fidPreview);
+            LiveTrace.record("Patch72.Firebase", "BY_DESIGN",
+                    "served fid=" + fidPreview, true, "ok");
+        } catch (Throwable ignored) {
+        }
     }
 
     /**
@@ -1801,6 +1962,36 @@ public class BActivityThread extends IBActivityThread.Stub {
         long baseFreeBlocks = totalBlocks * freePermille / 1000L;
         return new Patch73StatvfsProfile(totalBlocks, baseFreeBlocks,
                 totalGiB, freePermille);
+    }
+
+    // Patch 86: last Android ID the native statvfs profile was
+    // pushed for. The native hook is re-pushed only when the
+    // profile identity changes (first call after load, or a
+    // recycled process for another user) — the push is an
+    // idempotent atomic store, safe to repeat, but there is no
+    // reason to pay for it on every read.
+    private static volatile String sPatch73NativePushedAndroidId = null;
+
+    /**
+     * Patch 86: push the CURRENT (lazily derived) StatFs profile
+     * to the native hook, once per profile identity. The install
+     * -time push used the pre-profile fallback; without this,
+     * native statvfs reads would keep the frozen user-0 totals
+     * while Java reads serve the correct per-user ones.
+     */
+    private static void pushPatch73StatvfsProfileToNative(Patch73StatvfsProfile profile) {
+        try {
+            String androidId = VirtualUserSettings.effectiveAndroidId();
+            if (androidId == null || androidId.isEmpty()) {
+                androidId = "0000000000000000";
+            }
+            if (androidId.equals(sPatch73NativePushedAndroidId)) {
+                return;
+            }
+            NativeCore.setStatvfsProfile(profile.totalBlocks, profile.baseFreeBlocks);
+            sPatch73NativePushedAndroidId = androidId;
+        } catch (Throwable ignored) {
+        }
     }
 
     /** Patch 73: per-read jitter source (java.util.Random is thread-safe). */
@@ -1982,17 +2173,27 @@ public class BActivityThread extends IBActivityThread.Stub {
                         }
                         android.system.StructStatVfs real =
                                 (android.system.StructStatVfs) result;
-                        long[] freeAvail = jitteredPatch73FreeBlocks(profile);
+                        // Patch 86: derive the profile fresh per
+                        // call — the install-time `profile` was
+                        // frozen from the empty holder (same bug as
+                        // P71/P72). The derivation is deterministic
+                        // from the loaded holder, so every read for
+                        // this user agrees; a recycled process for
+                        // another user re-derives from its own
+                        // holder automatically.
+                        Patch73StatvfsProfile liveProfile = derivePatch73StatvfsProfile();
+                        pushPatch73StatvfsProfileToNative(liveProfile);
+                        long[] freeAvail = jitteredPatch73FreeBlocks(liveProfile);
                         android.system.StructStatVfs fake =
                                 new android.system.StructStatVfs(
                                         4096L, 4096L,
-                                        profile.totalBlocks,
+                                        liveProfile.totalBlocks,
                                         freeAvail[0], freeAvail[1],
                                         8388608L, 6291456L, 6291456L,
                                         real.f_fsid, real.f_flag, real.f_namemax);
                         callFrame.setResult(fake);
                         LiveTrace.recordSampled("Patch73.StatFs", "PROFILE",
-                                path + " total=" + formatPatch73GiB(profile.totalBlocks)
+                                path + " total=" + formatPatch73GiB(liveProfile.totalBlocks)
                                         + "GiB free=" + formatPatch73GiB(freeAvail[0])
                                         + "GiB avail=" + formatPatch73GiB(freeAvail[1]) + "GiB",
                                 true, "ok", "Patch73.StatFs|" + path);
@@ -2001,16 +2202,19 @@ public class BActivityThread extends IBActivityThread.Stub {
                     }
                 }
             });
+            // Patch 86: the install-time totals above are only the
+            // pre-profile fallback — the afterCall below derives
+            // the profile fresh per call from the loaded holder
+            // (the install-time derivation was frozen from the
+            // empty holder, user 0 on every phone — same bug as
+            // P71/P72), and re-pushes the native profile on first
+            // call. This row therefore states the resolution, not
+            // a value.
             HookHealth.recordOk(PATCH73_STATFS_KEY,
                     "Pine hook installed on android.system.Os.statvfs "
-                            + "(afterCall returns per-profile fake totals for in-scope paths: total="
-                            + profile.totalGiB + "GiB free="
-                            + (profile.freePermille / 10) + "." + (profile.freePermille % 10)
-                            + "% + per-read jitter; " + nativePush + ")");
+                            + "(afterCall returns per-profile fake totals for in-scope paths; totals resolve at call time from the loaded profile + per-read jitter; install-time native push is the pre-profile fallback, re-pushed on first call; " + nativePush + ")");
             LiveTrace.record("Patch73.StatFs", "BY_DESIGN",
-                    "installed total=" + profile.totalGiB + "GiB free="
-                            + (profile.freePermille / 10) + "." + (profile.freePermille % 10)
-                            + "% jitter=1% (" + nativePush + ")",
+                    "installed (call-time resolution; pre-profile total=" + profile.totalGiB + "GiB) (" + nativePush + ")",
                     true, "ok");
         } catch (NoSuchMethodException e) {
             HookHealth.recordSkipped(PATCH73_STATFS_KEY,
@@ -2125,10 +2329,16 @@ public class BActivityThread extends IBActivityThread.Stub {
             if (!isPatch73AppStoragePath(callerPath)) {
                 return;
             }
-            long[] freeAvail = jitteredPatch73FreeBlocks(profile);
+            // Patch 86: derive the profile fresh per call — the
+            // `profile` parameter was frozen at install time from
+            // the empty holder (same bug as P73). The parameter
+            // stays (it marks the P80 methods), but the live
+            // derivation wins.
+            Patch73StatvfsProfile liveProfile = derivePatch73StatvfsProfile();
+            long[] freeAvail = jitteredPatch73FreeBlocks(liveProfile);
             long value;
             if (spaceKind == PATCH80_SPACE_TOTAL) {
-                value = profile.totalBlocks * 4096L;
+                value = liveProfile.totalBlocks * 4096L;
             } else if (spaceKind == PATCH80_SPACE_FREE) {
                 value = freeAvail[0] * 4096L;
             } else if (spaceKind == PATCH80_SPACE_USABLE) {
@@ -2529,17 +2739,21 @@ public class BActivityThread extends IBActivityThread.Stub {
         } else {
             recordPatch72SkippedGetters("android.app.ContextImpl not found on this Android version");
         }
-        // Patch 80 (STORAGE — File.get*Space profile totals): the
-        // P73 profile, derived again here from the same seed (the
-        // derivation is deterministic — same profile Android ID -&gt;
-        // same total/base-free as the profile P73's own install
-        // derived, so the two installs can never disagree). No
-        // native push here: P73's install already pushed its
-        // profile, and this patch touches no native code. The
-        // profile rides into the three space-method hooks below
-        // (same MethodHook as the P72 path swap — no second
-        // Pine.hook); the other twelve File methods get null and
-        // keep their P72-only behaviour.
+        // Patch 80 (STORAGE — File.get*Space profile totals):
+        // Patch 86: the profile object below is derived here only
+        // as the non-null MARKER for the three space methods (its
+        // VALUE is never used — applyPatch80FileSpaceOverride
+        // re-derives fresh per call, because this install-time
+        // derivation was frozen from the empty holder, user 0 on
+        // every phone — same bug as P71/P72/P73). The live
+        // derivation is deterministic from the loaded holder, so
+        // P73 and P80 can never disagree. No native push here:
+        // P73's install already pushed its profile, and this
+        // patch touches no native code. The profile rides into
+        // the three space-method hooks below (same MethodHook as
+        // the P72 path swap — no second Pine.hook); the other
+        // twelve File methods get null and keep their P72-only
+        // behaviour.
         final Patch73StatvfsProfile spaceProfile = derivePatch73StatvfsProfile();
         // (B) java.io.File companions (native-method File ops — see
         // the method javadoc above for why each one is needed).
@@ -2605,10 +2819,12 @@ public class BActivityThread extends IBActivityThread.Stub {
         // of the three landed; a fully-failed install stays silent
         // here and the HookHealth fake.FileSpace.* rows carry it.
         if (spaceInstalledCount > 0) {
+            // Patch 86: no total is stated here — totals resolve
+            // at call time from the loaded profile (the
+            // install-time derivation is the frozen pre-profile
+            // fallback, not the served value).
             LiveTrace.record("Patch80.FileSpace", "BY_DESIGN",
-                    "installed total=" + spaceProfile.totalGiB + "GiB free="
-                            + (spaceProfile.freePermille / 10) + "." + (spaceProfile.freePermille % 10)
-                            + "% (" + spaceInstalledCount + "/3)",
+                    "installed (totals resolve at call time from the loaded profile) (" + spaceInstalledCount + "/3)",
                     true, "ok");
         }
         // (C) SQLiteDatabase.openDatabase (3 overloads, one key).

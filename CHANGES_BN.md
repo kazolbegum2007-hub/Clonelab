@@ -5,6 +5,29 @@
 একটাই জিপ। রেপো রুটে আনজিপ করলেই Replace / Add হয়ে যাবে। ভেতরে
 `Clonelab-main/Clonelab-main/` নেস্টেড ফোল্ডার নেই।
 
+## Patch 86 — প্রোফাইলের মান আসলেই কার্যকর হওয়া (GAID/FID/স্টোরেজ + আনইনস্টলে প্রোফাইল মুছে যাওয়া বন্ধ) (2026-12-06)
+
+## কেন — Diagnostics #3/#4-র প্রমাণ
+- P85 ইনস্টল ছিল, নতুন প্রোফাইল বানানো হয়েছিল, প্রোফাইল স্ক্রিনে মান auto-fill হচ্ছিল, Generate-ও ফিল্ড ভরছিল — তবু Diagnostics-এ কোথাও "stored profile value" আসেনি; দুই user-এ (user 0 V2310/IN, user 1 Pixel 7a/SA) GAID (`da5b8718-fe0a-3713-8b60-7486a8db6cc7`) আর FID (`eslI5pt8...`) হুবহু একই derivation চলছিল। save পথ ঠিক ছিল — বাগ hook-এর সময়ে (timing) ছিল।
+- **মূল কারণ ১ (GAID/FID — `BActivityThread.java`):** সব Pine হুক বসে `handleBindApplication`-এ (~:540–740), আর প্রোফাইল holder-এ ওঠে তার পরে, `onBeforeCreateApplication` (~:763) → `BlackBoxLoader.applyUserProfile` থেকে। P71/P85-র GAID আর P72/P73-র FID হুক install-এর সময় একবার মান বের করে `MethodReplacement.returnConstant(...)` দিয়ে জমিয়ে (freeze) রাখত — তখন holder খালি (`sUserId` 0, Android ID null), তাই derivation হতো `MD5("android-id:0:com.clonelab.app")` — সব user, সব ফোনে এক। holder-এ stored মান ওঠার পরে তা আর কোনোদিন পড়া হতো না।
+- **মূল কারণ ২ (স্টোরেজ — একই ফাইল):** P73 StatFs প্রোফাইল (`derivePatch73StatvfsProfile`, install-এ `:1951`) আর P80 FileSpace প্রোফাইল (`:2543`) — একই install-time freeze; তাই মোট স্টোরেজ সবসময় 128 GiB দেখাত, সব প্রোফাইলে এক।
+- **মূল কারণ ৩ (আনইনস্টল — `AppsRepository.kt`):** clone আনইনস্টল করলে (`keepData=false`) `clearProfileSettings` blank Settings সেভ করত, আর blank-removes নিয়মে প্রোফাইলের সব stored কী (GAID/FID সহ) মুছে যেত — একটা অ্যাপ আনইনস্টল করলেই ওই user-এর সব অ্যাপের পরিচয় মুছে যেত। প্রোফাইল user-এর, আনইনস্টল করা অ্যাপের নয়।
+
+## কী বদলানো হয়েছে
+- `Bcore/.../BActivityThread.java` (`installPatch71GaidHook`): `returnConstant`-এর বদলে `MethodHook.beforeCall` — প্রতিটা কলে holder থেকে মান বের করা হয় (stored GAID আগে, না থাকলে P71 derivation)। প্রথম সার্ভ করা মান বদলালে HookHealth `fake.GaidId` রো-তে লেখা হয় ("stored profile value" না "P71 derivation") — ফাইল প্রতি কলে নতুন করে লেখা হয় না।
+- একই ফাইলে `installPatch72FirebaseHook`: modern (`FirebaseInstallations.getId`) আর legacy (`FirebaseInstanceId.getId`) — দুটোতেই call-time resolution; completed Task প্রতি কলেই নতুন করে বানানো হয়। `fake.FirebaseId` রো-তেও প্রথম সার্ভ করা মানের সোর্স লেখা হয়।
+- একই ফাইলে P73 StatFs: `afterCall`-এ প্রতি কলে প্রোফাইল নতুন করে derive করা হয়; native push-ও প্রথম কলে (বা প্রোফাইল পরিচয় বদলালে) আবার পাঠানো হয় — Java আর native মোট একমত থাকে।
+- একই ফাইলে P80 FileSpace (`applyPatch80FileSpaceOverride`): প্রতি কলে প্রোফাইল নতুন করে derive করা হয়; install-time প্রোফাইলটা এখন শুধু তিনটা মেথড চেনার মার্কার।
+- `app/.../AppsRepository.kt`: আনইনস্টল পথ থেকে `clearProfileSettings` কল তুলে দেওয়া হয়েছে, আর মেথডটাই মুছে ফেলা হয়েছে। আনইনস্টলে এখন শুধু ওই অ্যাপের backup ডেটা মুছে আর `profile_id` নতুন করে বানানো হয়; প্রোফাইলের পরিচয় (Android ID, GAID, FID...) অটুট থাকে। নতুন পরিচয় চাইলে প্রোফাইল স্ক্রিনে Reset + Save।
+- `MethodReplacement` import তুলে দেওয়া হয়েছে (আর কোথাও ব্যবহার নেই) — শুধু পরিষ্কার, আচরণ বদলায় না।
+
+## ফোনে যাচাই করার তালিকা
+1. নতুন প্রোফাইল + দেশ বাছা → GAID আর Firebase ID ফিল্ডে মান ভরা থাকে, আর দুই প্রোফাইলের মান আলাদা।
+2. পুরোনো প্রোফাইলে Generate → Save → Mako পুরোপুরি বন্ধ করে আবার খোলা → Diagnostics-এ `fake.GaidId` আর `fake.FirebaseId` দুটোতেই "stored profile value"।
+3. Mako খোলে, লগইন রিকোয়েস্ট সার্ভারে পৌঁছায় (BASEURL + NEXT), Mako→vcam গেট আগের মতো খোলা।
+4. একটা clone আনইনস্টল করে (keepData ছাড়া) আবার ইনস্টল করলে প্রোফাইলের মান আগের মতোই থাকে।
+5. স্টোরেজের মোট এখন প্রোফাইলের Android ID থেকে আসে — দুই প্রোফাইলের Android ID আলাদা হলে মোট আলাদা হতে পারে (128 বা 256 GiB); আগের মতো সব প্রোফাইলে একই 128 GiB নয়।
+
 ## Patch 85 — প্রতি প্রোফাইলে আলাদা GAID + Firebase ID (দুটো প্রোফাইল এক ডিভাইস হিসেবে চেনা যাওয়া বন্ধ করা) (2026-12-06)
 
 ## কেন — Diagnostics #12 বনাম export "2"-র প্রমাণ

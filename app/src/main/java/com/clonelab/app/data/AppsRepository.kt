@@ -239,60 +239,30 @@ class AppsRepository {
             }
             updateAppSortList(userID, packageName, false)
             // Keep the virtual user/profile even when its last app is removed.
+            // Patch 86: uninstalling ONE app must never wipe the
+            // virtual user's profile identity (Android ID, GAID,
+            // Firebase ID, ...). The profile belongs to the USER,
+            // not to the uninstalled app — the old code saved a
+            // blank Settings here, and the blank-removes rule then
+            // deleted every stored value for ALL apps of that user,
+            // so a reinstall silently reset the identity
+            // (Diagnostics #3/#4: stored GAID/FID never survived a
+            // clone reinstall). Only the app's own backup data is
+            // deleted; profile_id is still regenerated (fresh
+            // backup ownership). A fresh identity comes from the
+            // profile screen (Reset + Save), never from an
+            // uninstall.
             if (keepData) {
                 VirtualProfileStore.getOrCreate(App.getContext(), userID)
             } else {
                 deleteRecursively(backupDir)
                 VirtualProfileStore.createFresh(App.getContext(), userID)
-                clearProfileSettings(userID)
             }
             AppLogger.success("UNINSTALL", "Uninstall succeeded for $packageName (virtual user $userID; keepData=$keepData)")
             resultLiveData.postValue(getString(R.string.uninstall_success))
         } catch (e: Exception) {
             AppLogger.failure("UNINSTALL", "Uninstall failed for $packageName (virtual user $userID; keepData=$keepData)", e)
             resultLiveData.postValue(getString(R.string.uninstall_fail) + ": " + (e.message ?: e.javaClass.simpleName))
-        }
-    }
-
-    /**
-     * A "fresh profile" must also drop every identity Setting the user
-     * chose for this virtual user (language, country, location, Android
-     * ID, phone, IMSI, ...). Regenerating only profile_id/created_at left
-     * the old identity in place, so the next install still presented it.
-     * Saving blank Settings removes all of the user's Settings keys;
-     * configured=false means the profile screen is offered again.
-     */
-    private fun clearProfileSettings(userId: Int) {
-        val blank = VirtualProfileStore.Settings(
-            userId = userId,
-            languageTag = null,
-            timezoneId = null,
-            countryCode = null,
-            locationLatitude = null,
-            locationLongitude = null,
-            androidId = null,
-            wifiMac = null,
-            proxyHost = null,
-            proxyPort = null,
-            proxyUser = null,
-            proxyPass = null,
-            proxyType = null,
-            proxyCountry = null,
-            imei = null,
-            meid = null,
-            imsi = null,
-            phoneNumber = null,
-            wifiSsid = null,
-            widevineId = null,
-            deviceName = null,
-            localIp = null,
-            screenWidth = null,
-            screenHeight = null,
-            screenDensityDpi = null,
-            configured = false
-        )
-        if (!VirtualProfileStore.saveSettings(App.getContext(), blank)) {
-            AppLogger.failure("UNINSTALL", "Could not clear profile settings for virtual user $userId")
         }
     }
 
