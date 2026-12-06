@@ -5,6 +5,24 @@
 একটাই জিপ। রেপো রুটে আনজিপ করলেই Replace / Add হয়ে যাবে। ভেতরে
 `Clonelab-main/Clonelab-main/` নেস্টেড ফোল্ডার নেই।
 
+## Patch 87 — Chamet ক্র্যাশ ঠিক (GMS ডেটা ডিরেক্টরি) + NetworkCallback হুক বসা (2026-12-06)
+
+## কেন — Diagnostics #17-র প্রমাণ
+- Chamet user 0-তে (FI/Elisa প্রোফাইল) 12:23:58 ইনস্টল, 12:24:00 লঞ্চ, 12:24:05 init — তারপর 12:24:44-এ FATAL: `java.lang.RuntimeException: No data directory found for package com.google.android.gms` (Thread-12, GMS বিজ্ঞাপন SDK `internal.ads.zzbce` → `getSharedPreferences` → `getDataDir`)। পুরোনো :356 NPE আর নেই — এটা নতুন, আলাদা ক্র্যাশ।
+- **মূল কারণ ১ (GMS ডেটা ডিরেক্টরি — `BActivityThread.java`):** ভার্চুয়াল PackageManager-এ GMS-এর নকল রেকর্ড আছে (P53), তাই GMS package context তৈরি হয় — কিন্তু ভার্চুয়াল ফাইলসিস্টেমে GMS-এর কোনো ডেটা ডিরেক্টরি নেই, তাই `ContextImpl.getDataDir` ছুড়ে মারে। P72-র `getDataDir` হুক শুধু afterCall — original throw করলে সে কিছু করে না, exception যেমন ছিল তেমনই যায়। ক্র্যাশের আগে SDK ৭ বার `com.google.android.gms.appid.xml` ফাইলটা খুঁজেছে (EMPTY) — সেটা আলাদা অনুপস্থিত ফাইল, ক্র্যাশের কারণ নয়।
+- **মূল কারণ ২ (NetworkCallback হুক — একই ফাইল):** `Pine.ConnectivityManager.callbacks` #17-তে 15 বার ERROR — `Class.forName("android.net.NetworkCallback")` থেকে `ClassNotFoundException`, হুক কখনো বসে না। ক্লাসের নাম ঠিক (API 21 থেকে public API); আর একই প্রসেসে একই loader দিয়ে `ContextImpl` আর `SocketChannelImpl` ঠিকই resolve হয় (#17), আর `VMClassLoaderHook` শুধু Xposed নাম ফিল্টার করে — তাই দোষটা এই ক্লাসের ক্ষেত্রে এই loader-এর। P59 probe-র উত্তর #17 থেকে জানা যায়নি — HookAudit value 48 অক্ষরে কাটে, probe-র chain + control কোনোদিন ফিট হয়নি।
+
+## কী বদলানো হয়েছে
+- `Bcore/.../BActivityThread.java` (`hookPatch72ContextGetter`): `getDataDir`-এ beforeCall rescue — context-এর package P53-র নকল প্যাকেজ (`com.google.android.gms` / `com.android.vending`) হলে original চালানোর আগেই ভার্চুয়াল ডেটা ডিরেক্টরি (`BEnvironment.getDataDir`, দরকারে তৈরি করে) ফেরত দেওয়া হয়। ফেরত দেওয়া পথ আসল (real) ভার্চুয়াল পথ — নকল `/data/user/0/<pkg>` পথ নয়, কারণ বিদেশি প্যাকেজের জন্য কোনো IOCore redirect নেই। চলমান অ্যাপের নিজের package-এ P72-র আচরণ হুবহু আগের মতো; `getDataDir` ঠিক হওয়ায় `getPreferencesDir` → `getSharedPreferencesPath` চেইনটাও ঠিক হয়। Rescue প্রথমবার ফায়ার করলে একটা `Patch87.GmsDataDir` LiveTrace লাইন আসে (প্রতি প্রসেসে একবার)।
+- একই ফাইলে `installPatch55NetworkCallbackHooks`: ক্লাস এখন তিনভাবে খোঁজা হয় — (1) caller loader (আগের মতো), (2) boot loader (`ConnectivityManager.class.getClassLoader()` — boot ক্লাসের ক্ষেত্রে null), (3) `ConnectivityManager.getDeclaredMethods()`-এর প্যারামিটার টাইপ থেকে (forName ছাড়াই)। তিনটেই ব্যর্থ হলে আগের মতো SKIPPED (ক্লাস বানানো হয় না)। হুকের চুক্তি বদলায়নি: beforeCall শুধু, শুধু রেজিস্ট্রেশনের ঘটনা লগ হয়, callback অবজেক্ট কখনো wrap করা হয় না। P59 probe এখন শুধু সব পথ ব্যর্থ হলে চলে, আর 48 অক্ষরের cap-এ ফিট করে — loader এক অক্ষরে (P=Path, B=Boot, D=DelegateLast), যেমন `P87:PB c=Y v=none`।
+- **আগের সবকিছু অক্ষত:** P71–P86 হুক লজিক, P82–P84 provider/UID লজিক, P85/P86 GAID/FID, P73/P86 StatFs, P86 আনইনস্টল — কিছুই ছোঁয়া হয়নি। এই প্যাচে শুধু ওপরের দুটো জায়গা বদলেছে।
+
+## ফোনে যাচাই করার তালিকা
+1. Chamet খুলে 12:24:44 পেরিয়ে চলে — কোনো FATAL নেই, বিজ্ঞাপন SDK init শেষ হয়।
+2. `Patch87.GmsDataDir` LiveTrace লাইন আসে (rescue ফায়ার করেছে)।
+3. `net.ConnectivityManager.callbacks` রো আর SKIPPED নয় — OK, আর `Pine.ConnectivityManager.callbacks` ERROR লাইন আর নেই।
+4. Regression: Mako খোলে, লগইন রিকোয়েস্ট সার্ভারে পৌঁছায় (BASEURL + NEXT), Mako→vcam গেট আগের মতো খোলা, GAID/FID দুটোতেই "stored profile value" আগের মতো।
+
 ## Patch 86 — প্রোফাইলের মান আসলেই কার্যকর হওয়া (GAID/FID/স্টোরেজ + আনইনস্টলে প্রোফাইল মুছে যাওয়া বন্ধ) (2026-12-06)
 
 ## কেন — Diagnostics #3/#4-র প্রমাণ

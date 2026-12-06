@@ -2852,13 +2852,47 @@ public class BActivityThread extends IBActivityThread.Stub {
      * a fake success. A missing method (old API level — getDataDir
      * needs API 24) is SKIPPED, a Pine.hook throw is FAILED.
      * Returns true iff the hook installed.
+     * Patch 87: getDataDir also carries a beforeCall rescue (see
+     * patch87ForeignDataDir). A FOREIGN fake-package context
+     * (P53 GMS/vending) has no data dir, so the original throws
+     * "No data directory found for package ..." — the Chamet
+     * crash (Diagnostics #17). The rescue pre-answers with the
+     * virtual data dir; every other context keeps exactly the
+     * P72 behaviour above.
      */
     private boolean hookPatch72ContextGetter(Class<?> contextImpl, String name,
                                              final Patch72Paths paths, String key,
                                              Class<?>... params) {
         try {
+            final String getterName = name;
             Method method = contextImpl.getMethod(name, params);
             Pine.hook(method, new MethodHook() {
+                @Override
+                public void beforeCall(Pine.CallFrame callFrame) {
+                    // Patch 87: only getDataDir needs the rescue —
+                    // every other getter builds on getDataDir (or,
+                    // for the external/obb getters, never touches
+                    // it), and the running app's own package must
+                    // keep exactly the P72 behaviour.
+                    if (!"getDataDir".equals(getterName)) {
+                        return;
+                    }
+                    try {
+                        File dir = patch87ForeignDataDir(callFrame.thisObject);
+                        if (dir != null) {
+                            // Pre-answer: the original would throw
+                            // for this context (no data dir for a
+                            // package that is not really installed),
+                            // so it must never run. A beforeCall
+                            // setResult skips the original entirely.
+                            callFrame.setResult(dir);
+                        }
+                    } catch (Throwable ignored) {
+                        // Fail open: the original runs and behaves
+                        // exactly as before this patch.
+                    }
+                }
+
                 @Override
                 public void afterCall(Pine.CallFrame callFrame) {
                     try {
@@ -2888,6 +2922,55 @@ public class BActivityThread extends IBActivityThread.Stub {
             HookAudit.recordPine("Pine.ContextImpl." + name, "ERROR", "install failed: " + e);
             HookHealth.recordFailed(key, e);
             return false;
+        }
+    }
+
+    // Patch 87: set once, the first time a foreign fake-package
+    // context is rescued (see patch87ForeignDataDir). The rescue
+    // LiveTrace line fires once per process — getDataDir can be
+    // called in a loop, and HookHealth.record() rewrites the whole
+    // file under a lock, so neither may run per call.
+    private static volatile boolean sPatch87ForeignDataDirRescued = false;
+
+    /**
+     * Patch 87: the data dir for a FOREIGN fake-package context
+     * (P53: com.google.android.gms / com.android.vending). Such a
+     * package is not really installed, so the original getDataDir
+     * throws "No data directory found for package ..." — the
+     * Chamet crash (Diagnostics #17: GMS ads SDK, Thread-12).
+     * Returns the virtual data dir (created if needed), or null
+     * when this context is not a fake package. The returned path
+     * is the REAL virtual path, not the fake /data/user/0/<pkg>
+     * path: no IOCore redirect exists for a foreign package, so a
+     * fake path would hit the host /data tree and fail. Never
+     * throws.
+     */
+    private static File patch87ForeignDataDir(Object contextObject) {
+        try {
+            if (!(contextObject instanceof Context)) {
+                return null;
+            }
+            String pkg = ((Context) contextObject).getPackageName();
+            if (!FakeSystemPackages.GMS_PACKAGE.equals(pkg)
+                    && !FakeSystemPackages.VENDING_PACKAGE.equals(pkg)) {
+                return null;
+            }
+            File dir = BEnvironment.getDataDir(pkg, BActivityThread.getUserId());
+            try {
+                dir.mkdirs();
+            } catch (Throwable ignored) {
+                // A dir that could not be created is still better
+                // than the throw: reads see empty prefs, writes
+                // fail with a logged error, the process survives.
+            }
+            if (!sPatch87ForeignDataDirRescued) {
+                sPatch87ForeignDataDirRescued = true;
+                LiveTrace.record("Patch87.GmsDataDir", "BY_DESIGN",
+                        "rescued getDataDir for " + pkg, true, "ok");
+            }
+            return dir;
+        } catch (Throwable ignored) {
+            return null;
         }
     }
 
@@ -3633,53 +3716,60 @@ public class BActivityThread extends IBActivityThread.Stub {
      * whether the loader cannot see framework classes at all or
      * only NetworkCallback is missing. The probe never throws and
      * changes no behavior.
+     * Patch 87: the caller-loader forName still fails (#17: 15x,
+     * plus #34/#35), BUT the same process resolves other
+     * framework classes through the same loader (ContextImpl,
+     * SocketChannelImpl — #17), and VMClassLoaderHook only
+     * filters Xposed names, so the failure is specific to this
+     * class through this loader. Resolution is now tried three
+     * ways, in order: caller loader, boot loader (the loader of
+     * ConnectivityManager — null for boot classes), then the
+     * class derived from ConnectivityManager's own method
+     * signatures (no forName at all). The P59 probe moved to
+     * run only when every path fails, and is shortened to fit
+     * the 48-char HookAudit preview cap — the old probe's chain
+     * + control never fit (#17's answer was cut off).
      */
     private void installPatch55NetworkCallbackHooks() {
         Class<?> networkCallbackClass = null;
+        String resolvedVia = null;
         try {
             networkCallbackClass = Class.forName("android.net.NetworkCallback");
+            resolvedVia = "caller";
         } catch (Throwable e) {
             // Patch 58: name the failing step — Diagnostics #33's
             // SKIPPED hid whether forName or getMethod failed.
             HookAudit.recordPine("Pine.ConnectivityManager.callbacks",
                     "ERROR", "Class.forName(android.net.NetworkCallback) failed: "
                     + e.getClass().getSimpleName());
-            // Patch 59: probe WHY forName fails (proven 8x in #34
-            // Chamet, 1x in #35 Machat — the class is public API and
-            // exists at runtime on Android 15/16, so a
-            // ClassNotFoundException here means the clone process's
-            // classloader cannot see framework classes, or this
-            // device's framework lacks the class). Log-only: the
-            // classloader chain (class names only, no objects) and
-            // a control forName of another framework class. If the
-            // control also fails, the loader is the problem; if it
-            // succeeds, only NetworkCallback is missing. The probe
-            // never throws — it must not break the installer — and
-            // the SKIPPED branch below is unchanged.
+            // stays null -> the Patch 87 fallbacks below run
+        }
+        // Patch 87: try the boot loader explicitly. The caller
+        // loader resolves other framework classes in this same
+        // process but not NetworkCallback, so the failure is
+        // specific to this class through this loader; the boot
+        // loader is the loader of a known framework class
+        // (null for boot classes).
+        if (networkCallbackClass == null) {
             try {
-                StringBuilder chain = new StringBuilder();
-                ClassLoader cl = BActivityThread.class.getClassLoader();
-                while (cl != null) {
-                    if (chain.length() > 0) {
-                        chain.append(" <- ");
-                    }
-                    chain.append(cl.getClass().getName());
-                    cl = cl.getParent();
-                }
-                String control;
-                try {
-                    Class.forName("android.net.ConnectivityManager");
-                    control = "found";
-                } catch (Throwable e2) {
-                    control = "failed: " + e2.getClass().getSimpleName();
-                }
+                networkCallbackClass = Class.forName("android.net.NetworkCallback", true,
+                        ConnectivityManager.class.getClassLoader());
+                resolvedVia = "boot";
+            } catch (Throwable e) {
                 HookAudit.recordPine("Pine.ConnectivityManager.callbacks",
-                        "ERROR", "Patch 59 probe: classloader chain: " + chain
-                        + " | control forName(android.net.ConnectivityManager): " + control);
-            } catch (Throwable ignored) {
-                // Probe failure must never break the installer.
+                        "ERROR", "boot-loader forName failed: "
+                        + e.getClass().getSimpleName());
             }
-            // stays null -> the existing SKIPPED branch below runs
+        }
+        // Patch 87: last resort — derive the class from
+        // ConnectivityManager's own method signatures, no forName
+        // at all. The parameter types of a getDeclaredMethods()
+        // Method are resolved by the defining classloader (boot).
+        if (networkCallbackClass == null) {
+            networkCallbackClass = patch87NetworkCallbackFromMethods();
+            if (networkCallbackClass != null) {
+                resolvedVia = "methods";
+            }
         }
         int hooked = 0;
         if (networkCallbackClass != null) {
@@ -3696,9 +3786,93 @@ public class BActivityThread extends IBActivityThread.Stub {
             HookHealth.recordOk("net.ConnectivityManager.callbacks",
                     "Pine hook installed on " + hooked + " register*NetworkCallback overload(s) (log-only, registration fact only, callbacks never wrapped)");
         } else {
+            // Patch 87: the P59 probe, shortened to fit the 48-char
+            // HookAudit preview cap (the old probe's chain + control
+            // never fit — #17's answer was cut off). Runs only when
+            // every resolution path failed, so the next export shows
+            // the loader chain, the control, and which path (if any)
+            // resolved the class. Never throws.
+            try {
+                // Patch 87 (fix): one letter per loader, so the value
+                // always fits the 48-char HookAudit preview cap even
+                // for a 3-loader chain (full simple names did not fit
+                // — a 2-loader chain alone is 58 chars). P = Path,
+                // B = Boot, D = DelegateLast, else first letter.
+                StringBuilder chain = new StringBuilder();
+                ClassLoader cl = BActivityThread.class.getClassLoader();
+                while (cl != null) {
+                    if (chain.length() > 0) {
+                        chain.append("<");
+                    }
+                    String loaderName = cl.getClass().getSimpleName();
+                    if ("PathClassLoader".equals(loaderName)) {
+                        chain.append('P');
+                    } else if ("BootClassLoader".equals(loaderName)) {
+                        chain.append('B');
+                    } else if ("DelegateLastClassLoader".equals(loaderName)) {
+                        chain.append('D');
+                    } else if (loaderName.length() > 0) {
+                        chain.append(loaderName.charAt(0));
+                    } else {
+                        chain.append('?');
+                    }
+                    cl = cl.getParent();
+                }
+                String control;
+                try {
+                    Class.forName("android.net.ConnectivityManager");
+                    control = "Y";
+                } catch (Throwable e2) {
+                    control = "N";
+                }
+                HookAudit.recordPine("Pine.ConnectivityManager.callbacks",
+                        "ERROR", "P87:" + chain + " c=" + control
+                        + " v=" + (resolvedVia == null ? "none" : resolvedVia));
+            } catch (Throwable ignored) {
+                // Probe failure must never break the installer.
+            }
             HookHealth.recordSkipped("net.ConnectivityManager.callbacks",
-                    "no register*NetworkCallback overload found on this Android version");
+                    networkCallbackClass == null
+                    ? "NetworkCallback unresolvable (caller/boot/methods all failed)"
+                    : "no register*NetworkCallback overload found on this Android version");
         }
+    }
+
+    /**
+     * Patch 87: resolve android.net.NetworkCallback WITHOUT forName,
+     * from ConnectivityManager's own method signatures. The
+     * parameter types of a getDeclaredMethods() Method are resolved
+     * by the defining classloader (boot), so this works even when
+     * forName cannot see the class through the caller's loader.
+     * Returns null when no register* overload carries such a
+     * parameter, or when resolution itself fails. Never throws.
+     */
+    private static Class<?> patch87NetworkCallbackFromMethods() {
+        try {
+            Method[] methods = ConnectivityManager.class.getDeclaredMethods();
+            for (int i = 0; i < methods.length; i++) {
+                String name = methods[i].getName();
+                if (!"registerNetworkCallback".equals(name)
+                        && !"registerDefaultNetworkCallback".equals(name)) {
+                    continue;
+                }
+                Class<?>[] params;
+                try {
+                    params = methods[i].getParameterTypes();
+                } catch (Throwable ignored) {
+                    // One unresolvable method must not abort the scan.
+                    continue;
+                }
+                for (int j = 0; j < params.length; j++) {
+                    if ("android.net.NetworkCallback".equals(params[j].getName())) {
+                        return params[j];
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+            // Resolution failure -> the SKIPPED branch runs.
+        }
+        return null;
     }
 
     /** One register*NetworkCallback overload: 1 if hooked, 0 if the
