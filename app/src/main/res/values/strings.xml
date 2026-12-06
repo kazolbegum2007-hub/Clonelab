@@ -143,6 +143,10 @@
     <string name="user_profile_firebase_id_hint">22 characters starting with c, d, e or f. Empty means the ID is derived from the Android ID above. Generate a new one for a fresh Firebase identity — only this ID changes.</string>
     <string name="user_profile_firebase_id_hint_short">e.g. cK7f2Qw9xYzAbCdEfGhIjK</string>
     <string name="user_profile_invalid_firebase_id">Firebase ID must be 22 characters starting with c, d, e or f (letters, digits, _ or -).</string>
+    <string name="user_profile_gaid">Advertising ID (GAID)</string>
+    <string name="user_profile_gaid_hint">36 characters (UUID). Empty means the ID is derived from the Android ID above. Generate a new one for a fresh advertising identity — only this ID changes.</string>
+    <string name="user_profile_gaid_hint_short">e.g. 550e8400-e29b-41d4-a716-446655440000</string>
+    <string name="user_profile_invalid_gaid">Advertising ID must be a valid UUID (36 characters, e.g. 550e8400-e29b-41d4-a716-446655440000).</string>
     <string name="user_profile_generate">Generate</string>
     <string name="user_profile_wifi_mac">Wi-Fi MAC address</string>
     <string name="user_profile_wifi_mac_hint">Empty means the built-in fake MAC.</string>

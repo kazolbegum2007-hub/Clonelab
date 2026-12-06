@@ -46,6 +46,14 @@ object VirtualProfileStore {
         // .isValidFirebaseId); the profile screen regenerates it
         // with Generate, changing only the Firebase identity.
         val firebaseId: String? = null,
+        // Patch 85: stored Google Advertising ID (null = the
+        // P71 derivation from the effective Android ID at hook
+        // time). A stored value wins only when it is a valid
+        // UUID (36 chars, not all-zero — see
+        // VirtualUserSettings.isValidGaid); the profile screen
+        // regenerates it with Generate, changing only the
+        // advertising identity.
+        val gaid: String? = null,
         val wifiMac: String?,
         val proxyHost: String?,
         val proxyPort: Int?,
@@ -165,6 +173,8 @@ object VirtualProfileStore {
             androidId = prefs.getString("${key}_android_id", null)?.takeIf { it.isNotBlank() },
             // Patch 73: stored Firebase Installation ID.
             firebaseId = prefs.getString("${key}_firebase_id", null)?.takeIf { it.isNotBlank() },
+            // Patch 85: stored GAID.
+            gaid = prefs.getString("${key}_gaid", null)?.takeIf { it.isNotBlank() },
             wifiMac = prefs.getString("${key}_wifi_mac", null)?.takeIf { it.isNotBlank() },
             imei = prefs.getString("${key}_imei", null)?.takeIf { it.isNotBlank() },
             meid = prefs.getString("${key}_meid", null)?.takeIf { it.isNotBlank() },
@@ -299,6 +309,10 @@ object VirtualProfileStore {
         // blank-removes rule as the Android ID above.
         if (settings.firebaseId.isNullOrBlank()) edit.remove("${key}_firebase_id")
         else edit.putString("${key}_firebase_id", settings.firebaseId)
+        // Patch 85: stored GAID, same blank-removes rule as the
+        // Firebase ID above.
+        if (settings.gaid.isNullOrBlank()) edit.remove("${key}_gaid")
+        else edit.putString("${key}_gaid", settings.gaid)
         if (settings.wifiMac.isNullOrBlank()) edit.remove("${key}_wifi_mac")
         else edit.putString("${key}_wifi_mac", settings.wifiMac)
         if (settings.proxyHost.isNullOrBlank()) edit.remove("${key}_proxy_host")

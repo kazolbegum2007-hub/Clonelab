@@ -5,6 +5,35 @@
 একটাই জিপ। রেপো রুটে আনজিপ করলেই Replace / Add হয়ে যাবে। ভেতরে
 `Clonelab-main/Clonelab-main/` নেস্টেড ফোল্ডার নেই।
 
+## Patch 85 — প্রতি প্রোফাইলে আলাদা GAID + Firebase ID (দুটো প্রোফাইল এক ডিভাইস হিসেবে চেনা যাওয়া বন্ধ করা) (2026-12-06)
+
+## কেন — Diagnostics #12 বনাম export "2"-র প্রমাণ
+- দুটো আলাদা প্রোফাইল/ফোন (vivo/IN প্রোফাইল বনাম OnePlus/US প্রোফাইল — Android ID, IMEI, মডেল, দেশ সব আলাদা) — তবু GAID হুবহু এক: `da5b8718-fe0a-3713-8b60-7486a8db6`, আর Firebase ID-ও এক (`eslI5pt8...`)। সার্ভার একই GAID+FID দুটো "আলাদা ডিভাইস" থেকে দেখলে প্রোফাইল দুটোকে এক ডিভাইস হিসেবে চিনে ফেলতে পারে।
+- **মেকানিজম (কোড পড়ে যাচাই):** P71-র GAID আর P72-র FID — দুটোই `VirtualUserSettings.effectiveAndroidId()` থেকে বের করা হয়। প্রোফাইলে Android ID সেভ করা থাকলেও clone প্রসেসে holder-এ সেটা না থাকলে fallback একটাই MD5 (`"android-id:" + userId + ":" + hostPkg`) — user 0 আর একই host প্যাকেজ হলে দুই ফোনেই এক মান। তাই derivation প্রোফাইল-নিরপেক্ষ; stored মান ছাড়া ঠিক করা যায় না।
+- **আসল GAID/FID যায়নি — ফেক দেওয়া হচ্ছে ঠিকই।** সমস্যা শুধু ফেকটা দুই প্রোফাইলে এক — linkability, লিক নয়।
+
+## কী বদলানো হয়েছে
+- `Bcore/.../VirtualUserSettings.java`: P73-র stored FID-র হুবহু আদলে stored GAID holder — `sGaid` + `setGaid`/`getGaid`, `isValidGaid` (UUID আকার, 36 অক্ষর, all-zero নয়), `generateRandomGaid` (`UUID.randomUUID().toString()`, lowercase), `regenerateGaid`, আর `clear()`-এ `sGaid = null`। নতুন import একটাই: `java.util.UUID`।
+- `Bcore/.../BActivityThread.java` (`installPatch71GaidHook`): stored GAID থাকলে আর valid হলে সেটাই ফেরত দেয়; না থাকলে আগের P71 derivation হুবহু বহাল। HookHealth-এ নতুন `fake.GaidId` রো — stored না derived, কোন সোর্স থেকে GAID এলো।
+- `Bcore/.../HookHealth.java`: EXPECTED তালিকায় `fake.GaidId` রো যোগ (P73-র `fake.FirebaseId`-র মতো)।
+- `app/.../BlackBoxLoader.kt` (`applyUserProfile`): clone start-এ stored GAID holder-এ তোলা হয় (FID-র পাশেই, একই প্যাটার্ন)।
+- `app/.../VirtualProfileStore.kt`: `Settings`-এ `gaid` ফিল্ড (`"${key}_gaid"` কী) — read/save, FID-র মতোই blank-removes নিয়ম। `createFresh`/`clearProfileSettings`-এ কিছু বদলাতে হয়নি — `gaid` ডিফল্ট null বলে blank Settings-এ আপনা থেকেই clear হয়।
+- `app/.../UserProfileActivity.kt`: Firebase ID রো-র পাশে GAID রো — মান দেখায় (editable), Generate বাটন (শুধু GAID বদলায়), দেশ বাছলে খালি থাকলে auto-generate, Reset-এ খালি হয়, Save-এ validation (খালি = derivation, ভরা হলে valid UUID হতে হবে), Save-এ persist। Firebase ID রো আগেই editable ছিল (EditText) — যাচাই করা হয়েছে, বদলাতে হয়নি।
+- `app/.../activity_user_profile.xml` + `values/strings.xml`: GAID রো (label/hint/EditText maxLength 36/Generate) আর ৪টা নতুন স্ট্রিং (`user_profile_gaid`, `user_profile_gaid_hint`, `user_profile_gaid_hint_short`, `user_profile_invalid_gaid`) — কোনো apostrophe নেই।
+
+## জানা সীমা — চুপ করে ধরে নেওয়া হয়নি
+- **পুরোনো প্রোফাইলের মান নিজে থেকে বদলাবে না (ইচ্ছে করে)।** যেসব প্রোফাইলে stored GAID/FID নেই, সেগুলো আগের derivation-ই পাবে — unlink করতে প্রতিটা প্রোফাইলে একবার Generate চাপতে হবে (GAID Generate + Firebase ID Generate)। নতুন প্রোফাইলে দেশ বাছলেই দুটোই auto-generate হয়ে stored হবে।
+- **FID auto-generation P73-তেই ছিল।** দেশ বাছলে খালি FID ফিল্ডে random FID বসত (`fillEmptyIdentityFields`) — P85 ওই একই লাইনে GAID যোগ করেছে মাত্র। পুরোনো প্রোফাইলে FID খালি থাকলে পরের দেশ-পিকে auto-fill হবে; ভরা থাকলে (আগের pick-এ ভরা) ছোঁয়া হবে না — Generate-ই উপায়।
+- **এখানে কম্পাইল করা হয়নি; প্রমাণ শুধু পরের সবুজ extract-triggered GitHub Actions বিল্ড + ফোনে fresh Diagnostics এক্সপোর্ট।** এই VM-এ JDK/Android SDK/NDK নেই।
+- **Diagnostics-র Persona check-এর "REAL — Firebase ID / GAID: no hook exists" লাইন দুটো পুরোনো টেক্সট** (P71/P72-র হুক আছে, HookHealth-এ OK) — এই প্যাচে ওই টেক্সট ছোঁয়া হয়নি, scope-র বাইরে।
+
+## Patch 85 টেস্ট করার তালিকা (ফোনে)
+1. সবুজ extract-triggered GitHub Actions বিল্ড (upload-triggered রানের সবুজ বিল্ড প্রমাণ নয়)।
+2. নতুন প্রোফাইল বানিয়ে দেশ বাছো — GAID আর Firebase ID ফিল্ড দুটোতেই মান auto-ভরা থাকবে; দুটো প্রোফাইলের GAID/FID আলাদা হতে হবে।
+3. পুরোনো প্রোফাইলে GAID → Generate আর Firebase ID → Generate চাপো — শুধু ওই মান বদলাবে, বাকি সব (Android ID, IMEI, মডেল) একই থাকবে।
+4. Mako খুলে ~১৫ সেকেন্ড পর Diagnostics: HookHealth-এ `fake.GaidHook` OK + `fake.GaidId` রো-তে "stored profile value"; `Patch71.Gaid` install লাইনে নতুন GAID।
+5. Regression চেক: Mako আগের মতো খোলে, লগইন রিকোয়েস্ট সার্ভারে পৌঁছায় (BASEURL + NEXT); Mako→vcam গেট আগের মতো খোলা (query/insert ok=OK)।
+
 ## Patch 84 — shared-storage কলে সবসময় host uid (vcam ভিডিও সেটের documents ব্লক) (2026-12-06)
 
 ## কেন — Diagnostics #14/#15-র প্রমাণ

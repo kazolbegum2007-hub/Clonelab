@@ -248,6 +248,14 @@ public final class HookHealth {
             // with no Firebase stays SKIPPED on this row too,
             // because no FID is actually served to it.
             {"System properties / native", "fake.FirebaseId", "not attempted yet"},
+            // Patch 85: the stored-GAID state — whether the GAID the
+            // AdvertisingIdClient hook serves came from the stored
+            // per-user profile value (regenerable from the profile
+            // screen) or from the P71 derivation (no stored value).
+            // Recorded by installPatch71GaidHook alongside
+            // fake.GaidHook; an app with no GMS stays SKIPPED on
+            // this row too, because no GAID is actually served.
+            {"System properties / native", "fake.GaidId", "not attempted yet"},
             // Patch 73 (STORAGE): the Java StatFs hole — a Pine
             // afterCall hook on android.system.Os.statvfs (the single
             // method every android.os.StatFs getter reads through)

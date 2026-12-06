@@ -175,6 +175,13 @@ class BlackBoxLoader {
             settings.firebaseId?.let { id ->
                 VirtualUserSettings.setFirebaseId(id)
             } ?: VirtualUserSettings.setFirebaseId(null)
+            // Patch 85: stored GAID (null = the P71 derivation
+            // from the effective Android ID at hook time). The
+            // holder validates it when the hook reads it, so a bad
+            // stored value falls back instead of being served.
+            settings.gaid?.let { id ->
+                VirtualUserSettings.setGaid(id)
+            } ?: VirtualUserSettings.setGaid(null)
             settings.wifiMac?.let { mac ->
                 VirtualUserSettings.setMacAddress(mac)
             } ?: VirtualUserSettings.setMacAddress(null)

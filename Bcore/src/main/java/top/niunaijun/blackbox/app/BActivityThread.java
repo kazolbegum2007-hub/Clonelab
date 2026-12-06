@@ -1370,6 +1370,17 @@ public class BActivityThread extends IBActivityThread.Stub {
      * so it is stable per virtual user across restarts, a valid UUID
      * string, and never "0000-0000" (Mako's platformUid treats a
      * "0000-0000" value as empty and would fetch again).
+     *
+     * Patch 85: the GAID is now CHANGEABLE. A stored per-user GAID
+     * (VirtualUserSettings, loaded from the profile store by
+     * BlackBoxLoader.applyUserProfile) wins when it is a valid
+     * UUID; otherwise the P71 derivation above still applies, so
+     * existing users with no stored value keep exactly the GAID
+     * they already had. The user regenerates it from the profile
+     * screen (Advertising ID -> Generate), which stores a fresh
+     * random UUID — only the advertising identity changes,
+     * nothing else. HookHealth fake.GaidId records which source
+     * the served GAID came from (stored vs derived).
      */
     private void installPatch71GaidHook(ClassLoader guestLoader) {
         try {
@@ -1387,13 +1398,24 @@ public class BActivityThread extends IBActivityThread.Stub {
                     true, loader);
             Constructor<?> infoCtor = infoClass.getConstructor(
                     String.class, boolean.class);
-            String gaid = derivePatch71Gaid();
+            // Patch 85: stored value first, P71 derivation as fallback.
+            String storedGaid = VirtualUserSettings.getGaid();
+            boolean storedGaidUsed =
+                    VirtualUserSettings.isValidGaid(storedGaid);
+            String gaid = storedGaidUsed ? storedGaid : derivePatch71Gaid();
+            String gaidSource = storedGaidUsed
+                    ? "stored profile value (regenerable from the profile screen)"
+                    : "P71 derivation (no stored value)";
             Object info = infoCtor.newInstance(gaid, Boolean.FALSE);
             Pine.hook(getId, MethodReplacement.returnConstant(info));
             HookHealth.recordOk("fake.GaidHook",
                     "Pine hook installed on AdvertisingIdClient.getAdvertisingIdInfo "
                             + "(returns per-user GAID gaid=" + gaid
                             + ", GMS never called)");
+            // Patch 85: which source the served GAID came from.
+            HookHealth.recordOk("fake.GaidId",
+                    "GAID served by the hook is the " + gaidSource
+                            + " gaid=" + gaid);
             LiveTrace.record("Patch71.Gaid", "BY_DESIGN",
                     "installed gaid=" + gaid, true, "ok");
         } catch (ClassNotFoundException e) {

@@ -10,6 +10,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 import java.util.Random;
+import java.util.UUID;
 
 import top.niunaijun.blackbox.BlackBoxCore;
 import top.niunaijun.blackbox.utils.Md5Utils;
@@ -339,6 +340,104 @@ public class VirtualUserSettings {
 
     public static void setMacAddress(String macAddress) {
         sMacAddress = macAddress;
+    }
+
+    // ------------------------------------------------------------------
+    // Patch 85: per-user Google Advertising ID (GAID), changeable.
+    //
+    // The P71 hook derived the GAID from the effective Android ID
+    // at every clone start (UUID.nameUUIDFromBytes("gaid:" +
+    // androidId) — see BActivityThread.derivePatch71Gaid). That
+    // value is stable, but it is NOT per-profile: the effective
+    // Android ID falls back to the same MD5("android-id:" +
+    // userId + ":" + hostPkg) whenever the profile has no Android
+    // ID loaded, so two different profiles (different stored
+    // Android IDs, IMEIs, models, countries) served the SAME
+    // GAID — Diagnostics #12 vs export "2" both showed
+    // da5b8718-fe0a-3713-8b60-7486a8db6 — and a server seeing that
+    // GAID from both "devices" can link the profiles as one
+    // device. Patch 85 stores the GAID as its own per-user
+    // profile value, exactly like the P73 stored FID, so the
+    // user can regenerate JUST the advertising identity.
+    //
+    // Rules, in order (the hook in BActivityThread applies them):
+    // - A stored value wins, but only when it is a valid GAID
+    //   (a UUID string, 36 chars, not all-zero — see
+    //   isValidGaid); an invalid stored value is ignored, never
+    //   served.
+    // - No stored value -> the P71 derivation from the effective
+    //   Android ID, so existing users keep exactly the GAID they
+    //   already had: no migration, no behaviour change until the
+    //   user regenerates.
+    // - A regenerated value is RANDOM (UUID.randomUUID()), never
+    //   derived from the Android ID, so it cannot be re-derived
+    //   by anyone who knows the Android ID.
+    //
+    // The holder is process-local, like every other setting here:
+    // the profile screen persists the value in VirtualProfileStore
+    // ("user_<id>_gaid") and BlackBoxLoader.applyUserProfile
+    // loads it into the holder at clone start. regenerateGaid()
+    // below only changes the LIVE process value; the profile screen
+    // is what makes a regenerated value survive a restart (it
+    // writes the new value into the field and saves it).
+    // ------------------------------------------------------------------
+    private static volatile String sGaid;
+
+    public static void setGaid(String gaid) {
+        sGaid = gaid;
+    }
+
+    public static String getGaid() {
+        return sGaid;
+    }
+
+    /**
+     * True iff the value is a valid GAID: a UUID string (36
+     * characters, 8-4-4-4-12 hex with dashes — UUID.fromString
+     * enforces the shape) that is not the all-zero UUID. The
+     * profile screen and the P71 hook share this check, so a
+     * saved value is always one the hook will actually use.
+     * Mako's platformUid treats an all-zero value as empty and
+     * would fetch again, so it is rejected here too.
+     */
+    public static boolean isValidGaid(String gaid) {
+        if (gaid == null || gaid.length() != 36) {
+            return false;
+        }
+        if ("00000000-0000-0000-0000-000000000000".equals(gaid)) {
+            return false;
+        }
+        try {
+            UUID.fromString(gaid);
+            return true;
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
+    }
+
+    /**
+     * A fresh random valid GAID: UUID.randomUUID() (type-4),
+     * lowercase, 36 characters — the same format the P71
+     * derivation produces (UUID.toString()). Random, not derived
+     * from the Android ID — regenerating it breaks any link to
+     * the previous advertising identity.
+     */
+    public static String generateRandomGaid() {
+        return UUID.randomUUID().toString();
+    }
+
+    /**
+     * Picks a new random valid GAID, stores it in the holder, and
+     * returns it. Process-local only: callers that need the new
+     * value to survive a restart must persist it (the profile
+     * screen saves it through VirtualProfileStore). The P71 hook
+     * reads the holder at clone start, so a regenerated value
+     * takes effect at the next clone start.
+     */
+    public static String regenerateGaid() {
+        String gaid = generateRandomGaid();
+        sGaid = gaid;
+        return gaid;
     }
 
     public static String getMacAddress() {
@@ -916,6 +1015,8 @@ public class VirtualUserSettings {
         sAndroidId = null;
         // Patch 73: stored Firebase Installation ID.
         sFirebaseId = null;
+        // Patch 85: stored GAID.
+        sGaid = null;
         sMacAddress = null;
         sImei = null;
         sMeid = null;

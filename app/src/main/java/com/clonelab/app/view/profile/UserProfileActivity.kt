@@ -46,7 +46,7 @@ import java.util.TimeZone
  * Picking a country fills the country-specific fields for it
  * (language, timezone, phone number, IMSI, operator name, default
  * location) and generates any identity field still empty — Android ID,
- * MAC, IMEI, MEID, Widevine ID, Widevine system ID, provisioning ID,
+ * Firebase ID, Advertising ID (GAID), MAC, IMEI, MEID, Widevine ID, Widevine system ID, provisioning ID,
  * service certificate and security level, device name, screen, local IP,
  * Wi-Fi name and the Wi-Fi scan networks. A field that already has a value
  * is never overwritten by a country pick, whether it was typed by hand
@@ -385,6 +385,11 @@ class UserProfileActivity : LoadingActivity() {
         // start (the P72 derivation); Generate fills a fresh
         // random valid FID, changing only the Firebase identity.
         viewBinding.firebaseIdEdit.setText(settings.firebaseId ?: "")
+        // Patch 85: stored GAID. Empty means the ID is derived
+        // from the Android ID above at clone start (the P71
+        // derivation); Generate fills a fresh random UUID,
+        // changing only the advertising identity.
+        viewBinding.gaidEdit.setText(settings.gaid ?: "")
         viewBinding.wifiMacEdit.setText(settings.wifiMac ?: "")
         viewBinding.proxyHostEdit.setText(settings.proxyHost ?: "")
         viewBinding.proxyPortEdit.setText(settings.proxyPort?.toString() ?: "")
@@ -404,6 +409,12 @@ class UserProfileActivity : LoadingActivity() {
         // alone, so every other identity keeps its value.
         viewBinding.generateFirebaseIdButton.setOnClickListener {
             viewBinding.firebaseIdEdit.setText(generateFirebaseId())
+        }
+        // Patch 85: regenerating the GAID changes only the
+        // advertising identity — same rule as the Firebase ID
+        // above, every other identity keeps its value.
+        viewBinding.generateGaidButton.setOnClickListener {
+            viewBinding.gaidEdit.setText(generateGaid())
         }
         viewBinding.generateMacButton.setOnClickListener {
             viewBinding.wifiMacEdit.setText(generateMac())
@@ -544,6 +555,8 @@ class UserProfileActivity : LoadingActivity() {
             viewBinding.androidIdEdit.setText("")
             // Patch 73: stored Firebase Installation ID.
             viewBinding.firebaseIdEdit.setText("")
+            // Patch 85: stored GAID.
+            viewBinding.gaidEdit.setText("")
             viewBinding.wifiMacEdit.setText("")
             viewBinding.proxyHostEdit.setText("")
             viewBinding.proxyPortEdit.setText("")
@@ -864,6 +877,11 @@ class UserProfileActivity : LoadingActivity() {
         // value from the start instead of tracking the Android
         // ID. A field the user already filled is never touched.
         if (viewBinding.firebaseIdEdit.text.isNullOrBlank()) viewBinding.firebaseIdEdit.setText(generateFirebaseId())
+        // Patch 85: same rule for the GAID — a fresh profile
+        // gets a stored random UUID on a country pick, so the
+        // advertising identity is its own value from the start
+        // instead of tracking the Android ID.
+        if (viewBinding.gaidEdit.text.isNullOrBlank()) viewBinding.gaidEdit.setText(generateGaid())
         if (viewBinding.wifiMacEdit.text.isNullOrBlank()) viewBinding.wifiMacEdit.setText(generateMac())
         if (viewBinding.imeiEdit.text.isNullOrBlank()) viewBinding.imeiEdit.setText(generateImei())
         if (viewBinding.meidEdit.text.isNullOrBlank()) viewBinding.meidEdit.setText(generateMeid())
@@ -935,6 +953,15 @@ class UserProfileActivity : LoadingActivity() {
      */
     private fun generateFirebaseId(): String =
         VirtualUserSettings.generateRandomFirebaseId()
+
+    /**
+     * Patch 85: a fresh random GAID (UUID.randomUUID, 36 chars —
+     * see VirtualUserSettings.generateRandomGaid). Random, not
+     * derived from the Android ID, so it breaks any link to the
+     * previous advertising identity.
+     */
+    private fun generateGaid(): String =
+        VirtualUserSettings.generateRandomGaid()
 
     private fun generateMac(): String {
         val bytes = ByteArray(6)
@@ -1798,6 +1825,14 @@ class UserProfileActivity : LoadingActivity() {
             toast(R.string.user_profile_invalid_firebase_id)
             return
         }
+        // Patch 85: a stored GAID must be a valid UUID (36
+        // chars, not all-zero); empty means "derive it from the
+        // Android ID above", exactly as before this patch.
+        val gaid = viewBinding.gaidEdit.text.toString().trim().toLowerCase()
+        if (gaid.isNotEmpty() && !VirtualUserSettings.isValidGaid(gaid)) {
+            toast(R.string.user_profile_invalid_gaid)
+            return
+        }
         val wifiMac = viewBinding.wifiMacEdit.text.toString().trim().toLowerCase()
         if (wifiMac.isNotEmpty() && !wifiMac.matches(Regex("([0-9a-f]{2}:){5}[0-9a-f]{2}"))) {
             toast(R.string.user_profile_invalid_mac)
@@ -2001,6 +2036,8 @@ class UserProfileActivity : LoadingActivity() {
             androidId = androidId.ifEmpty { null },
             // Patch 73: stored Firebase Installation ID.
             firebaseId = firebaseId.ifEmpty { null },
+            // Patch 85: stored GAID.
+            gaid = gaid.ifEmpty { null },
             wifiMac = wifiMac.ifEmpty { null },
             proxyHost = proxyHost.ifEmpty { null },
             proxyPort = if (proxyHost.isEmpty()) null else (proxyPort ?: 8080),
