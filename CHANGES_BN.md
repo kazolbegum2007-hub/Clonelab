@@ -5,6 +5,31 @@
 একটাই জিপ। রেপো রুটে আনজিপ করলেই Replace / Add হয়ে যাবে। ভেতরে
 `Clonelab-main/Clonelab-main/` নেস্টেড ফোল্ডার নেই।
 
+## Patch 82 — vcam provider UID-ব্লক ফিক্স: virtual provider-এর AttributionSource uid এখন provider প্রসেসের callingBUid (2026-12-06)
+
+## কেন — Diagnostics #12-র প্রমাণ
+- Mako-র `content://com.bestforme.vcam.activevideo/current` query আর `content://com.bestforme.vcam.diagnostics/events` insert FAIL হচ্ছিল: `java.lang.SecurityException: Calling uid: 10003 doesn't match source uid: 10808` (Mako fakeUid=10003, CloneLab host UID=10808)। ভিডিও সেট ছিল (P81 + Photos/videos অনুমতিতে SAF কপি `source=documents`-এ কাজ করে), কিন্তু Mako পড়তে পারছিল না — `ContentProvider.openFile` লাইন এখনো আসেনি। vcam provider-এর নিজের `enforceCaller` দোষী নয় — ফ্রেমওয়ার্ক provider-এর `query()`-তে পৌঁছানোর আগেই ছুঁড়ে দেয়।
+- **মেকানিজম (কোড + AOSP পড়ে যাচাই, অনুমান নয়):** AOSP `AttributionSource.enforceCallingUid()` — AttributionSource Binder দিয়ে provider প্রসেসে পৌঁছে unparcel হওয়ার সময় চলে — `Binder.getCallingUid() != attributionSource.uid` হলে ঠিক এই SecurityException। আর virtual provider প্রসেসে `Binder.getCallingUid()` JNI hook করা (`BinderHook.cpp` → `NativeCore.getCallingUid` → `BActivityThread.getCallingBUid()` → `AppConfig.callingBUid`) — অর্থাৎ ওই প্রসেসকে যে শুরু করেছে তার ভার্চুয়াল uid (এখানে Mako-র 10003), আসল host uid নয়। অথচ stub (UDC+ শাখা) AttributionSource-এ host uid (10808) বসাচ্ছিল — 10003 ≠ 10808, তাই ব্লক। আসল সিস্টেম provider-এর (system_server) ক্ষেত্রে উল্টো: সেখানে hook নেই, `Binder.getCallingUid()` আসলেই host uid — তাই ওখানে host uid-ই ঠিক।
+- **#9-এ কেন কাজ করেছিল, তা অপ্রমাণিতই থাকে।** `ContentProviderStub.java` P79 আর P81-এ হুবহু এক (diff করে যাচাই), তাই কোড বদলায়নি — পার্থক্য সম্ভবত হোস্ট ফোনের Android ভার্সন (#12 iQOO Android 16)। তবে এই ফিক্স #9-এর রহস্যের ওপর নির্ভর করে না: দুই পাশ একই `ProcessRecord.callingBUid` পড়ে, তাই গঠনগতভাবেই মেলে।
+
+## কী বদলানো হয়েছে
+- `Bcore/src/main/java/top/niunaijun/blackbox/fake/service/context/providers/ContentProviderStub.java`:
+  - নতুন ফিল্ড `mProviderCallingBUid` (0 = অজানা) + 3-arg `wrapper(IInterface, String, int)` overload; আগের 2-arg `wrapper` 0 দিয়ে delegate করে — `BContentProvider` ইন্টারফেস, `SystemProviderStub`, `ContentProviderDelegate` ছোঁয়া হয়নি।
+  - `fixProviderArgs()`-এর uid নীতি: `mProviderCallingBUid > 0` হলে সেটাই; নইলে আগের মতো (UDC+ host uid, তার আগে caller-এর BUid)। অর্থাৎ virtual provider-এর ক্ষেত্রে AttributionSource uid = provider প্রসেসের callingBUid; আসল সিস্টেম provider-এর ক্ষেত্রে আগের মতো host uid।
+- `Bcore/src/main/java/top/niunaijun/blackbox/fake/service/IActivityManagerProxy.java` (`GetContentProvider`, virtual-provider শাখা): stub বানানোর সময় `appConfig.callingBUid` পাস করা হয় (`initProcess` → `ProcessRecord.getClientConfig()` থেকে — একই `callingBUid` provider প্রসেসের ভেতরে hook-ও ফেরত দেয়)।
+- ছোঁয়া হয়নি: `SystemProviderStub` (আসল সিস্টেম provider — সবসময় host uid, আগের মতো), `ContextCompat.fix()` (Context-এর নিজের AttributionSource — host-passthrough আর stub বাইপাস করা পথে host uid-ই ঠিক), vcam অ্যাপ, Mako, কোনো provider authority তালিকা।
+
+## জানা সীমা — চুপ করে ধরে নেওয়া হয়নি
+- এই ফিক্স ধরে নেয় provider প্রসেসের hook করা `Binder.getCallingUid()` `callingBUid` ফেরত দেয় — কোড-পড়ায় তাই (`NativeCore.getCallingUid`: orig == hostUid হলেই `getCallingBUid()`, আর সব virtual অ্যাপের আসল uid-ই host uid)। provider প্রসেস attach হওয়ার আগের ক্ষণিকে `getAppConfig() == null` হলে hook host uid ফেরত দেয় — তখন চেক আবার ফেল করবে, কিন্তু provider publish হওয়ার আগেই কোনো কল আসে না, তাই ওই উইন্ডোতে কল পৌঁছায় না।
+- `enforceCallingUid`-এর পর `enforceCallingPid` চলে — pid দুই পাশেই আসল Linux pid (`Process.myPid()` কোথাও hook করা নেই, grep করে যাচাই), তাই pid মিলবে বলে ধরা হয়েছে; ফোন-প্রমাণ ছাড়া নিশ্চিত নয় — P82 export-এ query এখনো FAIL করলে পরের এরর pid-এর নাম বলবে।
+- #9-এ একই কল কেন পাস করেছিল, তা এখনো অজানা (কোড একই — উপরে দেখো)। P82-র ফিক্স ওই রহস্যের ওপর নির্ভর করে না।
+
+## Patch 82 টেস্ট করার তালিকা (ফোনে)
+1. সবুজ extract-triggered GitHub Actions বিল্ড (upload-triggered রানের সবুজ বিল্ড প্রমাণ নয়)।
+2. P82 বিল্ড ফোনে রেখে Mako (user 0) খুলে ~১৫ সেকেন্ড অপেক্ষা, তারপর সাথে সাথে Diagnostics এক্সপোর্ট।
+3. সিদ্ধান্তমূলক প্রমাণ: `ContentProvider.query` — `content://com.bestforme.vcam.activevideo/current` ok=OK (আর কোনো SecurityException নেই); `ContentProvider.insert` — `com.bestforme.vcam.diagnostics/events` ok=OK; আর একটা `ContentProvider.openFile` লাইন `activevideo/current`-এর জন্য।
+4. Regression চেক: Mako আগের মতো খোলে, লগইন রিকোয়েস্ট সার্ভারে পৌঁছায় (BASEURL `https://api.matchu.app/mako/` + NEXT); settings/media পথ আগের মতো চলে (SAF ভিডিও কপি `source=documents`-এ কাজ করে)।
+
 ## Patch 80 — File.getFreeSpace()/getTotalSpace()/getUsableSpace() এখন প্রোফাইল স্টোরেজ মান ফেরত দেয় (2026-12-05)
 
 ## কেন — P73-র পরেও আসল host totals আসছিল

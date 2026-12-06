@@ -29,9 +29,19 @@ public class ContentProviderStub extends ClassInvocationStub implements BContent
     private IInterface mBase;
     private String mAppPkg;
 
+    // Patch 82: provider 进程上报的调用者虚拟 uid（ProcessRecord.callingBUid，
+    // 由 IActivityManagerProxy.GetContentProvider 在拿到 provider 时传进来）。
+    // 0 = 未知——ContentProviderDelegate 包真实系统 provider 的实例保持老行为。
+    private int mProviderCallingBUid;
+
     public IInterface wrapper(final IInterface contentProviderProxy, final String appPkg) {
+        return wrapper(contentProviderProxy, appPkg, 0);
+    }
+
+    public IInterface wrapper(final IInterface contentProviderProxy, final String appPkg, final int providerCallingBUid) {
         mBase = contentProviderProxy;
         mAppPkg = appPkg;
+        mProviderCallingBUid = providerCallingBUid;
         injectHook();
         return (IInterface) getProxyInvocation();
     }
@@ -210,11 +220,31 @@ public class ContentProviderStub extends ClassInvocationStub implements BContent
 
     /**
      * Replaces the callingPkg String (args[0], as before) and fixes
-     * every AttributionSource found anywhere in args with the same
-     * uid policy as before (Android 14+: host uid, below: virtual
-     * uid). Best effort: on Android 10 and below there is no
-     * AttributionSource at all, and if the fix itself fails the call
-     * below still runs under its own fail-open catch.
+     * every AttributionSource found anywhere in args.
+     *
+     * Patch 82 — uid policy: the uid must be the one the provider
+     * process's Binder.getCallingUid() returns, because AOSP
+     * AttributionSource.enforceCallingUid() (run when the source is
+     * unparcelled in the provider process) throws SecurityException
+     * ("Calling uid doesn't match source uid") on any mismatch.
+     * For a VIRTUAL provider that value is the provider process's
+     * callingBUid (ProcessRecord.callingBUid — the uid of whoever
+     * started that process, as the JNI Binder hook reports it), NOT
+     * the host uid: GetContentProvider passes it in through the
+     * 3-arg wrapper, and it is the same ProcessRecord field the
+     * provider process itself reads, so the two sides agree no
+     * matter who started the provider process (Diagnostics #12:
+     * "Calling uid: 10003 doesn't match source uid: 10808" — the
+     * stub had fixed the source to the host uid 10808 while the
+     * hooked Binder call reported Mako's virtual uid 10003).
+     * When the provider uid is unknown (0 — the
+     * ContentProviderDelegate instances wrapping REAL system
+     * providers, whose Binder.getCallingUid() really is the host
+     * uid) the old policy stays: Android 14+: host uid, below:
+     * the caller's own virtual uid. Best effort: on Android 10
+     * and below there is no AttributionSource at all, and if the
+     * fix itself fails the call below still runs under its own
+     * fail-open catch.
      */
     private void fixProviderArgs(Object[] args) {
         if (args == null || args.length == 0) {
@@ -225,7 +255,14 @@ public class ContentProviderStub extends ClassInvocationStub implements BContent
         }
         try {
             String attributionSourceClassName = BRAttributionSource.getRealClass().getName();
-            int uid = BuildCompat.isUpsideDownCake() ? BlackBoxCore.getHostUid() : BActivityThread.getBUid();
+            int uid;
+            if (mProviderCallingBUid > 0) {
+                uid = mProviderCallingBUid;
+            } else if (BuildCompat.isUpsideDownCake()) {
+                uid = BlackBoxCore.getHostUid();
+            } else {
+                uid = BActivityThread.getBUid();
+            }
             for (Object arg : args) {
                 if (arg != null && arg.getClass().getName().equals(attributionSourceClassName)) {
                     ContextCompat.fixAttributionSourceState(arg, uid);

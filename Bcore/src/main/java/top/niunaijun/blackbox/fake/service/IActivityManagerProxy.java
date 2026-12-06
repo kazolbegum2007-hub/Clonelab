@@ -153,8 +153,10 @@ public class IActivityManagerProxy extends ClassInvocationStub {
 
                     Log.d(TAG, "hook app: " + auth);
                     IBinder providerBinder = null;
+                    int providerCallingBUid = 0;
                     if (BActivityThread.getAppPid() != -1) {
                         AppConfig appConfig = BlackBoxCore.getBActivityManager().initProcess(providerInfo.packageName, providerInfo.processName, BActivityThread.getUserId());
+                        providerCallingBUid = appConfig.callingBUid;
                         if (appConfig.bpid != BActivityThread.getAppPid()) {
                             providerBinder = BlackBoxCore.getBActivityManager().acquireContentProviderClient(providerInfo);
                         }
@@ -168,9 +170,18 @@ public class IActivityManagerProxy extends ClassInvocationStub {
                     Reflector.with(content)
                             .field("info")
                             .set(providerInfo);
+                    // Patch 82: pass the provider process's callingBUid
+                    // (the uid of whoever started that process — the
+                    // value its hooked Binder.getCallingUid() returns)
+                    // so the stub fixes the call's AttributionSource
+                    // uid to exactly what the provider-side AOSP
+                    // enforceCallingUid() check compares against.
+                    // Diagnostics #12 failed with "Calling uid: 10003
+                    // doesn't match source uid: 10808" because the
+                    // stub used the host uid instead.
                     Reflector.with(content)
                             .field("provider")
-                            .set(new ContentProviderStub().wrapper(BRContentProviderNative.get().asInterface(providerBinder), BActivityThread.getAppPackageName()));
+                            .set(new ContentProviderStub().wrapper(BRContentProviderNative.get().asInterface(providerBinder), BActivityThread.getAppPackageName(), providerCallingBUid));
                 }
 
                 return content;
