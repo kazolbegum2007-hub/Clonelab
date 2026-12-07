@@ -32,6 +32,46 @@ public class AppSystemEnv {
     private static final List<String> sPreInstallPackages = new ArrayList<>();
 
     /**
+     * Patch 89: WebView provider packages and the Trichrome shared library.
+     * These must be REALLY installed into every virtual user (see the
+     * sPreInstallPackages entries in the static block below) — a
+     * PackageManager fake record cannot satisfy WebViewFactory, which loads
+     * the real APK and throws MissingWebViewPackageException ("not installed
+     * for the current user") when no real record exists (Diagnostics #22:
+     * Mako's WebView sections spun forever on "poor network").
+     */
+    private static final String[] WEBVIEW_PACKAGES = new String[]{
+            "com.google.android.webview",
+            "com.google.android.webview.dev",
+            "com.google.android.webview.beta",
+            "com.google.android.webview.canary",
+            "com.android.webview",
+            "com.huawei.webview",
+            "com.google.android.trichrome_library",
+            "com.google.android.trichrome_library.beta",
+            "com.google.android.trichrome_library.dev",
+            "com.google.android.trichrome_library.canary",
+    };
+
+    /**
+     * Patch 89: is this package a WebView provider or its Trichrome library?
+     * Used to hide these infrastructure packages from the installed-apps
+     * lists (like the GMS packages), so they never show up as launchable
+     * apps in CloneLab's UI.
+     */
+    public static boolean isWebViewPackage(String packageName) {
+        if (packageName == null) {
+            return false;
+        }
+        for (String pkg : WEBVIEW_PACKAGES) {
+            if (pkg.equals(packageName)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
      * 宿主直通（Host Pass-through）应用。
      *
      * <p>这些应用即使被导入容器，也不在容器内虚拟化运行：guest 对它们的跨应用调用
@@ -93,6 +133,17 @@ public class AppSystemEnv {
         sXposedPackages.add("de.robv.android.xposed.installer");
 
         // sPreInstallPackages.add("com.huawei.hwid");
+        // Patch 89: install the host's WebView (+ Trichrome) into every
+        // virtual user at startup, like GMS (BlackBoxSystem.startup() runs
+        // this list with installPackageAsUser(..., installBySystem(),
+        // USER_ALL)). Names absent from the host are skipped
+        // (NameNotFoundException), so listing every known provider variant
+        // is safe. A real record makes getPackageInfo return the real APK
+        // (real sourceDir / signatures / version) instead of the P53 fake,
+        // which is what WebViewFactory needs to load the provider.
+        for (String pkg : WEBVIEW_PACKAGES) {
+            sPreInstallPackages.add(pkg);
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && Build.VERSION.SDK_INT < 29){
             //解决Android 9三星浏览器闪退问题
         }else{

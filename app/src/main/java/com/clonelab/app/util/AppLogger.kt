@@ -16,7 +16,27 @@ object AppLogger {
 
     fun initialize(context: Context) {
         appContext = context
-        info("APP", "Application process started")
+        // Patch 89 (diagnostics only, not a fix): record WHICH process this
+        // is. Diagnostics #22 showed a 3rd process starting 8s after the
+        // first two at CloneLab launch, but the log did not name the
+        // processes — so the slow-start cause could not be proven. With the
+        // process name in the line, the next slow-start report shows whether
+        // the late process is the main process, the :black service, or a
+        // :pN clone stub.
+        info("APP", "Application process started (process=${processName()})")
+    }
+
+    private fun processName(): String {
+        return try {
+            // /proc/self/cmdline holds the process name (null-terminated);
+            // works on every API level, no permission needed for own process.
+            val bytes = File("/proc/self/cmdline").readBytes()
+            val end = bytes.indexOf(0.toByte())
+            val name = if (end >= 0) String(bytes, 0, end, Charsets.UTF_8) else String(bytes, Charsets.UTF_8)
+            if (name.isEmpty()) "?" else name
+        } catch (e: Exception) {
+            "?"
+        }
     }
 
     fun info(category: String, message: String) = write("INFO", category, message, null)

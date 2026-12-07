@@ -351,7 +351,19 @@ class AppsFragment : Fragment() {
 
 
     fun installApk(source: String) {
-        showLoading()
+        // Patch 89: the spinner is UI-only — it must never throw when the
+        // fragment is detached (the picker result can arrive after the
+        // fragment was destroyed / the activity was recreated). The install
+        // itself runs unconditionally: the ViewModel survives detachment.
+        // (A never-attached instance has no ViewModel yet — MainActivity
+        // routes here only when attached, so this just guards against a
+        // different crash class.)
+        if (!::viewModel.isInitialized) {
+            return
+        }
+        if (isAdded) {
+            showLoading()
+        }
         viewModel.install(source, userID)
     }
 
@@ -361,16 +373,16 @@ class AppsFragment : Fragment() {
     }
 
     private fun showLoading() {
-        if(requireActivity() is LoadingActivity){
-            (requireActivity() as LoadingActivity).showLoading()
-        }
+        // Patch 89: requireActivity() throws IllegalStateException when
+        // the fragment is detached (the #22 crash: installApk -> showLoading
+        // on a detached fragment). Read the activity null-safely instead.
+        (activity as? LoadingActivity)?.showLoading()
     }
 
 
     private fun hideLoading() {
-        if(requireActivity() is LoadingActivity){
-            (requireActivity() as LoadingActivity).hideLoading()
-        }
+        // Patch 89: same detached-fragment guard as showLoading().
+        (activity as? LoadingActivity)?.hideLoading()
     }
 
 

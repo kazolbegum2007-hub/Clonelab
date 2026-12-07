@@ -5,6 +5,27 @@
 একটাই জিপ। রেপো রুটে আনজিপ করলেই Replace / Add হয়ে যাবে। ভেতরে
 `Clonelab-main/Clonelab-main/` নেস্টেড ফোল্ডার নেই।
 
+## Patch 89 — WebView আসলেই ইনস্টল + হোস্ট APK-ইনস্টল ক্র্যাশ + দেরিতে-খোলার ডায়াগনস্টিক (2026-12-07)
+
+## কেন — Diagnostics #22-র প্রমাণ
+- Mako-র WebView সেকশনগুলো "poor network" দেখিয়ে ঘুরতেই থাকে; এক্সপোর্টের কয়েক সেকেন্ড আগে (18:59:31) `WebView.ProxyOverride` ERROR: `MissingWebViewPackageException: Current WebView Package (com.google.android.webview) is not installed for the current user`। API পথ সুস্থ ছিল (47 রিকোয়েস্ট, 46 সম্পূর্ণ, ~১ সেকেন্ড, শূন্য DioException) — তাই ঘোরা সেকশনগুলো WebView-এরই ছিল। **মূল কারণ:** ক্লোনের PackageManager WebView-এর জন্য নকল (PROFILE) PackageInfo ফেরত দিত (v124.0.6562.72), তাই অ্যাপ ভাবত WebView আছে — কিন্তু আসল WebViewFactory ভার্চুয়াল ইউজারে প্যাকেজটা ইনস্টল করা না থাকায় লোড করতে পারত না।
+- হোস্ট ক্র্যাশ (ব্যবহারকারী নিশ্চিত করেছেন, আসল): `IllegalStateException: Fragment AppsFragment not attached to an activity` — `showLoading(:364)` ← `installApk(:354)` ← `MainActivity$apkPathResult$1.onActivityResult(:198)`। **মূল কারণ:** পিকার থেকে ফেরার সময় ফ্র্যাগমেন্ট ডিটাচড থাকতে পারে (সোয়াইপে FragmentStateAdapter ধ্বংস করে, রিক্রিয়েটে `fragmentList` নতুন কিন্তু কখনো-অ্যাটাচ-হয়নি ইনস্ট্যান্স ধরে রাখে), আর `MainActivity` ওই বাসি `fragmentList[userId]`-কেই বিশ্বাস করত — ভুল ইউজারে ইনস্টলের ঝুঁকিও ছিল।
+- দেরিতে খোলা: অ্যাপ লগে ৩টা প্রসেস (১৮:৫৪:৪১, ১৮:৫৪:৪২, ১৮:৫৪:৫০) — প্রতিটা ১ সেকেন্ডের কমে ইনিশিয়ালাইজ হয়; ৮ সেকেন্ডের গ্যাপটা ৩য় প্রসেস শুরু হওয়ার *আগে*, কোডের ভিতরে কিছু আটকে থাকে না। ১ম প্রসেস মেইন, ২য় `:black` সার্ভিস; ৩য় প্রসেসটা কী তা প্রমাণ করা যায়নি (ক্লোন-স্টাব নয়, ডেমন নয়, delayed স্টার্টও নয় — বিস্তারিত NOT_DONE দেখুন) — তাই দেরির কোনো ফিক্স বানানো হয়নি। উইন্ডো নিজে ~১৮:৫৪:৪৩-এই ওঠে — দেরি মনে হলে সেটা হয় অ্যাপের তালিকার স্পিনার, নয়তো প্রথম ফ্রেমের আগেই মেইন প্রসেস রিস্টার্ট।
+
+## কী বদলানো হয়েছে
+- `Bcore/.../AppSystemEnv.java`: WebView প্রোভাইডার + Trichrome লাইব্রেরির ১০টা প্যাকেজ (`com.google.android.webview`, `.dev`, `.beta`, `.canary`, `com.android.webview`, `com.huawei.webview`, `com.google.android.trichrome_library` + `.beta`, `.dev`, `.canary`) `sPreInstallPackages`-এ যোগ — CloneLab চালু হলে `BlackBoxSystem.startup()` GMS-এর মতো এগুলো সব ভার্চুয়াল ইউজারে সত্যিই ইনস্টল করে (হোস্টে নেই এমন নাম বাদ যায়)। এখন `getPackageInfo` আসল রেকর্ড (আসল sourceDir / সিগনেচার / ভার্সন) ফেরত দেয়, P53-র নকল আর পৌঁছায় না। নতুন `isWebViewPackage()` মেথড।
+- `Bcore/.../BPackageManagerService.java`: GMS প্যাকেজের মতো WebView/Trichrome প্যাকেজগুলোও ইনস্টলড-অ্যাপের তালিকা থেকে লুকানো হয়েছে (৩ জায়গা), যাতে UI-তে চালু করার মতো অ্যাপ হিসেবে না দেখায়।
+- `Bcore/.../WebViewUserAgentHook.java` (`applyProxyOverride`): `sProxyOverrideAttempted` ফ্ল্যাগ এখন শুধু সফল হলেই true হয় — আগে প্রোভাইডার লোড ফেল করলেও ফ্ল্যাগ true হয়ে যেত, ফলে একই প্রসেসে পরে সফলভাবে বানানো WebView আর প্রক্সি ওভাররাইড পেত না।
+- `app/.../AppsFragment.kt`: `showLoading()` / `hideLoading()` এখন `requireActivity()`-এর বদলে `(activity as? LoadingActivity)?` ব্যবহার করে (ডিটাচড থাকলে কিছুই করে না, ক্র্যাশ করে না); `installApk()`-এ স্পিনার শুধু `isAdded` হলে, ইনস্টল সবসময় চলে।
+- `app/.../MainActivity.kt`: `apkPathResult` আর `fragmentList[userId]`-কে বিশ্বাস করে না — `supportFragmentManager.findFragmentByTag("f$userId")` দিয়ে ওই পেজের আসল অ্যাটাচড ফ্র্যাগমেন্ট খুঁজে তাকে দেয়। অ্যাটাচড ফ্র্যাগমেন্ট না থাকলে অ্যাক্টিভিটি নিজেই `AppsViewModel` দিয়ে ইনস্টল চালায় (স্পিনার + টোস্ট সহ) — বেছে নেওয়া APK আর চুপচাপ হারায় না।
+- `app/.../AppLogger.kt` (ডায়াগনস্টিক, ফিক্স নয়): "Application process started" লাইনে এখন প্রসেসের নামও লেখা হয় (`/proc/self/cmdline` থেকে) — পরের বার দেরিতে খুললে নতুন লগেই দেখা যাবে কোন প্রসেস দেরি করছে।
+
+## ফোনে যাচাই করার তালিকা
+1. সবুজ extract-triggered GitHub Actions বিল্ড (upload-triggered রানের সবুজ বিল্ড প্রমাণ নয়)।
+2. Mako খুলে আগে ঘুরত থাকা WebView সেকশনগুলোতে ঢোকো — লোড হতে হবে, "poor network" আসবে না; API সেকশন আগের মতো চলে; নতুন Diagnostics-এ নতুন কোনো WebView ERROR নেই।
+3. CloneLab-এ একটা APK বেছে ইনস্টল করো — ক্র্যাশ নেই, ইনস্টল শেষ হয় (টোস্ট আসে)।
+4. CloneLab খোলার সময়টা লক্ষ্য করো — দ্রুত মনে হলে জানাও (এই প্যাচে দেরির ফিক্স নেই, শুধু ডায়াগনস্টিক)।
+
 ## Patch 87 — Chamet ক্র্যাশ ঠিক (GMS ডেটা ডিরেক্টরি) + NetworkCallback হুক বসা (2026-12-06)
 
 ## কেন — Diagnostics #17-র প্রমাণ

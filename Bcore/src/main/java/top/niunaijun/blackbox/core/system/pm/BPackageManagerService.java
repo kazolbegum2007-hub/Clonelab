@@ -30,6 +30,7 @@ import java.util.UUID;
 
 import top.niunaijun.blackbox.BlackBoxCore;
 import top.niunaijun.blackbox.core.GmsCore;
+import top.niunaijun.blackbox.core.env.AppSystemEnv;
 import top.niunaijun.blackbox.core.env.BEnvironment;
 import top.niunaijun.blackbox.core.system.BProcessManagerService;
 import top.niunaijun.blackbox.core.system.ISystemService;
@@ -415,7 +416,11 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
                 // getInstalledPackagesAsUser already do — otherwise an app
                 // comparing the two lists sees the GMS packages in one
                 // list but not the other.
-                if (GmsCore.isGoogleAppOrService(ps.pkg.packageName)) {
+                // Patch 89: hide the WebView (+ Trichrome) infrastructure
+                // packages the same way, so they never show up as
+                // launchable apps in CloneLab's UI.
+                if (GmsCore.isGoogleAppOrService(ps.pkg.packageName)
+                        || AppSystemEnv.isWebViewPackage(ps.pkg.packageName)) {
                     continue;
                 }
                 PackageInfo pi = getPackageInfo(ps.pkg.packageName, flags, userId);
@@ -442,7 +447,8 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
                 if (!ps.getInstalled(userId)) {
                     continue;
                 }
-                if (GmsCore.isGoogleAppOrService(ps.pkg.packageName))
+                if (GmsCore.isGoogleAppOrService(ps.pkg.packageName)
+                        || AppSystemEnv.isWebViewPackage(ps.pkg.packageName))
                     continue;
                 ApplicationInfo ai = PackageManagerCompat.generateApplicationInfo(ps.pkg, flags,
                         ps.readUserState(userId), userId);
@@ -682,7 +688,8 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
         synchronized (mPackages) {
             List<InstalledPackage> installedPackages = new ArrayList<>();
             for (BPackageSettings ps : mPackages.values()) {
-                if (ps.getInstalled(userId) && !GmsCore.isGoogleAppOrService(ps.pkg.packageName)) {
+                if (ps.getInstalled(userId) && !GmsCore.isGoogleAppOrService(ps.pkg.packageName)
+                        && !AppSystemEnv.isWebViewPackage(ps.pkg.packageName)) {
                     InstalledPackage installedPackage = new InstalledPackage();
                     installedPackage.userId = userId;
                     installedPackage.packageName = ps.pkg.packageName;

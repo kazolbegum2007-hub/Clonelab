@@ -683,7 +683,10 @@ public final class WebViewUserAgentHook {
         if (sProxyOverrideAttempted) {
             return;
         }
-        sProxyOverrideAttempted = true;
+        // Patch 89: only mark the override attempted AFTER it succeeds.
+        // Before, a failed provider load (MissingWebViewPackageException)
+        // poisoned this flag, so a later successfully-created WebView in
+        // the same process never got its proxy override.
         try {
             ClassLoader wvLoader = webView.getWebViewClassLoader();
             if (wvLoader == null) {
@@ -745,6 +748,7 @@ public final class WebViewUserAgentHook {
                         String[].class, Runnable.class, Executor.class);
                 proxyHandler.invoke(null, setProxyOverride, new Object[]{
                         proxyRules, bypassRules, listener, executor});
+                sProxyOverrideAttempted = true;
                 HookAudit.recordPine("WebView.ProxyOverride", "PROFILE",
                         VirtualUserSettings.proxySummary());
             } else {
@@ -752,6 +756,7 @@ public final class WebViewUserAgentHook {
                         "clearProxyOverride", Runnable.class, Executor.class);
                 proxyHandler.invoke(null, clearProxyOverride, new Object[]{
                         listener, executor});
+                sProxyOverrideAttempted = true;
                 HookAudit.recordPine("WebView.ProxyOverride", "EMPTY",
                         "(no proxy)");
             }

@@ -7,6 +7,8 @@ import android.view.Menu
 import android.view.MenuItem
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.edit
+import androidx.lifecycle.Observer
+import androidx.lifecycle.ViewModelProvider
 import androidx.viewpager2.widget.ViewPager2
 import com.afollestad.materialdialogs.MaterialDialog
 import com.afollestad.materialdialogs.input.input
@@ -18,9 +20,11 @@ import com.clonelab.app.app.AppManager
 import com.clonelab.app.data.profile.VirtualProfileStore
 import com.clonelab.app.databinding.ActivityMainBinding
 import com.clonelab.app.util.Resolution
+import com.clonelab.app.util.InjectionUtil
 import com.clonelab.app.util.inflate
 import com.clonelab.app.util.toast
 import com.clonelab.app.view.apps.AppsFragment
+import com.clonelab.app.view.apps.AppsViewModel
 import com.clonelab.app.view.base.LoadingActivity
 import com.clonelab.app.view.fake.FakeManagerActivity
 import com.clonelab.app.view.list.ListActivity
@@ -195,12 +199,60 @@ class MainActivity : LoadingActivity() {
                     val userId = data.getIntExtra("userID", 0)
                     val source = data.getStringExtra("source")
                     if (source != null) {
-                        fragmentList[userId].installApk(source)
+                        installApkForUser(userId, source)
                     }
                 }
 
             }
         }
+
+    // Patch 89: deliver the picked APK to the ATTACHED fragment for this
+    // page (ViewPager2 tags it "f<position>") — never trust fragmentList:
+    // it holds stale instances after a swipe-away (FragmentStateAdapter
+    // destroys off-screen fragments) or an activity recreation (onCreate
+    // rebuilds the list while the FragmentManager restores the old
+    // fragments). A stale index could also install into the wrong user
+    // (scanUser() can removeLast() between launch and result).
+    private fun installApkForUser(userId: Int, source: String) {
+        val attached = supportFragmentManager.findFragmentByTag("f$userId") as? AppsFragment
+        if (attached != null && attached.isAdded) {
+            attached.installApk(source)
+            return
+        }
+        // No attached fragment for this user — run the install from the
+        // Activity so the picked APK is not lost; the result toast comes
+        // from the activity-scoped ViewModel below.
+        installApkFallback(userId, source)
+    }
+
+    private val fallbackInstallVm: AppsViewModel by lazy {
+        ViewModelProvider(this, InjectionUtil.getAppsFactory()).get(AppsViewModel::class.java)
+    }
+
+    private fun installApkFallback(userId: Int, source: String) {
+        // Clear any stale result first so the one-shot observer below only
+        // fires for THIS install (LiveData replays its last value to new
+        // observers).
+        fallbackInstallVm.resultLiveData.value = null
+        val observer = object : Observer<String> {
+            override fun onChanged(msg: String?) {
+                if (msg.isNullOrEmpty()) {
+                    return
+                }
+                fallbackInstallVm.resultLiveData.removeObserver(this)
+                hideLoading()
+                toast(msg)
+            }
+        }
+        fallbackInstallVm.resultLiveData.observe(this, observer)
+        try {
+            // Best-effort spinner: the result callback can arrive while the
+            // FragmentManager state is saved; the install must still run.
+            showLoading()
+        } catch (e: Exception) {
+        }
+        fallbackInstallVm.install(source, userId)
+    }
 
     override fun onCreateOptionsMenu(menu: Menu?): Boolean {
         menuInflater.inflate(R.menu.menu_main, menu)
