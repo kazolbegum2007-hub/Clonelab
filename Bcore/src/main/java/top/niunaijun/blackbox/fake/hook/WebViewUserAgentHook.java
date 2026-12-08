@@ -1,6 +1,7 @@
 package top.niunaijun.blackbox.fake.hook;
 
 import android.content.Context;
+import android.content.ServiceConnection;
 import android.os.Build;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
@@ -117,6 +118,13 @@ public final class WebViewUserAgentHook {
     private static volatile String sRealDefaultUa;
 
     private static volatile boolean sInstalled;
+
+    // Patch 100 (F1/F3): install-once guard for the
+    // forgetServiceDispatcher hook, and the cached reflective handle
+    // on LoadedApk.mServices (null when the field is missing on this
+    // Android version — the beforeCall log then says "unknown").
+    private static volatile boolean sForgetHookInstalled;
+    private static volatile Field sLoadedApkMServicesField;
 
     private WebViewUserAgentHook() {
     }
@@ -280,6 +288,10 @@ public final class WebViewUserAgentHook {
         // the caller — installRenderProcessGoneHook() try/catches
         // each hook separately.
         installRenderProcessGoneHook();
+        // Patch 100 (F1/F3): hook LoadedApk.forgetServiceDispatcher
+        // (same install point, guest/BAppClient processes only) — the
+        // exact crash site of Diagnostics #17.
+        installForgetServiceDispatcherHook();
     }
 
     /**
@@ -315,10 +327,24 @@ public final class WebViewUserAgentHook {
                         Object[] args = callFrame.args;
                         if (args != null && args.length > 0
                                 && args[0] instanceof WebViewClient) {
-                            WebViewClient wrapped = WebViewClientWrapper.wrap(
-                                    (WebViewClient) args[0]);
+                            WebViewClient original = (WebViewClient) args[0];
+                            WebViewClient wrapped = WebViewClientWrapper.wrap(original);
                             if (wrapped != args[0]) {
                                 args[0] = wrapped;
+                                // Patch 100 (Q2): the wrap log now
+                                // carries the WebView's identity
+                                // (class + identity hash), so the next
+                                // investigation can prove whether a
+                                // GIVEN WebView's client was wrapped —
+                                // Diagnostics #17 could not prove that
+                                // (wrap lines had no WebView in them).
+                                // One line per WebView, not per call.
+                                String webViewId = webViewDesc(callFrame.thisObject);
+                                Slog.d(TAG, "Patch 100: client wrapped at set-time webView="
+                                        + webViewId + " client=" + original.getClass().getName());
+                                HookAudit.recordPine("Pine.WebView.setWebViewClient",
+                                        "OK", "Patch 100: client wrapped at set-time webView="
+                                        + webViewId);
                             }
                         }
                         // null passes through unwrapped (Patch 29
@@ -358,6 +384,201 @@ public final class WebViewUserAgentHook {
             Slog.e(TAG, "Patch 99: hook WebView.getWebViewClient failed", e);
             HookAudit.recordPine("Pine.WebView.getWebViewClient",
                     "ERROR", "install failed: " + e);
+        }
+    }
+
+    /**
+     * Patch 100 (F1/F3): hook {@code android.app.LoadedApk.forgetServiceDispatcher}
+     * — the exact crash site of Diagnostics #17.
+     *
+     * <p>What #17 proved: the crash happens BEFORE any BlackBox hook
+     * runs — {@code ContextImpl.unbindService} calls
+     * {@code LoadedApk.forgetServiceDispatcher} FIRST, and the
+     * exception is thrown there, so the {@code UnbindService} hook
+     * never executed. No BlackBox unbind-hook bug causes this
+     * exception. Leading mechanism (not proven): DOUBLE-UNBIND on
+     * Chromium's failure path — BlackBox makes the bind fail
+     * (fail-closed {@code return 0}, or the virtual bind "succeeds"
+     * but {@code onBind} returns null via the LibraryProcessType
+     * collision, proven in mylog #3), Chromium tears the connection
+     * down, and {@code WV.kw2.run} unbinds twice (or two teardown
+     * paths unbind the same {@code WV.lw2}); the second
+     * {@code forgetServiceDispatcher} throws.
+     *
+     * <p>Two halves, both in this one hook:
+     * <ul>
+     * <li>F1 (diagnostic, no behaviour change): {@code beforeCall}
+     * logs the (outerContext, connection) pair and whether it is
+     * registered in this process's {@code LoadedApk.mServices}
+     * (reflection only — {@code LoadedApk} is a hidden class, so no
+     * direct reference; the field lookup is cached at install and a
+     * missing field degrades the log to "unknown", never a crash).
+     * Together with the F1 bind lines in
+     * {@code IActivityManagerProxy.BindService}, this is what proves
+     * (or refutes) the double-unbind theory on the phone.</li>
+     * <li>F3 (the fix): {@code afterCall} catches ONLY
+     * {@code IllegalArgumentException} whose message starts with
+     * "Service not registered", logs it loudly (Slog + HookAudit,
+     * with the connection's class + identity, so a double-unbind
+     * stays visible instead of being hidden), and returns
+     * {@code null} instead of throwing — making unbind idempotent.
+     * Scope is deliberately narrow (message match only) so genuine
+     * app double-unbind bugs stay visible in the log. This is the
+     * only fix covering all three possible causes without knowing
+     * which one #17 was, and it matches the framework's documented
+     * contract ("Regardless of the return value [of bindService],
+     * you should later call unbindService").</li>
+     * </ul>
+     *
+     * <p>Coverage limit, stated plainly (do not remove): this hook
+     * runs in every process where {@code install()} ran (guest /
+     * BAppClient processes). The #17 crash itself happened in the
+     * :p1 renderer process — whether this hook fires for THAT
+     * process's unbind depends on whether :p1 runs this install,
+     * which is UNPROVEN. The F3 log line on the phone is the proof:
+     * if a double-unbind occurs and the "swallowed double-unbind"
+     * line appears with no following crash, F3 covered it; if the
+     * crash reappears, the hook did not run in that process.
+     *
+     * <p>Open question (NOT_DONE.md): after the swallow,
+     * {@code ContextImpl.unbindService} passes forget's return value
+     * (null) to the real AMS {@code unbindService}. Whether AMS
+     * tolerates a null connection on the user's Android versions
+     * could NOT be verified from AOSP source on this VM — if the
+     * phone shows a "connection is null" IAE instead, the hook must
+     * return a dummy {@code IServiceConnection} (or hook
+     * {@code ContextImpl.unbindService} itself) instead of null.
+     * Never throws into the caller.
+     */
+    private static void installForgetServiceDispatcherHook() {
+        if (sForgetHookInstalled) {
+            return;
+        }
+        sForgetHookInstalled = true;
+        try {
+            // LoadedApk is hidden — Class.forName, never a direct
+            // reference (this module compiles against SDK 28 stubs).
+            // Precedent: BActivityThread Class.forName
+            // ("android.app.ContextImpl").
+            Class<?> loadedApkClass = Class.forName("android.app.LoadedApk");
+            final Method forget = loadedApkClass.getDeclaredMethod(
+                    "forgetServiceDispatcher", Context.class, ServiceConnection.class);
+            try {
+                Field servicesField = loadedApkClass.getDeclaredField("mServices");
+                servicesField.setAccessible(true);
+                sLoadedApkMServicesField = servicesField;
+            } catch (Throwable e) {
+                // Field missing/renamed on this Android version: the
+                // beforeCall log reports "unknown" instead of
+                // registered-or-not; the F3 swallow still works.
+                Slog.w(TAG, "Patch 100: LoadedApk.mServices field not found, forget log will say unknown", e);
+            }
+            Pine.hook(forget, new MethodHook() {
+                @Override
+                public void beforeCall(Pine.CallFrame callFrame) {
+                    try {
+                        Object[] args = callFrame.args;
+                        Context outer = (args != null && args.length > 0
+                                && args[0] instanceof Context)
+                                ? (Context) args[0] : null;
+                        Object conn = (args != null && args.length > 1)
+                                ? args[1] : null;
+                        Slog.d(TAG, "Patch100 forgetServiceDispatcher: outer="
+                                + (outer == null ? "null" : outer.getClass().getName())
+                                + " conn=" + connDesc100(conn)
+                                + " registered=" + forgetRegisteredString(
+                                        callFrame.thisObject, outer, conn));
+                    } catch (Throwable ignored) {
+                        // Logging only; never break unbind.
+                    }
+                }
+
+                @Override
+                public void afterCall(Pine.CallFrame callFrame) {
+                    try {
+                        Throwable t = callFrame.getThrowable();
+                        if (t instanceof IllegalArgumentException
+                                && t.getMessage() != null
+                                && t.getMessage().startsWith("Service not registered")) {
+                            Object[] args = callFrame.args;
+                            Object conn = (args != null && args.length > 1)
+                                    ? args[1] : null;
+                            String msg = "Patch100 forgetServiceDispatcher: swallowed double-unbind "
+                                    + "IllegalArgumentException (Service not registered) conn="
+                                    + connDesc100(conn);
+                            Slog.e(TAG, msg, t);
+                            HookAudit.recordPine(
+                                    "Pine.LoadedApk.forgetServiceDispatcher",
+                                    "ERROR", msg);
+                            // setResult(null) clears the throwable
+                            // (Pine.CallFrame.setResult sets throwable
+                            // to null): the caller sees a null return
+                            // instead of the crash. A successful forget
+                            // returns the removed dispatcher, not null
+                            // — so this null is a deliberate stand-in,
+                            // and ContextImpl.unbindService will pass
+                            // it to AMS unbindService. See the method
+                            // comment above for the open AMS-null
+                            // question.
+                            callFrame.setResult(null);
+                        }
+                    } catch (Throwable ignored) {
+                        // Never break unbind; if the swallow itself
+                        // fails, the original exception propagates
+                        // exactly as before.
+                    }
+                }
+            });
+            HookAudit.recordPine("Pine.LoadedApk.forgetServiceDispatcher",
+                    "OK", "Patch 100: forget hook installed");
+        } catch (Throwable e) {
+            Slog.e(TAG, "Patch 100: hook LoadedApk.forgetServiceDispatcher failed", e);
+            HookAudit.recordPine("Pine.LoadedApk.forgetServiceDispatcher",
+                    "ERROR", "install failed: " + e);
+        }
+    }
+
+    // Patch 100 (Q2/F1): "class@hex-identity", never toString()
+    // (a WebView/connection toString could run app code).
+    private static String webViewDesc(Object webView) {
+        if (webView == null) {
+            return "null";
+        }
+        return webView.getClass().getName() + "@"
+                + Integer.toHexString(System.identityHashCode(webView));
+    }
+
+    private static String connDesc100(Object conn) {
+        if (conn == null) {
+            return "null";
+        }
+        return conn.getClass().getName() + "@"
+                + Integer.toHexString(System.identityHashCode(conn));
+    }
+
+    // Patch 100 (F1): "true" / "false" / "unknown" — is this
+    // (outerContext, conn) pair registered in this process's
+    // LoadedApk.mServices right now? "unknown" when the reflective
+    // field is missing, the maps are absent, or the lookup itself
+    // fails — never throws, never guesses.
+    private static String forgetRegisteredString(Object loadedApk,
+            Context outer, Object conn) {
+        try {
+            Field field = sLoadedApkMServicesField;
+            if (field == null || loadedApk == null || outer == null || conn == null) {
+                return "unknown";
+            }
+            Object outerMap = field.get(loadedApk);
+            if (!(outerMap instanceof Map)) {
+                return "unknown";
+            }
+            Object innerMap = ((Map<?, ?>) outerMap).get(outer);
+            if (!(innerMap instanceof Map)) {
+                return "false";
+            }
+            return ((Map<?, ?>) innerMap).containsKey(conn) ? "true" : "false";
+        } catch (Throwable ignored) {
+            return "unknown";
         }
     }
 

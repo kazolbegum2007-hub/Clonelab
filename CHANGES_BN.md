@@ -1,3 +1,50 @@
+# Patch 100 — Gmail-লগইন WebView ক্র্যাশ: double-unbind ফিক্স + bind/unbind লগ (Diagnostics #17) (2026-12-08)
+
+## সৎ সীমা — প্রথমেই পড়ুন
+- **এই VM-এ কম্পাইল করা হয়নি** — JDK/SDK/NDK নেই। আসল প্রমাণ ফোনের সবুজ extract-triggered বিল্ড + লগ।
+- **Gmail লগইন ফোনে প্রমাণ হয়নি** — F3 ক্র্যাশ ঠেকানোর জন্য লেখা, কিন্তু ফোনে Gmail → Next → OAuth পেজ লোড না হওয়া পর্যন্ত "ঠিক হয়েছে" বলা যাবে না। REGRESSION.md দেখুন — (a)–(f) সব ফ্লো ফোন প্রমাণ বাকি।
+- **double-unbind মেকানিজম "leading, not proven"** — F1/F3-র লগ লাইনই ফোনে সেটা প্রমাণ করবে।
+- **খোলা প্রশ্ন (AMS-null):** F3-র swallow-এর পর `ContextImpl.unbindService` forget-এর return (null) আসল AMS `unbindService`-এ পাঠায়। এই VM-এ AOSP সোর্স থেকে যাচাই করা যায়নি AMS null connection সহ্য করে কি না — ফোনে "connection is null" IAE এলে F3-কে dummy `IServiceConnection` ফেরত দিতে হবে (NOT_DONE.md দেখুন)।
+
+## কেন — Diagnostics #17-র প্রমাণ, এক লাইনে
+- Crash 23:11:41.559, PID 25292 (`:p1` renderer, sandboxed_process0), একটাই ইভেন্ট: `E cr_JniAndroid: Handling uncaught Java exception` + `java.lang.IllegalArgumentException: Service not registered: WV.lw2@dc7e131` at `LoadedApk.forgetServiceDispatcher:2095` ← `ContextImpl.unbindService:2338` ← `ContextWrapper.unbindService:953` ← `WV.kw2.run` ← `TaskRunnerImpl.runTask`। স্ট্যাক ফাইলে ২ বার আসে (LOGCAT DIARY + SYSTEM LOGCAT — একই ইভেন্টের দুই কপি), ৪ বার নয়। `E chromium: Crashing due to uncaught Java exception` + native libwebviewchromium স্ট্যাক শুধু একবার (SYSTEM LOGCAT কপি, লাইন 3019–3031) — LOGCAT DIARY কপিতে নেই (এটাই Q2 ঠিক করে)।
+- Mako `:p0` PID 25260 বেঁচে ছিল, 246.9MB স্থির (23:11:37–23:13:53, ২৮ স্যাম্পল)। `:p2` PID 25419 আগে থেকেই থাকা webview_service (23:11:38.297-এ শুরু), crash-পরের renderer নয়। 0 aw_browser_terminator, 0 onRenderProcessGone, 0 FATAL/tombstone/SIGSEGV, 0 loadUrl URL, 0 oauth/accounts.google.com লাইন — OAuth পেজ লোডের আগেই renderer মরেছে, ইউজার যা দেখে "ক্র্যাশ" সেটা Google লগইন পেজের মৃত্যু, Mako বেঁচে ছিল।
+- `setWebViewClient` wrap: Hook Audit-এ ৫, Live Trace ডুপ্লিকেটসহ মোট ১০। MakoGate 11/11 + 31/31 crash সেশনে Hook Audit/Live Trace-এ যাচাই হয়েছে, logcat diary-তে নয় (সেখানে 0 MAKO-GATE লাইন)।
+- Crash-এর আগে: `cr_ChildProcessConn: Failed to establish the service connection` 23:11:36.976 (crash-এর ~৪.৬ সেকেন্ড আগে); P99-র LibraryProcessType গার্ড ফায়ার করেছে 23:11:40.295 (`W AppServiceDispatcher: onBind: LibraryProcessType collision ... the bind returns null, as before`)।
+
+## মূল কারণ (কোড থেকে তদন্ত করা)
+- **নির্ণায়ক তথ্য:** #17 ক্র্যাশ BlackBox-এর কোনো হুক চলার আগেই হয় — `ContextImpl.unbindService` প্রথমে `LoadedApk.forgetServiceDispatcher` ডাকে; স্ট্যাক প্রমাণ করে exception ওখানেই throw হয়, তাই `UnbindService` হুক কখনো চলেইনি। BlackBox-এর কোনো unbind-হুক বাগ এই exception ঘটায় না। `(outerContext, WV.lw2)` পেয়ার `:p1`-র `LoadedApk.mServices`-এ ছিল না।
+- **Leading মেকানিজম (অপ্রমাণিত):** Chromium-এর failure পথে DOUBLE-UNBIND — BlackBox bind ফেল করায় (fail-closed `return 0`, বা virtual bind "সফল" কিন্তু `onBind` LibraryProcessType collision-এ null ফেরত দেয় — mylog #3-তে প্রমাণিত), Chromium কানেকশন ভেঙে দেয়, আর `WV.kw2.run` দুইবার unbind করে (বা দুটো teardown পথ একই `WV.lw2` unbind করে); দ্বিতীয় `forgetServiceDispatcher` throw করে।
+- **পথ সংশোধন:** `IActivityManagerProxy.java` আসলে `Bcore/src/main/java/top/niunaijun/blackbox/fake/service/IActivityManagerProxy.java`-তে (core/system/am/ নয়); `ProxyService.java` `.../blackbox/proxy/ProxyService.java`-তে।
+
+## কী বদলানো হয়েছে — F1–F6
+- `Bcore/.../fake/service/IActivityManagerProxy.java` — **F1 (ডায়াগনস্টিক, আচরণ বদলায় না):** প্রতিটা `BindService` হুক কলে এক লাইন লগ — intent component, flags (hex), ServiceConnection-এর class + identity hash, delegate hit/none, proxyIntent null-or-not (`Patch100 BindService: ...`); AMS return-ও লগ হয়; fail-closed `return 0` পথে intent-সহ `Log.w` লগ। নতুন হেল্পার `connDesc()` / `flagsHex()` (outer class-এ, দুই হুকই ব্যবহার করে)।
+- `Bcore/.../fake/service/IActivityManagerProxy.java` — **F2 (`mConnection` swap মুছে ফেলা):** পুরনো লাইন ৩৮১–৩৮৪ ডিলিট — `ServiceConnectionDelegate` (একটা `IServiceConnection.Stub`, `ServiceConnection` নয়) `ServiceDispatcher.mConnection`-এ (declared `ServiceConnection`) লেখা হতো; বসলে প্রথম `connected()` ডেলিভারিতে main thread-এ `NoSuchMethodError` হতো। এতদিন শুধু এই জন্যে ঢাকা ছিল যে `onBind` সবসময় null ফেরত দিত, `connected()` আসার আগেই। delegate এমনিই `connected()` আসল `InnerConnection`-এ forward করে, যা dispatcher's নিজের অপরিবর্তিত `mConnection` দিয়ে ডেলিভার করে — replacement লেখার দরকার নেই। **আর** delegate তৈরি এখন `proxyIntent != null` চেকের পরে — ফেল করা bind আর map entry বানায় না। ফলে `BRLoadedApkServiceDispatcher` / `BRLoadedApkServiceDispatcherInnerConnection` import দুটোও তুলে দেওয়া হয়েছে (আর কোথাও ব্যবহৃত নয়; receiver পথের `WeakReference` import আছে)।
+- `Bcore/.../fake/hook/WebViewUserAgentHook.java` — **F3 (মূল ফিক্স, একমাত্র সব-কারণ-ঢাকা ফিক্স):** নতুন `installForgetServiceDispatcherHook()` (একই install পয়েন্ট থেকে, guest/BAppClient প্রসেসেই — `install()`-এর শেষে ডাকা হয়)। `android.app.LoadedApk.forgetServiceDispatcher(Context, ServiceConnection)`-এ Pine হুক (hidden ক্লাস বলে `Class.forName`, সরাসরি রেফারেন্স নয় — SDK 28 stub-এ নেই; precedent: BActivityThread-এর `Class.forName("android.app.ContextImpl")`)। `afterCall`-এ শুধু `IllegalArgumentException` যার মেসেজ `"Service not registered"` দিয়ে শুরু হয়, সেটা ধরা হয় — Slog.e + HookAudit ERROR-এ conn class + identity-সহ জোরে লগ করে `callFrame.setResult(null)` দিয়ে throw-এর বদলে null ফেরত দেওয়া হয় — unbind idempotent হয়। মেসেজ-ম্যাচ ছাড়া অন্য exception আগের মতোই propagate করে, যাতে আসল অ্যাপ double-unbind বাগ লগে দৃশ্যমান থাকে। এটা framework-এর ডকুমেন্টেড contract-এর সাথেও মেলে ("Regardless of the return value [of bindService], you should later call unbindService")।
+- `Bcore/.../fake/hook/WebViewUserAgentHook.java` — **F1 (forget পাশের লগ):** একই হুকের `beforeCall` প্রতিটা unbind-এ লগ করে — outerContext class, conn class + identity, আর `LoadedApk.mServices`-এ (reflection, install-এ cache করা `Field`, না থাকলে "unknown") পেয়ারটা registered কি না (`true`/`false`/`unknown`)। F1 bind লাইনের সাথে মিলিয়ে পড়লে এটাই ফোনে double-unbind তত্ত্ব প্রমাণ/খণ্ডন করবে।
+- `Bcore/.../fake/service/IActivityManagerProxy.java` — **F4:** `UnbindService`-এ এখন `BindService`-এর মতোই `isEnable()` (`isBlackProcess() || isServerProcess()`)। আগে default (শুধু black process) ছিল — `:black`-এ bind প্রক্সি হতো কিন্তু unbind আসল InnerConnection দিয়ে পাস-through হতো, অথচ real AMS-এর কাছে delegate ছিল — virtual ConnectedServiceRecord লিক করত।
+- `Bcore/.../fake/service/IActivityManagerProxy.java` — **F5:** unbind-এ delegate না পেলে আর নীরবে পাস-through নয় — host-passthrough bind না হলে (নতুন `sHostPassThroughBinders` WeakHashMap-সেটে binder নেই) `Slog.w` লগ হয় conn class-সহ। Host-passthrough bind-এর binder `BindService`-এর host পথে সেটে রাখা হয় (weak key — dead binder নিজে থেকেই বেরিয়ে যায়, সেট বাড়ে না)। ফেল-করা bind-এর পর unbind-এ delegate নেই — সেটাই double-unbind পথের আঙুলের ছাপ, তাই এই warn।
+- **F6 (ইচ্ছাকৃতভাবে বদলানো হয়নি):** fail-closed `return 0` রাখা হয়েছে (unresolvable service-এর সঠিক উত্তর; F3 সেটাকে নিরাপদ করে)। ফেল করা bind-এর জন্য binder বানানো হয়নি।
+
+## কী বদলানো হয়েছে — Q2 hardening (ডায়াগনস্টিক, ফিক্স নয়)
+- `app/.../util/LogcatTee.kt` + `app/.../util/LogcatReader.kt` — KEEP/interesting লিস্টে তিনটে substring যোগ: `cr_JniAndroid`, `Crashing due to uncaught Java exception`, `Service not registered` (দুটো লিস্ট sync রাখা হয়েছে, আগের নিয়ম মতো)। logcat system-wide, তাই `:p0`-র diary `:p1`-র Chromium লাইন ধরতে পারে — এটাই "Crashing..." লাইনটা DIARY কপিতে না থাকার ফাঁক বন্ধ করে। (নোট: `cr_` আগেই `cr_JniAndroid` ট্যাগ ধরত — explicit entry-টা intent ডকুমেন্ট করে।)
+- `Bcore/.../fake/hook/WebViewUserAgentHook.java` — "client wrapped at set-time" লগে এখন WebView-এর identity (class + identity hash) থাকে — Slog.d + HookAudit, প্রতিটা WebView-এ এক লাইন। #17-তে wrap লাইনে কোন WebView ছিল তা প্রমাণ করা যায়নি; এখন যাবে।
+- **স্পষ্ট করে লেখা হলো (REGRESSION.md + NOT_DONE.md-তেও):** wrapper-এর সাফল্যের মাপকাঠি (`WebView.onRenderProcessGone` LiveTrace লাইন) setup-phase মৃত্যুতে দাবি করা যাবে না — সেখানে Chromium-এর কোনো WebContents/delegate নেই, তাই ওই লাইন আসতেই পারে না। Q2-র ফিক্স আসলে Q1-র ফিক্সই (F3)।
+
+## নতুন ফাইল
+- `REGRESSION.md` — ইউজারের আসল ফ্লো (a)–(g), প্রতিটার সঠিক লগ-প্রমাণসহ, আর Patch 100-র নিজের অবস্থা (কোন ফ্লো প্রমাণিত/অপ্রমাণিত)। প্রতিটা ভবিষ্যৎ প্যাচ শিপের আগে এগুলো ফোন লগ দিয়ে আবার যাচাই করতে হবে।
+
+## যা বদলানো হয়নি (P89–P99+fix1 মার্কার সব অক্ষত)
+- P92 strip (flags `0x80000000` মাস্ক), WebViewRendererSlots remap, P95 Daemon/MemorySampler/Watchdog, P96 NPE গার্ড + `!/` fallback, P97 ৬৪ KiB হিপ + ৪ MiB স্ট্যাক + try/catch, P98 null-intent গার্ড, P99 WebViewClientWrapper + LogcatTee + WebView 158 হুক + LibraryProcessType গার্ড (AppServiceDispatcher.java:116–131) + fix1 `, null` (AppLogger.kt:111/113/122/140) — সব ডিফে যাচাই করা হয়েছে। `isWebViewPackage`, `isChromiumInitCaller`, `patch94DnsServers`, `dhcp.dns2`, `NETWORK_CALLBACK_CLASS_NAME` — সব আছে।
+- PEM/মেমরি সমস্যা, Patch 88/43/Prompto (halted), data backup/restore (user-cancelled) — ছোঁয়া হয়নি।
+
+## যাচাই (এই VM-এ যা করা হয়েছে)
+- zip থেকে পড়ে যাচাই: ৪টা কোড ফাইল + ৩টা ডক, CRC OK, 0 .apk, wrapper/nested ফোল্ডার নেই।
+- ব্রেস/প্যারেন/ব্র্যাকেট ব্যালান্স (স্ট্রিং/কমেন্ট বাদ দিয়ে): IActivityManagerProxy.java, WebViewUserAgentHook.java, LogcatTee.kt, LogcatReader.kt — সব ঠিক।
+- Kotlin ≤1.4 স্ক্যান: ছোঁয়া `.kt` ফাইলে `lowercase()`/`sumOf` বা অন্য 1.5+ API নেই; strings.xml ছোঁয়া হয়নি।
+- প্রতিটা নতুন/বদলানো কল-সাইটের আর্গুমেন্ট সংখ্যা callee সিগনেচারের সাথে হাতে মেলানো (P99-fix1 শিক্ষা) — তালিকা NOT_DONE.md-র Patch 100 সেকশনে।
+- কম্পাইল হয়নি (VM-এ JDK/SDK/NDK নেই) — ফোনের সবুজ বিল্ডই আসল প্রমাণ।
+
 # Patch 99-fix1 — কম্পাইল ফিক্স (২০২৬-১২-০৮)
 
 ## কী ভেঙেছিল

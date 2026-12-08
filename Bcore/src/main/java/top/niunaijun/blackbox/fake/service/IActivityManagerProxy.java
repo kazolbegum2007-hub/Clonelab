@@ -16,13 +16,14 @@ import android.util.Log;
 import java.lang.ref.WeakReference;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Set;
+import java.util.WeakHashMap;
 
 import black.android.app.BRActivityManagerNative;
 import black.android.app.BRActivityManagerOreo;
 import black.android.app.BRLoadedApkReceiverDispatcher;
 import black.android.app.BRLoadedApkReceiverDispatcherInnerReceiver;
-import black.android.app.BRLoadedApkServiceDispatcher;
-import black.android.app.BRLoadedApkServiceDispatcherInnerConnection;
 import black.android.content.BRContentProviderNative;
 import black.android.content.pm.BRUserInfo;
 import black.android.util.BRSingleton;
@@ -48,6 +49,7 @@ import top.niunaijun.blackbox.proxy.record.ProxyBroadcastRecord;
 import top.niunaijun.blackbox.proxy.record.ProxyPendingRecord;
 import top.niunaijun.blackbox.utils.MethodParameterUtils;
 import top.niunaijun.blackbox.utils.Reflector;
+import top.niunaijun.blackbox.utils.Slog;
 import top.niunaijun.blackbox.utils.WebViewRendererSlots;
 import top.niunaijun.blackbox.utils.compat.ActivityManagerCompat;
 import top.niunaijun.blackbox.utils.compat.BuildCompat;
@@ -68,6 +70,33 @@ import static android.content.pm.PackageManager.PERMISSION_GRANTED;
 @ScanClass(ActivityManagerCommonProxy.class)
 public class IActivityManagerProxy extends ClassInvocationStub {
     public static final String TAG = "ActivityManagerStub";
+
+    // Patch 100 (F5): binders whose bind went through the host
+    // pass-through path (real AMS, no delegate ever created) — so an
+    // unbind with no delegate is EXPECTED for them and must not warn.
+    // Weak keys: a dead binder drops out on its own, the set never grows.
+    private static final Set<IBinder> sHostPassThroughBinders =
+            Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<IBinder, Boolean>()));
+
+    // Patch 100 (F1): one-line identity for a ServiceConnection in
+    // bind/unbind logs — class + identity hash, never toString()
+    // (a connection's toString could run app code).
+    private static String connDesc(IServiceConnection connection) {
+        if (connection == null) {
+            return "null";
+        }
+        return connection.getClass().getName() + "@"
+                + Integer.toHexString(System.identityHashCode(connection));
+    }
+
+    // Patch 100 (F1): flags arg (args[5]) as hex, or "?" when the
+    // args do not carry a numeric flags value on this Android version.
+    private static String flagsHex(Object[] args) {
+        if (args != null && args.length > 5 && args[5] instanceof Number) {
+            return Long.toHexString(((Number) args[5]).longValue());
+        }
+        return "?";
+    }
 
     @Override
     protected Object getWho() {
@@ -364,6 +393,12 @@ public class IActivityManagerProxy extends ClassInvocationStub {
             // 否则 guest 会绑定到容器里的副本（或什么都不发生）。
             if (resolveInfo != null && AppSystemEnv.isHostPackage(resolveInfo.serviceInfo.packageName)) {
                 Log.d(TAG, "HostPassThrough bindService: " + intent);
+                if (connection != null) {
+                    // Patch 100 (F5): remember this binder so the
+                    // unbind hook knows a missing delegate is expected
+                    // here, not a failed bind.
+                    sHostPassThroughBinders.add(connection.asBinder());
+                }
                 return method.invoke(who, args);
             }
             if (resolveInfo != null || AppSystemEnv.isOpenPackage(intent.getComponent())) {
@@ -371,21 +406,55 @@ public class IActivityManagerProxy extends ClassInvocationStub {
                         connection == null ? null : connection.asBinder(),
                         resolvedType,
                         userId);
-                if (connection != null) {
-                    if (intent.getComponent() == null && resolveInfo != null) {
-                        intent.setComponent(new ComponentName(resolveInfo.serviceInfo.packageName, resolveInfo.serviceInfo.name));
-                    }
-                    IServiceConnection proxy = ServiceConnectionDelegate.createProxy(connection, intent);
-                    args[4] = proxy;
-
-                    WeakReference<?> weakReference = BRLoadedApkServiceDispatcherInnerConnection.get(connection).mDispatcher();
-                    if (weakReference != null) {
-                        BRLoadedApkServiceDispatcher.get(weakReference.get())._set_mConnection(proxy);
-                    }
-                }
+                // Patch 100 (F1): one line per virtual bind — intent,
+                // flags, connection identity, whether a delegate
+                // already exists for it, and whether the virtual bind
+                // produced a proxy intent. Read together with the F3
+                // forgetServiceDispatcher lines, this is what proves
+                // (or refutes) the double-unbind-after-failed-bind
+                // theory on the phone. Diagnostic only: no behaviour
+                // change in this block beyond the logging.
+                Log.d(TAG, "Patch100 BindService: intent=" + intent
+                        + " flags=0x" + flagsHex(args)
+                        + " conn=" + connDesc(connection)
+                        + " delegate=" + (connection == null ? "null-conn"
+                                : (ServiceConnectionDelegate.getDelegate(connection.asBinder()) != null ? "hit" : "none"))
+                        + " proxyIntent=" + (proxyIntent == null ? "null" : proxyIntent.getComponent()));
                 if (proxyIntent != null) {
+                    if (connection != null) {
+                        if (intent.getComponent() == null && resolveInfo != null) {
+                            intent.setComponent(new ComponentName(resolveInfo.serviceInfo.packageName, resolveInfo.serviceInfo.name));
+                        }
+                        // Patch 100 (F2): the delegate is created ONLY
+                        // for a bind that actually produced a proxy
+                        // intent. A failed virtual bind (proxyIntent
+                        // null) used to create a delegate anyway
+                        // (createProxy ran before this check), so a
+                        // failed bind still registered a delegate that
+                        // a later unbind would find and swap in.
+                        IServiceConnection proxy = ServiceConnectionDelegate.createProxy(connection, intent);
+                        args[4] = proxy;
+                        // Patch 100 (F2): the old mConnection swap is
+                        // DELETED (was here). It wrote a
+                        // ServiceConnectionDelegate (an
+                        // IServiceConnection.Stub, NOT a
+                        // ServiceConnection) into
+                        // ServiceDispatcher.mConnection (declared
+                        // ServiceConnection): if it ever landed, the
+                        // first connected() delivery would throw
+                        // NoSuchMethodError on the main thread. It was
+                        // masked only because onBind always returned
+                        // null before any connected() could be
+                        // delivered. The delegate already forwards
+                        // connected() to the original InnerConnection,
+                        // which delivers through the dispatcher's own
+                        // untouched mConnection — no replacement write
+                        // is needed or safe.
+                    }
                     args[2] = proxyIntent;
-                    return method.invoke(who, args);
+                    Object amsResult = method.invoke(who, args);
+                    Log.d(TAG, "Patch100 BindService: AMS returned " + amsResult + " for " + intent);
+                    return amsResult;
                 }
             }
             // Patch 21 (Audit 7 S5-D5): verified fail-closed, no change
@@ -394,6 +463,12 @@ public class IActivityManagerProxy extends ClassInvocationStub {
             // package) this returns 0 ("bind failed") instead of invoking
             // the real host AMS. The only method.invoke() above runs with
             // the virtual proxy intent, never the original one.
+            // Patch 100 (F1/F6): the fail-closed return 0 is KEPT
+            // (correct answer for an unresolvable service; F3 makes it
+            // safe) — but it is now logged with the intent, so the
+            // phone log shows exactly which bind failed.
+            Log.w(TAG, "Patch100 BindService: fail-closed return 0 (no virtual bind) for " + intent
+                    + " conn=" + connDesc(connection));
             return 0;
         }
 
@@ -440,8 +515,29 @@ public class IActivityManagerProxy extends ClassInvocationStub {
             ServiceConnectionDelegate delegate = ServiceConnectionDelegate.getDelegate(iServiceConnection.asBinder());
             if (delegate != null) {
                 args[0] = delegate;
+            } else if (!sHostPassThroughBinders.contains(iServiceConnection.asBinder())) {
+                // Patch 100 (F5): no delegate for a bind that did NOT
+                // go through the host pass-through path — the bind
+                // either failed closed (return 0, F1 line above) or
+                // never went through this proxy. Logged, not silently
+                // passed through: this is the fingerprint of the
+                // double-unbind-after-failed-bind path. The real AMS
+                // unbind below still runs with the original connection.
+                Slog.w(TAG, "Patch100 UnbindService: no delegate for conn=" + connDesc(iServiceConnection)
+                        + " (not a host-passthrough bind — bind may have failed closed or never went through the proxy)");
             }
             return method.invoke(who, args);
+        }
+
+        @Override
+        protected boolean isEnable() {
+            // Patch 100 (F4): same gate as BindService
+            // (isBlackProcess() || isServerProcess()). Before this,
+            // UnbindService used the default (black process only), so
+            // in :black binds were proxied but unbinds passed through
+            // with the original InnerConnection while real AMS held
+            // the delegate — the virtual ConnectedServiceRecord leaked.
+            return BlackBoxCore.get().isBlackProcess() || BlackBoxCore.get().isServerProcess();
         }
     }
 

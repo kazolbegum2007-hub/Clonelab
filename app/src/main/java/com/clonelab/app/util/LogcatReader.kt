@@ -41,9 +41,12 @@ object LogcatReader {
     // export (Diagnostics #16). Pine lines are still kept when their MESSAGE matches a kept
     // substring below (e.g. "loadUrl"). Added the crash-relevant substrings the mylog #3
     // investigation actually needed — Chromium (cr_*), WebView, ChildProcessService, loadUrl,
-    // MakoGate, the LibraryProcessType collision — kept in sync with LogcatTee's KEEP list where
-    // they overlap. The hook-install lines ("Hooking method ...") no longer appear here; their
-    // content is covered by the Hook Health section instead.
+    // MakoGate, the LibraryProcessType collision — plus the three Patch 100 (Q2) substrings
+    // (cr_JniAndroid, "Crashing due to uncaught Java exception", "Service not registered",
+    // needed because Diagnostics #17's crash lines matched none of the old ones) — kept in
+    // sync with LogcatTee's KEEP list where they overlap. The hook-install lines
+    // ("Hooking method ...") no longer appear here; their content is covered by the Hook
+    // Health section instead.
     private val interesting = listOf(
         "AndroidRuntime",
         "FATAL EXCEPTION",
@@ -54,6 +57,11 @@ object LogcatReader {
         "MakoGate",
         "MAKO",
         "cr_",
+        // Patch 100 (Q2): same three as LogcatTee's KEEP list — the
+        // two lists are kept in sync (see the comment above this list).
+        "cr_JniAndroid",
+        "Crashing due to uncaught Java exception",
+        "Service not registered",
         "WebView",
         "ChildProcess",
         "System.exit",

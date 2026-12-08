@@ -86,6 +86,16 @@ object LogcatTee {
         "MakoGate",
         "MAKO",
         "cr_",
+        // Patch 100 (Q2): Diagnostics #17's crash lines were missing
+        // from the LOGCAT DIARY copy ("Crashing due to uncaught Java
+        // exception" appears only in the SYSTEM LOGCAT copy) — the
+        // "chromium" tag and the "Service not registered" message match
+        // none of the old substrings ("cr_" does catch the cr_JniAndroid
+        // tag, but the explicit entry documents the intent). Logcat is
+        // system-wide, so :p0's diary can capture :p1's Chromium lines.
+        "cr_JniAndroid",
+        "Crashing due to uncaught Java exception",
+        "Service not registered",
         "WebView",
         "ChildProcess",
         "System.exit",
@@ -272,7 +282,7 @@ object LogcatTee {
      */
     fun exportText(context: Context): String {
         val out = StringBuilder()
-        out.append("Continuous filtered logcat, from app open — every line below was written to this file the moment it appeared, flushed per line, so a crash loses nothing already written. Own UID only (Android does not let an app read other apps' logs). The Pine File.exists/isDirectory storm is excluded by design; kept: crashes, FATAL, process deaths this UID can see, Chromium (cr_*) + WebView + ChildProcessService lines, loadUrl, MakoGate, the LibraryProcessType collision. System-server lines (am_proc_died, am_kill, PEM force-stop) are NOT visible to any app and can only come from a full logcat capture (adb / mylog). Cap: 4 MB per file, current + previous = 8 MB max; the file is never wiped on launch.\n")
+        out.append("Continuous filtered logcat, from app open — every line below was written to this file the moment it appeared, flushed per line, so a crash loses nothing already written. Own UID only (Android does not let an app read other apps' logs). The Pine File.exists/isDirectory storm is excluded by design; kept: crashes, FATAL, process deaths this UID can see, Chromium (cr_*) + WebView + ChildProcessService lines, loadUrl, MakoGate, the LibraryProcessType collision, Patch 100: cr_JniAndroid + \"Crashing due to uncaught Java exception\" + \"Service not registered\". System-server lines (am_proc_died, am_kill, PEM force-stop) are NOT visible to any app and can only come from a full logcat capture (adb / mylog). Cap: 4 MB per file, current + previous = 8 MB max; the file is never wiped on launch.\n")
         out.append("Tee running now: ").append(if (running) "yes" else "no").append("\n\n")
         val dir = diagnosticsDir(context)
         val current = File(dir, FILE_NAME)
