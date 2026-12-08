@@ -5,6 +5,42 @@
 একটাই জিপ। রেপো রুটে আনজিপ করলেই Replace / Add হয়ে যাবে। ভেতরে
 `Clonelab-main/Clonelab-main/` নেস্টেড ফোল্ডার নেই।
 
+## Patch 97 — MakoGate SIGSEGV রিগ্রেশন ফিক্স (Diagnostics #12) — জরুরি (2026-12-08)
+
+## সৎ সীমা — প্রথমেই পড়ুন
+- **এই প্যাচ vivo PEM-কিল থামাবে না।** PEM সমস্যা আলাদা, এখনো খোলা (NOT_DONE.md দেখুন) — এই প্যাচ ঠিক করে শুধু Diagnostics #12-র নেটিভ segfault, যাতে Mako আর ৬–৮ সেকেন্ডে মরে না যায়।
+- **এই VM-এ কম্পাইল করা হয়নি** — JDK/SDK/NDK নেই। আসল প্রমাণ ফোনের সবুজ extract-triggered বিল্ড + লগ।
+
+## কেন — Diagnostics #12-র প্রমাণ, এক লাইনে
+- Diagnostics #12 (2026-12-08 21:07–21:08, iQOO I2302T Android 16): **দুইটা একদম একই tombstone**, ৭ সেকেন্ড ব্যবধানে (21:08:29 pid 877, uptime 8s; 21:08:36 pid 1966, uptime 6s)। দুটোতেই signal 11 (SIGSEGV), code 2 (SEGV_ACCERR), একই ৮টা PC — সবই libblackbox.so-তে। ফ্রেম #05 `std::__ndk1::__thread_proxy` — অর্থাৎ মরছে libblackbox.so-র spawn করা একটা **ব্যাকগ্রাউন্ড থ্রেড**, main থ্রেড নয়। দুই tombstone-এ fault addr = sp+0x58 — স্ট্যাক পয়েন্টারের ঠিক পাশে, অর্থাৎ স্ট্যাক শেষ হয়ে গেছে।
+- **শূন্য `[MAKO-GATE]` রানটাইম লাইন** — verify কখনো return-ই করেনি; MakoGate install-ই হয়নি।
+- **P96 রিগ্রেশন প্রমাণ:** P96-র আগের mylog #1 + mylog #2-তে ZERO tombstone / Fatal signal / SIGSEGV। P96-র একমাত্র নেটিভ বদল MakoGateHook.cpp-র `!/` split-APK fallback — সেটাই প্রথমবার এই পথ খুলে দিয়েছে।
+
+## আসল দোষ — এক লাইন
+- `Bcore/.../cpp/Hook/MakoGateHook.cpp:2905`, `fileContainsString()`: `char chunk[1024 * 1024];` — **১ MiB স্ট্যাক অ্যারে**। MakoGate watcher থ্রেডের ডিফল্ট স্ট্যাক ~১ MiB (~৯৯২ KiB ব্যবহারযোগ্য) — অ্যারেটা একাই স্ট্যাক ছাড়িয়ে যায় → স্ট্যাক শেষ → SIGSEGV। অ্যারেটা Patch 61 থেকে latent ছিল; P96-র আগে `verifyLibappBuild` `open()`-এই ফেল করে `-1` ফিরত, `fileContainsString` কখনো ডাকাই হতো না — তাই আগে ক্র্যাশ হয়নি। পথ: `watcherMain` → `verifyLibappBuild:2943` → `fileContainsString`।
+- **P96-র `!/` fallback ফেরানো হয়নি — ক্র্যাশটাই ঠিক করা হয়েছে।** fallback না থাকলে split APK-তে MakoGate আবার অন্ধ হয়ে যেত (mylog #2-র অবস্থা)।
+
+## কী বদলানো হয়েছে (ফাইল ধরে)
+- `Bcore/.../cpp/Hook/MakoGateHook.cpp` — **একটাই ফাইল**, ৬টা ফিক্স:
+  - **F1 (মূল কারণ):** ১ MiB স্ট্যাক অ্যারে মুছে `std::unique_ptr<char[]> chunk(new char[64 * 1024])` — ৬৪ KiB **হিপ** অ্যালোকেশন। window/overlap লজিক হুবহু একই (nlen-1 পর্যন্ত trim)। আর স্ট্যাকে ১ MiB অ্যারে বসে না, তাই এই পথে স্ট্যাক শেষ হওয়া অসম্ভব। `fd < 0` গার্ডও যোগ হয়েছে।
+  - **F2 (defence in depth):** watcher থ্রেড এখন `pthread_create` + `pthread_attr_setstacksize` **৪ MiB** স্ট্যাক নিয়ে spawn হয়; pthread_create ফেল করলে পুরোনো `std::thread` fallback। থ্রেডের স্ট্যাক এখন ৪ গুণ বড় — ভবিষ্যতে কোনো বড় স্ট্যাক বাফার এলেও এই থ্রেড মরবে না। `watcherThreadEntry` trampoline যোগ হয়েছে; `<pthread.h>` + `<memory>` include যোগ হয়েছে (দুটোই ব্যবহৃত — pthread_create/attr আর unique_ptr)।
+  - **F3 (fail-safe):** `watcherMain()`-এর পুরো body আর `MakoGateHook::install()`-এর পুরো body `try { ... } catch (...)` — যেকোনো exception মানে **"হুক বসবে না + লগ হবে"**, প্রসেস মরবে না। catch-এ ALOGD + `[MAKO-GATE] watcher threw, not hooking` trace + `mako.Gate.libapp` FAILED (Hook Health)। আগের সব early-return পথ হুবহু আছে। non-arm64 install-ও একইভাবে wrap করা হয়েছে।
+  - **F4 (use-after-free):** `info.dli_fname` এখন `xdl_close()`-এর **আগে** `std::string pathStr`-এ কপি করা হয় — আগের কোড হ্যান্ডল বন্ধ করার পর `dli_fname` পড়ত (হ্যান্ডলের ভেতরের স্টোরেজ)। `dli_fbase` সাধারণ কপি করা মান, আগের মতোই নিরাপদ। null/খালি পথের চেক এখন `pathStr`-এ।
+  - **F5 (minor):** `elfBuildIdMatches` note walk-এ `namesz`/`descsz`-কে size_t-তে cast করে **তারপর** +3/align করা হয় (u32 arithmetic-এ wrap ঠেকাতে), আর `memcmp(notes + nameOff, "GNU", 3)`-এর আগে `nameOff + 3 <= notes.size()` চেক।
+  - **F6 (minor):** `isResidentReadable` এখন `[addr, addr+len)`-র **প্রতিটা পেজ** mincore দিয়ে দেখে — আগে শুধু প্রথম+শেষ পেজ দেখত, মাঝের খারাপ পেজ পার হয়ে পরে fault করত।
+  - **অতিরিক্ত অডিট (checked-and-left):** পুরো ফাইলে আর কোনো >64 KiB স্ট্যাক অ্যারে নেই — বাকি সবচেয়ে বড়গুলো `char buf[256]` (isMainGuestProcess), `char buf[96]` ×2, `char buf[32]` — ছোট, ছোঁয়া হয়নি। `alloca`/VLA কোথাও নেই। verify/install পথের deref: `pathStr.c_str()` কখনো null নয়; `elfBuildIdMatches`-এ সব read সাইজ-চেকের ভেতরে (`p_filesz ≤ 1 MiB` cap আছে); `hexEncodeLower` `descOff + descsz` চেকের ভেতরে ডাকা হয়; `xdl_info`-র রিটার্ন চেক করা হয় ব্যবহারের আগে।
+
+## যা বদলানো হয়নি (P89–P96 আচরণ)
+- P96-র `!/` split-APK fallback হুবহু আছে (এই প্যাচের ভিত্তি — ক্র্যাশ ঠিক করা হয়েছে, fallback নয়)।
+- P95 Daemon/MemorySampler/Watchdog, P94 DNS, P92 strip, P91 carve-out, P90 per-user install — সব হুবহু আছে (ডিফে যাচাই করা)।
+- PEM/মেমরি সমস্যা, task/credit — ছোঁয়া হয়নি, NOT_DONE.md দেখুন।
+
+## ফোনে যাচাই করার তালিকা
+1. জিপ আপলোড করো — সবুজ **extract-triggered** GitHub Actions বিল্ড দেখো (upload-triggered রানের সবুজ বিল্ড প্রমাণ নয়)।
+2. নতুন CloneLab ইনস্টল করো, "Photos and videos" পারমিশন আবার দাও, CloneLab রিস্টার্ট করো।
+3. Mako খোলো — **Mako ৩০ সেকেন্ডের বেশি খোলা থাকতে হবে, segfault ছাড়া।** আগে ৬–৮ সেকেন্ডে মরত — এটাই মূল পরীক্ষা।
+4. তারপর লগইন করো, তারপর Diagnostics এক্সপোর্ট করো — দেখতে হবে: (ক) **নতুন কোনো tombstone / Fatal signal / SIGSEGV নেই**, (খ) MakoGate স্ট্যাটাস — `[MAKO-GATE] libapp.so build verified` + `11/11` + `31/31` লাইন, (গ) MEMORY সেকশন আছে।
+
 ## Patch 96 — MakoGate split-APK ফিক্স + NPE গার্ড + মেমরি সতর্কতা (mylog #2 + P93→P94 রিগ্রেশন যাচাই) (2026-12-08)
 
 ## সৎ সীমা — প্রথমেই পড়ুন

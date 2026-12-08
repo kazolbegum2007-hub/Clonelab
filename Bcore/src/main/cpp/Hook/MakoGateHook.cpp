@@ -408,12 +408,14 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <memory>
 #include <string>
 #include <thread>
 
 #include <elf.h>
 #include <fcntl.h>
 #include <link.h>
+#include <pthread.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -1123,15 +1125,16 @@ static bool isResidentReadable(uintptr_t addr, size_t len) {
     uintptr_t firstPage = addr & ~(uintptr_t)(ps - 1);
     uintptr_t lastPage = (addr + len - 1) & ~(uintptr_t)(ps - 1);
     unsigned char vec = 0;
-    if (::mincore((void *) firstPage, (size_t) ps, &vec) != 0) {
-        return false;  // unmapped
-    }
-    if ((vec & 1) == 0) return false;  // page not resident
-    if (lastPage != firstPage) {
-        if (::mincore((void *) lastPage, (size_t) ps, &vec) != 0) {
-            return false;
+    // Patch 97 (F6): check EVERY page in [addr, addr+len), not only
+    // first+last — a bad middle page used to pass and fault later.
+    // firstPage/lastPage are page-aligned and lastPage is reachable
+    // by ps-sized steps, so the loop always terminates at lastPage.
+    for (uintptr_t page = firstPage; ; page += (uintptr_t) ps) {
+        if (::mincore((void *) page, (size_t) ps, &vec) != 0) {
+            return false;  // unmapped
         }
-        if ((vec & 1) == 0) return false;
+        if ((vec & 1) == 0) return false;  // page not resident
+        if (page == lastPage) break;
     }
     return true;
 }
@@ -2879,17 +2882,23 @@ static bool elfBuildIdMatches(int fd, const char *wantHex) {
             std::memcpy(&descsz, notes.data() + off + 4, 4);
             std::memcpy(&type, notes.data() + off + 8, 4);
             size_t nameOff = off + 12;
-            size_t descOff = nameOff + ((namesz + 3) & ~3u);
-            if (descOff + descsz > notes.size()) break;
-            // NT_GNU_BUILD_ID (3), name "GNU".
+            // Patch 97 (F5): compute the aligned sizes in size_t —
+            // namesz/descsz are u32, so (namesz + 3) & ~3u in u32
+            // arithmetic could wrap before the bounds check below.
+            size_t nameAligned = ((size_t) namesz + 3) & ~(size_t) 3;
+            size_t descOff = nameOff + nameAligned;
+            if (descOff + (size_t) descsz > notes.size()) break;
+            // NT_GNU_BUILD_ID (3), name "GNU". The nameOff + 3 check
+            // guarantees the memcmp below stays inside notes.
             if (type == NT_GNU_BUILD_ID && namesz >= 4 &&
+                nameOff + 3 <= notes.size() &&
                 std::memcmp(notes.data() + nameOff, "GNU", 3) == 0) {
                 std::string hex;
                 hexEncodeLower((const uint8_t *) notes.data() + descOff,
                                descsz, hex);
                 return hex == wantHex;
             }
-            size_t next = descOff + ((descsz + 3) & ~3u);
+            size_t next = descOff + (((size_t) descsz + 3) & ~(size_t) 3);
             if (next <= off) break;
             off = next;
         }
@@ -2898,16 +2907,24 @@ static bool elfBuildIdMatches(int fd, const char *wantHex) {
 }
 
 static bool fileContainsString(int fd, const char *needle) {
+    if (fd < 0 || needle == nullptr) return false;
     size_t nlen = std::strlen(needle);
     if (nlen == 0) return false;
     if (lseek(fd, 0, SEEK_SET) < 0) return false;
     std::string window;
-    char chunk[1024 * 1024];
+    // Patch 97 (F1 — root cause of the Diagnostics #12 SIGSEGV): the
+    // old `char chunk[1024 * 1024]` was a 1 MiB STACK array on the
+    // MakoGate watcher thread, whose default stack is ~1 MiB — the
+    // array alone exhausted the stack (SEGV_ACCERR, fault addr =
+    // sp+0x58 in both tombstones). Heap-allocate a 64 KiB chunk
+    // instead; plenty for a hash scan. The window/overlap logic is
+    // unchanged.
+    std::unique_ptr<char[]> chunk(new char[64 * 1024]);
     for (;;) {
-        ssize_t r = ::read(fd, chunk, sizeof(chunk));
+        ssize_t r = ::read(fd, chunk.get(), 64 * 1024);
         if (r < 0) return false;
         if (r == 0) return false;
-        window.append(chunk, (size_t) r);
+        window.append(chunk.get(), (size_t) r);
         if (window.find(needle) != std::string::npos) return true;
         // Keep only the overlap so a match split across chunks is seen.
         if (window.size() > nlen - 1) {
@@ -3178,6 +3195,11 @@ static void installHooks(uintptr_t base) {
 // a log line if libapp.so never appeared (e.g. Mako is not installed
 // in this virtual user — the common case, not an error).
 static void watcherMain() {
+    // Patch 97 (F3 — fail-safe): the whole watcher body runs inside
+    // try/catch. ANY exception here must mean "skip hooking + log",
+    // NEVER a process death. Every existing early-return path is
+    // unchanged — a return inside the try just exits the function.
+    try {
     // Patch 63: the watcher polls with xdl_open, not dlopen(RTLD_NOLOAD).
     // Diagnostics #39 proved dlopen can never match: libapp.so has no
     // DT_SONAME (readelf -d shows 6 dynamic entries, no SONAME) and the
@@ -3222,10 +3244,14 @@ static void watcherMain() {
                          "dlinfo failed");
         return;
     }
-    xdl_close(xdlHandle);
+    // Patch 97 (F4 — use-after-free): info.dli_fname points into the
+    // handle's storage, so it must be copied BEFORE xdl_close — the
+    // old code read it after closing the handle. dli_fbase is a plain
+    // copied value and is safe as-is.
+    std::string pathStr = info.dli_fname ? info.dli_fname : "";
     uintptr_t base = (uintptr_t) info.dli_fbase;
-    const char *path = info.dli_fname;
-    if (base == 0 || path == nullptr || path[0] == '\0') {
+    xdl_close(xdlHandle);
+    if (base == 0 || pathStr.empty()) {
         emitMakoTrace("Mako.Gate.install", "BY_DESIGN",
                       "[MAKO-GATE] libapp.so has no base/path, not hooking",
                       false, "no base/path", nullptr);
@@ -3233,14 +3259,15 @@ static void watcherMain() {
                          "no base/path");
         return;
     }
-    int verified = verifyLibappBuild(path);
+    int verified = verifyLibappBuild(pathStr.c_str());
     if (verified <= 0) {
         emitMakoTrace("Mako.Gate.install", "BY_DESIGN",
                       "[MAKO-GATE] libapp.so build mismatch, not hooking",
                       false, "build mismatch", nullptr);
         recordHookHealth(getTraceEnv(), "mako.Gate.libapp", "FAILED",
                          "build mismatch");
-        ALOGD("MakoGateHook: build check failed for %s, not hooking", path);
+        ALOGD("MakoGateHook: build check failed for %s, not hooking",
+              pathStr.c_str());
         return;
     }
     emitMakoTrace("Mako.Gate.install", "BY_DESIGN",
@@ -3283,9 +3310,28 @@ static void watcherMain() {
     std::this_thread::sleep_for(
         std::chrono::milliseconds(kInstallDelayMs));
     installHooks(base);
+    } catch (...) {
+        // Patch 97 (F3): the watcher must never kill the process.
+        // Log + record FAILED so Diagnostics shows what happened.
+        ALOGD("MakoGateHook: watcherMain threw, not hooking");
+        emitMakoTrace("Mako.Gate.install", "BY_DESIGN",
+                      "[MAKO-GATE] watcher threw, not hooking",
+                      false, "exception", nullptr);
+        recordHookHealth(getTraceEnv(), "mako.Gate.libapp", "FAILED",
+                         "watcher threw, not hooking");
+        return;
+    }
 }
 
 static std::atomic<bool> s_watcherStarted{false};
+
+// Patch 97 (F2): pthread entry for the watcher thread. pthread_create
+// needs a `void *(*)(void *)` function; watcherMain takes no argument.
+static void *watcherThreadEntry(void *arg) {
+    (void) arg;
+    watcherMain();
+    return nullptr;
+}
 
 // Patch 95 (Phase 2 F3c): is this the MAIN guest process?
 // Reads /proc/self/cmdline and compares its first NUL-terminated field
@@ -3314,6 +3360,10 @@ static bool isMainGuestProcess(std::string *outName) {
 }
 
 void MakoGateHook::install(JNIEnv *env) {
+    // Patch 97 (F3 — fail-safe): the whole install path runs inside
+    // try/catch. Any exception means "skip hooking + log", never a
+    // process death. Every existing early-return path is unchanged.
+    try {
     // Patch 95 (Phase 2 F3c): main guest process only — a secondary Mako
     // process must not start its own watcher (duplicate libapp.so
     // polling + a second set of intercepts). Checked BEFORE
@@ -3334,17 +3384,42 @@ void MakoGateHook::install(JNIEnv *env) {
         return;  // already started — one watcher per process
     }
     try {
-        // No thread primitive exists elsewhere in this codebase (no
-        // std::thread / pthread use outside third_party); std::thread
-        // matches the <mutex> / <atomic> already used here. Detached:
-        // the watcher owns its own lifetime (up to 10 min) and the JNI
-        // caller must never block on it.
-        std::thread(watcherMain).detach();
+        // Patch 97 (F2 — defence in depth): give the watcher thread an
+        // explicit 4 MiB stack via pthread_create. std::thread's
+        // default stack is ~1 MiB, and that is exactly what the old
+        // 1 MiB stack array in fileContainsString exhausted
+        // (Diagnostics #12 SIGSEGV). If pthread_create fails for any
+        // reason, fall back to std::thread — spawning must never fail
+        // the install. (No thread primitive exists elsewhere in this
+        // codebase outside third_party; the pthread header is used
+        // here and only here.)
+        pthread_t watcherThread;
+        pthread_attr_t attr;
+        bool spawned = false;
+        if (pthread_attr_init(&attr) == 0) {
+            if (pthread_attr_setstacksize(&attr, 4 * 1024 * 1024) == 0) {
+                spawned = pthread_create(&watcherThread, &attr,
+                                         watcherThreadEntry,
+                                         nullptr) == 0;
+            }
+            pthread_attr_destroy(&attr);
+        }
+        if (!spawned) {
+            std::thread(watcherMain).detach();
+        }
     } catch (...) {
         s_watcherStarted.store(false);
         if (env != nullptr) {
             recordHookHealth(env, "mako.Gate.libapp", "FAILED",
                              "watcher thread spawn failed");
+        }
+    }
+    } catch (...) {
+        s_watcherStarted.store(false);
+        ALOGD("MakoGateHook: install threw, not hooking");
+        if (env != nullptr) {
+            recordHookHealth(env, "mako.Gate.libapp", "FAILED",
+                             "install threw, not hooking");
         }
     }
 }
@@ -3355,8 +3430,15 @@ void MakoGateHook::install(JNIEnv *env) {
 // and the ShadowHook intercept path in this file are arm64-only.
 // Log SKIPPED and return — a hook must never run on the wrong arch.
 void MakoGateHook::install(JNIEnv *env) {
-    if (env != nullptr) {
-        recordHookHealth(env, "mako.Gate.libapp", "SKIPPED", "not arm64");
+    // Patch 97 (F3 — fail-safe): same rule as the arm64 install —
+    // an exception here must never kill the process.
+    try {
+        if (env != nullptr) {
+            recordHookHealth(env, "mako.Gate.libapp", "SKIPPED",
+                             "not arm64");
+        }
+    } catch (...) {
+        ALOGD("MakoGateHook: install threw, not hooking");
     }
 }
 
