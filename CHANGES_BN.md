@@ -5,6 +5,21 @@
 একটাই জিপ। রেপো রুটে আনজিপ করলেই Replace / Add হয়ে যাবে। ভেতরে
 `Clonelab-main/Clonelab-main/` নেস্টেড ফোল্ডার নেই।
 
+## Patch 92 — Mako WebView রেন্ডারার bind-এর SecurityException ঠিক (Diagnostics #27) (2026-12-08)
+
+## কেন — Diagnostics #27-র প্রমাণ, এক লাইনে
+- Patch 91-র ফিক্স কাজ করেছে (#26-র `ApkInfo` NPE আর নেই, webview লাইন এখন `REAL`), কিন্তু Mako আবার ৩ বার একইভাবে ভেঙেছে — `Chrome_ProcessLauncherThread`-এ `SecurityException: BIND_EXTERNAL_SERVICE failed, ComponentInfo{com.clonelab.app/top.niunaijun.blackbox.proxy.ProxyService$P1} is not an externalService`। Chromium রেন্ডারার `bindIsolatedService` দিয়ে বাঁধে, আর BlackBox সেই bind-কে ProxyService$P1 স্টাবে ঘুরিয়ে দিলেও ফ্ল্যাগের `BIND_EXTERNAL_SERVICE` বিটটা যেমন ছিল তেমনই পাঠিয়ে দিত — তাই আসল AMS স্টাবটাকে externalService ঘোষণা না থাকায় প্রত্যাখ্যান করত।
+
+## কী বদলানো হয়েছে (ফাইল ধরে)
+- `Bcore/.../fake/service/IActivityManagerProxy.java` — **মূল ফিক্স, একটাই হাঙ্ক (`BindService.hook()`-এর একদম উপরে, `:317-338`):** bind-এর ফ্ল্যাগ আর্গুমেন্ট (`args[5]`) থেকে `Context.BIND_EXTERNAL_SERVICE` বিট (`0x80000000`) ছেঁটে ফেলা হয় — বিটটা থাকলেই শুধু, না থাকলে কিছুই বদলায় না। হাঙ্কটা হুকের উপরে বলে নিচের দুটো আসল-AMS কল-সাইট (হোস্ট পাস-থ্রু আর প্রক্সি bind) আর `ClassInvocationStub.java:175`-র ফলব্যাক re-invoke — তিনটেতেই ছেঁটা ফ্ল্যাগ যায়। `args[5]` পুরোনো AIDL-এ `Integer` আর API 31+-এ `Long` হয় বলে আসল boxed টাইপটাই রাখা হয়েছে (reflective invoke-এর সিগনেচার মিলতে হবে)। বিট ছেঁটে ফেললে একটা `Log.d` লাইন আসে (`Patch92: stripped BIND_EXTERNAL_SERVICE from bindService flags`) — পরের Diagnostics-এই প্রমাণ হবে ফিক্সটা ফায়ার করেছে। রেন্ডারার এখন `:pN`-এ guest-এর UID-তেই non-isolated চলে (Chromium-এর sandbox isolation রেন্ডারারের জন্য ছাড়া হলো — কনটেইনার মডেলের স্বাভাবিক সীমা, বিস্তারিত NOT_DONE দেখুন)।
+- **ছোঁয়া হয়নি (ইচ্ছাকৃত):** ম্যানিফেস্টে ProxyService-কে `android:externalService` ঘোষণা করা হয়নি — সেটা করলে AMS স্টাবটাকে আসল isolated প্রসেসে (আলাদা UID) চালাত, যেখানে `:black` সার্ভারে পৌঁছানো যায় না (`SystemCallProvider` exported=false) বলে `onBind` null দিত, আর ৫০টা স্লটের সবকটাতেই লাগত। WebViewFactory হুক বানানো হয়নি; `WebViewRendererSlots`, `unbindService`, `isEnable()` ছোঁয়া হয়নি; `BindServiceInstance.beforeHook`-এর `args[6]` (instanceName) null করা যেমন ছিল তেমনই আছে; Patch 88, Patch 89-র হোস্ট-ক্র্যাশ ফিক্স/প্রসেস-নাম ডায়াগনস্টিক, Patch 90-র per-user প্রি-ইনস্টল/USER_ALL/`BAccountManagerService` বদল, Patch 91-র ছাড়/কার্ভ-আউট/সেফটি-নেট/ক্লাসিফায়ার/ডিডাপ বদল, Mako API পথ, NetworkCallback (SKIPPED-ই আছে) — কিছুই ছোঁয়া হয়নি। `BActivityThread.java` এই জিপে নেই; `AppSystemEnv.java`, `WebViewUserAgentHook.java`, `AppLogger.kt`, `AppsFragment.kt`, `MainActivity.kt` অপরিবর্তিত।
+
+## ফোনে যাচাই করার তালিকা
+1. জিপ আপলোড করো — সবুজ **extract-triggered** GitHub Actions বিল্ড দেখো (upload-triggered রানের সবুজ বিল্ড প্রমাণ নয়)।
+2. নতুন CloneLab ইনস্টল করো, "Photos and videos" পারমিশন আবার দাও, CloneLab রিস্টার্ট করো।
+3. Mako খোলো — **ক্র্যাশ করবে না** — task / credit-score (WebView) সেকশনে ঢোকো, লোড হতে হবে।
+4. Diagnostics এক্সপোর্ট করো — দেখো: কোনো WebView FATAL নেই; `BIND_EXTERNAL_SERVICE` SecurityException আর নেই; `Patch92: stripped BIND_EXTERNAL_SERVICE` লগ লাইন আছে (ফিক্স ফায়ার করেছে); আর Mako-র API রিকোয়েস্টে ONREQ/NEXT > 0 (আগের মতো সার্ভারে পৌঁছাচ্ছে)।
+
 ## Patch 91 — Mako স্টার্টআপ ক্র্যাশের null ঠিক + PROFILE লেবেলের ভুল ঠিক (Diagnostics #26) (2026-12-08)
 
 ## কেন — Diagnostics #26-র প্রমাণ, এক লাইনে

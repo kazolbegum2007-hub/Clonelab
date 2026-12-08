@@ -315,6 +315,27 @@ public class IActivityManagerProxy extends ClassInvocationStub {
 
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            // Patch 92, Diagnostics #27: Chromium binds its renderer with
+            // bindIsolatedService, which ORs Context.BIND_EXTERNAL_SERVICE
+            // (0x80000000, hidden) into the flags arg (args[5]). The real AMS
+            // derives isBindExternal from that bit and rejects any target not
+            // declared android:externalService — our ProxyService$PN stubs
+            // never are, and must not be (AMS would run the stub as a real
+            // isolated process, where it cannot reach the :black server and
+            // onBind would return null). Strip the bit so the bind proceeds
+            // as an ordinary virtual service bind into :pN. The renderer
+            // then runs non-isolated in :pN (same UID as the guest).
+            // args[5] is Integer on older AIDL (int flags) and Long on
+            // API 31+ (long flags) — preserve the original boxed type so
+            // the reflective invoke matches the interface method.
+            if (args != null && args.length > 5 && args[5] instanceof Number) {
+                long flags = ((Number) args[5]).longValue();
+                long stripped = flags & ~0x80000000L; // Context.BIND_EXTERNAL_SERVICE
+                if (stripped != flags) {
+                    args[5] = (args[5] instanceof Long) ? stripped : (int) stripped;
+                    Log.d(TAG, "Patch92: stripped BIND_EXTERNAL_SERVICE from bindService flags");
+                }
+            }
             Intent intent = (Intent) args[2];
             String resolvedType = (String) args[3];
             IServiceConnection connection = (IServiceConnection) args[4];
