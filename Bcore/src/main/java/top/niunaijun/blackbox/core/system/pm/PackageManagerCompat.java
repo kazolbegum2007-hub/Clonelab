@@ -68,6 +68,7 @@ public class PackageManagerCompat {
                 long[] installTimes = getInstallTimes(ps, state, userId);
                 packageInfo = generatePackageInfo(p, flags, installTimes[0], installTimes[1], state, userId);
             } catch (Throwable ignored) {
+                Slog.e("PackageManagerCompat", "generatePackageInfo failed", ignored);
             }
             return packageInfo;
         }

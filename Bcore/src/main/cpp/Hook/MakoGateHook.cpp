@@ -384,6 +384,22 @@
 //     ENCRYPT / BASEURL-CALL entry hooks never do, the entry
 //     hooks are broken, not the flow.
 
+// Patch 95 (Phase 2 F3c): MAIN guest process only. The Java-side gate
+// (BActivityThread.installPatch61MakoGateDiagnostics) checks the PACKAGE
+// name only ("com.matchu.machat"), and handleBindApplication runs in
+// EVERY guest process of Mako — a secondary process (e.g. ":remote")
+// would start its own watcher, poll for libapp.so and install a second
+// set of intercepts. MakoGateHook::install now reads /proc/self/cmdline
+// (first NUL-terminated field = argv[0]) and proceeds only when it is
+// exactly "com.matchu.machat": VirtualRuntime.setupRuntime() calls
+// Process.setArgV0(processName) in handleBindApplication BEFORE the
+// MakoGate install call, so argv[0] is already the guest process name
+// here. A secondary process records mako.Gate.libapp SKIPPED and never
+// starts a watcher. Unreadable cmdline fails OPEN (old behaviour) so a
+// read error can never block the main process. No JNI signature change
+// (NativeCore.installMakoGateHook() takes no args) — the gate lives
+// entirely in this file. C++ change, UNCOMPILED on this VM.
+
 #include "MakoGateHook.h"
 
 #include <atomic>
@@ -419,6 +435,10 @@ static const char *kLibappBuildIdHex = "b204e8b0a140e419200a7a0858e91244";
 static const char *kSnapshotHash = "0451907c2eaa8467e848c0067bfe8ed4";
 
 // File offsets in libapp.so (NOT runtime addresses — base is added later).
+// Patch 95 (Phase 2 F3c): the guest package name the watcher is for —
+// the main-process gate compares /proc/self/cmdline (argv[0], set by
+// Process.setArgV0 in VirtualRuntime.setupRuntime) against this.
+static const char *kMakoPackage = "com.matchu.machat";
 static const uintptr_t kProceedEntry = 0x65a060;
 static const uintptr_t kHandleResponseEntry = 0x663938;
 static const uintptr_t kProceedCollapse = 0x65a324;
@@ -2898,7 +2918,32 @@ static bool fileContainsString(int fd, const char *needle) {
 
 static int verifyLibappBuild(const char *path) {
     int fd = ::open(path, O_RDONLY);
-    if (fd < 0) return -1;
+    if (fd < 0) {
+        // Patch 96: split-APK path. When Mako is installed as split
+        // APKs (base + config.arm64_v8a) with extractNativeLibs=false,
+        // the loader maps libapp.so from inside the config APK, so
+        // dli_fname is
+        //   ".../split_config.arm64_v8a.apk!/lib/arm64-v8a/libapp.so"
+        // That is not a real file path, so open() fails and the build
+        // check used to fail every time (mylog #2, 20:03:18.171:
+        // "build check failed for ...split_config.arm64_v8a.apk!
+        // /lib/arm64-v8a/libapp.so, not hooking") — MakoGate never
+        // installed, so Diagnostics saw 0 ONREQ and the login-gate
+        // hooks were blind. The .so must be stored uncompressed in
+        // the APK (the loader can only mmap it that way), so the
+        // snapshot hash is literally in the APK bytes — scan the
+        // container file (the part before "!/") for it. The ELF
+        // build-id check is meaningless on a ZIP container, so only
+        // the hash scan runs here; a hit still means "verified (2)".
+        const char *bang = std::strstr(path, "!/");
+        if (bang == nullptr) return -1;
+        std::string container(path, (size_t) (bang - path));
+        fd = ::open(container.c_str(), O_RDONLY);
+        if (fd < 0) return -1;
+        int result = fileContainsString(fd, kSnapshotHash) ? 2 : 0;
+        ::close(fd);
+        return result;
+    }
     if (elfBuildIdMatches(fd, kLibappBuildIdHex)) {
         ::close(fd);
         return 1;
@@ -3242,7 +3287,47 @@ static void watcherMain() {
 
 static std::atomic<bool> s_watcherStarted{false};
 
+// Patch 95 (Phase 2 F3c): is this the MAIN guest process?
+// Reads /proc/self/cmdline and compares its first NUL-terminated field
+// (argv[0]) with kMakoPackage. argv[0] is the guest process name here:
+// VirtualRuntime.setupRuntime() calls Process.setArgV0(processName) in
+// BActivityThread.handleBindApplication BEFORE the MakoGate install call
+// (line ~517 vs ~592), so the main process reads "com.matchu.machat"
+// and a secondary process reads "com.matchu.machat:<suffix>". The
+// std::string(const char*) constructor stops at the first NUL, so
+// trailing bytes after argv[0] can never affect the comparison.
+// Unreadable cmdline (open/read failure) fails OPEN: returns true so a
+// read error never blocks the main process (old behaviour preserved).
+// On false, outName (if given) holds the actual process name for the
+// SKIPPED HookHealth reason.
+static bool isMainGuestProcess(std::string *outName) {
+    int fd = ::open("/proc/self/cmdline", O_RDONLY);
+    if (fd < 0) return true;
+    char buf[256];
+    ssize_t n = ::read(fd, buf, sizeof(buf) - 1);
+    ::close(fd);
+    if (n <= 0) return true;
+    buf[n] = '\0';
+    std::string name(buf);
+    if (outName != nullptr) *outName = name;
+    return name == kMakoPackage;
+}
+
 void MakoGateHook::install(JNIEnv *env) {
+    // Patch 95 (Phase 2 F3c): main guest process only — a secondary Mako
+    // process must not start its own watcher (duplicate libapp.so
+    // polling + a second set of intercepts). Checked BEFORE
+    // s_watcherStarted so a skipped process leaves no state behind.
+    std::string procName;
+    if (!isMainGuestProcess(&procName)) {
+        if (env != nullptr) {
+            std::string reason = "not main process (" + procName +
+                                 ") — Mako-gate watcher is main-process-only";
+            recordHookHealth(env, "mako.Gate.libapp", "SKIPPED",
+                             reason.c_str());
+        }
+        return;
+    }
     if (env != nullptr) initTrace(env);
     bool expected = false;
     if (!s_watcherStarted.compare_exchange_strong(expected, true)) {

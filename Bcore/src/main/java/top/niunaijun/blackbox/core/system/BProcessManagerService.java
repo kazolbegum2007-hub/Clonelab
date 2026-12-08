@@ -159,6 +159,15 @@ public class BProcessManagerService implements ISystemService {
         Bundle bundle = new Bundle();
         bundle.putParcelable(AppConfig.KEY, appConfig);
         Bundle init = ProviderCall.callSafely(record.getProviderAuthority(), "_Black_|_init_process_", null, bundle);
+        // Patch 95 (Phase 2 F2, server side): the client can die before
+        // answering, then callSafely returns null — BundleCompat.getBinder
+        // has no null-check, so the next line would NPE and kill :black.
+        // A null init Bundle just means the client is gone: fail the
+        // start like a dead appThread below.
+        if (init == null) {
+            Log.e(TAG, "initAppProcessL: null init Bundle from " + record.processName + " (client dead?)");
+            return false;
+        }
         IBinder appThread = BundleCompat.getBinder(init, "_Black_|_client_");
         if (appThread == null || !appThread.isBinderAlive()) {
             return false;

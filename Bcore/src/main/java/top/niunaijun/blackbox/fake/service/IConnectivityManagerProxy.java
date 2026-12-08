@@ -417,11 +417,16 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
                                 try {
                                     addDnsServer(synth, server);
                                 } catch (Throwable ignored) {
+                                    Log.w(TAG, "Failed to add real DNS server " + server
+                                            + "; continuing, gateway-only fallback stands", ignored);
                                 }
                             }
                         }
                     } catch (Throwable ignored) {
-                        // Real DNS unreadable — gateway-only stands.
+                        // Patch 95: খালি catch-এ লগ — আসল DNS পড়া না গেলে
+                        // gateway-only-তে ফিরে যাওয়া হয়, কারণটা নীরবে
+                        // হারানো যাবে না।
+                        Log.w(TAG, "Real DNS unreadable; continuing, gateway-only fallback stands", ignored);
                     }
                 }
                 addDnsServer(synth, gatewayAddr);

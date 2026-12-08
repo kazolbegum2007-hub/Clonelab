@@ -57,7 +57,15 @@ public class BAccountManager extends BlackManager<IBAccountManagerService> {
 
     public Account[] getAccountsForPackage(String packageName, int uid) {
         try {
-            return getService().getAccountsForPackage(packageName, uid, BActivityThread.getUserId());
+            // Patch 95 (Phase 2 F2): getService() returns null when :black
+            // is dead — dereferencing it threw NPE, which the
+            // RemoteException catch does not catch, so the caller died
+            // with FATAL. Null service == dead binder: return null.
+            IBAccountManagerService service = getService();
+            if (service == null) {
+                return null;
+            }
+            return service.getAccountsForPackage(packageName, uid, BActivityThread.getUserId());
         } catch (RemoteException e) {
             e.printStackTrace();
         }
@@ -66,7 +74,13 @@ public class BAccountManager extends BlackManager<IBAccountManagerService> {
 
     public Account[] getAccountsByTypeForPackage(String type, String packageName) {
         try {
-            return getService().getAccountsByTypeForPackage(type, packageName, BActivityThread.getUserId());
+            // Patch 95 (Phase 2 F2): null service guard — see
+            // getAccountsForPackage above.
+            IBAccountManagerService service = getService();
+            if (service == null) {
+                return null;
+            }
+            return service.getAccountsByTypeForPackage(type, packageName, BActivityThread.getUserId());
         } catch (RemoteException e) {
             e.printStackTrace();
         }
@@ -75,7 +89,13 @@ public class BAccountManager extends BlackManager<IBAccountManagerService> {
 
     public Account[] getAccountsAsUser(String type) {
         try {
-            return getService().getAccountsAsUser(type, BActivityThread.getUserId());
+            // Patch 95 (Phase 2 F2): null service guard — see
+            // getAccountsForPackage above.
+            IBAccountManagerService service = getService();
+            if (service == null) {
+                return null;
+            }
+            return service.getAccountsAsUser(type, BActivityThread.getUserId());
         } catch (RemoteException e) {
             e.printStackTrace();
         }
@@ -84,6 +104,12 @@ public class BAccountManager extends BlackManager<IBAccountManagerService> {
 
     public void getAccountByTypeAndFeatures(IAccountManagerResponse response, String accountType,
                                             String[] features) {
+        // Patch 95 (Phase 2 F2): null service guard — see
+        // getAccountsForPackage above; a dead :black must be a no-op,
+        // not an NPE at the caller.
+        if (getService() == null) {
+            return;
+        }
         try {
             getService().getAccountByTypeAndFeatures(response, accountType, features, BActivityThread.getUserId());
         } catch (RemoteException e) {
@@ -93,6 +119,11 @@ public class BAccountManager extends BlackManager<IBAccountManagerService> {
     
     public void getAccountsByFeatures(IAccountManagerResponse response, String accountType,
                                String[] features) {
+        // Patch 95 (Phase 2 F2): null service guard — see
+        // getAccountsForPackage above.
+        if (getService() == null) {
+            return;
+        }
         try {
             getService().getAccountsByFeatures(response, accountType, features, BActivityThread.getUserId());
         } catch (RemoteException e) {

@@ -24,6 +24,13 @@ public class LauncherActivity extends Activity {
     private boolean isRunning = false;
 
     public static void launch(Intent intent, int userId) {
+        // Patch 96: a null intent NPE'd at intent.getPackage() below
+        // (and a null launch_intent extra NPE'd in onCreate). There is
+        // nothing to launch without an intent, so log and return.
+        if (intent == null) {
+            Slog.e(TAG, "launch called with null intent, ignored");
+            return;
+        }
         Intent splash = new Intent();
         splash.setClass(BlackBoxCore.getContext(), LauncherActivity.class);
         splash.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
@@ -45,6 +52,16 @@ public class LauncherActivity extends Activity {
         Intent launchIntent = intent.getParcelableExtra(KEY_INTENT);
         String packageName = intent.getStringExtra(KEY_PKG);
         int userId = intent.getIntExtra(KEY_USER_ID, 0);
+        // Patch 96: onCreate checked getIntent() but not the extras —
+        // a missing launch_intent extra was passed to startActivity()
+        // on the background thread below, and a missing package name
+        // went into getPackageInfo(). Both now finish with a log
+        // instead of crashing the splash screen.
+        if (launchIntent == null || packageName == null) {
+            Slog.e(TAG, "onCreate with missing launch intent/pkg, finishing");
+            finish();
+            return;
+        }
 
         PackageInfo packageInfo = BlackBoxCore.getBPackageManager().getPackageInfo(packageName, 0, userId);
         if (packageInfo == null) {

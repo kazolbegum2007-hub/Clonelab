@@ -5,6 +5,68 @@
 একটাই জিপ। রেপো রুটে আনজিপ করলেই Replace / Add হয়ে যাবে। ভেতরে
 `Clonelab-main/Clonelab-main/` নেস্টেড ফোল্ডার নেই।
 
+## Patch 96 — MakoGate split-APK ফিক্স + NPE গার্ড + মেমরি সতর্কতা (mylog #2 + P93→P94 রিগ্রেশন যাচাই) (2026-12-08)
+
+## সৎ সীমা — প্রথমেই পড়ুন
+- **এই প্যাচ vivo PEM-কিল থামাবে না।** mylog #2-তে PEM দুইবার (20:03:10, 20:05:40) চারটা প্রসেসই মেরেছে — `:p0` adj 0 foreground-এ থাকা সত্ত্বেও, battery allow থাকা সত্ত্বেও। কোডে এটা ঠেকানোর উপায় নেই (Patch 95-ও একই কথা বলেছে)। এই প্যাচ ঠিক করে: MakoGate যাতে split APK-তেও বসে (Diagnostics আবার দেখতে পাবে), কয়েকটা আসল NPE গার্ড, আর মেমরি বৃদ্ধির সতর্কতা।
+
+## কেন — mylog #2-র প্রমাণ, এক লাইনে
+- mylog #2 (2026-12-08 20:03–20:05, iQOO/vivo, 16,463 লাইন): ০ FATAL, ০ ANR — আবারও কোড ক্র্যাশ নয়; PEM-ই খুনি, দুইবার, ১৫০ সেকেন্ড ব্যবধানে। `:p0` ১,০৯০ → ১,২৬৩ MB (৯৩ সেকেন্ডে +১৭২ MB)। লগইন রিকোয়েস্ট আসলে ফায়ার করেছে (Flutter `/login` + সার্ভারের 10068 পাসওয়ার্ড-এরর উত্তর 20:05:33) — আগের "০ ONREQ = রিকোয়েস্ট হয়নি" ধারণা ভুল ছিল; MakoGate হুক বসেনি বলেই Diagnostics অন্ধ ছিল।
+- **P93→P94 রিগ্রেশন খণ্ডন:** P93 vs P94-র পুরো ডিফ পড়া হয়েছে — শুধু ২টা ফাইল (`IConnectivityManagerProxy` + `IWifiManagerProxy`), ১২৮ লাইন যোগ / ৭ লাইন বাদ, সবই Java LinkProperties/DhcpInfo-তে DNS তালিকা। Dio/getaddrinfo ওই তালিকা পড়ে না। P94 লগইন ভাঙতে পারে না — প্রমাণসহ।
+- **মূল কারণ (নতুন):** Mako split APK হিসেবে ইনস্টল (base + config.arm64_v8a), extractNativeLibs=false — লোডার libapp.so-কে APK-র ভেতর থেকে ম্যাপ করে, তাই dli_fname হয় `.../split_config.arm64_v8a.apk!/lib/arm64-v8a/libapp.so`। `verifyLibappBuild()` ওই পুরো স্ট্রিং `open()` করতে গিয়ে ফেল করে ("build check failed", 20:03:18.171) — MakoGate কখনো install-ই হয়নি।
+
+## কী বদলানো হয়েছে (ফাইল ধরে)
+- `Bcore/.../cpp/Hook/MakoGateHook.cpp` — **মূল ফিক্স:** `verifyLibappBuild()`-এ `!/` পথের হ্যান্ডলিং — `open()` ফেল করলে `!`-এর আগের অংশ (APK ফাইল) খুলে snapshot hash খোঁজা হয়। .so APK-তে uncompressed থাকে (লোডার শুধু সেভাবেই mmap করতে পারে), তাই hash APK বাইটেই থাকে — পাওয়া গেলে "verified (2)"। ELF build-id চেক ZIP কনটেইনারে অর্থহীন, তাই ওখানে শুধু hash স্ক্যান। হুক install-এর পরের ধাপ (base ঠিকানা) ছোঁয়া হয়নি।
+- `Bcore/.../core/system/am/ActiveServices.java` — **NPE গার্ড:** `onServiceUnbind()`-এ `mServiceIntent` null চেক (`onServiceDestroy`-র মতো) — target-less unbind `:black`-কে NPE-তে মারত।
+- `Bcore/.../utils/compat/BundleCompat.java` — **NPE গার্ড:** `getBinder(Bundle)` / `putBinder(Bundle)`-এ null bundle গার্ড — সার্ভার মরা অবস্থায় null bundle NPE করত।
+- `Bcore/.../app/LauncherActivity.java` — **NPE গার্ড:** `launch()`-এ null intent, `onCreate()`-এ null launch_intent / packageName — দুটোই log + finish/return।
+- `Bcore/.../proxy/ProxyService.java` — **ভবিষ্যতের Bad notification ঠেকানো:** `showNotification()`-এ icon/title/text + আগের থেকে তৈরি ".blackbox_core" চ্যানেল (DaemonService-র মতো; ".blackbox_proxy" চ্যানেল কেউ তৈরি করে না)। আজ dead code (কোনো caller নেই), কিন্তু একটা ভবিষ্যৎ কল `:pN`-কে মারত।
+- `app/.../util/MemorySampler.kt` — **মেমরি সতর্কতা:** `:pN` প্রসেস 800 MB / 1 GB পার হলে সেই স্যাম্পল লাইনে একবার `WARN :p0=...MB>800MB` মার্কার — পরের Diagnostics-এ বৃদ্ধির মোড়গুলো চোখে পড়বে, লাইন বিয়োগ করতে হবে না।
+- **Patch 95-র সব ফিক্স এই জিপে আছে** (Daemon নোটিফিকেশন + Daemon ডিফল্ট ON, null-Bundle/সার্ভিস গার্ড, খালি catch-এ লগ, P49 typo, MakoGate শুধু main প্রসেসে, MemorySampler + Watchdog) — P95-র ২০টা ফাইল + ২টা নতুন ফাইল হুবহু নেওয়া হয়েছে, বেসের সাথে ডিফ দিয়ে যাচাই করা (ঠিক ২২টা এন্ট্রি)।
+
+## ফোনে যাচাই করার তালিকা
+1. জিপ আপলোড করো — সবুজ **extract-triggered** GitHub Actions বিল্ড দেখো (upload-triggered রানের সবুজ বিল্ড প্রমাণ নয়)।
+2. নতুন CloneLab ইনস্টল করো, "Photos and videos" পারমিশন আবার দাও, CloneLab রিস্টার্ট করো।
+3. **Daemon নোটিফিকেশন দেখতে হবে:** CloneLab চালু করলেই নোটিফিকেশন শেডে "CloneLab — Running in background" স্থায়ী নোটিফিকেশন থাকবে।
+4. Mako খোলো — **MakoGate বসেছে কিনা দেখো:** Diagnostics-এ `mako.Gate.libapp` OK ("build-id verified" বা "snapshot-hash verified") আর `[MAKO-GATE] libapp.so build verified` লাইন থাকবে; "build check failed" আর আসবে না। এটাই P96-র মূল প্রমাণ।
+5. লগইন করো — **সৎ প্রত্যাশা:** vivo PEM আবারও মারতে পারে (এই প্যাচ PEM থামায় না)। আর mylog #2-তে সার্ভার 10068 (পাসওয়ার্ড ভুল) উত্তর দিয়েছিল — পাসওয়ার্ডটা আসল ফোনে যাচাই করে আবার টাইপ করো। লগইন হলে Diagnostics-এ ONREQ/NEXT লাইন আসবে (MakoGate এখন বসে)।
+6. লগইন হলে task / credit-score খোলো — পেজ **লোড হতে হবে** (Patch 94-র DNS ফিক্স + এই প্যাচের MakoGate)।
+7. Diagnostics এক্সপোর্ট করো — দেখো: (১) `=== MEMORY ===` সেকশনে `:p0` লাইনে WARN মার্কার আছে কিনা; (২) WATCHDOG লাইন আছে কিনা; (৩) Patch 94-র `dns=` লাইন আগের মতোই আছে।
+
+## Patch 95 — `:black` সার্ভার বাঁচানো + NPE-FATAL গার্ড + মেমরি মাপা (mylog #2 + চিরুনি অভিযান Phase 1/2) (2026-12-08)
+
+## সৎ সীমা — প্রথমেই পড়ুন
+- **এই প্যাচ vivo PEM-কিল থামাবে না।** mylog #2-তে PEM দুইবার (20:03:10, 20:05:40) চারটা প্রসেসই মেরেছে — `:p0` adj 0 foreground-এ থাকা সত্ত্বেও, Recents লক + background power allow + battery optimization allow থাকা সত্ত্বেও। PEM force-stop foreground service মানে না, তাই Daemon ON করলেও PEM মারবে। এই প্যাচ ঠিক করে নিচের আসল কোড-বাগগুলো (Daemon নোটিফিকেশন ভাঙা, NPE-FATAL, নীরব মৃত্যু, মাপার অভাব) — PEM আর কাঠামোগত মেমরি ডুপ্লিকেট NOT_DONE-তে।
+
+## কেন — mylog #2 + অডিটের প্রমাণ, এক লাইনে
+- mylog #2 (2026-12-08 20:03–20:05, vivo, 16,463 লাইন): ০ FATAL, ০ ANR — আবারও কোড ক্র্যাশ নয়; PEM-ই খুনি, দুইবার। দ্বিতীয় উইন্ডো পুরো দেখা যায়: রিলঞ্চ 20:03:13, Mako MainActivity resumed 20:03:18, মরার ১ সেকেন্ড আগেও `:p0` ফাইল I/O করছিল (Pine getFilesDir/File.exists), ২ মিনিট ২২ সেকেন্ড লগইন স্পিনের পর PEM। `:p0` ৭৮১→৮২৩MB, গ্রুপ ১.২৩→১.৩২GB।
+- চিরুনি অভিযান Phase 1+2 (সোর্স zip, ১০৫৭ ফাইল, read-only): F1 — `:black`-এর কোনো সুরক্ষা নেই (Daemon ডিফল্ট OFF, unstable provider); F2 — মেমরি কাঠামোগত (প্রতি `:pN`-এ পুরো রানটাইমের ডুপ্লিকেট, largeHeap নেই, আর থাকলেও কাজ করত না — নেটিভ PSS); F3 — watchdog/restart নেই, binderDied শুধু null করে, RemoteException গিলে null — নীরব স্পিন। আর Phase 2-র সতর্কবার্তা: Phase 1-র মতো Daemon ON করলে `:black` সঙ্গে সঙ্গে `Bad notification for startForeground`-এ মরত — নোটিফিকেশনে icon/title/text ছিল না। তাই Patch 95-এ নোটিফিকেশন ঠিক করা হয়েছে সবার আগে।
+
+## কী বদলানো হয়েছে (ফাইল ধরে)
+- `Bcore/.../core/system/DaemonService.java` — **মূল ফিক্স (A):** builder-এ `.setSmallIcon(R.drawable.ic_launcher)` (Bcore-র নিজের res/drawable/ic_launcher.png, নতুন রিসোর্স নয়), `.setContentTitle("CloneLab")`, `.setContentText("Running in background")`, `.setOngoing(true)`; `DaemonInnerService`-র `nm.cancel(NOTIFY_ID)` লুকানোর ট্রিক তোলা (InnerService এখন শুধু start হয়ে stopSelf করে — ক্লাস রাখা হয়েছে কারণ manifest-এ declared); `NOTIFY_ID` `hostPkg.hashCode()` (ProxyService-র সাথে ভাগ করা হতো) → fixed constant `0xDAE001`। চ্যানেল নতুন করে তৈরি করিনি — `BlackBoxCore.initNotificationManager()` (`doAttachBaseContext`, Daemon শুরুর আগে) ঠিক একই `<pkg>.blackbox_core` চ্যানেল তৈরি করে (কোড পড়ে যাচাই করা)।
+- `app/.../view/main/BlackBoxLoader.kt:39` — **(B):** Daemon ডিফল্ট `false` → `true` (এক শব্দের বদল)। Settings টগল (`SettingFragment.kt:74-78`) যেমন আছে তেমনই — ইউজার চাইলে বন্ধ করতে পারবে; আগে থেকে `false` সেভ করা থাকলে সেই মানই থাকবে।
+- `Bcore/.../blackbox/BlackBoxCore.java` — **(C+D):** `getService()`-এ null-Bundle গার্ড (`ProviderCall.callSafely()` null দিলে `Slog.e` + null ফেরত, `BundleCompat.getBinder(null)`-র NPE আর নয়) + null-binder গার্ড; null binder `mServices`-এ ক্যাশ হয় না (পরের কলে আবার fetch)। `:350`-র `isBinderAlive()` চেক রাখা হয়েছে। `startLogcat()`-র খালি catch-এ `Slog.e`।
+- `Bcore/.../core/system/BProcessManagerService.java` — **(C, সার্ভার-দিক):** `initAppProcessL`-এ null init Bundle গার্ড (`Log.e` + `return false`) — ক্লায়েন্ট উত্তর দেওয়ার আগেই মরলে `BundleCompat.getBinder(null)`-র NPE-তে `:black` নিজেই মরত।
+- `Bcore/.../fake/frameworks/BPackageManager.java` — **(C, হট-পথ):** `getApplicationInfo` + `getPackageInfo`-তে null-service গার্ড — `:black` মরা অবস্থায় `getService()` null দেয়, dereference করলে NPE উঠত যা `catch (RemoteException)` ধরে না; এখন null ফেরত যায় (BActivityThread-র Patch 59 গার্ড null return সামলায়)।
+- `Bcore/.../fake/frameworks/BAccountManager.java` — **(C, হট-পথ):** `getAccountsForPackage`, `getAccountsByTypeForPackage`, `getAccountsAsUser`, `getAccountByTypeAndFeatures`, `getAccountsByFeatures` — একই null-service গার্ড (void মেথড দুটো no-op ফেরে)।
+- `Bcore/.../app/BActivityThread.java` — **(E):** ৭টা খালি catch-এ এক লাইনের `Slog.e/w`: `initProcess` binderDied re-link, `CrashHandler.create`, `waitForNativeLibs`, `installProviders` (providerInfo dereference না করে), `loadXposed` onPackageLoad, `rescanIOHook` দুই জায়গায়। আচরণ বদলায়নি, শুধু লগ।
+- `Bcore/.../fake/hook/WebViewUserAgentHook.java:172`, `.../utils/WebViewRendererSlots.java:106`, `.../core/system/pm/PackageManagerCompat.java:70`, `.../fake/service/IConnectivityManagerProxy.java:419, :423` — **(E):** খালি catch-এ `Slog.w`/`Log.w` (IConnectivityManagerProxy ফাইলের কনভেনশন `Log` বলে সেখানে `Log.w`) — Patch 94-র DNS add ব্যর্থ হলে gateway-only + লগ।
+- `Bcore/.../utils/WebViewRendererSlots.java` — **(J):** ৫ম রেন্ডারারের সংঘর্ষের দাবি সত্যি (slot 9, index ≥ 4 → mapped ≥ 40 = POOL) — আসল ফিক্স সম্ভব নয় (পুল ঠিক ৪০-এ পূর্ণ, ফাঁকা স্লট নেই), তাই overflow-এ আগের মতো null ফেরে কিন্তু এখন `Slog.w` লগ করে (আগে নীরবে হতো)।
+- `Bcore/.../app/HookAudit.java` — **(H):** `sSeen`/`sSeenFailedStats` আনবাউন্ডেড ম্যাপে ক্যাপ — `MAX_DEDUP_ENTRIES = 1000`, ছাড়ালে clear (শুধু dedup উইন্ডো রিসেট, পরিসংখ্যান হারায় না)।
+- `Bcore/src/main/AndroidManifest.xml:1439-1443` — **(F):** `ProxyPendingActivity$P49`-র `android:process=":p48"` → `":p49"` (৫০টা এন্ট্রি মিলিয়ে দেখা — শুধু এটাই ভুল ছিল)।
+- `Bcore/src/main/cpp/Hook/MakoGateHook.cpp` (+ `.h` কমেন্ট) — **(G):** watcher শুধু main guest প্রসেসে — `install()`-এর গোড়ায় `/proc/self/cmdline` (argv[0]) পড়ে `com.matchu.machat`-এর সাথে মেলায়; সেকেন্ডারি প্রসেস (যেমন `:remote`) `mako.Gate.libapp` SKIPPED রেকর্ড করে watcher চালায় না। argv[0] আগেই সেট হয় (`VirtualRuntime.setupRuntime()` `:524` → `setArgV0`, install `:599`-এর আগে — কোড পড়ে যাচাই করা); cmdline পড়া না গেলে fail-OPEN (পুরোনো আচরণ)। JNI সিগনেচার বদলায়নি। **C++ বদল আনকম্পাইলড** (এই VM-এ C++ কম্পাইল হয় না)।
+- `Bcore/.../proxy/ProxyService.java` — **(K):** `onStartCommand` `START_NOT_STICKY` → `START_STICKY`। STICKY রিস্টার্টে null intent আসে — `AppServiceDispatcher.onStartCommand` (`:78-82`) null intent সহ্য করে (`START_NOT_STICKY` ফেরত), তাই রিস্টার্টে ক্র্যাশ হবে না (কোড পড়ে যাচাই করা)।
+- `app/.../util/MemorySampler.kt` (নতুন, ১৯৮ লাইন) + `app/.../app/App.kt` + `app/.../view/setting/LogsActivity.kt` — **(L, ডায়াগনস্টিক, ফিক্স নয়):** ৫-সেকেন্ড PSS স্যাম্পলার — শুধু `ActivityManager.getProcessMemoryInfo()` (binder API), `/proc/meminfo` কখনো নয়; শুধু main প্রসেস থেকে, শুধু ক্লোন চললে লেখে; `filesDir/diagnostics/memory.log` রিং বাফার (১২৮KB); Diagnostics এক্সপোর্টে `=== MEMORY ===` সেকশন (LIVE TRACE-এর পর)। কোনো tick ব্যর্থ হলে নীরবে গোনে, টানা ৩ বার ব্যর্থ হলে নিজে থামে — কখনো throw করে না।
+- `app/.../util/BlackWatchdog.kt` (নতুন, ১৪৫ লাইন) + `App.kt` — **(M, ডায়াগনস্টিক, ফিক্স নয়):** `:black` watchdog — ৩০-সেকেন্ড পোলিং, `isBinderAlive()` চেক, মৃত হলে একবার টোস্ট (`:black server is not responding — restart CloneLab`) + AppLogger `WATCHDOG` লাইন। App-level (MainActivity-bound হলে ক্লোন foreground-এ থাকলে onPause-এ ঘুমিয়ে যেত — ঠিক সেই সময়েই দরকার); শুধু ক্লোন চললে binder চেক করে, না চললে শুধু skip করে; পুরো tick try/catch-এ মোড়া। টোস্ট best-effort (ব্যাকগ্রাউন্ড টোস্ট সিস্টেম ফেলে দিতে পারে) — AppLogger লাইনই নির্ভরযোগ্য রেকর্ড।
+- **ছোঁয়া হয়নি (ইচ্ছাকৃত):** `MainActivity.kt` (watchdog App-level-এ সরানো হয়েছে বলে আগের মতোই আছে), `ProxyJobService.java`, `BProcessManagerService.java`-র bpid অ্যালোকেটর (I — রেস প্রমাণিত হয়নি), Patch 94-র DNS হাঙ্ক, Patch 93-র callback/loadUrl হুক, Patch 92-র strip, Patch 91-র ছাড়/সেফটি-নেট, Patch 90-র প্রি-ইনস্টল, Mako API পথ, Mojo/IPC কোড।
+
+## ফোনে যাচাই করার তালিকা
+1. জিপ আপলোড করো — সবুজ **extract-triggered** GitHub Actions বিল্ড দেখো (upload-triggered রানের সবুজ বিল্ড প্রমাণ নয়)।
+2. নতুন CloneLab ইনস্টল করো, "Photos and videos" পারমিশন আবার দাও, CloneLab রিস্টার্ট করো।
+3. **Daemon নোটিফিকেশন দেখতে হবে:** CloneLab চালু করলেই নোটিফিকেশন শেডে "CloneLab — Running in background" স্থায়ী নোটিফিকেশন থাকবে। এটাই প্রমাণ Daemon ON হয়েছে আর `Bad notification` ক্র্যাশ হয়নি। নোটিফিকেশন না থাকলে বা `:black` মারা গেলে প্যাচ লাগেনি।
+4. Mako খোলো, লগইন করো — **সৎ প্রত্যাশা:** vivo PEM আবারও মারতে পারে (এই প্যাচ PEM থামায় না)। যা দেখতে হবে: (১) লগইন স্পিনের সময় `:black` আগের চেয়ে টিকে থাকে কিনা (pruner-কিল কমে কিনা); (২) কোনো `Bad notification` / FATAL নেই; (৩) `:black` মরলে টোস্ট আসে কিনা (watchdog)।
+5. Diagnostics এক্সপোর্ট করো — দেখো: (১) `=== MEMORY ===` সেকশন আছে, প্রতি ৫ সেকেন্ডে `main` / `:black` / `:p0` / `:p1` PSS লাইন (মরার আগে `:p0` কত ছিল, সেটা এখন জানা যাবে); (২) `WATCHDOG` লাইন আছে কিনা; (৩) Patch 94-র `dns=` লাইন আগের মতোই আছে।
+
 ## Patch 94 — ফেক LinkProperties/DhcpInfo-তে আসল DNS সার্ভার ফেরত (Diagnostics #30) (2026-12-08)
 
 ## কেন — Diagnostics #30-র প্রমাণ, এক লাইনে

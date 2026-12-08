@@ -109,7 +109,16 @@ public class BPackageManager extends BlackManager<IBPackageManagerService> {
 
     public ApplicationInfo getApplicationInfo(String packageName, int flags, int userId) {
         try {
-            return getService().getApplicationInfo(packageName, flags, userId);
+            // Patch 95 (Phase 2 F2): getService() returns null when :black
+            // is dead — dereferencing it here threw NPE, which the
+            // RemoteException catch below does not catch, so the caller
+            // died with FATAL. A null service means the same as a dead
+            // binder: return null like the RemoteException path.
+            IBPackageManagerService service = getService();
+            if (service == null) {
+                return null;
+            }
+            return service.getApplicationInfo(packageName, flags, userId);
         } catch (RemoteException e) {
             crash(e);
         }
@@ -118,7 +127,15 @@ public class BPackageManager extends BlackManager<IBPackageManagerService> {
 
     public PackageInfo getPackageInfo(String packageName, int flags, int userId) {
         try {
-            return getService().getPackageInfo(packageName, flags, userId);
+            // Patch 95 (Phase 2 F2): null service guard — see
+            // getApplicationInfo above. Without it a dead :black
+            // killed the caller with NPE instead of a null return
+            // (BActivityThread's Patch 59 guard only handles null).
+            IBPackageManagerService service = getService();
+            if (service == null) {
+                return null;
+            }
+            return service.getPackageInfo(packageName, flags, userId);
         } catch (RemoteException e) {
             crash(e);
         }

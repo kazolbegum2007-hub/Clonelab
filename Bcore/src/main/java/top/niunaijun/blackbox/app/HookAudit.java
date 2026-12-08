@@ -241,6 +241,17 @@ public class HookAudit {
             new ConcurrentHashMap<String, DedupEntry>();
 
     /**
+     * Patch 95: cap for the two unbounded dedup maps (sSeen,
+     * sSeenFailedStats) — keys are per user|package|api|context (or
+     * per failed path), so a long-lived guest process can grow them
+     * without bound. Clearing only resets the dedup window: the next
+     * call for a key writes one audit line again, as if first seen.
+     * The count is in-memory only and never surfaced, so no
+     * statistic is lost.
+     */
+    private static final int MAX_DEDUP_ENTRIES = 1000;
+
+    /**
      * Per-call audit context, set by a hook just before it returns
      * (Patch 41). The dispatcher calls record() in finally right after
      * the hook, on the same thread — so a hook can attach the one thing
@@ -295,6 +306,9 @@ public class HookAudit {
         try {
             if (path == null || path.length() == 0) {
                 return;
+            }
+            if (sSeenFailedStats.size() >= MAX_DEDUP_ENTRIES) {
+                sSeenFailedStats.clear();
             }
             if (sSeenFailedStats.putIfAbsent(path, Boolean.TRUE) != null) {
                 // Patch 46: the audit line stays first-seen, but the
@@ -1132,6 +1146,9 @@ public class HookAudit {
         boolean shouldWrite;
         DedupEntry entry = sSeen.get(key);
         if (entry == null) {
+            if (sSeen.size() >= MAX_DEDUP_ENTRIES) {
+                sSeen.clear();
+            }
             DedupEntry fresh = new DedupEntry(System.currentTimeMillis(), source, value);
             DedupEntry existing = sSeen.putIfAbsent(key, fresh);
             if (existing == null) {

@@ -353,7 +353,20 @@ public class BlackBoxCore extends ClientConfiguration {
         Bundle bundle = new Bundle();
         bundle.putString("_B_|_server_name_", name);
         Bundle vm = ProviderCall.callSafely(ProxyManifest.getBindProvider(), "VM", null, bundle);
+        // Patch 95 (Phase 2 F2): :black মারা গেলে callSafely null ফেরত
+        // দেয়; BundleCompat.getBinder(null) তখন NPE ছুড়ে :pN প্রসেসকে
+        // FATAL করে। null Bundle-এ নিরাপদে null ফেরত দাও — কলার
+        // (BlackManager) null দেখে আবার চেষ্টা করবে। null binder
+        // mServices-এ ক্যাশ করবে না, নইলে মরা সার্ভার স্থায়ী হবে।
+        if (vm == null) {
+            Slog.e(TAG, "getService: " + name + " failed, :black server returned null Bundle (server dead?)");
+            return null;
+        }
         binder = BundleCompat.getBinder(vm, "_B_|_server_");
+        if (binder == null) {
+            Slog.e(TAG, "getService: " + name + " failed, no binder in reply Bundle (server dead?)");
+            return null;
+        }
         Slog.d(TAG, "getService: " + name + ", " + binder);
         mServices.put(name, binder);
         return binder;
@@ -423,7 +436,10 @@ public class BlackBoxCore extends ClientConfiguration {
                 if (!dir.exists()) dir.mkdirs();
                 File file = new File(dir, "logcat.txt");
                 ShellUtils.execCommand("logcat -f " + file.getAbsolutePath() + " -r 1024 -n 2", false);
-            } catch (Exception ignored) {
+            } catch (Exception e) {
+                // Patch 95: খালি catch-এ লগ — logcat ফাইল না বানাতে পারলে
+                // Diagnostics নীরবে খালি থাকত, কারণটা আর জানা যেত না।
+                Slog.e(TAG, "startLogcat failed", e);
             }
         }).start();
     }

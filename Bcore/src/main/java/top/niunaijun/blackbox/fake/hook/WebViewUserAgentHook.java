@@ -171,6 +171,7 @@ public final class WebViewUserAgentHook {
                     }
                 } catch (Throwable ignored) {
                     // Never break WebView construction.
+                    Slog.w(TAG, "apply fake UA failed for WebView, keeping real UA", ignored);
                 }
             }
         };

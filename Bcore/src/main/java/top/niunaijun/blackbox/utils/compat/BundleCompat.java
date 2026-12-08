@@ -9,6 +9,15 @@ import black.android.os.BRBundle;
 
 public class BundleCompat {
     public static IBinder getBinder(Bundle bundle, String key) {
+        // Patch 96: callers pass the result of getBundleExtra() — or
+        // the BundleCompat.getBinder(null) path from
+        // BlackBoxCore.getService() when the server is dead — so a
+        // null bundle reached bundle.getBinder(key) and NPE'd. A
+        // missing bundle means "no binder", same as the Intent
+        // overload's null-bundle branch below.
+        if (bundle == null) {
+            return null;
+        }
         if (Build.VERSION.SDK_INT >= 18) {
             return bundle.getBinder(key);
         } else {
@@ -17,6 +26,11 @@ public class BundleCompat {
     }
 
     public static void putBinder(Bundle bundle, String key, IBinder value) {
+        // Patch 96: same null-bundle guard — a missing bundle is a
+        // no-op, not an NPE.
+        if (bundle == null) {
+            return;
+        }
         if (Build.VERSION.SDK_INT >= 18) {
             bundle.putBinder(key, value);
         } else {

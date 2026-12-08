@@ -9,6 +9,7 @@ import androidx.annotation.Nullable;
 import androidx.core.app.NotificationCompat;
 
 import top.niunaijun.blackbox.BlackBoxCore;
+import top.niunaijun.blackbox.R;
 import top.niunaijun.blackbox.app.dispatcher.AppServiceDispatcher;
 import top.niunaijun.blackbox.utils.compat.BuildCompat;
 
@@ -32,7 +33,13 @@ public class ProxyService extends Service {
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         AppServiceDispatcher.get().onStartCommand(intent, flags, startId);
-        return START_NOT_STICKY;
+        // Patch 95 (Phase 2 F13): START_STICKY — the system restarts
+        // the :pN stub service (with a null intent) after killing it,
+        // instead of dropping it. AppServiceDispatcher.onStartCommand
+        // tolerates a null intent (ProxyServiceRecord.create returns a
+        // record with null mServiceIntent -> START_NOT_STICKY there),
+        // so a sticky restart cannot crash the dispatcher.
+        return START_STICKY;
     }
 
     @Override
@@ -66,7 +73,23 @@ public class ProxyService extends Service {
     }
 
     private void showNotification() {
-        NotificationCompat.Builder builder = new NotificationCompat.Builder(getApplicationContext(), getPackageName() + ".blackbox_proxy")
+        // Patch 96: this builder used to carry no small icon, no title
+        // and no text, on a ".blackbox_proxy" channel that nothing
+        // ever creates — calling startForeground with it throws "Bad
+        // notification for startForeground", exactly the DaemonService
+        // bug Patch 95 fixed. Dead code today (no caller), but one
+        // future call would kill :pN. Mirror the DaemonService fix:
+        // the already-created ".blackbox_core" channel
+        // (BlackBoxCore.initNotificationManager), Bcore's own launcher
+        // icon, title + text, ongoing. The foreground id stays the
+        // host-pkg hashCode (DaemonService deliberately uses a
+        // different fixed id, 0xDAE001, so the two services never
+        // cancel each other's notification).
+        NotificationCompat.Builder builder = new NotificationCompat.Builder(getApplicationContext(), getPackageName() + ".blackbox_core")
+                .setSmallIcon(R.drawable.ic_launcher)
+                .setContentTitle("CloneLab")
+                .setContentText("Running in background")
+                .setOngoing(true)
                 .setPriority(NotificationCompat.PRIORITY_MAX);
         if (BuildCompat.isOreo()) {
             startForeground(BlackBoxCore.getHostPkg().hashCode(), builder.build());

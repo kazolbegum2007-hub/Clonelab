@@ -4,6 +4,8 @@ import android.annotation.SuppressLint
 import android.app.Application
 import android.content.Context
 import com.clonelab.app.util.AppLogger
+import com.clonelab.app.util.BlackWatchdog
+import com.clonelab.app.util.MemorySampler
 
 /**
  *
@@ -58,5 +60,13 @@ class App : Application() {
             AppLogger.failure("STARTUP", "AppManager initialization failed", error)
             throw error
         }
+        // Patch 95: 5 s memory sampler (diagnostic only). start() runs
+        // only in the main process — :black / :pN return immediately —
+        // and never throws, so it cannot break startup.
+        MemorySampler.start(this)
+        // Patch 95: :black watchdog (diagnostic only, App-level — a
+        // MainActivity-bound poller would sleep while a clone is in
+        // the foreground). Same main-process-only, never-throws rules.
+        BlackWatchdog.start(this)
     }
 }

@@ -286,6 +286,10 @@ public class BActivityThread extends IBActivityThread.Stub {
                             try {
                                 iBinder.linkToDeath(this, 0);
                             } catch (RemoteException ignored) {
+                                // Patch 95: খালি catch-এ লগ — binderDied-এর
+                                // ভেতরে re-link ব্যর্থ হলে মৃত্যু-নোটিশ আর
+                                // আসবে না, সেটা নীরবে হারানো যাবে না।
+                                Slog.e(TAG, "initProcess: re-linkToDeath failed in binderDied", ignored);
                             }
                             mAppConfig = null;
                         }
@@ -436,6 +440,9 @@ public class BActivityThread extends IBActivityThread.Stub {
         try {
             CrashHandler.create();
         } catch (Throwable ignored) {
+            // Patch 95: খালি catch-এ লগ — CrashHandler না বসলে পরের
+            // ক্র্যাশের কোনো রেকর্ড থাকবে না।
+            Slog.w(TAG, "handleBindApplication: CrashHandler.create failed for " + packageName, ignored);
         }
 
         PackageInfo packageInfo = BlackBoxCore.getBPackageManager().getPackageInfo(packageName, PackageManager.GET_PROVIDERS, BActivityThread.getUserId());
@@ -852,6 +859,10 @@ public class BActivityThread extends IBActivityThread.Stub {
             try {
                 PackageManagerCompat.waitForNativeLibs(packageName, applicationInfo);
             } catch (Throwable ignored) {
+                // Patch 95: খালি catch-এ লগ — নেটিভ-লিব গেট ব্যর্থ হলে
+                // System.loadLibrary পরে ক্র্যাশ করতে পারে, কারণটা
+                // এখানেই ধরা পড়া দরকার।
+                Slog.w(TAG, "handleBindApplication: waitForNativeLibs failed for " + packageName, ignored);
             }
             application = BRLoadedApk.get(loadedApk).makeApplication(false, null);
             mInitialApplication = application;
@@ -891,6 +902,11 @@ public class BActivityThread extends IBActivityThread.Stub {
                         installProvider(BlackBoxCore.mainThread(), context, providerInfo, null);
                     }
                 } catch (Throwable ignored) {
+                    // Patch 95: খালি catch-এ লগ — কোন প্রোভাইডার বসল না
+                    // সেটা না জানলে অ্যাপের provider-সংক্রান্ত ব্যর্থতা
+                    // অন্ধকারে থাকে। (providerInfo এখানে dereference
+                    // করা হয়নি — সেটা null হলেও লগ নিজে NPE করবে না।)
+                    Slog.w(TAG, "installProviders: installProvider failed in " + processName, ignored);
                 }
             }
         } finally {
@@ -5143,10 +5159,16 @@ public class BActivityThread extends IBActivityThread.Stub {
             try {
                 NativeCore.rescanIOHook();
             } catch (Throwable ignored) {
+                // Patch 95: খালি catch-এ লগ — IO হুক rescan ব্যর্থ হলে
+                // নেটিভ লাইব্রেরির IO রিডাইরেক্ট নীরবে না-বসা থাকে।
+                Slog.w(TAG, "loadXposed: rescanIOHook failed for " + vPackageName, ignored);
             }
             try {
                 PineXposed.onPackageLoad(vPackageName, vProcessName, context.getApplicationInfo(), isFirstApplication, context.getClassLoader());
             } catch (Throwable ignored) {
+                // Patch 95: খালি catch-এ লগ — Xposed কলব্যাক ব্যর্থ হলে
+                // হুক নীরবে না-বসা অবস্থায় চলত।
+                Slog.w(TAG, "loadXposed: PineXposed.onPackageLoad failed for " + vPackageName, ignored);
             }
             // Patch 39 (HookHealth phase-2 wiring): the static Xposed
             // key — loadXposed() ran to the end. Per-module results
@@ -5316,6 +5338,9 @@ public class BActivityThread extends IBActivityThread.Stub {
         try {
             NativeCore.rescanIOHook();
         } catch (Throwable ignored) {
+            // Patch 95: খালি catch-এ লগ — rescan ব্যর্থ হলে নতুন .so-র
+            // IO রিডাইরেক্ট নীরবে না-বসা থাকে।
+            Slog.w(TAG, "onAfterApplicationOnCreate: rescanIOHook failed for " + packageName, ignored);
         }
         for (AppLifecycleCallback appLifecycleCallback : BlackBoxCore.get().getAppLifecycleCallbacks()) {
             appLifecycleCallback.afterApplicationOnCreate(packageName, processName, application, BActivityThread.getUserId());

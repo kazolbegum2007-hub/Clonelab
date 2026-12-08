@@ -14,6 +14,7 @@ import com.clonelab.app.R
 import com.clonelab.app.data.profile.VirtualProfileStore
 import com.clonelab.app.util.AppLogger
 import com.clonelab.app.util.LogcatReader
+import com.clonelab.app.util.MemorySampler
 import java.io.File
 import top.niunaijun.blackbox.BlackBoxCore
 import top.niunaijun.blackbox.core.system.accounts.BAccountManagerService
@@ -1039,6 +1040,9 @@ class LogsActivity : AppCompatActivity() {
             val hookAudit = if (hookAuditLines == null) hookAuditEmpty else hookAuditHeader + "\n\n" + hookAuditLines
             val profileFakeCheck = buildProfileFakeCheckText()
             val liveTrace = buildLiveTraceText()
+            // Patch 95: 5 s PSS samples of the host processes, only
+            // while a clone runs (MemorySampler, diagnostic only).
+            val memory = MemorySampler.exportText(this@LogsActivity)
             val appLog = AppLogger.exportText(this@LogsActivity)
             val systemResult = LogcatReader.read()
             val systemLog = if (systemResult.failed) {
@@ -1046,7 +1050,7 @@ class LogsActivity : AppCompatActivity() {
             } else {
                 systemResult.text
             }
-            val text = "$identity\n=== PERSONA CHECK ===\n$persona\n\n=== HOOK HEALTH ===\n$hookHealth\n=== HOOK AUDIT ===\n$hookAudit\n\n=== PROFILE FAKE CHECK ===\n$profileFakeCheck\n=== LIVE TRACE ===\n$liveTrace\n\n=== CLONELAB APP LOG ===\n$appLog\n\n=== SYSTEM LOGCAT (this app's UID only) ===\n$systemLog\n"
+            val text = "$identity\n=== PERSONA CHECK ===\n$persona\n\n=== HOOK HEALTH ===\n$hookHealth\n=== HOOK AUDIT ===\n$hookAudit\n\n=== PROFILE FAKE CHECK ===\n$profileFakeCheck\n=== LIVE TRACE ===\n$liveTrace\n\n=== MEMORY ===\n$memory\n\n=== CLONELAB APP LOG ===\n$appLog\n\n=== SYSTEM LOGCAT (this app's UID only) ===\n$systemLog\n"
             runOnUiThread {
                 pendingExportText = text
                 val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {

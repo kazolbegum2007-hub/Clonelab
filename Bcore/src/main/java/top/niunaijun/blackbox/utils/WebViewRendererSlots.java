@@ -60,8 +60,21 @@ public final class WebViewRendererSlots {
         if (index < 0 || index >= POOL_SIZE) {
             return null;
         }
-        int mapped = slotForCurrentProcess() * SLOTS_PER_PROCESS + index;
-        if (mapped < 0 || mapped >= POOL_SIZE || mapped == index) {
+        int slot = slotForCurrentProcess();
+        int mapped = slot * SLOTS_PER_PROCESS + index;
+        if (mapped == index) {
+            return null;
+        }
+        if (mapped < 0 || mapped >= POOL_SIZE) {
+            // Patch 95: the 5th+ renderer of the last slot (slot 9,
+            // index >= 4 -> mapped >= 40) has no free range left —
+            // the pool is exactly full (10 slots x 4). Fall back to
+            // the un-remapped index, which lands in slot 1's range
+            // (4-7) and may collide there. Log it instead of failing
+            // silently; there is no unique slot to remap to.
+            Slog.w(TAG, "no free renderer slot: index " + index + " in slot " + slot
+                    + " maps to " + mapped + " >= pool " + POOL_SIZE
+                    + ", using un-remapped index (may collide with slot 1)");
             return null;
         }
         Slog.d(TAG, "remap webview renderer service " + index + " -> " + mapped
@@ -104,6 +117,7 @@ public final class WebViewRendererSlots {
                 return bpid % (POOL_SIZE / SLOTS_PER_PROCESS);
             }
         } catch (Throwable ignored) {
+            Slog.w(TAG, "bpid lookup failed, falling back to pid modulo", ignored);
         }
         // 兜底：bpid 尚未初始化时按 pid 取模，至少不会所有进程都撞在 0 号。
         return Process.myPid() % (POOL_SIZE / SLOTS_PER_PROCESS);

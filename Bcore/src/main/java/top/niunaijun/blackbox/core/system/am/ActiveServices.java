@@ -202,6 +202,16 @@ public class ActiveServices {
         if (proxyIntent == null)
             return null;
         ProxyServiceRecord proxyServiceRecord = ProxyServiceRecord.create(proxyIntent);
+        // Patch 96: mServiceIntent is null when the proxy intent has no
+        // "_B_|_target_" extra (create() takes it straight from
+        // getParcelableExtra). onServiceDestroy guards exactly this
+        // (mServiceIntent != null, :191-195); onServiceUnbind
+        // dereferenced it at getComponent() below and at
+        // findRunningServiceRecord() — a target-less unbind NPE'd
+        // :black. A missing target means "no such service", the same
+        // as the not-running record below, so return null.
+        if (proxyServiceRecord.mServiceIntent == null)
+            return null;
         ComponentName component = proxyServiceRecord.mServiceIntent.getComponent();
 
         RunningServiceRecord runningServiceRecord = findRunningServiceRecord(proxyServiceRecord.mServiceIntent);

@@ -336,6 +336,11 @@ public:
     // (never blocks the Java caller). Idempotent: a second call is a
     // no-op. Call only from the :pN (virtual-app) process path —
     // NativeCore.installMakoGateHook — never from main/server.
+    // Patch 95 (Phase 2 F3c): main guest process only — install()
+    // reads /proc/self/cmdline (argv[0], set by Process.setArgV0 in
+    // VirtualRuntime.setupRuntime) and returns without starting a
+    // watcher unless it is exactly "com.matchu.machat"; a secondary
+    // Mako process records mako.Gate.libapp SKIPPED.
     static void install(JNIEnv *env);
 };
 
