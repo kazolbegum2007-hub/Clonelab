@@ -1,10 +1,13 @@
 package top.niunaijun.blackbox.fake.hook;
 
 import android.content.Context;
+import android.os.Build;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
+import android.webkit.WebViewClient;
 
 import java.lang.reflect.Constructor;
+import java.lang.reflect.Field;
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
@@ -168,6 +171,10 @@ public final class WebViewUserAgentHook {
                         // Patch 31: per-user WebView proxy override
                         // (process-wide — applied once, below).
                         applyProxyOverride((WebView) target);
+                        // Patch 99: if the app never sets a
+                        // WebViewClient, install a wrapper now so a
+                        // renderer death is still handled (see step 4).
+                        ensureWrappedClient((WebView) target);
                     }
                 } catch (Throwable ignored) {
                     // Never break WebView construction.
@@ -268,6 +275,115 @@ public final class WebViewUserAgentHook {
         // user, mislabelled PROFILE. Real calls are recorded at
         // call time instead: getDefaultUserAgent above, and
         // applyFakeUserAgent on WebView construction.
+
+        // 4. Patch 99: renderer-death handling. Never throws into
+        // the caller — installRenderProcessGoneHook() try/catches
+        // each hook separately.
+        installRenderProcessGoneHook();
+    }
+
+    /**
+     * Patch 99, step 4: hook {@code WebView.setWebViewClient} so the
+     * app-supplied client is wrapped in a {@link WebViewClientWrapper}
+     * whose {@code onRenderProcessGone} returns {@code true} — a dead
+     * renderer then blanks the WebView instead of letting Chromium's
+     * AwBrowserTerminator kill the host app (mylog #3, B:22819).
+     * Also hooks {@code WebView.getWebViewClient()} to return the
+     * original client, so identity checks pass. SDK &ge; 26 only:
+     * {@code onRenderProcessGone} and {@code getWebViewClient()} do
+     * not exist below API 26. Each hook is independent: one failing
+     * never blocks the other, and a failure here never breaks
+     * WebView creation (the hooks only wrap a callback argument).
+     */
+    private static void installRenderProcessGoneHook() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+            // Below API 26 there is no onRenderProcessGone to
+            // handle the death with — nothing to install.
+            return;
+        }
+        // 4a. setWebViewClient: wrap the app's client at set-time.
+        // Wrapping at construction time alone would NOT work:
+        // Flutter's webview_flutter sets its own client after
+        // constructing the WebView, which would overwrite it.
+        try {
+            final Method setClient = WebView.class.getMethod(
+                    "setWebViewClient", WebViewClient.class);
+            Pine.hook(setClient, new MethodHook() {
+                @Override
+                public void beforeCall(Pine.CallFrame callFrame) {
+                    try {
+                        Object[] args = callFrame.args;
+                        if (args != null && args.length > 0
+                                && args[0] instanceof WebViewClient) {
+                            WebViewClient wrapped = WebViewClientWrapper.wrap(
+                                    (WebViewClient) args[0]);
+                            if (wrapped != args[0]) {
+                                args[0] = wrapped;
+                            }
+                        }
+                        // null passes through unwrapped (Patch 29
+                        // rule): setWebViewClient(null) stays null.
+                    } catch (Throwable ignored) {
+                        // Never break setWebViewClient.
+                    }
+                }
+            });
+            HookAudit.recordPine("Pine.WebView.setWebViewClient",
+                    "OK", "Patch 99: client wrapped at set-time");
+        } catch (Throwable e) {
+            Slog.e(TAG, "Patch 99: hook WebView.setWebViewClient failed", e);
+            HookAudit.recordPine("Pine.WebView.setWebViewClient",
+                    "ERROR", "install failed: " + e);
+        }
+        // 4b. getWebViewClient: return the ORIGINAL client, so app
+        // code comparing the returned client with the one it set
+        // sees the same object (Patch 29 identity rule).
+        try {
+            final Method getClient = WebView.class.getMethod("getWebViewClient");
+            Pine.hook(getClient, new MethodHook() {
+                @Override
+                public void afterCall(Pine.CallFrame callFrame) {
+                    try {
+                        Object result = callFrame.getResult();
+                        if (result instanceof WebViewClientWrapper) {
+                            callFrame.setResult(
+                                    ((WebViewClientWrapper) result).getOriginal());
+                        }
+                    } catch (Throwable ignored) {
+                        // Never break getWebViewClient.
+                    }
+                }
+            });
+        } catch (Throwable e) {
+            Slog.e(TAG, "Patch 99: hook WebView.getWebViewClient failed", e);
+            HookAudit.recordPine("Pine.WebView.getWebViewClient",
+                    "ERROR", "install failed: " + e);
+        }
+    }
+
+    /**
+     * Patch 99 safety net, called from the constructor hook: if the
+     * app never sets a WebViewClient, there is nothing for the
+     * set-time hook to wrap — install a wrapper delegating to a
+     * default client, so a renderer death is still handled. No-op
+     * when a client is already set: any client the app set went
+     * through the hooked setWebViewClient and is already wrapped
+     * (the getWebViewClient hook above returns the original, so a
+     * non-null result here always means "already wrapped").
+     * SDK &ge; 26 only. Never throws.
+     */
+    private static void ensureWrappedClient(WebView webView) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+            return;
+        }
+        try {
+            if (webView.getWebViewClient() == null) {
+                webView.setWebViewClient(
+                        new WebViewClientWrapper(new WebViewClient()));
+            }
+        } catch (Throwable ignored) {
+            // Never break WebView construction.
+        }
     }
 
     /**
@@ -506,29 +622,61 @@ public final class WebViewUserAgentHook {
             // 4. Primary: unwrap the delegate (AwSettings) and call
             // setUserAgentMetadataFromMap on it directly. Fallback:
             // the same method via the settings handler itself.
+            // Patch 99 (b): on WebView 158 the settings-handler class
+            // is WV.vq and has NO getDelegate() method at all
+            // (mylog #3, file B:20144: NoSuchMethodException
+            // "WV.vq.getDelegate []" at :516, 4x in 20 ms) — the old
+            // single-lookup code threw on every WebView and only the
+            // handler fallback ever ran. unwrapMetadataTarget() below
+            // tries the candidates in order (public getDelegate,
+            // declared getDelegate, delegate field, no-arg getter
+            // whose return type carries the setter) and returns null
+            // when none resolves, so the version-specific lookup can
+            // never throw here. The handler fallback is unchanged.
             Class<?> settingsIface = Class.forName(
                     "org.chromium.support_lib_boundary.WebSettingsBoundaryInterface",
                     false, wvLoader);
             Method setMetadata = settingsIface.getMethod(
                     "setUserAgentMetadataFromMap", Map.class);
             boolean set = false;
+            Object delegate = null;
+            String delegateStrategy = null;
             try {
-                Method getDelegate = settingsHandler.getClass().getMethod("getDelegate");
-                getDelegate.setAccessible(true);
-                Object delegate = getDelegate.invoke(settingsHandler);
-                if (delegate != null) {
+                String[] strategy = new String[1];
+                delegate = unwrapMetadataTarget(settingsHandler, strategy);
+                delegateStrategy = strategy[0];
+            } catch (Throwable e) {
+                // Unexpected throw from the unwrap itself (not a
+                // missing method — those return null): fall through
+                // to the handler fallback below.
+                Slog.d(TAG, "delegate unwrap failed, trying handler fallback", e);
+            }
+            if (delegate != null) {
+                try {
                     // Phone verification needs the real class name:
                     // the research only proves it is PROBABLY
                     // AwSettings, from code reading.
                     Slog.i(TAG, "UserAgentMetadata delegate class: "
-                            + delegate.getClass().getName());
+                            + delegate.getClass().getName()
+                            + " (via " + delegateStrategy + ")");
                     Method setOnDelegate = delegate.getClass().getMethod(
                             "setUserAgentMetadataFromMap", Map.class);
                     setOnDelegate.invoke(delegate, metadata);
                     set = true;
+                } catch (Throwable e) {
+                    Slog.d(TAG, "delegate setUserAgentMetadataFromMap failed, trying handler fallback", e);
                 }
-            } catch (Throwable e) {
-                Slog.d(TAG, "delegate unwrap failed, trying handler fallback", e);
+            } else {
+                // Honest log, not a silent skip: which WebView, which
+                // handler class, and what was missing. The metadata
+                // is then still attempted via the handler fallback
+                // below, so this is diagnostics, not a failure.
+                Slog.w(TAG, "UserAgentMetadata delegate unwrap failed on WebView "
+                        + webViewVersionString(webView)
+                        + " (settings handler " + settingsHandler.getClass().getName()
+                        + "): no getDelegate() method, no delegate field and no "
+                        + "no-arg getter whose return type carries "
+                        + "setUserAgentMetadataFromMap; using handler fallback");
             }
             if (!set) {
                 settingsHandler.invoke(null, setMetadata, new Object[]{metadata});
@@ -564,6 +712,158 @@ public final class WebViewUserAgentHook {
             // construction must never break because of Client Hints.
             Slog.e(TAG, "apply fake UserAgentMetadata failed", e);
         }
+    }
+
+    // ------------------------------------------------------------------
+    // Patch 99 (b) — WebView 158 delegate unwrap fallbacks.
+    //
+    // The settings-handler class is provider-obfuscated and changes
+    // between WebView versions (WV.vq on 158.0.8127.92, something else
+    // on older/newer builds), so NO class or member name is hard-coded
+    // here as the one true answer: the candidates below are tried in
+    // order and the first one that yields a target carrying
+    // setUserAgentMetadataFromMap(Map) wins. A candidate that does not
+    // exist on this WebView version simply does not match — it never
+    // throws. Returns null (with strategy[0] left null) when nothing
+    // resolves; the caller then uses the handler fallback.
+    // ------------------------------------------------------------------
+
+    /**
+     * True when instances of {@code clazz} (or its superclasses) carry
+     * a setUserAgentMetadataFromMap(Map) method — i.e. the value is a
+     * usable metadata target. Lookup is by method name on the runtime
+     * class, never by a hard-coded Chromium class name.
+     */
+    private static boolean hasMetadataSetter(Class<?> clazz) {
+        while (clazz != null) {
+            try {
+                clazz.getMethod("setUserAgentMetadataFromMap", Map.class);
+                return true;
+            } catch (NoSuchMethodException ignored) {
+                // Try the superclass: the setter may be declared there.
+            }
+            clazz = clazz.getSuperclass();
+        }
+        return false;
+    }
+
+    /**
+     * Find the object behind a WebSettings boundary handler that can
+     * take setUserAgentMetadataFromMap(Map), trying in order:
+     * <ol>
+     * <li>public {@code getDelegate()} (the pre-158 shape);</li>
+     * <li>declared {@code getDelegate()} made accessible (158 may
+     * have made it non-public rather than removing it);</li>
+     * <li>any declared field of the handler class (or a superclass)
+     * whose value carries the setter (a renamed delegate field —
+     * the field NAME is never assumed);</li>
+     * <li>any declared no-arg method whose DECLARED return type
+     * carries the setter (a renamed getter — the method is only
+     * invoked after its return type proves it can be the delegate,
+     * so no arbitrary method is ever called blind).</li>
+     * </ol>
+     * On success strategy[0] names the winning candidate
+     * ("getDelegate", "getDelegate[declared]", "field:<name>" or
+     * "method:<name>") for the Slog.i line at the call site.
+     */
+    private static Object unwrapMetadataTarget(
+            InvocationHandler settingsHandler, String[] strategy) {
+        Class<?> handlerClass = settingsHandler.getClass();
+        // 1. Public getDelegate() — the shape the code was written for.
+        try {
+            Method getDelegate = handlerClass.getMethod("getDelegate");
+            Object delegate = getDelegate.invoke(settingsHandler);
+            if (delegate != null && hasMetadataSetter(delegate.getClass())) {
+                strategy[0] = "getDelegate";
+                return delegate;
+            }
+        } catch (Throwable ignored) {
+            // Absent (WebView 158: WV.vq has no such method) or
+            // unusable — fall through to the next candidate.
+        }
+        // 2. Declared getDelegate() — same name, no longer public.
+        try {
+            Method getDelegate = handlerClass.getDeclaredMethod("getDelegate");
+            getDelegate.setAccessible(true);
+            Object delegate = getDelegate.invoke(settingsHandler);
+            if (delegate != null && hasMetadataSetter(delegate.getClass())) {
+                strategy[0] = "getDelegate[declared]";
+                return delegate;
+            }
+        } catch (Throwable ignored) {
+            // Absent or unusable — fall through.
+        }
+        // 3. Delegate field — any field whose value carries the setter.
+        // The field name is obfuscated per WebView version, so it is
+        // matched by the VALUE's type, never by name.
+        for (Class<?> c = handlerClass; c != null; c = c.getSuperclass()) {
+            Field[] fields;
+            try {
+                fields = c.getDeclaredFields();
+            } catch (Throwable ignored) {
+                continue;
+            }
+            for (Field field : fields) {
+                try {
+                    field.setAccessible(true);
+                    Object value = field.get(settingsHandler);
+                    if (value != null && hasMetadataSetter(value.getClass())) {
+                        strategy[0] = "field:" + field.getName();
+                        return value;
+                    }
+                } catch (Throwable ignored) {
+                    // Unreadable field — try the next one.
+                }
+            }
+        }
+        // 4. No-arg getter whose DECLARED return type carries the
+        // setter. The return-type check runs BEFORE any invocation,
+        // so methods that cannot be the delegate are never called.
+        // Object's own methods (getClass, hashCode, ...) cannot match:
+        // their return types carry no such setter.
+        for (Class<?> c = handlerClass; c != null; c = c.getSuperclass()) {
+            Method[] methods;
+            try {
+                methods = c.getDeclaredMethods();
+            } catch (Throwable ignored) {
+                continue;
+            }
+            for (Method method : methods) {
+                try {
+                    if (method.getParameterTypes().length != 0) continue;
+                    if ("getDelegate".equals(method.getName())) continue;
+                    if (!hasMetadataSetter(method.getReturnType())) continue;
+                    method.setAccessible(true);
+                    Object value = method.invoke(settingsHandler);
+                    if (value != null && hasMetadataSetter(value.getClass())) {
+                        strategy[0] = "method:" + method.getName();
+                        return value;
+                    }
+                } catch (Throwable ignored) {
+                    // Getter threw or returned unusable — next one.
+                }
+            }
+        }
+        return null;
+    }
+
+    /**
+     * The running WebView's version ("158.0.8127.92" etc.) for honest
+     * diagnostics, or "?" when it cannot be read. Public API 21+
+     * (WebView.getCurrentWebViewPackage), guarded — a failure here
+     * must never break the hook that asked.
+     */
+    private static String webViewVersionString(WebView webView) {
+        try {
+            android.content.pm.PackageInfo info =
+                    WebView.getCurrentWebViewPackage();
+            if (info != null && info.versionName != null) {
+                return info.versionName + " (code " + info.versionCode + ")";
+            }
+        } catch (Throwable ignored) {
+            // Fall through to "?".
+        }
+        return "?";
     }
 
     // ------------------------------------------------------------------
@@ -638,14 +938,18 @@ public final class WebViewUserAgentHook {
     private static volatile boolean sProxyOverrideAttempted;
 
     /**
-     * The factory InvocationHandler when the named feature is
-     * supported, else null. Same glue entry as
-     * applyFakeUserAgentMetadata step 1–2, factored out so the
-     * proxy path does not duplicate the feature gate (the Client
-     * Hints method above is left untouched).
+     * Patch 99 (b): the factory InvocationHandler with NO feature
+     * gate — the caller decides what the feature list means. Split
+     * out of the old gated lookup so applyProxyOverride can tell
+     * "factory unreachable" apart from "feature absent": on
+     * WebView 158 getSupportedFeatures() answers fine but the list
+     * has NO "PROXY_OVERRIDE" (mylog #3, file B:20271/20415/20548/
+     * 20669, 4x in 20 ms), and the old code could not tell whether
+     * the feature was genuinely gone or the gate itself was stale.
+     * Returns null when the glue entry or the factory cannot be
+     * reached at all.
      */
-    private static InvocationHandler getFactoryHandlerForFeature(
-            ClassLoader wvLoader, String feature) {
+    private static InvocationHandler getFactoryHandler(ClassLoader wvLoader) {
         try {
             Class<?> reflectionUtil = Class.forName(
                     "org.chromium.support_lib_glue.SupportLibReflectionUtil",
@@ -656,8 +960,25 @@ public final class WebViewUserAgentHook {
             if (!(factoryHandlerObj instanceof InvocationHandler)) {
                 return null;
             }
-            InvocationHandler factoryHandler =
-                    (InvocationHandler) factoryHandlerObj;
+            return (InvocationHandler) factoryHandlerObj;
+        } catch (Throwable e) {
+            Slog.d(TAG, "factory handler unavailable", e);
+            return null;
+        }
+    }
+
+    /**
+     * Patch 99 (b): does the factory's getSupportedFeatures() list
+     * contain {@code feature}? TRUE = listed, FALSE = answered but
+     * not listed, null = the feature list could not be read at all
+     * (factory call failed / not a String[]). A FALSE is NOT proof
+     * the boundary is gone — the list is provider-maintained and may
+     * lag the boundary interface — so callers try the direct path
+     * anyway instead of silently skipping.
+     */
+    private static Boolean isFeatureSupported(
+            InvocationHandler factoryHandler, ClassLoader wvLoader, String feature) {
+        try {
             Class<?> factoryIface = Class.forName(
                     "org.chromium.support_lib_boundary"
                             + ".WebViewProviderFactoryBoundaryInterface",
@@ -669,15 +990,18 @@ public final class WebViewUserAgentHook {
             }
             for (String f : (String[]) featuresObj) {
                 if (feature.equals(f)) {
-                    return factoryHandler;
+                    return Boolean.TRUE;
                 }
             }
-            return null;
+            return Boolean.FALSE;
         } catch (Throwable e) {
-            Slog.d(TAG, "factory handler for " + feature + " unavailable", e);
+            Slog.d(TAG, "getSupportedFeatures for " + feature + " unreadable", e);
             return null;
         }
     }
+
+    /** True once the process-wide proxy-override-unsupported warning was logged. */
+    private static volatile boolean sProxyUnsupportedLogged;
 
     /** Apply (or clear) the process-wide WebView proxy override, once. */
     private static void applyProxyOverride(WebView webView) {
@@ -693,11 +1017,34 @@ public final class WebViewUserAgentHook {
             if (wvLoader == null) {
                 return;
             }
-            InvocationHandler factoryHandler =
-                    getFactoryHandlerForFeature(wvLoader, "PROXY_OVERRIDE");
+            InvocationHandler factoryHandler = getFactoryHandler(wvLoader);
             if (factoryHandler == null) {
                 Slog.d(TAG, "PROXY_OVERRIDE not supported by this WebView");
                 return;
+            }
+            // Patch 99 (b): on WebView 158 the feature gate says NO —
+            // getSupportedFeatures() answers but lists no
+            // "PROXY_OVERRIDE" — while the boundary interface may
+            // still be there (the list is provider-maintained and can
+            // lag the interface). A gate NO is therefore NOT a silent
+            // skip: log it honestly once per process (WebView version
+            // + what is missing) and try getProxyController() directly.
+            // If the boundary is genuinely gone, that call throws
+            // NoSuchMethodException, the catch below logs ERROR +
+            // HookAudit ERROR, and sProxyOverrideAttempted stays unset
+            // (Patch 89: the next WebView retries).
+            Boolean supported = isFeatureSupported(
+                    factoryHandler, wvLoader, "PROXY_OVERRIDE");
+            if (supported == null || !supported.booleanValue()) {
+                if (!sProxyUnsupportedLogged) {
+                    sProxyUnsupportedLogged = true;
+                    Slog.w(TAG, "PROXY_OVERRIDE not listed by getSupportedFeatures "
+                            + "on WebView " + webViewVersionString(webView)
+                            + " (feature " + (supported == null ? "unreadable" : "absent")
+                            + "); trying getProxyController() directly — "
+                            + "if the boundary is gone this fails openly below, "
+                            + "and the per-clone proxy is NOT applied to WebViews");
+                }
             }
             Class<?> factoryIface = Class.forName(
                     "org.chromium.support_lib_boundary"
@@ -712,55 +1059,7 @@ public final class WebViewUserAgentHook {
             }
             InvocationHandler proxyHandler =
                     (InvocationHandler) proxyHandlerObj;
-            Class<?> proxyIface = Class.forName(
-                    "org.chromium.support_lib_boundary"
-                            + ".ProxyControllerBoundaryInterface",
-                    false, wvLoader);
-            // No-op listener + inline executor: the caller does
-            // not need to wait for the override to apply, and
-            // WebView construction must never block on it.
-            Runnable listener = new Runnable() {
-                @Override
-                public void run() {
-                }
-            };
-            Executor executor = new Executor() {
-                @Override
-                public void execute(Runnable command) {
-                    command.run();
-                }
-            };
-            if (VirtualUserSettings.hasProxy()) {
-                String host = VirtualUserSettings.getProxyHost().trim();
-                int port = VirtualUserSettings.effectiveProxyPort();
-                String proxyUrl;
-                if (VirtualUserSettings.proxyTypeIsSocks()) {
-                    proxyUrl = "socks://" + host + ":" + port;
-                } else {
-                    proxyUrl = "http://" + host + ":" + port;
-                }
-                String[][] proxyRules = new String[][]{
-                        {"http", proxyUrl},
-                        {"https", proxyUrl}
-                };
-                String[] bypassRules = new String[0];
-                Method setProxyOverride = proxyIface.getMethod(
-                        "setProxyOverride", String[][].class,
-                        String[].class, Runnable.class, Executor.class);
-                proxyHandler.invoke(null, setProxyOverride, new Object[]{
-                        proxyRules, bypassRules, listener, executor});
-                sProxyOverrideAttempted = true;
-                HookAudit.recordPine("WebView.ProxyOverride", "PROFILE",
-                        VirtualUserSettings.proxySummary());
-            } else {
-                Method clearProxyOverride = proxyIface.getMethod(
-                        "clearProxyOverride", Runnable.class, Executor.class);
-                proxyHandler.invoke(null, clearProxyOverride, new Object[]{
-                        listener, executor});
-                sProxyOverrideAttempted = true;
-                HookAudit.recordPine("WebView.ProxyOverride", "EMPTY",
-                        "(no proxy)");
-            }
+            applyProxyOverrideViaHandler(proxyHandler, wvLoader);
         } catch (Throwable e) {
             // Fail-open: only the WebView proxy is not set.
             // WebView construction must never break because of it.
@@ -768,6 +1067,67 @@ public final class WebViewUserAgentHook {
             HookAudit.recordPine("WebView.ProxyOverride", "ERROR",
                     "override failed: " + e);
         }
+    }
+
+    /**
+     * Patch 99 (b): the set/clear half of applyProxyOverride, factored
+     * out so the feature-gated path and the direct path share one
+     * implementation. Returns true on success (and marks
+     * sProxyOverrideAttempted); throws on any boundary failure, so
+     * the caller logs it and retries on the next WebView (Patch 89).
+     */
+    private static boolean applyProxyOverrideViaHandler(
+            InvocationHandler proxyHandler, ClassLoader wvLoader) throws Throwable {
+        Class<?> proxyIface = Class.forName(
+                "org.chromium.support_lib_boundary"
+                        + ".ProxyControllerBoundaryInterface",
+                false, wvLoader);
+        // No-op listener + inline executor: the caller does
+        // not need to wait for the override to apply, and
+        // WebView construction must never block on it.
+        Runnable listener = new Runnable() {
+            @Override
+            public void run() {
+            }
+        };
+        Executor executor = new Executor() {
+            @Override
+            public void execute(Runnable command) {
+                command.run();
+            }
+        };
+        if (VirtualUserSettings.hasProxy()) {
+            String host = VirtualUserSettings.getProxyHost().trim();
+            int port = VirtualUserSettings.effectiveProxyPort();
+            String proxyUrl;
+            if (VirtualUserSettings.proxyTypeIsSocks()) {
+                proxyUrl = "socks://" + host + ":" + port;
+            } else {
+                proxyUrl = "http://" + host + ":" + port;
+            }
+            String[][] proxyRules = new String[][]{
+                    {"http", proxyUrl},
+                    {"https", proxyUrl}
+            };
+            String[] bypassRules = new String[0];
+            Method setProxyOverride = proxyIface.getMethod(
+                    "setProxyOverride", String[][].class,
+                    String[].class, Runnable.class, Executor.class);
+            proxyHandler.invoke(null, setProxyOverride, new Object[]{
+                    proxyRules, bypassRules, listener, executor});
+            sProxyOverrideAttempted = true;
+            HookAudit.recordPine("WebView.ProxyOverride", "PROFILE",
+                    VirtualUserSettings.proxySummary());
+        } else {
+            Method clearProxyOverride = proxyIface.getMethod(
+                    "clearProxyOverride", Runnable.class, Executor.class);
+            proxyHandler.invoke(null, clearProxyOverride, new Object[]{
+                    listener, executor});
+            sProxyOverrideAttempted = true;
+            HookAudit.recordPine("WebView.ProxyOverride", "EMPTY",
+                    "(no proxy)");
+        }
+        return true;
     }
 
     private static String preview(String ua) {

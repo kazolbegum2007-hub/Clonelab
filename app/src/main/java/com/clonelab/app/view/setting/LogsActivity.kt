@@ -14,6 +14,7 @@ import com.clonelab.app.R
 import com.clonelab.app.data.profile.VirtualProfileStore
 import com.clonelab.app.util.AppLogger
 import com.clonelab.app.util.LogcatReader
+import com.clonelab.app.util.LogcatTee
 import com.clonelab.app.util.MemorySampler
 import java.io.File
 import top.niunaijun.blackbox.BlackBoxCore
@@ -1044,13 +1045,18 @@ class LogsActivity : AppCompatActivity() {
             // while a clone runs (MemorySampler, diagnostic only).
             val memory = MemorySampler.exportText(this@LogsActivity)
             val appLog = AppLogger.exportText(this@LogsActivity)
+            // Patch 99 (d): the continuous logcat diary — the full record from app open, including
+            // crashed sessions. This is the section that must contain the crash: the SYSTEM LOGCAT
+            // section below is only the ring buffer's recent tail and expires within ~30 s under
+            // the Pine storm.
+            val logcatDiary = LogcatTee.exportText(this@LogsActivity)
             val systemResult = LogcatReader.read()
             val systemLog = if (systemResult.failed) {
                 "Could not read system log: " + (systemResult.error ?: "?")
             } else {
                 systemResult.text
             }
-            val text = "$identity\n=== PERSONA CHECK ===\n$persona\n\n=== HOOK HEALTH ===\n$hookHealth\n=== HOOK AUDIT ===\n$hookAudit\n\n=== PROFILE FAKE CHECK ===\n$profileFakeCheck\n=== LIVE TRACE ===\n$liveTrace\n\n=== MEMORY ===\n$memory\n\n=== CLONELAB APP LOG ===\n$appLog\n\n=== SYSTEM LOGCAT (this app's UID only) ===\n$systemLog\n"
+            val text = "$identity\n=== PERSONA CHECK ===\n$persona\n\n=== HOOK HEALTH ===\n$hookHealth\n=== HOOK AUDIT ===\n$hookAudit\n\n=== PROFILE FAKE CHECK ===\n$profileFakeCheck\n=== LIVE TRACE ===\n$liveTrace\n\n=== MEMORY ===\n$memory\n\n=== CLONELAB APP LOG ===\n$appLog\n\n=== LOGCAT DIARY (continuous, from app open — survives crashes) ===\n$logcatDiary\n\n=== SYSTEM LOGCAT (this app's UID only — recent ring-buffer tail) ===\n$systemLog\n"
             runOnUiThread {
                 pendingExportText = text
                 val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {

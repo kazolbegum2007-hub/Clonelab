@@ -1,21 +1,51 @@
 package com.clonelab.app.util
 
 import android.content.Context
+import android.os.Process
 import android.util.Log
 import java.io.File
+import java.io.RandomAccessFile
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-/** Lightweight, privacy-conscious diagnostic log stored in the app's private files directory. */
+/**
+ * Lightweight, privacy-conscious diagnostic log stored in the app's private files directory.
+ *
+ * Patch 99 (d) — crash-surviving sessions: every line carries the writer's pid, the main process
+ * writes a "=== new session ===" line at launch and a "=== session ended cleanly ===" line from a
+ * shutdown hook (best-effort: SIGKILL / force-stop / native crash never run shutdown hooks, so a
+ * missing clean-shutdown line is the crash signal), and the next launch marks a previous session
+ * that has no clean-shutdown line as ended WITHOUT clean shutdown. The file is never wiped on
+ * launch — rotation only renames current to .1 (2 MB cap, see MAX_BYTES). Each write opens,
+ * writes and closes the file (appendText), so a line is on disk the moment the call returns —
+ * a crash loses nothing already written. NOTE: @Synchronized below is per-process only; :p0 /
+ * :p1 / :black / main all append to this one file, so the length-check + rename rotation can
+ * race across processes (two processes may both rotate; the .1 is then the loser's file). Lines
+ * themselves are single O_APPEND writes and stay intact.
+ */
 object AppLogger {
     private const val TAG = "CloneLabDiagnostics"
     private const val MAX_BYTES = 2 * 1024 * 1024L
     private const val FILE_NAME = "clonelab-diagnostics.log"
+    private const val SESSION_TAIL_BYTES = 64 * 1024
     @Volatile private var appContext: Context? = null
+    @Volatile private var shutdownHookRegistered = false
 
     fun initialize(context: Context) {
         appContext = context
+        // Patch 99 (d): session boundary, main process only — the
+        // stub processes (:pN / :black) also run this Application and
+        // would each write their own boundary, so only the process
+        // whose name is the bare package writes one. Order matters:
+        // read the previous session's tail FIRST, then the crash
+        // marker (if any), then the new session line, then the
+        // existing "process started" line below.
+        if (isMainProcess(context)) {
+            markPreviousSessionEnd()
+            writeSessionStart()
+            registerShutdownHook()
+        }
         // Patch 89 (diagnostics only, not a fix): record WHICH process this
         // is. Diagnostics #22 showed a 3rd process starting 8s after the
         // first two at CloneLab launch, but the log did not name the
@@ -39,6 +69,101 @@ object AppLogger {
         }
     }
 
+    /** True only in the main host process (process name == package name, no ":..." suffix). */
+    private fun isMainProcess(context: Context): Boolean {
+        return try {
+            processName() == context.packageName
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    private fun pid(): Int {
+        return try {
+            Process.myPid()
+        } catch (e: Exception) {
+            -1
+        }
+    }
+
+    /**
+     * Patch 99 (d): if the previous session's "=== new session ===" line has no
+     * "=== session ended cleanly ===" after it, the previous session did NOT shut
+     * down cleanly — crash, kill, or swipe-away — so mark it before the new
+     * session's lines start. Honest limit: this cannot tell a crash from a
+     * swipe-away (both skip the shutdown hook); the only crash-specific signal
+     * is an UNCAUGHT_EXCEPTION line after the session start, which gets its own
+     * marker wording. Reads only the last SESSION_TAIL_BYTES: a session writes
+     * a few KB of diary lines, so its start line is always in the tail; a
+     * first launch (no "new session" line yet) writes no marker. Never throws.
+     */
+    private fun markPreviousSessionEnd() {
+        try {
+            val context = appContext ?: return
+            val file = File(File(context.filesDir, "diagnostics"), FILE_NAME)
+            if (!file.exists()) return
+            val tail = readTail(file, SESSION_TAIL_BYTES)
+            val lastStart = tail.lastIndexOf("new session")
+            if (lastStart < 0) return
+            val afterStart = tail.substring(lastStart)
+            if (afterStart.contains("ended cleanly")) return
+            if (afterStart.contains("UNCAUGHT_EXCEPTION")) {
+                write("WARNING", "SESSION", "=== previous session ended by UNCAUGHT EXCEPTION (see UNCAUGHT_EXCEPTION line above) ===")
+            } else {
+                write("WARNING", "SESSION", "=== previous session ended WITHOUT clean shutdown (crash, kill, or swipe-away — no clean-shutdown line) ===")
+            }
+        } catch (ignored: Exception) {
+            // Session marking is diagnostics-only; never break startup.
+        }
+    }
+
+    /** Patch 99 (d): the new session's boundary line (main process only). */
+    private fun writeSessionStart() {
+        write("INFO", "SESSION", "=== new session pid=${pid()} ===")
+    }
+
+    /**
+     * Patch 99 (d): best-effort clean-shutdown marker. The hook runs on a normal
+     * VM exit (System.exit); it does NOT run on SIGKILL, force-stop, LMK kill or
+     * a native crash, and Android's uncaught-exception path kills the process
+     * (killProcess) instead of exiting — so a missing "ended cleanly" line is the
+     * expected outcome for every crash AND every swipe-away, and its absence is
+     * exactly what markPreviousSessionEnd() reports. Registered once, main
+     * process only. Never throws.
+     */
+    private fun registerShutdownHook() {
+        if (shutdownHookRegistered) return
+        shutdownHookRegistered = true
+        try {
+            Runtime.getRuntime().addShutdownHook(Thread {
+                try {
+                    write("INFO", "SESSION", "=== session ended cleanly ===")
+                } catch (ignored: Throwable) {
+                    // Shutdown-hook writes are best-effort only.
+                }
+            })
+        } catch (ignored: Throwable) {
+            // addShutdownHook throws if the VM is already shutting down.
+        }
+    }
+
+    /** Last [maxBytes] of the file as text, or "" when it cannot be read. */
+    private fun readTail(file: File, maxBytes: Int): String {
+        return try {
+            val length = file.length()
+            if (length <= 0) return ""
+            val skip = if (length > maxBytes) length - maxBytes else 0
+            val bytes = ByteArray((length - skip).toInt())
+            RandomAccessFile(file, "r").use { raf ->
+                raf.seek(skip)
+                raf.readFully(bytes)
+            }
+            String(bytes, Charsets.UTF_8)
+        } catch (e: Exception) {
+            ""
+        }
+    }
+
     fun info(category: String, message: String) = write("INFO", category, message, null)
     fun success(category: String, message: String) = write("SUCCESS", category, message, null)
     fun warning(category: String, message: String) = write("WARNING", category, message, null)
@@ -58,7 +183,15 @@ object AppLogger {
             val time = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US).format(Date())
             val safeMessage = redact(message)
             val stack = error?.let { "\n${Log.getStackTraceString(it)}" } ?: ""
-            file.appendText("[$time] [$level] [$category] $safeMessage$stack\n\n", Charsets.UTF_8)
+            // Patch 99 (d): pid on every line, so a process death can be
+            // matched to the process that wrote the lines before it.
+            // appendText opens, writes and CLOSES the file on every call:
+            // the close flushes, so a line is on disk the moment this call
+            // returns and a crash loses nothing already written. (The OS
+            // page cache still holds it until the kernel writes it out —
+            // that survives any process death; only a kernel panic or a
+            // power cut could lose it, and neither is a CloneLab crash.)
+            file.appendText("[$time] [pid=${pid()}] [$level] [$category] $safeMessage$stack\n\n", Charsets.UTF_8)
             when (level) {
                 "FAILURE" -> Log.e(TAG, "$category: $safeMessage", error)
                 "WARNING" -> Log.w(TAG, "$category: $safeMessage", error)
@@ -94,6 +227,11 @@ object AppLogger {
         val dir = File(context.filesDir, "diagnostics")
         File(dir, FILE_NAME).delete()
         File(dir, "$FILE_NAME.1").delete()
+        // Patch 99 (d): this deliberately does NOT delete the logcat
+        // diary (LogcatTee.logcat-diary.log): no Diagnostics view shows
+        // that file, so the user cannot know Clear would erase crash
+        // evidence. The logcat diary is bounded by its own rotation
+        // instead (4 MB x 2 files).
         info("LOG", "Diagnostic log cleared by user")
     }
 }

@@ -19,8 +19,12 @@ import java.io.InputStreamReader
  * thread, because "logcat -d" can take a few seconds on a busy phone.
  */
 object LogcatReader {
-    private const val MAX_LINES = 500
-    private const val MAX_CHARS = 200 * 1024
+    // Patch 99 (d): 2000 lines / 512 KB (was 500 / 200 KB). The system-log section is still only
+    // the ring buffer's recent tail — the continuous record is the LOGCAT DIARY section (LogcatTee)
+    // — but 500 lines under the Pine storm was one screen of noise; 2000 lines of FILTERED lines
+    // (see `interesting` below) is a usable tail. The export's total size stays bounded.
+    private const val MAX_LINES = 2000
+    private const val MAX_CHARS = 512 * 1024
     private const val TIMEOUT_SECONDS = 15L
 
     data class Result(
@@ -31,6 +35,15 @@ object LogcatReader {
         val error: String? = null
     )
 
+    // Patch 99 (d): "pine" / "Pine" were REMOVED from this list. The Pine tag matches every
+    // handleBridge storm line (File.exists/isDirectory/getDatabasePath, thousands per second),
+    // so the old 500-line budget was spent on the storm and the crash lines never survived to the
+    // export (Diagnostics #16). Pine lines are still kept when their MESSAGE matches a kept
+    // substring below (e.g. "loadUrl"). Added the crash-relevant substrings the mylog #3
+    // investigation actually needed — Chromium (cr_*), WebView, ChildProcessService, loadUrl,
+    // MakoGate, the LibraryProcessType collision — kept in sync with LogcatTee's KEEP list where
+    // they overlap. The hook-install lines ("Hooking method ...") no longer appear here; their
+    // content is covered by the Hook Health section instead.
     private val interesting = listOf(
         "AndroidRuntime",
         "FATAL EXCEPTION",
@@ -38,8 +51,26 @@ object LogcatReader {
         "CloneLabDiagnostics",
         "BlackBox",
         "BlackBoxLoader",
-        "pine",
-        "Pine"
+        "MakoGate",
+        "MAKO",
+        "cr_",
+        "WebView",
+        "ChildProcess",
+        "System.exit",
+        "System.err",
+        "LibraryProcessType",
+        "loadUrl",
+        "web.matchu",
+        "aw_browser_terminator",
+        "tombstone",
+        "SIGSEGV",
+        "ANR",
+        "WIN DEATH",
+        "Force finishing",
+        "Force stopping",
+        "Killing ",
+        "Uncaught",
+        "UNCAUGHT_EXCEPTION"
     )
 
     fun read(): Result {
@@ -99,6 +130,11 @@ object LogcatReader {
         val header = buildString {
             append("System log — this app's UID only. Android does not let an app read other apps' logs.\n")
             append("Cloned apps run under CloneLab's UID, so their crashes appear here.\n")
+            // Patch 99 (d): this is only the ring buffer's recent tail — older lines expire from
+            // the buffer within ~30 s under heavy logging, so a crash from minutes ago is NOT
+            // here. The LOGCAT DIARY section of the export holds the continuous record from
+            // app open (LogcatTee, flushed per line, survives crashes).
+            append("Recent tail only — older lines expire from this buffer; see the LOGCAT DIARY section for the continuous record from app open.\n")
             append("Lines kept: ${chosen.size}")
             if (truncated) append(" (oldest lines dropped)")
             append("\n\n")
@@ -108,6 +144,9 @@ object LogcatReader {
     }
 
     private fun isInteresting(line: String): Boolean {
+        // Patch 99 (d): the ClassInvocationStub ENOENT misses are known noise (mylog #3: 367/383
+        // E-lines) — never interesting, even though they are E-level.
+        if (line.contains("ClassInvocationStub")) return false
         if (interesting.any { line.contains(it) }) return true
         // threadtime format: "MM-DD HH:MM:SS.mmm  PID  TID LEVEL TAG: msg".
         // Level E (error) or F (fatal) anywhere in the line.

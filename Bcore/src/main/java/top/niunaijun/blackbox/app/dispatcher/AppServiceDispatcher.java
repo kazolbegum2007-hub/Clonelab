@@ -41,6 +41,12 @@ public class AppServiceDispatcher {
 
     private final Handler mHandler = BlackBoxCore.get().getHandler();
 
+    // Patch 99 (c): set once, when the WebView LibraryProcessType
+    // collision below has been logged, so the warning is not spammed
+    // on every renderer-service bind (the collision is a per-process
+    // fact — the Chromium static is set once per process).
+    private static volatile boolean sLibraryProcessTypeCollisionLogged;
+
     public IBinder onBind(Intent proxyIntent) {
         ProxyServiceRecord serviceRecord = ProxyServiceRecord.create(proxyIntent);
         Intent intent = serviceRecord.mServiceIntent;
@@ -79,10 +85,65 @@ public class AppServiceDispatcher {
             IBinder iBinder = service.onBind(intent);
             record.addBinder(intent, iBinder);
             return iBinder;
+        } catch (IllegalStateException e) {
+            // Patch 99 (c): WebView 158's ChildProcessService.onBind
+            // calls Chromium's LibraryLoader.setLibraryProcessType()
+            // (obfuscated WV.j71.h) with PROCESS_WEBVIEW_CHILD (4),
+            // but this stub process already set PROCESS_WEBVIEW (3)
+            // when the WebView provider initialised here as a virtual
+            // app (mylog #3, file A:16688, 22:31:37.620, pid 4780:
+            // "Trying to change the LibraryProcessType from 3 to 4",
+            // via ProxyService.onBind:30 <- this method:79). On stock
+            // Android the provider init and the child service live in
+            // two OS processes, so the static is set once per process;
+            // BlackBox hosts BOTH in one stub process (:p1 here), so
+            // the second set throws. The transition is set by
+            // Chromium-internal code BlackBox cannot intercept or
+            // pre-set (LibraryLoader/LibraryProcessType live inside
+            // the provider APK, obfuscated per version, and there is
+            // no BlackBox API for it), the child-service binder is
+            // created inside that same onBind AFTER the setter, so it
+            // cannot be fabricated here, and retrying onBind is
+            // useless — the setter throws BEFORE assigning, the static
+            // stays 3, a second call throws again. So the owned guard
+            // is this one: recognise the collision, log it once with
+            // the from->to values and the service class (instead of a
+            // bare stack trace on every bind), and return null exactly
+            // as the generic catch below did before. The bind failing
+            // is unchanged behaviour; what changes is that the cause
+            // is now named in the log instead of looking like an
+            // unknown crash.
+            if (isLibraryProcessTypeCollision(e)) {
+                if (!sLibraryProcessTypeCollisionLogged) {
+                    sLibraryProcessTypeCollisionLogged = true;
+                    Log.w(TAG, "onBind: LibraryProcessType collision for "
+                            + service.getClass().getName() + " — "
+                            + e.getMessage() + " (WebView provider init "
+                            + "and its child service share this stub "
+                            + "process; Chromium's setter is internal and "
+                            + "cannot be pre-set from here, and the "
+                            + "child-service binder cannot be fabricated — "
+                            + "the bind returns null, as before)");
+                }
+            } else {
+                e.printStackTrace();
+            }
         } catch (Throwable e) {
             e.printStackTrace();
         }
         return null;
+    }
+
+    /**
+     * Patch 99 (c): true when the throwable is Chromium's
+     * LibraryLoader "Trying to change the LibraryProcessType from X
+     * to Y" — the BlackBox stub-process collision above — as opposed
+     * to any other IllegalStateException from a service's onBind.
+     */
+    private static boolean isLibraryProcessTypeCollision(Throwable e) {
+        String msg = e.getMessage();
+        return msg != null
+                && msg.startsWith("Trying to change the LibraryProcessType");
     }
 
     public int onStartCommand(Intent proxyIntent, int flags, int startId) {
