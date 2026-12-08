@@ -1278,6 +1278,7 @@ public class BActivityThread extends IBActivityThread.Stub {
         installPatch55SocketChannelHook();
         installPatch55ConnectivityManagerHooks();
         installPatch55NetworkCallbackHooks();
+        installPatch93WebViewLoadUrlHook();
         installPatch55DnsHooks();
     }
 
@@ -3729,18 +3730,37 @@ public class BActivityThread extends IBActivityThread.Stub {
      * run only when every path fails, and is shortened to fit
      * the 48-char HookAudit preview cap — the old probe's chain
      * + control never fit (#17's answer was cut off).
+     * Patch 93 (root cause, proven): the P56/P87 comment above
+     * was wrong — "android.net.NetworkCallback" does not exist
+     * as a top-level class at all. The real class is the NESTED
+     * android.net.ConnectivityManager$NetworkCallback. Verified
+     * against the Android SDK: API 35 android.jar contains
+     * android/net/ConnectivityManager$NetworkCallback.class and
+     * has no android/net/NetworkCallback.class. That is why all
+     * three resolution paths failed forever (caller forName,
+     * boot forName, and the methods-derivation, which compared
+     * getName() against the wrong string) and the hook stayed
+     * SKIPPED. The name is now fixed via
+     * NETWORK_CALLBACK_CLASS_NAME below; the three-path
+     * structure, the P59 probe, and the OK/SKIPPED branches are
+     * unchanged. This restores hook visibility only — it does
+     * NOT change Chromium's behavior.
      */
+    // Patch 93: see the javadoc above — the class is the nested
+    // ConnectivityManager$NetworkCallback, not a top-level class.
+    private static final String NETWORK_CALLBACK_CLASS_NAME = "android.net.ConnectivityManager$NetworkCallback";
+
     private void installPatch55NetworkCallbackHooks() {
         Class<?> networkCallbackClass = null;
         String resolvedVia = null;
         try {
-            networkCallbackClass = Class.forName("android.net.NetworkCallback");
+            networkCallbackClass = Class.forName(NETWORK_CALLBACK_CLASS_NAME);
             resolvedVia = "caller";
         } catch (Throwable e) {
             // Patch 58: name the failing step — Diagnostics #33's
             // SKIPPED hid whether forName or getMethod failed.
             HookAudit.recordPine("Pine.ConnectivityManager.callbacks",
-                    "ERROR", "Class.forName(android.net.NetworkCallback) failed: "
+                    "ERROR", "Class.forName(" + NETWORK_CALLBACK_CLASS_NAME + ") failed: "
                     + e.getClass().getSimpleName());
             // stays null -> the Patch 87 fallbacks below run
         }
@@ -3749,10 +3769,12 @@ public class BActivityThread extends IBActivityThread.Stub {
         // process but not NetworkCallback, so the failure is
         // specific to this class through this loader; the boot
         // loader is the loader of a known framework class
-        // (null for boot classes).
+        // (null for boot classes). Patch 93: the real reason the
+        // caller loader failed was the wrong class name (see the
+        // javadoc above); the boot path is kept as a fallback.
         if (networkCallbackClass == null) {
             try {
-                networkCallbackClass = Class.forName("android.net.NetworkCallback", true,
+                networkCallbackClass = Class.forName(NETWORK_CALLBACK_CLASS_NAME, true,
                         ConnectivityManager.class.getClassLoader());
                 resolvedVia = "boot";
             } catch (Throwable e) {
@@ -3839,13 +3861,18 @@ public class BActivityThread extends IBActivityThread.Stub {
     }
 
     /**
-     * Patch 87: resolve android.net.NetworkCallback WITHOUT forName,
-     * from ConnectivityManager's own method signatures. The
-     * parameter types of a getDeclaredMethods() Method are resolved
-     * by the defining classloader (boot), so this works even when
-     * forName cannot see the class through the caller's loader.
-     * Returns null when no register* overload carries such a
-     * parameter, or when resolution itself fails. Never throws.
+     * Patch 87: resolve android.net.ConnectivityManager$NetworkCallback
+     * WITHOUT forName, from ConnectivityManager's own method
+     * signatures. The parameter types of a getDeclaredMethods()
+     * Method are resolved by the defining classloader (boot), so
+     * this works even when forName cannot see the class through
+     * the caller's loader. Patch 93: the getName() comparison
+     * used to compare against the wrong top-level name
+     * "android.net.NetworkCallback" (which does not exist), so
+     * this path could never match either — now it compares
+     * against NETWORK_CALLBACK_CLASS_NAME. Returns null when no
+     * register* overload carries such a parameter, or when
+     * resolution itself fails. Never throws.
      */
     private static Class<?> patch87NetworkCallbackFromMethods() {
         try {
@@ -3864,7 +3891,7 @@ public class BActivityThread extends IBActivityThread.Stub {
                     continue;
                 }
                 for (int j = 0; j < params.length; j++) {
-                    if ("android.net.NetworkCallback".equals(params[j].getName())) {
+                    if (NETWORK_CALLBACK_CLASS_NAME.equals(params[j].getName())) {
                         return params[j];
                     }
                 }
@@ -3907,6 +3934,84 @@ public class BActivityThread extends IBActivityThread.Stub {
         } catch (Throwable e) {
             Slog.e(TAG, "Patch 55: cannot hook ConnectivityManager." + methodName, e);
             HookAudit.recordPine("Pine.ConnectivityManager." + methodName,
+                    "ERROR", "install failed: " + e);
+            return 0;
+        }
+    }
+
+    /**
+     * Patch 93: log-only WebView.loadUrl hook (diagnostic). Settles
+     * whether Mako ever navigates to the task / credit-score page:
+     * each loadUrl call logs the page HOST only — never the full
+     * URL, path, or query (same privacy rule as the socket hook:
+     * host:port only). beforeCall only; args are never modified,
+     * nothing is wrapped, nothing is blocked. One try/catch per
+     * overload; an absent overload is skipped silently, same
+     * pattern as hookPatch55CallbackRegistration. The aggregate
+     * key is OK if at least one overload hooked, SKIPPED if none
+     * exist on this Android version. The beforeCall body never
+     * throws: logging is wrapped in try/catch exactly like the
+     * callback hook, and an exception records an ERROR LiveTrace
+     * line instead of rethrowing. WebView is already imported in
+     * this file, so WebView.class is used directly (no forName);
+     * if its resolution itself fails, both overload lookups throw,
+     * hooked stays 0, and the SKIPPED record runs.
+     */
+    private void installPatch93WebViewLoadUrlHook() {
+        int hooked = 0;
+        try {
+            final Method loadUrlOneArg = WebView.class.getMethod("loadUrl", String.class);
+            hooked += hookPatch93WebViewLoadUrl(loadUrlOneArg);
+        } catch (Throwable ignored) {
+            // Absent overload on this Android version — skipped silently.
+        }
+        try {
+            final Method loadUrlTwoArgs = WebView.class.getMethod("loadUrl", String.class, Map.class);
+            hooked += hookPatch93WebViewLoadUrl(loadUrlTwoArgs);
+        } catch (Throwable ignored) {
+            // Absent overload on this Android version — skipped silently.
+        }
+        if (hooked > 0) {
+            HookHealth.recordOk("net.WebView.loadUrl",
+                    "Pine hook installed on " + hooked + " loadUrl overload(s) (log-only, host only)");
+        } else {
+            HookHealth.recordSkipped("net.WebView.loadUrl",
+                    "no loadUrl overload found on this Android version");
+        }
+    }
+
+    /** One WebView.loadUrl overload: 1 if hooked, 0 if Pine threw
+     * (HookAudit ERROR line — install failure must be visible,
+     * never silent). beforeCall only, log-only, host only. */
+    private int hookPatch93WebViewLoadUrl(final Method method) {
+        try {
+            Pine.hook(method, new MethodHook() {
+                @Override
+                public void beforeCall(Pine.CallFrame callFrame) {
+                    try {
+                        String host = "unparseable";
+                        Object[] args = callFrame.args;
+                        if (args != null && args.length > 0 && args[0] instanceof String) {
+                            try {
+                                String parsed = android.net.Uri.parse((String) args[0]).getHost();
+                                if (parsed != null) {
+                                    host = parsed;
+                                }
+                            } catch (Throwable ignored) {
+                                // host stays "unparseable"
+                            }
+                        }
+                        LiveTrace.record("Net.WebView.loadUrl", "BY_DESIGN", host, true, "ok");
+                    } catch (Throwable e) {
+                        LiveTrace.record("Net.WebView.loadUrl",
+                                "ERROR", null, false, e.getClass().getSimpleName());
+                    }
+                }
+            });
+            return 1;
+        } catch (Throwable e) {
+            Slog.e(TAG, "Patch 93: cannot hook WebView.loadUrl", e);
+            HookAudit.recordPine("Pine.WebView.loadUrl",
                     "ERROR", "install failed: " + e);
             return 0;
         }

@@ -186,6 +186,15 @@ public class HookAudit {
         // since Patch 39.
         add("getLinkProperties");
 
+        // Patch 93: register*NetworkCallback — watched so the
+        // Binder proxy logs these calls with result/error (second
+        // visibility channel: whether the real service accepts
+        // Chromium's registration, alongside the Pine callback
+        // hook in BActivityThread).
+        add("registerNetworkCallback");
+        add("registerDefaultNetworkCallback");
+        add("unregisterNetworkCallback");
+
         // Bluetooth — IBluetoothProxy ("bluetooth" service) and
         // IBluetoothManagerProxy ("bluetooth_manager" service) share the
         // same method names, so one table entry covers both.
