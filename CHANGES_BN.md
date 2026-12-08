@@ -5,6 +5,23 @@
 একটাই জিপ। রেপো রুটে আনজিপ করলেই Replace / Add হয়ে যাবে। ভেতরে
 `Clonelab-main/Clonelab-main/` নেস্টেড ফোল্ডার নেই।
 
+## Patch 91 — Mako স্টার্টআপ ক্র্যাশের null ঠিক + PROFILE লেবেলের ভুল ঠিক (Diagnostics #26) (2026-12-08)
+
+## কেন — Diagnostics #26-র প্রমাণ, এক লাইনে
+- Mako চালু হতেই `CrAsyncTask #3`-তে `ApkInfo` NullPointerException (`PackageInfo.getLongVersionCode()` null-এর উপর) — Chromium WebView চালু করার সময় নিজের embedding অ্যাপের প্যাকেজটাই `getPackageInfo(নাম, flags 0)` দিয়ে জিজ্ঞাসা করে, আর উত্তর null পেয়ে ভাঙে। আর `getPackageInfo` লাইনে `PROFILE` লেখা ছিল — সেটা আসল নকল নয়, অডিটের লেবেল-ভুল (classifier artifact): Patch 90-র প্রি-ইনস্টল ভার্চুয়াল WebView রেকর্ড বানানোর পর ভার্সন মিললেই ক্লাসিফায়ার `PROFILE` বলে, আসল হোস্ট রেকর্ড হলেও।
+
+## কী বদলানো হয়েছে (ফাইল ধরে)
+- `Bcore/.../fake/service/IPackageManagerProxy.java` — **ক্র্যাশের null বন্ধ (মূল ফিক্স):** (১) `GetPackageInfo`-তে `HookAudit.setCallContext("pkg=... flags=...")` এখন হুকের একদম উপরে (`:226`) — হোস্ট-প্যাকেজ deny-র আগেই, তাই deny/ছাড়/null — সব পথেই ডায়াগনস্টিকে কোন প্যাকেজ জিজ্ঞাসা করা হয়েছে লেখা থাকবে (আগে deny আগেই ফিরত, তাই #26-র null লাইনে প্যাকেজের নাম ছিল না)। (২) Chromium ছাড় (`:248`): জিজ্ঞাসা করা প্যাকেজ হোস্ট প্যাকেজ (`com.clonelab.app`) হলেও, কল স্ট্যাকে `org.chromium.*` ফ্রেম থাকলে deny স্কিপ করে — ভার্চুয়াল PM-এর হোস্ট শাখা তখন আসল হোস্ট রেকর্ড ফেরত দেয়। নতুন হেল্পার `isChromiumInitCaller()` (`:114`) স্ট্যাক স্ক্যান করে, ভুল হলে false ধরে deny বহাল থাকে; deny মুছে ফেলা হয়নি — Chromium নয় এমন সব কলার আগের মতোই null পায়। (৩) শেষ-উপায় সেফটি নেট (`:368`): শেষ `return null`-এর আগে, জিজ্ঞাসা করা প্যাকেজ নিজের অ্যাপের প্যাকেজ (`com.matchu.machat`) হলে হোস্ট PM-কে সরাসরি একবার জিজ্ঞাসা করে — ভার্চুয়াল লুকআপ কোনো কারণে মিস করলেও হোস্টে ওই অ্যাপ থাকলে আসল রেকর্ড মেলে। (৪) `GetApplicationInfo`-তেও একই তিনটি: উপরে context (`:531`), WebView/Trichrome ছাড় হুকের শুরুতেই (`:535` — আগে এখানে শুধু নকল-বাদ ছিল, সরাসরি হোস্ট-ছাড় ছিল না), Chromium ছাড় (`:559`), নিজের-প্যাকেজ নেট (`:617`)। আগের top exemption, P53/কমন নকল-গার্ড, হোস্ট-ভিজিবল ফল-থ্রু — সব যেমন ছিল তেমনই আছে।
+- `Bcore/.../core/env/AppSystemEnv.java` — **Trichrome-এর দ্বিতীয় আসল পথ (`:127-130`):** ৪টা Trichrome নাম (`com.google.android.trichrome_library`, `.beta`, `.dev`, `.canary`) `sSystemPackages`-এ যোগ হয়েছে — আগে Trichrome এখানে ছিল না, তাই `isHostVisiblePackage` false হতো আর হোস্ট-ভিজিবল ফল-থ্রু কখনো চলত না। এখন ফল-থ্রু Trichrome-এর জন্য দ্বিতীয় আসল পথ। কনজিউমার যাচাই করা হয়েছে: `sSystemPackages` শুধু `isOpenPackage()` পড়ে — যার কলার `isHostVisiblePackage()` (PM ফল-থ্রু + ProfileFakeCheck ডায়াগনস্টিক) আর resolveIntent/resolveService/startService/bindService-এর পাস-থ্রু গেট; Trichrome-এর কোনো activity/service/intent-filter নেই, তাই নতুন কিছু resolve/লঞ্চ হয় না; ইনস্টল-লিস্টে WebView+Trichrome আগেই `isWebViewPackage` দিয়ে লুকানো (`BPackageManagerService`), তাই নতুন করে কিছু দেখাও যায় না।
+- `Bcore/.../app/HookAudit.java` — **(১) ক্লাসিফায়ার ফিক্স (`:723-741`):** `matchesProfile()`-এর `getPackageInfo` শাখায় ভার্সন মেলানোর আগেই দেখা হয় — WebView প্যাকেজের ফেরত রেকর্ডে `FLAG_INSTALLED` থাকলে সেটা আসল হোস্ট রেকর্ড, `PROFILE` নয় (`return false`)। ভার্চুয়াল রেকর্ডে কখনো `FLAG_INSTALLED` থাকে না, তাই সেটা আগের মতোই ভার্সন মিলে `PROFILE` পড়ে; P53 নকলও আগের মতোই `expected==null` শাখায় `PROFILE` পড়ে। **(২) ডিডাপ ফিক্স (`:349, :382, :1110`):** ডিডাপ কি এখন `user|কলার-প্যাকেজ|api|জিজ্ঞাসা-করা-প্যাকেজ-context` — আগে শুধু `user|কলার-প্যাকেজ|api` ছিল, তাই একই সোর্সের (যেমন EMPTY) আগের লাইন ভিন্ন প্যাকেজের পরের null লাইন গিলে ফেলত। একই প্যাকেজের একই সোর্সের বারবার কল আগের মতোই এক লাইনে ডিডাপ হয়; `recordPine` কলারদের context নেই, তাদের কি বদলায়নি।
+- **ছোঁয়া হয়নি (ইচ্ছাকৃত):** WebViewFactory হুক বানানো হয়নি; Patch 88, Patch 89-র হোস্ট-ক্র্যাশ ফিক্স/প্রসেস-নাম ডায়াগনস্টিক, Patch 90-র per-user প্রি-ইনস্টল/USER_ALL/`BAccountManagerService` বদল, Mako API পথ, NetworkCallback — কিছুই ছোঁয়া হয়নি। `BActivityThread.java` এই জিপে নেই; `WebViewUserAgentHook.java`, `AppLogger.kt`, `AppsFragment.kt`, `MainActivity.kt` অপরিবর্তিত।
+
+## ফোনে যাচাই করার তালিকা
+1. জিপ আপলোড করো — সবুজ **extract-triggered** GitHub Actions বিল্ড দেখো (upload-triggered রানের সবুজ বিল্ড প্রমাণ নয়)।
+2. নতুন CloneLab ইনস্টল করো, "Photos and videos" পারমিশন আবার দাও, CloneLab রিস্টার্ট করো।
+3. Mako খোলো — **ক্র্যাশ করবে না** — task / credit-score (WebView) সেকশনে ঢোকো, লোড হতে হবে।
+4. Diagnostics এক্সপোর্ট করো — দেখো: কোনো WebView FATAL নেই; `getPackageInfo` webview লাইন এখন `REAL` (আগে ভুল করে `PROFILE` ছিল); আর কোনো null `getPackageInfo` লাইন থাকলে তাতে এখন `pkg=<নাম> flags=<সংখ্যা>` লেখা থাকবে — কোন প্যাকেজের null, সেটা আর অজানা থাকবে না।
+
 ## Patch 90 — WebView আসলেই ঠিক (Patch 89-র ভুলের মূল কারণ ধরে) (2026-12-07)
 
 ## কেন — Diagnostics #25-র প্রমাণ

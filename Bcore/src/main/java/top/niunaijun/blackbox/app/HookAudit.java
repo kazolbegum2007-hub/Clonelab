@@ -39,7 +39,9 @@ import top.niunaijun.blackbox.utils.compat.ParceledListSliceCompat;
  *
  * What is written: one line per identity-API call, but de-duplicated —
  * a file line is written only the first time a
- * user|package|api key is seen, or when the classification (source)
+ * user|package|api|context key is seen (Patch 91: the queried-package
+ * call context is part of the key, so different queried packages do
+ * not swallow each other), or when the classification (source)
  * for that key CHANGES. Repeated identical calls only bump an
  * in-memory counter, so the log stays small and readable.
  *
@@ -344,7 +346,11 @@ public class HookAudit {
             // forward is a no-op while tracing is off). Traced first
             // so a dedup/file failure below can never swallow the line.
             LiveTrace.record(api, source, value, error == null, errorName(error));
-            maybeWrite(api, source, value);
+            // Patch 91: thread the queried-package context through —
+            // without it, a getPackageInfo EMPTY for a different
+            // queried package is swallowed by an earlier same-source
+            // line (the old key was user|calling-pkg|api only).
+            maybeWrite(api, source, value, context);
         } catch (Throwable ignored) {
             // Never throw out of the audit path.
         }
@@ -373,7 +379,9 @@ public class HookAudit {
             // swallow the line.
             LiveTrace.record(api, source, valuePreview == null ? "null" : valuePreview,
                     !"ERROR".equals(source), "ERROR".equals(source) ? "hook threw" : "ok");
-            maybeWrite(api, source, valuePreview == null ? "null" : valuePreview);
+            // Patch 91: recordPine callers carry no call context —
+            // pass null, so the dedup key is unchanged for them.
+            maybeWrite(api, source, valuePreview == null ? "null" : valuePreview, null);
         } catch (Throwable ignored) {
             // Never throw out of the audit path.
         }
@@ -711,6 +719,27 @@ public class HookAudit {
                         // and anything else (e.g. a host fall-through)
                         // still reads REAL.
                         return FakeSystemPackages.isFakePackageVersion(info);
+                    }
+                    // Patch 91, Diagnostics #26: the #26 PROFILE label
+                    // on the WebView query was a classifier artifact,
+                    // not the P53 fake. When P90's pre-install creates
+                    // a virtual WebView record, the version-compare
+                    // branch below labels ANY version-matching record
+                    // PROFILE and never reaches the FLAG_INSTALLED
+                    // check (which only runs when no virtual record
+                    // exists). A virtual record never carries
+                    // FLAG_INSTALLED (generateApplicationInfo copies
+                    // parsed-APK flags), so a WebView result WITH the
+                    // flag is the REAL host record — return false
+                    // (not PROFILE) before comparing versions. A
+                    // WebView result without the flag still reads
+                    // PROFILE via the version match below; the P53
+                    // fake still reads PROFILE via the expected==null
+                    // branch above.
+                    if (AppSystemEnv.isWebViewPackage(info.packageName)
+                            && info.applicationInfo != null
+                            && (info.applicationInfo.flags & ApplicationInfo.FLAG_INSTALLED) != 0) {
+                        return false;
                     }
                     if (!Objects.equals(info.versionName, expected.versionName)
                             || info.versionCode != expected.versionCode) {
@@ -1077,11 +1106,19 @@ public class HookAudit {
     /**
      * Write a line only when the key is first seen OR the source
      * CHANGED for that key. The count is updated in memory only.
+     *
+     * Patch 91: the key includes the queried-package call context
+     * (e.g. "pkg=com.matchu.machat flags=0"), so a getPackageInfo
+     * EMPTY for a different queried package is no longer swallowed
+     * by an earlier same-source line. Repeated identical calls
+     * (same queried package + same source) still dedup to one line;
+     * a null context (recordPine callers) keeps the old key.
      */
-    private static void maybeWrite(String api, String source, String value) {
+    private static void maybeWrite(String api, String source, String value, String context) {
         String userId = currentUserId();
         String pkg = currentPackage();
-        String key = userId + "|" + pkg + "|" + api;
+        String key = userId + "|" + pkg + "|" + api
+                + "|" + (context == null ? "" : context);
 
         boolean shouldWrite;
         DedupEntry entry = sSeen.get(key);

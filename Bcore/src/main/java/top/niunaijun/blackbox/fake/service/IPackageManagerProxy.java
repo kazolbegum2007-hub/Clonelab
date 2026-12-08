@@ -101,6 +101,34 @@ public class IPackageManagerProxy extends BinderInvocationStub {
         return intent.getPackage();
     }
 
+    /**
+     * Patch 91, Diagnostics #26: is the caller on this thread Chromium
+     * initializing WebView (AwContents init)? Chromium's ApkInfo asks
+     * PackageManager for the EMBEDDING app's own package with flags 0
+     * (PackageUtils.getPackageInfo(appInstalledPackageName, 0)) and
+     * dereferences the result unconditionally — a null there is a
+     * guaranteed FATAL (NPE on getLongVersionCode()). The stack scan
+     * is best-effort: any error defaults to false, so the host-package
+     * deny below still stands for every non-Chromium caller.
+     */
+    private static boolean isChromiumInitCaller() {
+        try {
+            StackTraceElement[] stack = Thread.currentThread().getStackTrace();
+            if (stack == null) {
+                return false;
+            }
+            for (StackTraceElement element : stack) {
+                String className = element.getClassName();
+                if (className != null && className.startsWith("org.chromium.")) {
+                    return true;
+                }
+            }
+        } catch (Throwable ignored) {
+            // Default to false: the deny stands.
+        }
+        return false;
+    }
+
     @ProxyMethod("resolveIntent")
     public static class ResolveIntent extends MethodHook {
         @Override
@@ -190,6 +218,12 @@ public class IPackageManagerProxy extends BinderInvocationStub {
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             String packageName = (String) args[0];
             int flag = MethodParameterUtils.toIntValue(args[1]);
+            // Patch 91: context FIRST — before the host-package deny
+            // below, so the queried package + flags are recorded on
+            // EVERY path (deny, exemption, null). Diagnostics #26's
+            // null lines named no package because the deny returned
+            // before the old setCallContext call site.
+            HookAudit.setCallContext("pkg=" + packageName + " flags=" + flag);
             // Patch 72 (R25): the host package is NOT in the virtual
             // installed list — the service's host-pkg branch would
             // answer the REAL host record here (real version, uid,
@@ -202,7 +236,16 @@ public class IPackageManagerProxy extends BinderInvocationStub {
             // proxy only runs in clone processes. Slog, not
             // recordPine: a probe is rare, and it matches the S5-D5
             // deny precedent in this file.
-            if (BlackBoxCore.getHostPkg().equals(packageName)) {
+            // Patch 91, Diagnostics #26 — Chromium carve-out: Chromium
+            // ApkInfo self-queries its embedding package during
+            // AwContents init; a null here is a guaranteed FATAL,
+            // while the host package name is already visible to the
+            // clone via its own process name. Only a stack containing
+            // an org.chromium.* frame skips the deny; every other
+            // caller still gets null. The fall-through below consults
+            // the virtual PM, whose host branch returns the REAL host
+            // record (BPackageManagerService.getPackageInfo).
+            if (BlackBoxCore.getHostPkg().equals(packageName) && !isChromiumInitCaller()) {
                 Slog.d(TAG, "R25 deny getPackageInfo (host package): " + packageName);
                 return null;
             }
@@ -241,7 +284,9 @@ public class IPackageManagerProxy extends BinderInvocationStub {
             // consumes this in HookAudit.record(). flags is the raw
             // int (GET_SIGNATURES = 64, GET_META_DATA = 128) — the
             // flag explains PROFILE-vs-REAL flips (see HookAudit).
-            HookAudit.setCallContext("pkg=" + packageName + " flags=" + flag);
+            // Patch 91: the setCallContext call itself moved to the
+            // TOP of this hook (before the host-package deny) — this
+            // comment stays where the context is consumed, below.
 //            if (ClientSystemEnv.isFakePackage(packageName)) {
 //                packageName = BlackBoxCore.getHostPkg();
 //            }
@@ -309,6 +354,25 @@ public class IPackageManagerProxy extends BinderInvocationStub {
                 PackageInfo common = FakeSystemPackages.getCommonFakePackageInfo(packageName);
                 if (common != null) {
                     return common;
+                }
+            }
+            // Patch 91, Diagnostics #26 — last-resort safety net:
+            // Chromium ApkInfo also self-queries the VIRTUAL
+            // embedding app's own package (e.g. com.matchu.machat)
+            // with flags 0. The virtual lookup above should have
+            // answered it; if it missed, ask the host PM directly
+            // for the caller's own package. The host returns its
+            // record only if the same app is also installed on the
+            // host — otherwise still null, but now the audit line
+            // names the package (context is set at the top).
+            if (packageName != null && packageName.equals(BActivityThread.getAppPackageName())) {
+                try {
+                    Object own = method.invoke(who, args);
+                    if (own != null) {
+                        return own;
+                    }
+                } catch (Throwable ignored) {
+                    // Fall through to null.
                 }
             }
             return null;
@@ -461,13 +525,38 @@ public class IPackageManagerProxy extends BinderInvocationStub {
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             String packageName = (String) args[0];
             int flags = MethodParameterUtils.toIntValue(args[1]);
+            // Patch 91: context at the TOP (this hook never set one) —
+            // same reason as GetPackageInfo: the audit line must name
+            // the queried package on every path, including the deny.
+            HookAudit.setCallContext("pkg=" + packageName + " flags=" + flags);
 //            if (ClientSystemEnv.isFakePackage(packageName)) {
 //                packageName = BlackBoxCore.getHostPkg();
 //            }
+            // Patch 91, Diagnostics #26: the SAME top exemption as
+            // GetPackageInfo — WebView / Trichrome packages never get
+            // a virtual or fake record here either; the framework
+            // loads the real WebView APK through this record
+            // (sourceDir / nativeLibraryDir), so only the REAL host
+            // record is load-bearing. Null/throw falls through to
+            // the normal chain below.
+            if (AppSystemEnv.isWebViewPackage(packageName)) {
+                try {
+                    Object real = method.invoke(who, args);
+                    if (real != null) {
+                        return real;
+                    }
+                } catch (Throwable ignored) {
+                    // Fall through to the normal chain below.
+                }
+            }
             // Patch 72 (R25): host-package guard, same reason as
             // GetPackageInfo (change 1b) — the service's host-pkg
             // branch would answer the REAL host ApplicationInfo.
-            if (BlackBoxCore.getHostPkg().equals(packageName)) {
+            // Patch 91, Diagnostics #26 — Chromium carve-out: same
+            // as GetPackageInfo; Chromium's AwContents init queries
+            // the embedding package, and a null ApplicationInfo
+            // there breaks WebView init the same way.
+            if (BlackBoxCore.getHostPkg().equals(packageName) && !isChromiumInitCaller()) {
                 Slog.d(TAG, "R25 deny getApplicationInfo (host package): " + packageName);
                 return null;
             }
@@ -520,6 +609,20 @@ public class IPackageManagerProxy extends BinderInvocationStub {
             }
             if (AppSystemEnv.isHostVisiblePackage(packageName)) {
                 return method.invoke(who, args);
+            }
+            // Patch 91, Diagnostics #26 — last-resort safety net,
+            // same as GetPackageInfo: the caller's own package
+            // (virtual embedding app) gets one direct host-PM ask
+            // before answering null.
+            if (packageName != null && packageName.equals(BActivityThread.getAppPackageName())) {
+                try {
+                    Object own = method.invoke(who, args);
+                    if (own != null) {
+                        return own;
+                    }
+                } catch (Throwable ignored) {
+                    // Fall through to null.
+                }
             }
             return null;
         }

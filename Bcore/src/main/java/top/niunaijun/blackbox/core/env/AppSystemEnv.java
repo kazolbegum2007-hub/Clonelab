@@ -108,6 +108,26 @@ public class AppSystemEnv {
         sSystemPackages.add("com.google.android.webview.beta");
         sSystemPackages.add("com.google.android.webview.canary");
         sSystemPackages.add("com.android.webview");
+        // Patch 91, Diagnostics #26: Trichrome was missing here, so
+        // isHostVisiblePackage() (isOpenPackage) was false for it and
+        // the GetPackageInfo / GetApplicationInfo host-visible
+        // fall-through never fired — the top isWebViewPackage
+        // exemption was Trichrome's only REAL path. Adding the 4
+        // Trichrome names makes the fall-through a second REAL path
+        // for it. Consumer check (2026-12-08): sSystemPackages is
+        // read only by isOpenPackage(), whose callers are
+        // isHostVisiblePackage() (PM fall-throughs + the
+        // ProfileFakeCheck diagnostic) and the resolveIntent /
+        // resolveService / startService / bindService pass-through
+        // gates — Trichrome declares no activities, services or
+        // intent filters, so no new resolution or launch appears;
+        // installed lists already hide WebView + Trichrome via
+        // isWebViewPackage (BPackageManagerService), so nothing is
+        // newly shown there either.
+        sSystemPackages.add("com.google.android.trichrome_library");
+        sSystemPackages.add("com.google.android.trichrome_library.beta");
+        sSystemPackages.add("com.google.android.trichrome_library.dev");
+        sSystemPackages.add("com.google.android.trichrome_library.canary");
         sSystemPackages.add("com.android.camera");
         sSystemPackages.add("com.android.talkback");
         sSystemPackages.add("com.miui.gallery");
