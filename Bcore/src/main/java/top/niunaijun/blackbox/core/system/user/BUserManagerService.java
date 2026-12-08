@@ -15,11 +15,13 @@ import java.util.HashMap;
 import java.util.List;
 
 import top.niunaijun.blackbox.core.env.BEnvironment;
+import top.niunaijun.blackbox.core.system.BlackBoxSystem;
 import top.niunaijun.blackbox.core.system.ISystemService;
 import top.niunaijun.blackbox.core.system.accounts.BAccountManagerService;
 import top.niunaijun.blackbox.core.system.pm.BPackageManagerService;
 import top.niunaijun.blackbox.utils.CloseUtils;
 import top.niunaijun.blackbox.utils.FileUtils;
+import top.niunaijun.blackbox.utils.Slog;
 
 /**
  * Created by Milk on 4/22/21.
@@ -59,12 +61,34 @@ public class BUserManagerService extends IBUserManagerService.Stub implements IS
 
     @Override
     public BUserInfo createUser(int userId) throws RemoteException {
+        BUserInfo created;
         synchronized (mUserLock) {
             if (exists(userId)) {
                 return getUserInfo(userId);
             }
-            return createUserLocked(userId);
+            created = createUserLocked(userId);
         }
+        // Patch 90: a virtual user created AFTER startup gets the
+        // pre-install packages (WebView + Trichrome) too, or its
+        // clones hit the same MissingWebViewPackageException. The hook
+        // lives here in createUser() — NOT inside createUserLocked(),
+        // which also runs under mUserLock during the startup scan
+        // (scanUserL loads persisted users straight into mUsers; those
+        // are covered by BlackBoxSystem.startup() instead). Installed
+        // OUTSIDE mUserLock: installPackageAsUser takes mInstallLock
+        // and can call back into createUser for a missing user — the
+        // user exists by now, so that call returns immediately and
+        // cannot recurse. Phantom ids (USER_ALL = -1) never get
+        // packages. Failures are logged, never thrown: user creation
+        // must not fail because a WebView variant is absent.
+        if (userId >= 0) {
+            try {
+                BlackBoxSystem.installPreInstallPackagesForUser(userId);
+            } catch (Throwable t) {
+                Slog.e("BUserManagerService", "P90 pre-install for new user " + userId + " failed", t);
+            }
+        }
+        return created;
     }
 
     @Override

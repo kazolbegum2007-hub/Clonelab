@@ -65,7 +65,8 @@ import top.niunaijun.blackbox.core.system.ISystemService;
 import top.niunaijun.blackbox.core.system.ProcessRecord;
 import top.niunaijun.blackbox.core.system.pm.BPackageManagerService;
 import top.niunaijun.blackbox.core.system.pm.PackageMonitor;
-import top.niunaijun.blackbox.core.system.user.BUserHandle;
+import top.niunaijun.blackbox.core.system.user.BUserInfo;
+import top.niunaijun.blackbox.core.system.user.BUserManagerService;
 import top.niunaijun.blackbox.utils.ArrayUtils;
 import top.niunaijun.blackbox.utils.CloseUtils;
 import top.niunaijun.blackbox.utils.FileUtils;
@@ -1579,9 +1580,21 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
         if (packageName != null) {
             intent.setPackage(packageName);
         }
-        generateServicesMap(
-                mPms.queryIntentServices(intent, PackageManager.GET_META_DATA, BUserHandle.USER_ALL),
-                mAuthenticatorCache.authenticators, new RegisteredServicesParser());
+        // Patch 90: this used to query with BUserHandle.USER_ALL (-1),
+        // which only resolved services because
+        // BPackageSettings.readUserState forced installed=true for -1.
+        // That lie is removed in this patch (it is what made Patch 89's
+        // never-retried WebView install look "installed"), so USER_ALL
+        // would now resolve nothing and the authenticator cache would
+        // come up empty. Query each REAL virtual user instead
+        // (getUsers() filters id >= 0); generateServicesMap merges by
+        // account type, so the same authenticator in several users
+        // lands once, as before.
+        for (BUserInfo user : BUserManagerService.get().getUsers()) {
+            generateServicesMap(
+                    mPms.queryIntentServices(intent, PackageManager.GET_META_DATA, user.id),
+                    mAuthenticatorCache.authenticators, new RegisteredServicesParser());
+        }
     }
 
     private void generateServicesMap(List<ResolveInfo> services, Map<String, AuthenticatorInfo> map,

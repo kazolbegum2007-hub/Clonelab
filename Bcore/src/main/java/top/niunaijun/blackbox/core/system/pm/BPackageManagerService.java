@@ -569,6 +569,32 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
     @Override
     public InstallResult installPackageAsUser(String file, InstallOption option, int userId) {
         synchronized (mInstallLock) {
+            // Patch 90: USER_ALL (-1) is not a real user — expand it to
+            // every real virtual user (getUsers() filters id >= 0).
+            // Installing for -1 stored installed=true only under the
+            // phantom user -1, which no clone ever runs as (Patch 89's
+            // WebView failure, Diagnostics #25). Returns the last
+            // success, or the first error when every user failed.
+            if (userId == BUserHandle.USER_ALL) {
+                Slog.d(TAG, "P90 installPackageAsUser: expanding USER_ALL to real users");
+                InstallResult lastOk = null;
+                InstallResult firstErr = null;
+                for (BUserInfo user : BUserManagerService.get().getUsers()) {
+                    InstallResult r = installPackageAsUserLocked(file, option, user.id);
+                    if (r != null && r.success) {
+                        lastOk = r;
+                    } else if (firstErr == null) {
+                        firstErr = r;
+                    }
+                }
+                if (lastOk != null) {
+                    return lastOk;
+                }
+                if (firstErr != null) {
+                    return firstErr;
+                }
+                return new InstallResult().installError("no real virtual user exists");
+            }
             return installPackageAsUserLocked(file, option, userId);
         }
     }
@@ -722,6 +748,14 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
     }
 
     private InstallResult installPackageAsUserLocked(String file, InstallOption option, int userId) {
+        // Patch 90: USER_ALL (-1) is not a real user — refuse outright.
+        // The old code fell through to createUser(-1) below and stored
+        // installed=true only under the phantom user -1 (Patch 89's
+        // WebView failure). USER_ALL must be expanded by
+        // installPackageAsUser() above, never reach this method.
+        if (userId == BUserHandle.USER_ALL) {
+            return new InstallResult().installError("USER_ALL (-1) is not a real user; refusing install");
+        }
         long l = System.currentTimeMillis();
         InstallResult result = new InstallResult();
         File apkFile = null;

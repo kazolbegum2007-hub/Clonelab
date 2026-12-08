@@ -265,9 +265,20 @@ public final class ProfileFakeCheck {
         return t;
     }
 
-    /** One package: the hook's decision chain, logged with its source. */
+    /** One package: the hook's decision chain, logged with its source.
+     * Patch 90: mirrors the hook's WebView exemption FIRST — the hook
+     * returns the REAL host record for WebView before consulting the
+     * virtual PM, so this check must report REAL for WebView before
+     * the virtual-record / fake branches below (a virtual record
+     * exists for WebView once Patch 90's per-user pre-install runs,
+     * but the hook does not return it). */
     private static void checkPackage(StringBuilder out, String packageName, int userId, int flag) {
         String label = "getPackageInfo " + packageName + " flags=" + flag;
+        if (AppSystemEnv.isWebViewPackage(packageName)) {
+            out.append("REAL | ").append(label)
+                    .append(" | host fall-through (Patch 90: WebView is never faked)\n");
+            return;
+        }
         try {
             PackageInfo virtual = null;
             try {

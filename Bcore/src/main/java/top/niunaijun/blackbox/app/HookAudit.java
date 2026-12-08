@@ -23,6 +23,7 @@ import black.android.content.pm.BRParceledListSlice;
 
 import top.niunaijun.blackbox.BlackBoxCore;
 import top.niunaijun.blackbox.core.GmsCore;
+import top.niunaijun.blackbox.core.env.AppSystemEnv;
 import top.niunaijun.blackbox.fake.frameworks.BLocationManager;
 import top.niunaijun.blackbox.utils.Md5Utils;
 import top.niunaijun.blackbox.utils.compat.ParceledListSliceCompat;
@@ -685,12 +686,30 @@ public class HookAudit {
                     PackageInfo expected = BlackBoxCore.getBPackageManager()
                             .getPackageInfo(info.packageName, 0, BActivityThread.getUserId());
                     if (expected == null) {
+                        // Patch 90: WebView's expected value is the REAL
+                        // host record, NOT the fake — the hook is
+                        // specified to return the host record for
+                        // WebView (IPackageManagerProxy.GetPackageInfo).
+                        // isFakePackageVersion CANNOT tell them apart:
+                        // the fake's version is parsed from the real
+                        // WebView UA, so the real record's versionName
+                        // / versionCode equal the fake's and it would
+                        // misread REAL as PROFILE. Distinguish on the
+                        // load-bearing flag instead: the fake carries
+                        // only FLAG_SYSTEM, the real host record carries
+                        // FLAG_INSTALLED (WebViewFactory requires it).
+                        // A WebView result without FLAG_INSTALLED is
+                        // the fake shape and still reads PROFILE.
+                        if (AppSystemEnv.isWebViewPackage(info.packageName)) {
+                            return info.applicationInfo == null
+                                    || (info.applicationInfo.flags & ApplicationInfo.FLAG_INSTALLED) == 0;
+                        }
                         // Patch 53: the profile-faked system packages
-                        // (WebView / Play Store / GMS) have no virtual
+                        // (Play Store / GMS) have no virtual
                         // record — the fake itself is the expected
                         // value, so an exact fake match reads PROFILE
-                        // and anything else (e.g. a host fall-through
-                        // for WebView) still reads REAL.
+                        // and anything else (e.g. a host fall-through)
+                        // still reads REAL.
                         return FakeSystemPackages.isFakePackageVersion(info);
                     }
                     if (!Objects.equals(info.versionName, expected.versionName)

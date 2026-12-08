@@ -11,7 +11,6 @@ import java.util.List;
 import java.util.Map;
 
 import top.niunaijun.blackbox.core.env.BEnvironment;
-import top.niunaijun.blackbox.core.system.user.BUserHandle;
 import top.niunaijun.blackbox.entity.pm.InstallOption;
 import top.niunaijun.blackbox.utils.CloseUtils;
 import top.niunaijun.blackbox.utils.FileUtils;
@@ -82,9 +81,18 @@ public class BPackageSettings implements Parcelable {
                 BXposedManagerService.get().isXPEnable()) {
             state.installed = true;
         }
-        if (userId == BUserHandle.USER_ALL) {
-            state.installed = true;
-        }
+        // Patch 90: the USER_ALL lie is REMOVED — the old block here
+        // forced installed=true for every userId == -1, so
+        // isInstalled(pkg, USER_ALL) always answered true and the
+        // startup guard never retried the install that had only ever
+        // landed under phantom user -1 (Patch 89's WebView failure,
+        // Diagnostics #25). A USER_ALL query now reads the stored
+        // state for -1 (installed only if something was really
+        // installed for -1 — i.e. the stale Patch 89 record, see
+        // NOT_DONE.md), and every real caller checks per real user.
+        // The one legitimate USER_ALL consumer,
+        // BAccountManagerService.loadAuthenticatorCache, was changed
+        // in this patch to query each real user instead.
         return state;
     }
 

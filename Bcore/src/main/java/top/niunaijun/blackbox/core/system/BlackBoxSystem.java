@@ -21,10 +21,12 @@ import top.niunaijun.blackbox.core.system.os.BStorageManagerService;
 import top.niunaijun.blackbox.core.system.pm.BPackageInstallerService;
 import top.niunaijun.blackbox.core.system.pm.BPackageManagerService;
 import top.niunaijun.blackbox.core.system.pm.BXposedManagerService;
-import top.niunaijun.blackbox.core.system.user.BUserHandle;
+import top.niunaijun.blackbox.core.system.user.BUserInfo;
 import top.niunaijun.blackbox.core.system.user.BUserManagerService;
 import top.niunaijun.blackbox.entity.pm.InstallOption;
+import top.niunaijun.blackbox.entity.pm.InstallResult;
 import top.niunaijun.blackbox.utils.FileUtils;
+import top.niunaijun.blackbox.utils.Slog;
 
 import static top.niunaijun.blackbox.core.env.BEnvironment.EMPTY_JAR;
 import static top.niunaijun.blackbox.core.env.BEnvironment.JUNIT_JAR;
@@ -74,17 +76,57 @@ public class BlackBoxSystem {
             service.systemReady();
         }
 
-        List<String> preInstallPackages = AppSystemEnv.getPreInstallPackages();
-        for (String preInstallPackage : preInstallPackages) {
-            try {
-                if (!BPackageManagerService.get().isInstalled(preInstallPackage, BUserHandle.USER_ALL)) {
-                    PackageInfo packageInfo = BlackBoxCore.getPackageManager().getPackageInfo(preInstallPackage, 0);
-                    BPackageManagerService.get().installPackageAsUser(packageInfo.applicationInfo.sourceDir, InstallOption.installBySystem(), BUserHandle.USER_ALL);
-                }
-            } catch (PackageManager.NameNotFoundException ignored) {
-            }
+        // Patch 90: install the pre-install packages (WebView +
+        // Trichrome) for every REAL virtual user — getUsers() already
+        // filters id >= 0, so the phantom user -1 is never a target.
+        // Patch 89 passed BUserHandle.USER_ALL (-1) here: the install
+        // then stored installed=true only under the phantom user -1,
+        // Mako (user 0) never saw the package, and the USER_ALL lie in
+        // BPackageSettings.readUserState made the guard report
+        // "installed" forever, so the install was never retried
+        // (Diagnostics #25 — getPackageInfo still returned the P53
+        // fake). A fresh install with no user yet installs nothing
+        // here; that user gets the packages when it is created
+        // (BUserManagerService.createUser calls the helper below).
+        for (BUserInfo user : BUserManagerService.get().getUsers()) {
+            installPreInstallPackagesForUser(user.id);
         }
         initJarEnv();
+    }
+
+    /**
+     * Patch 90: install every pre-install package (WebView + Trichrome,
+     * see AppSystemEnv.getPreInstallPackages()) for ONE real virtual
+     * user. Shared by startup() above and by
+     * BUserManagerService.createUser(), so a user created after startup
+     * gets the packages too. Per-package try/catch + Slog on both
+     * paths: this path had ZERO logging before, so a silent install
+     * failure was indistinguishable from "not installed on host"
+     * (Patch 89's failure mode). Names absent from the host are
+     * skipped (NameNotFoundException); an already-installed package
+     * is skipped via the per-real-user isInstalled guard.
+     */
+    public static void installPreInstallPackagesForUser(int userId) {
+        for (String preInstallPackage : AppSystemEnv.getPreInstallPackages()) {
+            try {
+                if (BPackageManagerService.get().isInstalled(preInstallPackage, userId)) {
+                    continue;
+                }
+                PackageInfo packageInfo = BlackBoxCore.getPackageManager().getPackageInfo(preInstallPackage, 0);
+                InstallResult result = BPackageManagerService.get().installPackageAsUser(
+                        packageInfo.applicationInfo.sourceDir, InstallOption.installBySystem(), userId);
+                if (result != null && result.success) {
+                    Slog.d("BlackBoxSystem", "P90 pre-install ok: " + preInstallPackage + " (user " + userId + ")");
+                } else {
+                    Slog.e("BlackBoxSystem", "P90 pre-install FAILED: " + preInstallPackage
+                            + " (user " + userId + "): " + (result == null ? "null result" : result.msg));
+                }
+            } catch (PackageManager.NameNotFoundException e) {
+                Slog.d("BlackBoxSystem", "P90 pre-install skip (absent on host): " + preInstallPackage);
+            } catch (Throwable t) {
+                Slog.e("BlackBoxSystem", "P90 pre-install error: " + preInstallPackage + " (user " + userId + ")", t);
+            }
+        }
     }
 
     private void initJarEnv() {

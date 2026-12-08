@@ -206,6 +206,35 @@ public class IPackageManagerProxy extends BinderInvocationStub {
                 Slog.d(TAG, "R25 deny getPackageInfo (host package): " + packageName);
                 return null;
             }
+            // Patch 90 (PRIMARY FIX — Diagnostics #25): WebView provider
+            // packages NEVER get a virtual or fake record. Patch 89
+            // meant the real install to make this hook return the real
+            // record, but the install went to phantom user -1, so the
+            // virtual lookup returned null and the P53 fake below
+            // answered instead (v124.0.6562.72, fictional sourceDir,
+            // no FLAG_INSTALLED / signatures / metaData) — and
+            // WebViewFactory threw MissingWebViewPackageException.
+            // A factory-level hook cannot conjure a loadable provider
+            // from that fake; the ONLY correct answer is the REAL host
+            // record, which the host-visible fall-through already
+            // returns (webview is host-visible, AppSystemEnv).
+            // So: exempt every WebView package (isWebViewPackage —
+            // all 10 provider + Trichrome names) up front, before
+            // the virtual-PM consult. If the host has no such
+            // provider (variant absent), invoke returns null and the
+            // chain below runs — with the P53 / common fakes still
+            // skipped for WebView, so the answer is null ("not
+            // installed"), never a fake.
+            if (AppSystemEnv.isWebViewPackage(packageName)) {
+                try {
+                    Object real = method.invoke(who, args);
+                    if (real != null) {
+                        return real;
+                    }
+                } catch (Throwable ignored) {
+                    // Fall through to the normal chain below.
+                }
+            }
             // Patch 41: the audit line for getPackageInfo could not say
             // WHICH package was queried (value was just
             // PackageInfo{...}) — attach pkg + flags; the dispatcher
@@ -247,7 +276,14 @@ public class IPackageManagerProxy extends BinderInvocationStub {
             // here; the calling app's own package is never one of
             // them, so its identity is never faked. Null falls
             // through to the old host-visible / null behaviour.
-            PackageInfo fakeInfo = FakeSystemPackages.getFakePackageInfo(packageName);
+            // Patch 90: WebView is EXEMPT from this fake (second layer
+            // under the top-of-hook exemption above, for the path
+            // where the host call returned null) — the fake is what
+            // broke WebViewFactory in Diagnostics #25.
+            PackageInfo fakeInfo = null;
+            if (!AppSystemEnv.isWebViewPackage(packageName)) {
+                fakeInfo = FakeSystemPackages.getFakePackageInfo(packageName);
+            }
             if (fakeInfo != null) {
                 return fakeInfo;
             }
@@ -264,7 +300,12 @@ public class IPackageManagerProxy extends BinderInvocationStub {
             // P53 fakes were already returned above and take
             // precedence where they overlap (all three P53 names
             // are in the list, but their P53 record wins).
-            if (packageName != null && !packageName.isEmpty()) {
+            // Patch 90: WebView is EXEMPT from the generic fake too —
+            // com.google.android.webview IS on the common-packages
+            // list, so without this guard it would get a hash fake
+            // here once the P53 fake is skipped above.
+            if (packageName != null && !packageName.isEmpty()
+                    && !AppSystemEnv.isWebViewPackage(packageName)) {
                 PackageInfo common = FakeSystemPackages.getCommonFakePackageInfo(packageName);
                 if (common != null) {
                     return common;
@@ -451,9 +492,14 @@ public class IPackageManagerProxy extends BinderInvocationStub {
             // only data: the framework loads an app's code from
             // the PM record of the app being launched, never from
             // a record a caller queried about another package.
+            // Patch 90: the WebView exception now covers ALL WebView /
+            // Trichrome packages (isWebViewPackage), not just
+            // com.google.android.webview — the same fictional-sourceDir
+            // reason applies to every provider variant, and the
+            // generic fake below must not reach them either.
             PackageInfo fakeInfo = FakeSystemPackages.getFakePackageInfo(packageName);
             if (fakeInfo != null && fakeInfo.applicationInfo != null
-                    && !FakeSystemPackages.WEBVIEW_PACKAGE.equals(packageName)) {
+                    && !AppSystemEnv.isWebViewPackage(packageName)) {
                 return fakeInfo.applicationInfo;
             }
             // Patch 73: a listed common package gets the generic
@@ -466,7 +512,7 @@ public class IPackageManagerProxy extends BinderInvocationStub {
             // launchable from it; returning the record only answers
             // "installed?" queries.
             if (packageName != null
-                    && !FakeSystemPackages.WEBVIEW_PACKAGE.equals(packageName)) {
+                    && !AppSystemEnv.isWebViewPackage(packageName)) {
                 PackageInfo common = FakeSystemPackages.getCommonFakePackageInfo(packageName);
                 if (common != null && common.applicationInfo != null) {
                     return common.applicationInfo;
