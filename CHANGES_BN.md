@@ -5,6 +5,39 @@
 একটাই জিপ। রেপো রুটে আনজিপ করলেই Replace / Add হয়ে যাবে। ভেতরে
 `Clonelab-main/Clonelab-main/` নেস্টেড ফোল্ডার নেই।
 
+## Patch 98 — Task-ক্লিক ক্র্যাশ লুপ ফিক্স: null-intent NPE + START_STICKY (Diagnostics #15) (2026-12-08)
+
+## সৎ সীমা — প্রথমেই পড়ুন
+- **এই প্যাচ vivo PEM-কিল থামাবে না।** PEM সমস্যা আলাদা, এখনো খোলা (NOT_DONE.md দেখুন) — এই প্যাচ ঠিক করে শুধু Diagnostics #15-র ক্র্যাশ লুপ, যাতে Task ক্লিক করলেই Mako আর মরে না যায়।
+- **এই VM-এ কম্পাইল করা হয়নি** — JDK/SDK/NDK নেই। আসল প্রমাণ ফোনের সবুজ extract-triggered বিল্ড + লগ।
+
+## কেন — Diagnostics #15-র প্রমাণ, এক লাইনে
+- Diagnostics #15 (2026-12-08 21:45, Pixel 7a): **৪টা একদম একই FATAL, ১০ সেকেন্ডে** (21:45:11/13/17/21) — সবই `com.clonelab.app:p0`, সবই: `RuntimeException: Unable to start service ProxyService$P0 with null: NPE at Intent.getParcelableExtra` — `ProxyServiceRecord.create:41` ← `AppServiceDispatcher.onStartCommand:79` ← `ProxyService.onStartCommand:35`। মেকানিজম: সিস্টেম START_STICKY সার্ভিসকে `:pN` কিলের পর **null intent** দিয়ে রিস্টার্ট করে; `create()` সেটা dereference করে → NPE → `:p0` মরে → সিস্টেম আবার রিস্টার্ট করে → লুপ। তাই Mako-তে আর ঢোকাই যাচ্ছিল না।
+- **Task ক্লিক আসলে কাজ করেছিল** — `Net.WebView.loadUrl | web.matchu.app` লাইন এসেছিল (P94-পরবর্তী যুগে প্রথম loadUrl) — কিন্তু ক্র্যাশ `:p0`-কে পেজ রেন্ডারের আগেই মেরে ফেলেছে, তাই পেজ-লোডের প্রমাণ এখনো বাকি।
+- **START_STICKY সিদ্ধান্ত — রাখা হয়েছে:** গার্ডসহ null রিস্টার্ট এখন নিরাপদ no-op (নিচে F1/F2), আর dispatcher থেকে NOT_STICKY ফেরত দিলে P95-র daemon-বাঁচানোর উদ্দেশ্য (কিলের পর সার্ভিস ফিরিয়ে আনা) নষ্ট হতো। `return START_STICKY;` হুবহু আছে।
+
+## কী বদলানো হয়েছে (ফাইল ধরে)
+- `Bcore/.../proxy/record/ProxyServiceRecord.java` — **F1 (মূল ফিক্স):** `create()`-এর মাথায় null গার্ড — intent null হলে null ফিল্ডের রেকর্ড ফেরত দেয় (`new ProxyServiceRecord(null, null, null, 0, 0)`) — কলারদের আগের `mServiceIntent`/`mServiceInfo` null চেক তখন নিরাপদ পথ নেয়। ctor অর্ডার ফাইল থেকে যাচাই করা (Intent, ServiceInfo, IBinder, userId, startId)।
+- `Bcore/.../app/dispatcher/AppServiceDispatcher.java` — **F2:** `onStartCommand`-এর মাথায় স্পষ্ট গার্ড — proxyIntent null হলে `Log.w(TAG, "onStartCommand: null intent (sticky restart after kill), ignoring")` লগ করে `START_NOT_STICKY` ফেরত, `create()`-এ পৌঁছানোর আগেই। নতুন import শুধু একটাই: `android.util.Log` (TAG আগেই ছিল)। **F4:** `peekService`-এর মাথায় `if (intent == null) return null;` — null `FilterComparison` ম্যাপ লুকআপে NPE করত। **O1 (হার্ডেনিং):** `getOrCreateService` আগে try-র বাইরে ডাকা হতো — সার্ভিস-তৈরির ব্যর্থতা একই "Unable to start service" FATAL ফেলত। `onStartCommand`-এ কলটা এখন বিদ্যমান try-র ভেতরে (ব্যর্থতা → লগ + START_NOT_STICKY); `onBind`-এ নিজের try/catch-এ মোড়া (ব্যর্থতা → লগ + null) — `onBind`-এ বিদ্যমান try-তে সরাসরি ঢোকানো যায়নি, কারণ `service` লোকাল try-র পরে ব্যবহৃত হয় (Java definite-assignment)।
+- `Bcore/.../proxy/ProxyService.java` — **F3:** P95-র ভুল কমেন্ট বদলে সঠিকটা লেখা — null intent এখন নিরাপদ (F1-র null রেকর্ড + F2-র গার্ড), তাই sticky রিস্টার্ট harmless no-op। `return START_STICKY;` বদলানো হয়নি।
+- `Bcore/.../utils/compat/BundleCompat.java` — **H1:** `getBinder(Intent, String)`-এ null intent গার্ড — `intent.getBundleExtra` NPE করত (F1-র আগে এই পথেই ক্র্যাশ হতো)।
+- `Bcore/.../core/system/pm/BPackageManagerService.java` — **H2:** `queryIntentServicesInternal`-এ null intent গার্ড (`return null`) — `intent.getComponent()` NPE করত।
+- `Bcore/.../core/system/am/ActiveServices.java` — **H3:** `stopService`-এর মাথায় null intent গার্ড (`return 0`) — `findRunningServiceRecord` NPE করত।
+- `Bcore/.../proxy/record/ProxyActivityRecord.java` — **R1 (একরূপতা):** `create()`-এর মাথায় null গার্ড — `new ProxyActivityRecord(0, null, null, null)` (ctor অর্ডার ফাইল থেকে যাচাই করা)।
+- `Bcore/.../proxy/record/ProxyBroadcastRecord.java` — **R2:** `create()`-এর মাথায় null গার্ড — `new ProxyBroadcastRecord(null, 0)`।
+- `Bcore/.../proxy/record/ProxyPendingRecord.java` — **R3:** `create()`-এর মাথায় null গার্ড — `new ProxyPendingRecord(null, 0)`।
+
+## যা বদলানো হয়নি (P97 আচরণ)
+- P97-র ৬৪ KiB হিপ + ৪ MiB স্ট্যাক + try/catch, P96-র `!/` fallback + NPE গার্ড, P95 Daemon/MemorySampler/Watchdog, P94 DNS, P92 strip, P91 carve-out — সব হুবহু আছে (ডিফে যাচাই করা)।
+- PEM/মেমরি সমস্যা, task/credit — ছোঁয়া হয়নি, NOT_DONE.md দেখুন।
+
+## ফোনে যাচাই করার তালিকা
+1. জিপ আপলোড করো — সবুজ **extract-triggered** GitHub Actions বিল্ড দেখো (upload-triggered রানের সবুজ বিল্ড প্রমাণ নয়)।
+2. নতুন CloneLab ইনস্টল করো, "Photos and videos" পারমিশন আবার দাও, CloneLab রিস্টার্ট করো।
+3. Mako খোলো — **Mako খোলা থাকতে হবে, ক্র্যাশ ছাড়া।** লগইন করো।
+4. Task / credit-score খোলো — **পেজ লোড হতে হবে** (এটাই Diagnostics #15-র আসল পরীক্ষা — আগে ক্র্যাশ পেজের আগেই মারত)।
+5. Diagnostics এক্সপোর্ট করো — দেখতে হবে: (ক) **নতুন কোনো FATAL / "Unable to start service" / NPE নেই**, (খ) null-intent রিস্টার্ট হলে `onStartCommand: null intent (sticky restart after kill), ignoring` লাইন থাকতে পারে — সেটা স্বাভাবিক, ক্র্যাশ নয়, (গ) `:p0` স্থিতিশীল।
+
 ## Patch 97 — MakoGate SIGSEGV রিগ্রেশন ফিক্স (Diagnostics #12) — জরুরি (2026-12-08)
 
 ## সৎ সীমা — প্রথমেই পড়ুন

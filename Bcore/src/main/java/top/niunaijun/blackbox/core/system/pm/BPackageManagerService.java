@@ -163,6 +163,8 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
     }
 
     private List<ResolveInfo> queryIntentServicesInternal(Intent intent, String resolvedType, int flags, int userId) {
+        // Patch 98: a null intent is "no services", not a crash.
+        if (intent == null) return null;
         ComponentName comp = intent.getComponent();
         if (comp == null) {
             if (intent.getSelector() != null) {

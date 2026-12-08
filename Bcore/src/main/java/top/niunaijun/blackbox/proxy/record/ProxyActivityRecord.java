@@ -52,6 +52,9 @@ public class ProxyActivityRecord {
     }
 
     public static ProxyActivityRecord create(Intent intent) {
+        // Patch 98: null intent means "no target activity" — same
+        // pattern as ProxyServiceRecord.create.
+        if (intent == null) return new ProxyActivityRecord(0, null, null, null);
         int userId = intent.getIntExtra("_B_|_user_id_", 0);
         ActivityInfo activityInfo = intent.getParcelableExtra("_B_|_activity_info_");
         String token = intent.getStringExtra(KEY_TARGET_TOKEN);

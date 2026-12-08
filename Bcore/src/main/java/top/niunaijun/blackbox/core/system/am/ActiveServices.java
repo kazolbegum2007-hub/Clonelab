@@ -77,6 +77,9 @@ public class ActiveServices {
     }
 
     public int stopService(Intent intent, String resolvedType, int userId) {
+        // Patch 98: a null intent stops nothing — return 0 (not
+        // started) instead of NPE-ing in findRunningServiceRecord.
+        if (intent == null) return 0;
 //        ResolveInfo resolveInfo = resolveService(intent, resolvedType, userId);
         synchronized (mRunningServiceRecords) {
             RunningServiceRecord runningServiceRecord = findRunningServiceRecord(intent);

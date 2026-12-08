@@ -35,10 +35,11 @@ public class ProxyService extends Service {
         AppServiceDispatcher.get().onStartCommand(intent, flags, startId);
         // Patch 95 (Phase 2 F13): START_STICKY — the system restarts
         // the :pN stub service (with a null intent) after killing it,
-        // instead of dropping it. AppServiceDispatcher.onStartCommand
-        // tolerates a null intent (ProxyServiceRecord.create returns a
-        // record with null mServiceIntent -> START_NOT_STICKY there),
-        // so a sticky restart cannot crash the dispatcher.
+        // instead of dropping it. Patch 98: a null intent is now safe —
+        // ProxyServiceRecord.create(null) returns a record with null
+        // mServiceIntent/mServiceInfo, and AppServiceDispatcher
+        // .onStartCommand returns START_NOT_STICKY for it before doing
+        // any work, so a sticky restart is a harmless no-op.
         return START_STICKY;
     }
 

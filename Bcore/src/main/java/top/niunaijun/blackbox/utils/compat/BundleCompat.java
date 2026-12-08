@@ -45,6 +45,12 @@ public class BundleCompat {
     }
 
     public static IBinder getBinder(Intent intent, String key) {
+        // Patch 98: null intent means "no bundle", not a crash —
+        // ProxyServiceRecord.create(null) used to reach here via
+        // intent.getBundleExtra and NPE.
+        if (intent == null) {
+            return null;
+        }
         Bundle bundle = intent.getBundleExtra(key);
         if (bundle != null) {
             return getBinder(bundle, "binder");

@@ -38,6 +38,14 @@ public class ProxyServiceRecord {
     }
 
     public static ProxyServiceRecord create(Intent intent) {
+        // Patch 98: a START_STICKY stub service is restarted by the
+        // system with a null intent after its process was killed.
+        // A null intent means "no target service", not a crash: return
+        // a record with null fields, so the callers' existing
+        // mServiceIntent/mServiceInfo null checks take the safe path.
+        if (intent == null) {
+            return new ProxyServiceRecord(null, null, null, 0, 0);
+        }
         Intent target = intent.getParcelableExtra("_B_|_target_");
         ServiceInfo serviceInfo = intent.getParcelableExtra("_B_|_service_info_");
         int userId = intent.getIntExtra("_B_|_user_id_", 0);

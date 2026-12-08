@@ -6,6 +6,7 @@ import android.content.pm.ServiceInfo;
 import android.content.res.Configuration;
 import android.os.Handler;
 import android.os.IBinder;
+import android.util.Log;
 
 import java.util.HashMap;
 import java.util.Map;
@@ -50,7 +51,16 @@ public class AppServiceDispatcher {
 
 //        Log.d(TAG, "onBind: " + component.toString());
 
-        Service service = getOrCreateService(serviceRecord);
+        // Patch 98 (O1): getOrCreateService used to run outside the
+        // try below — a service-creation failure threw the same
+        // "Unable to start service" FATAL family. Now it logs and
+        // returns null, like a failed bind.
+        Service service = null;
+        try {
+            service = getOrCreateService(serviceRecord);
+        } catch (Throwable e) {
+            e.printStackTrace();
+        }
         if (service == null)
             return null;
         intent.setExtrasClassLoader(service.getClassLoader());
@@ -76,19 +86,31 @@ public class AppServiceDispatcher {
     }
 
     public int onStartCommand(Intent proxyIntent, int flags, int startId) {
+        // Patch 98: START_STICKY restart after a :pN kill re-delivers a
+        // null intent. Never let it reach create() — log and take the
+        // existing no-service path. (create() is also null-safe now;
+        // this is the explicit guard at the crash site.)
+        if (proxyIntent == null) {
+            Log.w(TAG, "onStartCommand: null intent (sticky restart after kill), ignoring");
+            return START_NOT_STICKY;
+        }
         ProxyServiceRecord stubRecord = ProxyServiceRecord.create(proxyIntent);
         if (stubRecord.mServiceIntent == null || stubRecord.mServiceInfo == null) {
             return START_NOT_STICKY;
         }
 
 //        Log.d(TAG, "onStartCommand: " + component.toString());
-        Service service = getOrCreateService(stubRecord);
-        if (service == null)
-            return START_NOT_STICKY;
-        stubRecord.mServiceIntent.setExtrasClassLoader(service.getClassLoader());
-        ServiceRecord record = findRecord(stubRecord.mServiceIntent);
-        record.setStartId(stubRecord.mStartId);
+        // Patch 98 (O1): getOrCreateService used to run outside the
+        // try below — a service-creation failure threw the same
+        // "Unable to start service" FATAL family. It now runs inside
+        // the try, so a failure logs and returns START_NOT_STICKY.
         try {
+            Service service = getOrCreateService(stubRecord);
+            if (service == null)
+                return START_NOT_STICKY;
+            stubRecord.mServiceIntent.setExtrasClassLoader(service.getClassLoader());
+            ServiceRecord record = findRecord(stubRecord.mServiceIntent);
+            record.setStartId(stubRecord.mStartId);
             int i = service.onStartCommand(stubRecord.mServiceIntent, flags, stubRecord.mStartId);
             BlackBoxCore.getBActivityManager().onStartCommand(proxyIntent, stubRecord.mUserId);
             return i;
@@ -189,6 +211,9 @@ public class AppServiceDispatcher {
     }
 
     public IBinder peekService(Intent intent) {
+        // Patch 98: null intent means "no service" — a null
+        // FilterComparison would NPE inside findRecord's map lookup.
+        if (intent == null) return null;
         ServiceRecord record = findRecord(intent);
         if (record == null) {
             return null;
