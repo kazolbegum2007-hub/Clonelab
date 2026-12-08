@@ -350,15 +350,43 @@ public class IWifiManagerProxy extends BinderInvocationStub {
             // above used to reach the dispatcher, which runs the REAL
             // call and leaks the real local IP / gateway / DNS.
             try {
+                // Patch 94: the real DHCP reply's DNS servers — read
+                // ONLY dns1/dns2 (network config, not identity; the
+                // system resolver already uses them). The real IP /
+                // gateway / server address are never used and never
+                // returned. If the real call fails, dns1/dns2 stay the
+                // gateway (the old behaviour).
+                int realDns1 = 0;
+                int realDns2 = 0;
+                try {
+                    Object realResult = method.invoke(who, args);
+                    if (realResult instanceof DhcpInfo) {
+                        DhcpInfo realDhcp = (DhcpInfo) realResult;
+                        realDns1 = realDhcp.dns1;
+                        realDns2 = realDhcp.dns2;
+                    }
+                } catch (Throwable ignored) {
+                    // Real DHCP unreadable — gateway-only DNS stands.
+                }
                 String ip = VirtualUserSettings.effectiveLocalIp(VirtualUserSettings.getLocalIp());
                 String gateway = gatewayOf(ip);
+                int gatewayInt = GetConnectionInfo.ip2Int(gateway);
                 DhcpInfo dhcp = new DhcpInfo();
                 dhcp.ipAddress = GetConnectionInfo.ip2Int(ip);
-                dhcp.gateway = GetConnectionInfo.ip2Int(gateway);
+                dhcp.gateway = gatewayInt;
                 dhcp.netmask = GetConnectionInfo.ip2Int("255.255.255.0");
-                dhcp.dns1 = GetConnectionInfo.ip2Int(gateway);
-                dhcp.dns2 = GetConnectionInfo.ip2Int(gateway);
-                dhcp.serverAddress = GetConnectionInfo.ip2Int(gateway);
+                dhcp.dns1 = gatewayInt;
+                dhcp.dns2 = gatewayInt;
+                // Patch 94: keep the gateway as dns1 (unchanged) and
+                // serve the real primary DNS as dns2 when it exists and
+                // differs — so an app that reads DNS from DhcpInfo gets
+                // a working server, not only the gateway.
+                if (realDns1 != 0 && realDns1 != gatewayInt) {
+                    dhcp.dns2 = realDns1;
+                } else if (realDns2 != 0 && realDns2 != gatewayInt) {
+                    dhcp.dns2 = realDns2;
+                }
+                dhcp.serverAddress = gatewayInt;
                 dhcp.leaseDuration = 86400;
                 return dhcp;
             } catch (Throwable t) {

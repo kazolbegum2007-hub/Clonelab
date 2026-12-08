@@ -14,7 +14,6 @@ import java.net.InetAddress;
 import java.net.UnknownHostException;
 import java.util.ArrayList;
 import java.util.Collection;
-import java.util.Collections;
 import java.util.List;
 
 import black.android.net.BRIConnectivityManagerStub;
@@ -141,7 +140,24 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
                 addresses.add(newLinkAddress(fakeAddr, 24));
             }
             setLinkAddresses(fake, addresses);
-            setDnsServers(fake, Collections.singletonList(gatewayAddr));
+            // Patch 94: keep the REAL DNS servers — Patch 21 replaced
+            // them with a singleton [gateway], so the clone served only
+            // the profile gateway as its DNS. Chromium's built-in
+            // resolver reads its DNS servers from LinkProperties (not
+            // from the system resolver's net.dns*), so a gateway that
+            // does not answer DNS — or answers it differently from the
+            // real servers — makes the clone resolve differently from
+            // the real phone, while getaddrinfo (real net.dns*) keeps
+            // working: exactly Diagnostics #30's split (Mako's own
+            // network fine, WebView page spinning, Chromium's own DoH
+            // probe to an unreachable IPv6 DNS failing). The real
+            // servers go FIRST (they are the ones the system resolver
+            // proves work) and the gateway is appended only if absent
+            // (the Patch 21 fake-IP consistency is kept — the gateway
+            // is still present). Only DNS server addresses are
+            // preserved — link addresses, routes and interface are
+            // untouched, so no device identity leaks.
+            setDnsServers(fake, patch94DnsServers(real, gatewayAddr));
             // Patch 48: setRoutes(Collection) does not exist on this
             // phone's Android (Diagnostics #23, 23x
             // NoSuchMethodException), so the faked routes are added
@@ -213,6 +229,54 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
             }
             return null;
         }
+    }
+
+    /**
+     * Patch 94: DNS servers for a fake LinkProperties — the real
+     * servers first (in their real order), the profile gateway
+     * appended only if absent. When the real list is null/empty
+     * the gateway-only behaviour is kept. Never throws: any
+     * failure returns the gateway-only list.
+     */
+    private static List<InetAddress> patch94DnsServers(LinkProperties real, InetAddress gatewayAddr) {
+        List<InetAddress> dns = new ArrayList<>();
+        try {
+            List<InetAddress> realDns = real != null ? real.getDnsServers() : null;
+            if (realDns != null) {
+                for (InetAddress server : realDns) {
+                    if (server == null || dns.contains(server)) {
+                        continue;
+                    }
+                    dns.add(server);
+                }
+            }
+        } catch (Throwable ignored) {
+            // Real list unreadable — gateway-only stands below.
+        }
+        if (!dns.contains(gatewayAddr)) {
+            dns.add(gatewayAddr);
+        }
+        return dns;
+    }
+
+    /** Patch 94: "192.168.1.1,8.8.8.8" — for the audit context so the
+     * next Diagnostics proves which DNS list was served. Never throws. */
+    private static String patch94DnsSummary(List<InetAddress> dns) {
+        StringBuilder sb = new StringBuilder();
+        try {
+            for (InetAddress server : dns) {
+                if (server == null) {
+                    continue;
+                }
+                if (sb.length() > 0) {
+                    sb.append(',');
+                }
+                sb.append(server.getHostAddress());
+            }
+        } catch (Throwable ignored) {
+            // Summary is diagnostic only — an empty string stands.
+        }
+        return sb.toString();
     }
 
     /**
@@ -336,7 +400,30 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
                 Log.w(TAG, "Failed to add synthetic LinkAddress; returning null", t);
                 return null;
             }
+            // Patch 94: same DNS rule as fakeLinkProperties — the real
+            // DNS servers first (if the real object has any), the
+            // gateway appended if absent. Gateway-only when the real
+            // object is null or has no DNS list. One bad real server
+            // must not kill the synthetic, so each add is guarded.
             try {
+                if (real != null) {
+                    try {
+                        List<InetAddress> realDns = real.getDnsServers();
+                        if (realDns != null) {
+                            for (InetAddress server : realDns) {
+                                if (server == null || server.equals(gatewayAddr)) {
+                                    continue;
+                                }
+                                try {
+                                    addDnsServer(synth, server);
+                                } catch (Throwable ignored) {
+                                }
+                            }
+                        }
+                    } catch (Throwable ignored) {
+                        // Real DNS unreadable — gateway-only stands.
+                    }
+                }
                 addDnsServer(synth, gatewayAddr);
             } catch (Throwable t) {
                 Log.w(TAG, "Failed to add synthetic DNS server; returning null", t);
@@ -573,7 +660,15 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
                 LinkProperties real = (LinkProperties) result;
                 LinkProperties fake = fakeLinkProperties(real);
                 if (fake != null) {
-                    HookAudit.setCallContext("net=" + net + " iface=" + fake.getInterfaceName());
+                    // Patch 94: the served DNS list, so the next
+                    // Diagnostics proves the real servers are kept.
+                    String dns = "";
+                    try {
+                        dns = patch94DnsSummary(fake.getDnsServers());
+                    } catch (Throwable ignored) {
+                    }
+                    HookAudit.setCallContext("net=" + net + " iface=" + fake.getInterfaceName()
+                            + " dns=" + dns);
                     return fake;
                 }
                 HookAudit.setCallContext("net=" + net + " iface=" + real.getInterfaceName()

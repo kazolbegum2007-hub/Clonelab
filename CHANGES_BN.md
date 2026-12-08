@@ -5,6 +5,22 @@
 একটাই জিপ। রেপো রুটে আনজিপ করলেই Replace / Add হয়ে যাবে। ভেতরে
 `Clonelab-main/Clonelab-main/` নেস্টেড ফোল্ডার নেই।
 
+## Patch 94 — ফেক LinkProperties/DhcpInfo-তে আসল DNS সার্ভার ফেরত (Diagnostics #30) (2026-12-08)
+
+## কেন — Diagnostics #30-র প্রমাণ, এক লাইনে
+- Patch 93 প্রমাণিত (#30: callback হুক OK, loadUrl host web.matchu.app দেখা যায়, ০ FATAL) — কিন্তু task/credit-score পেজ এখনো শুধু স্পিনার ঘোরে। #30-র নতুন প্রমাণ: রেন্ডারার প্রসেস (pkg=com.google.android.webview) কখনো `registerNetworkCallback` ডাকে না, কখনো DNS চেষ্টা করে না; কিন্তু তদন্তে দেখা গেল (১) হুক রেন্ডারারে ঠিকই বসে — একই ইনস্টল মেথডের ভাই হুক (getActiveNetwork/getNetworkCapabilities) রেন্ডারারে ফায়ার করে, তাই "হুক বসে না" ভুল; (২) রেন্ডারারের কাজই নেটওয়ার্ক দেখা নয় — নেটওয়ার্ক স্ট্যাক নেটওয়ার্ক সার্ভিসে/অ্যাপ প্রসেসে থাকে; (৩) প্রথম loadUrl-এর (16:47:52) পরেই অ্যাপ প্রসেস থেকে DNS + TCP connect হয়েছে (web.matchu.app → 13.35.20.42:443), কিন্তু পেজ রেন্ডার হয়নি; (৪) `my_connect`/`my_getaddrinfo` নেটিভ হুক শুধু পাস-থ্রু (লগ ছাড়া কিছু করে না); (৫) Mojo FD ভাঙে না — `AppServiceDispatcher.onBind` আসল Chromium সার্ভিসের binder-ই সরাসরি ফেরত দেয়। **তাহলে কনটেইনার নেটওয়ার্কে আচরণগতভাবে কী বদলায়? শুধু একটা জিনিস — DNS।** Patch 21 থেকে ফেক LinkProperties আসল DNS সার্ভার মুছে শুধু [gateway] বসাত, আর DhcpInfo-ও dns1/dns2 = gateway বসাত। Chromium-এর নিজের রিজলভার DNS পড়ে LinkProperties থেকে (সিস্টেম রিজলভারের net.dns* থেকে নয়) — তাই গেটওয়ে DNS না দিলে ক্লোনের রিজলভার আসল ফোনের মতো কাজ করে না, অথচ getaddrinfo (আসল net.dns*) ঠিকই চলে: ঠিক #30-র চিত্র (Mako-র নিজের নেটওয়ার্ক ঠিক, WebView পেজ আটকে, Chromium-এর DoH চেষ্টা পৌঁছানো যায় না এমন IPv6 DNS-এ গিয়ে errno=101 খায়)। **মূল কারণ (এলিমিনেশনে প্রমাণিত):** কনটেইনারের নেটওয়ার্ক-আচরণের বদলগুলোর মধ্যে শুধু DNS ফেকটাই আচরণগত — বাকি সব হুক log-only/passthrough (কোড পড়ে যাচাই করা)।
+
+## কী বদলানো হয়েছে (ফাইল ধরে)
+- `Bcore/.../fake/service/IConnectivityManagerProxy.java` — **মূল ফিক্স:** `fakeLinkProperties()`-এ `setDnsServers(fake, [gateway])` বদলে নতুন হেল্পার `patch94DnsServers(real, gatewayAddr)` — আসল DNS সার্ভারগুলো আগে (আসল ক্রমে, ডুপ্লিকেট ছাড়া), গেটওয়ে শুধু না থাকলে শেষে যোগ করা হয়; আসল তালিকা null/খালি হলে আগের gateway-only আচরণই থাকে। শুধু DNS সার্ভারের ঠিকানা রাখা হয় — link address, route, interface কিছুই ছোঁয়া হয় না, তাই পরিচয় ফাঁস হয় না (সিস্টেম রিজলভার এমনিতেই এই সার্ভারগুলো ব্যবহার করে)। `syntheticLinkProperties()`-তেও একই নিয়ম (আসল DNS আগে, গেটওয়ে শেষে; একটা খারাপ সার্ভার পুরো synthetic মারতে পারবে না — প্রতিটা add আলাদা try/catch)। `FixAttributionSource`-এর `getLinkProperties` কনটেক্সটে এখন `dns=<তালিকা>` যোগ হয় — পরের Diagnostics-এ প্রমাণ হবে কোন DNS দেওয়া হয়েছে। কোনো ব্যর্থতায় gateway-only-তে ফিরে যাওয়া হয় (fail-open)।
+- `Bcore/.../fake/service/IWifiManagerProxy.java` — **একই ত্রুটির দ্বিতীয় অর্ধেক:** `GetDhcpInfo` এখন আসল DHCP রিপ্লাই থেকে শুধু dns1/dns2 পড়ে (আসল IP/gateway/server address কখনো ব্যবহার বা ফেরত দেওয়া হয় না — Patch 39-র fail-closed নিয়ম অক্ষত; আসল কল ফেল করলে আগের gateway-only আচরণই থাকে)। dns1 গেটওয়েই থাকে (আগের মতো), dns2-তে আসল প্রাইমারি DNS বসে (থাকলে আর গেটওয়ে থেকে আলাদা হলে)।
+- **ছোঁয়া হয়নি (ইচ্ছাকৃত):** Patch 93-র ক্লাস-নাম/loadUrl হুক/WATCHED লাইন, Patch 92-র strip হাঙ্ক, Patch 91-র ছাড়/কার্ভ-আউট/সেফটি-নেট/ক্লাসিফায়ার/ডিডাপ, Patch 90-র per-user প্রি-ইনস্টল/USER_ALL/`BAccountManagerService` বদল, Patch 89-র হোস্ট-ক্র্যাশ ফিক্স/প্রসেস-নাম ডায়াগনস্টিক, Mako API পথ, WebViewFactory হুক (বানানো হয়নি), Mojo/IPC কোড — কিছুই ছোঁয়া হয়নি। `BActivityThread.java`, `HookAudit.java`, `IActivityManagerProxy.java`, `IPackageManagerProxy.java`, `AppSystemEnv.java`, `WebViewUserAgentHook.java`, `AppLogger.kt`, `AppsFragment.kt`, `MainActivity.kt` অপরিবর্তিত।
+
+## ফোনে যাচাই করার তালিকা
+1. জিপ আপলোড করো — সবুজ **extract-triggered** GitHub Actions বিল্ড দেখো (upload-triggered রানের সবুজ বিল্ড প্রমাণ নয়)।
+2. নতুন CloneLab ইনস্টল করো, "Photos and videos" পারমিশন আবার দাও, CloneLab রিস্টার্ট করো।
+3. Mako খোলো — task / credit-score (WebView) সেকশনে ঢোকো, পেজ **লোড হতে হবে** (কনটেন্ট দেখা যাবে, শুধু স্পিনার নয়)।
+4. Diagnostics এক্সপোর্ট করো — দেখো: (১) `IConnectivityManagerProxy.getLinkProperties` লাইনে `dns=<আসল সার্ভার,গেটওয়ে>` আছে (ফিক্স লেগেছে); (২) `pkg=com.google.android.webview` বা `com.matchu.machat` থেকে web.matchu.app-এর getaddrinfo/DNS বা নেটওয়ার্ক কল আছে — ফেচ শুরু হয়েছে; (৩) কোনো WebView FATAL নেই।
+
 ## Patch 93 — NetworkCallback হুকের ভুল ক্লাস-নাম ঠিক + WebView.loadUrl ডায়াগনস্টিক (Diagnostics #28) (2026-12-08)
 
 ## কেন — Diagnostics #28-র প্রমাণ, এক লাইনে
