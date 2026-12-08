@@ -108,9 +108,9 @@ object AppLogger {
             val afterStart = tail.substring(lastStart)
             if (afterStart.contains("ended cleanly")) return
             if (afterStart.contains("UNCAUGHT_EXCEPTION")) {
-                write("WARNING", "SESSION", "=== previous session ended by UNCAUGHT EXCEPTION (see UNCAUGHT_EXCEPTION line above) ===")
+                write("WARNING", "SESSION", "=== previous session ended by UNCAUGHT EXCEPTION (see UNCAUGHT_EXCEPTION line above) ===", null)
             } else {
-                write("WARNING", "SESSION", "=== previous session ended WITHOUT clean shutdown (crash, kill, or swipe-away — no clean-shutdown line) ===")
+                write("WARNING", "SESSION", "=== previous session ended WITHOUT clean shutdown (crash, kill, or swipe-away — no clean-shutdown line) ===", null)
             }
         } catch (ignored: Exception) {
             // Session marking is diagnostics-only; never break startup.
@@ -119,7 +119,7 @@ object AppLogger {
 
     /** Patch 99 (d): the new session's boundary line (main process only). */
     private fun writeSessionStart() {
-        write("INFO", "SESSION", "=== new session pid=${pid()} ===")
+        write("INFO", "SESSION", "=== new session pid=${pid()} ===", null)
     }
 
     /**
@@ -137,7 +137,7 @@ object AppLogger {
         try {
             Runtime.getRuntime().addShutdownHook(Thread {
                 try {
-                    write("INFO", "SESSION", "=== session ended cleanly ===")
+                    write("INFO", "SESSION", "=== session ended cleanly ===", null)
                 } catch (ignored: Throwable) {
                     // Shutdown-hook writes are best-effort only.
                 }

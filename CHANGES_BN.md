@@ -1,3 +1,20 @@
+# Patch 99-fix1 — কম্পাইল ফিক্স (২০২৬-১২-০৮)
+
+## কী ভেঙেছিল
+Patch 99-র GitHub Actions বিল্ড ফেল করেছে (`:app:compileCloneLab64DebugKotlin`, `BUILD FAILED in 2m 35s`)। কারণ: `AppLogger.kt`-র ৪টা নতুন লাইন `write(...)`-কে ৩টা আর্গুমেন্ট দিয়ে ডেকেছিল, কিন্তু `write(level, category, message, error: Throwable?)`-র ৪র্থ প্যারামিটার `error`-র কোনো ডিফল্ট ভ্যালু নেই — তাই কম্পাইলার ৪টা এরর দিয়েছে (`No value passed for parameter 'error'`, লাইন ১১১, ১১৩, ১২২, ১৪০)। পুরনো কোড সবসময় `info()`/`warning()` wrapper দিয়ে ডাকত, যারা `null` পাস করে — নতুন লাইনগুলো সরাসরি `write()` ডেকেছিল, তাই মিস হয়েছে।
+
+## ফিক্স
+৪টা লাইনেই ৪র্থ আর্গুমেন্ট হিসেবে `null` যোগ করা হয়েছে — wrapper-দের মতোই:
+- লাইন ১১১: previous session UNCAUGHT EXCEPTION মার্কার
+- লাইন ১১৩: previous session WITHOUT clean shutdown মার্কার
+- লাইন ১২২: new session মার্কার
+- লাইন ১৪০: session ended cleanly মার্কার
+
+আর কিছু বদলানো হয়নি। Patch 99-র বাকি ৯টা ফাইল অপরিবর্তিত।
+
+## সৎ কথা
+- Kotlin কম্পাইল এরর ৪টাই ছিল, ৪টাই ফিক্স করা হয়েছে। কিন্তু Java কম্পাইল (`compileCloneLab64DebugJavaWithJavac`) আগের রানে চলেইনি — তাই WebViewClientWrapper-র ২২টা `@Override` সিগনেচারসহ Java ফাইলগুলো এখনো অপ্রমাণিত। পরের বিল্ড রানই আসল প্রমাণ।
+
 # CloneLab Patch — কী বদলানো হয়েছে
 
 বেস: `Clonelab-main__4__0_u1er.zip`-এর বাইরের (নতুন) কপি — `Clonelab-main/`।
