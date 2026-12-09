@@ -49,6 +49,12 @@ public class OsStub extends ClassInvocationStub {
     private static final ConcurrentHashMap<String, Boolean> sSeenSharedAccess =
             new ConcurrentHashMap<String, Boolean>();
 
+    // Patch 101: cap for sSeenSharedAccess, same 1000-entry clear
+    // as HookAudit's MAX_DEDUP_ENTRIES (P95 precedent). Clearing
+    // only resets the first-sight window: the next call for a key
+    // writes one audit line again, as if first seen.
+    private static final int MAX_SEEN_SHARED_ACCESS = 1000;
+
     /**
      * Patch 46: shared-storage prefixes — paths OUTSIDE the virtual
      * data dir where a clone could read another app's / shared files.
@@ -220,6 +226,14 @@ public class OsStub extends ClassInvocationStub {
                         tracing = LiveTrace.isEnabled();
                     } catch (Throwable ignored) {
                         // Fall through to the gated path.
+                    }
+                    // Patch 101: cap the map (see MAX_SEEN_SHARED_ACCESS
+                    // above) — the only unbounded map in the :p0 hook
+                    // path. The clear is racy by design (two threads
+                    // may both clear; the map is a dedup aid, not
+                    // state) and putIfAbsent below stays atomic.
+                    if (sSeenSharedAccess.size() >= MAX_SEEN_SHARED_ACCESS) {
+                        sSeenSharedAccess.clear();
                     }
                     if (!tracing && sSeenSharedAccess.putIfAbsent(key, Boolean.TRUE) != null) {
                         continue;

@@ -19,6 +19,7 @@ import com.clonelab.app.app.App
 import com.clonelab.app.app.AppManager
 import com.clonelab.app.data.profile.VirtualProfileStore
 import com.clonelab.app.databinding.ActivityMainBinding
+import com.clonelab.app.util.BlackWatchdog
 import com.clonelab.app.util.Resolution
 import com.clonelab.app.util.InjectionUtil
 import com.clonelab.app.util.inflate
@@ -49,6 +50,16 @@ class MainActivity : LoadingActivity() {
         initViewPager()
         initFab()
         initToolbarSubTitle()
+    }
+
+    // Patch 101: foreground re-check — if :black died while CloneLab
+    // was in the background (pruner kill + missed AMS restart), the
+    // watchdog restarts it the moment the user comes back, instead
+    // of waiting for the next 30 s tick. Never throws (recheckNow
+    // is fully guarded); no-op when the watchdog never started.
+    override fun onResume() {
+        super.onResume()
+        BlackWatchdog.recheckNow()
     }
 
     private fun initToolbarSubTitle() {

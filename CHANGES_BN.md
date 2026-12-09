@@ -1,3 +1,129 @@
+# Patch 101 — comprehensive patch: WebView bind + :p0 মেমরি + :black রিস্টার্ট + SignInHub রায় (2026-12-09)
+
+## সৎ সীমা — প্রথমেই পড়ুন
+- **এই VM-এ কম্পাইল করা হয়নি** — JDK/SDK/NDK নেই। আসল প্রমাণ ফোনের সবুজ extract-triggered বিল্ড + লগ।
+- **vivo PEM কোডে ঠিক করা যায় না** — এই প্যাচের কোনো ফিক্স PEM force-stop থামায় না (kill 3: idle 135 MB main, kill 4: foreground oom_adj 0 :p0)। Part 2 মেমরি শুধু PEM-এর ফ্রিকোয়েন্সি কমানোর mitigant, PEM-ফিক্স নয়। ফোন-সাইড whitelist যাচাই (NOT_DONE.md D1) ছাড়া লগইন সফল হবে না।
+- **bind / Task / Credit ফোনে প্রমাণ হয়নি** — Fix 1+2 + onBind Layer 1+2 কোডে লেখা, কিন্তু Task পেজ কনটেন্টসহ রেন্ডার না হওয়া পর্যন্ত "ঠিক হয়েছে" বলা যাবে না (REGRESSION.md (c)/(d))।
+- **SignInHub (Google Sign-In বোতাম) সত্যিই অসম্ভব** — কোনো কোড ফিক্স নেই, চেষ্টাও করা হয়নি (Part 4)। ক্লোনে email/password লগইন, বা আসল Mako অ্যাপে (ক্লোনের বাইরে) Google লগইন — এটাই নির্দেশ।
+- **onBind Layer 2 best-effort** — reflective reset; ফোনে প্রমাণ না হলে Layer 1-ই ভরসা (নিচে দেখুন)।
+
+## কেন — পাঁচটা তদন্তের সারাংশ (INVESTIGATIONS.md, আর নতুন করে তদন্ত করা হয়নি)
+- **Part 1 (bind):** mylog #4-তে `:p1`-তে SandboxedProcessService4/5 bind-এ `AMS returned 0` + `cr_ChildProcessConn: Failed to establish the service connection`। গোড়ার কারণ: `ActiveServices.bindService` virtual resolution ফেল করলে INPUT intent-ই ফেরত দেয়, হুক সেটাকে stub ভেবে আসল AMS-এ পাঠায়, আর আসল AMS `externalService=true` সার্ভিসে plain bind প্রত্যাখ্যান করে (AOSP 16-তে SecurityException, এই vivo ROM-এ return 0)।
+- **Part 2 (:p0 মেমরি):** `:p0` ~1 GiB balloon Mako-সাইড native (Flutter/Dart/NIM) — CloneLab-সাইড allocator-রা transient, বৃদ্ধির ~0.1–1%। তাই Part 2 mitigant মাত্র।
+- **Part 3 (:black রিস্টার্ট):** 3rd pruner kill-এর পর 16 s AMS backoff window-এ vivo fast_freezer UID freeze করে pending restart callback বাতিল করে — `:black` ~165 s মৃত ছিল, main বেঁচে ছিল।
+- **Part 4 (SignInHub):** NO_IMPL + SERVICE_INVALID — GMS fake-এর signature null; আসল GMS service/account/authenticator নেই; UID identity forge করা যায় না।
+- **Part 5 (look-back):** P89–P100 সব ফ্লো আবার যাচাই — চেকলিস্ট নিচে।
+
+## কী বদলানো হয়েছে — Part 1: WebView bind (B1)
+- `Bcore/.../fake/service/IActivityManagerProxy.java` — **Fix 1 (stub check):** `BindService.hook`-এ `proxyIntent` পাওয়ার পর `method.invoke` করার আগে যাচাই — target `SandboxedProcessService*` আর proxyIntent host stub (host package) না হলে আসল AMS-এ ডাকা হয় না; distinct লগ (`Patch101 BindService: virtual bind returned NON-STUB intent ... real AMS NOT CALLED`) সহ fail-closed `return 0`-তে পড়ে। Scope ইচ্ছাকৃতভাবে সরু: শুধু renderer-service target-ই গার্ড পায়; আসল open-system-package pass-through (যেমন package "android") আগের মতোই চলে। P21 কমেন্টের ভুল বাক্যটা (`method.invoke` কখনো original intent নিয়ে চলে না) সংশোধন করা হয়েছে — Fix 1-ই সেটা renderer bind-এ সত্যি করে। আসল unblock Fix 2 (নিচে) — এই গার্ড শুধু invalid AMS কল থামায়। Sweep: `BindIsolatedService` / `BindServiceInstance` একই `hook()` শেয়ার করে, তাই ফিক্স দুটোতেই প্রযোজ্য; অন্য কোনো জায়গা virtual-bind ফলাফল আসল AMS-এ পাঠায় না।
+- `Bcore/.../core/system/pm/BPackageManagerService.java` — **Fix 2 (map gap: diagnostic + forced re-parse):** `systemReady()`-তে নতুন `checkWebViewRendererServices()` — প্রতি `:black` start-এ এক লাইন Slog (`Patch101 webview services: pkg.services=... parcel: Service0/4/5=... resolver: Service0/4/5=...`, mylog-এ দেখা যায়)। Parcel-এ Service0/4/5 সব না থাকলে (প্রমাণিত stale-parcel আকৃতি) stored রেকর্ড + conf ফাইল মুছে দেওয়া হয়, যাতে একই startup-এ `installPreInstallPackagesForUser` APK আবার parse করে fresh রেকর্ড বানায়। One-shot per APK fingerprint (host sourceDir + lastModified, marker ফাইল `diagnostics/webview-renderer-reparse.marker`) — re-install-ও ভাঙা থাকলে প্রতি start-এ delete+reinstall চক্র হবে না, বদলে `STILL incomplete` লগ আসবে। Parcel ঠিক কিন্তু resolver-এ ঘাটতি থাকলে শুধু resolver আবার populate করা হয় (delete/reinstall নয়)।
+- `Bcore/.../fake/hook/WebViewUserAgentHook.java` — **onBind collision Layer 1 (আসল ফিক্স):** `install()` step 1-এর `WebSettings.getDefaultUserAgent()` কল শুধু main guest process-এ (processName == packageName) চলে। এই কল provider-কে in-process browser হিসেবে initialise করে (LibraryProcessType 3) — আর `install()` চলে `handleBindApplication`-এ EVERY guest process-এ, `:p1` stub-সহ। তাই `:p1`-তে type 3 আগে বসে যেত, আর `SandboxedProcessService.onBind` type 4 বসাতে গিয়ে throw করত ("Trying to change the LibraryProcessType from 3 to 4", mylog #3 :p1 22:31:37.620) — P99 collision। `:p1`-এ warm-up বাদ গেলে provider সেখানে lazy initialise হয় (বা renderer stub-এ কখনোই নয় — ঠিক যেটা দরকার)। একমাত্র ক্ষতি: `:p0`-র বাইরে `getDefaultUserAgent` কলের "REAL" audit লেবেল (sRealDefaultUa null থাকে, FAKE ধরা হয়) আর early warm-up; fake UA-তে কোনো প্রভাব নেই।
+- `Bcore/.../app/dispatcher/AppServiceDispatcher.java` — **onBind collision Layer 2 (best-effort, কখনো throw করে না):** `service.onBind(intent)`-এর আগে, শুধু WebView child service-এর জন্য, Chromium `LibraryLoader.sLibraryProcessType` static-কে reflective reset (3 → 0, PROCESS_UNSPECIFIED) করার চেষ্টা — তাহলে onBind-এর setter 4 বসাতে পারে। ক্লাস নাম obfuscate করা যায় না (native code নামে খোঁজে), কিন্তু private field নাম বিল্ডভেদে বদলাতে পারে — না পেলে শুধু লগ, onBind আগের মতোই চলে, P99 গার্ড এখনো collision-এর নাম ধরে। Bounded downside: এই চেষ্টা ছাড়া নিশ্চিত null binder; চেষ্টা সফল হলে নিশ্চিত ব্যর্থতা working binder হতে পারে। ফোন প্রমাণ: `Patch101: reset LibraryLoader.sLibraryProcessType 3 -> 0` লাইন + F1 bind লাইন + onServiceConnected + রেন্ডার হওয়া পেজ।
+
+## কী বদলানো হয়েছে — Part 2: :p0 মেমরি (mitigant, PEM-ফিক্স নয়)
+- `Bcore/.../blackbox/BlackBoxCore.java` — **Pine debug gating (সিদ্ধান্ত নিচে):** `PineConfig.debug = true` (unconditional) → `LiveTrace.isEnabled(getContext())` — LiveTrace/diagnostics flag ফাইল (`filesDir/diagnostics/live-trace.enabled`, Diagnostics স্ক্রিনের toggle) অনুযায়ী। প্রতি প্রসেসে attach-এ একবার পড়া হয় — Pine লাইন পেতে LiveTrace চালু করে তারপর clone খুলতে হবে; আগে থেকে চলা clone পুরনো মান রাখে। `PineConfig.debuggable` ছোঁয়া হয়নি (native-side চেক, per-call লগ নয়)।
+- `Bcore/pine-core/.../PineConfig.java` — `debug` ডিফল্ট `true` → `false` (attach-এর আগে Pine ব্যবহার quiet থাকে)।
+- `Bcore/.../app/BActivityThread.java` — **P72 File hook:** দুই জায়গায় (File-method hook, `SQLiteDatabase.openDatabase(File, OpenParams)`) `file.getAbsolutePath()` → `file.isAbsolute() ? file.getPath() : file.getAbsolutePath()` — absolute path-এ allocation নেই, relative path-এ আগের আচরণ অপরিবর্তিত (`realPathFor` শুধু absolute fake-dir prefix মেলায়)। তৃতীয় জায়গা (~3209, `rewritePatch72SqliteStringArg`) String arg — `getAbsolutePath()` নেই, কিছু বদলায়নি।
+- `Bcore/pine-core/.../Pine.java` — **`getCallbacks()` cache:** `HookRecord` এখন `MethodHook[]` snapshot cache করে, শুধু add/remove-এ rebuild হয়। Cached array কখনো escape/mutate করে না — একমাত্র caller `handleCall`, শুধু index/length পড়ে; তিনটে মেথডই একই monitor-এ synchronized।
+- `Bcore/.../fake/service/libcore/OsStub.java` — **`sSeenSharedAccess` cap:** HookAudit-এর P95 precedent (`MAX_DEDUP_ENTRIES` 1000) অনুযায়ী 1000-entry clear cap — `:p0` hook পথের একমাত্র unbounded map বন্ধ।
+- **করা হয়নি:** onTrimMemory dispatch (অপ্রমাণিত, নিজের ডিজাইন + ফোন টেস্ট লাগে — NOT_DONE দেখুন)। `:p0` kill/restart, force-stop, data clear — কখনোই নয়।
+
+## Pine-debug gating সিদ্ধান্ত (কেন BuildConfig.DEBUG নয়, কেন Diagnostics অন্ধ হয় না)
+- `BuildConfig.DEBUG` দিয়ে গেট করলে এই ফিক্স ইউজারের আসল বিল্ডে কাজ করত না — ইউজার Debug variant বিল্ড করে (`compileCloneLab64DebugKotlin`), সেখানে DEBUG true হতো।
+- গেট বন্ধ করলে যা যায়: per-call Pine `handleCall` লাইন। যা থাকে (বদলি): Diagnostics আসলে যা পড়ে — bind লাইন, loadUrl, ONREQ/NEXT, MakoGate marker, HookHealth row — সব explicit Slog / HookAudit.recordPine / LiveTrace.record কলে লেখা, যারা `PineConfig.debug`-এর ওপর নির্ভর করে না (HookAudit/LiveTrace-এর নিজের flag-file চেক আছে)। তাই tracing বন্ধ থাকলেও ওই প্রমাণ-লাইনগুলো আসে; শুধু যেসব হুকে explicit recordPine নেই, তাদের per-call activity আর দেখা যায় না — সেটা noise, signal নয়।
+
+## কী বদলানো হয়েছে — Part 3: DaemonService রিস্টার্ট (E1)
+- `app/.../util/BlackWatchdog.kt` — **তিন স্তর:** (1) **DeathRecipient fast path** — activity-manager binder-এ `linkToDeath`; `binderDied()` মিলিসেকেন্ডে `restartDaemon()` ডাকে (vivo freezer-এর আগেই), তারপর 2 s-এ re-link চেষ্টা (tick-ও re-link করে)। (2) **Backstop** — 30 s tick এখন toast-only নয়: `:black` মৃত থাকলে প্রতি tick-এ `restartDaemon()` (একবার নয় — restart attempt ফেল করতে পারে, retry লাগে); toast একবারই থাকে। (3) `recheckNow()` public — foreground re-check। `stop()`-এ unlink। `restartDaemon()` = `startForegroundService(DaemonService)` (Oreo-র নিচে `startService`), try/catch-সহ, AppLogger লাইনসহ।
+- `app/.../view/main/MainActivity.kt` — নতুন `onResume()` → `BlackWatchdog.recheckNow()` (foreground-এ ফিরলেই রিস্টার্ট চেষ্টা)।
+- **সীমা (সৎ):** targetSdk 30, তাই Android 12 background-FGS-start নিষেধ (targetSdk 31+) প্রযোজ্য হওয়ার কথা নয় — কিন্তু vivo Android 16 ফোনে যাচাই করতেই হবে; `ForegroundServiceStartNotAllowedException` এলে লগে জোরে ফেলবে, tick/backstop foreground-এ ফিরে কাজ করবে, AMS পথ unfrozen থাকলে কাজ করবে। main নিজেই মৃত/frozen থাকলে in-app কোড কিছু করতে পারবে না — শুধু AMS পথ বা ইউজারের foreground। **DaemonService ALREADY IS foreground service (P95)** — "foreground service বানাও" বলে কিছু বদলানো হয়নি; foreground-ness চলমান service-কে রক্ষা করে, pending restart-কে নয়। pruner kill বা PEM থামায় না।
+
+## কী বদলানো হয়েছে — Part 4: SignInHub — কোড ফিক্স নেই (F1)
+- **রায়: GENUINELY IMPOSSIBLE — কোনো কোড ফিক্স নেই, চেষ্টাও করা হয়নি, fake-ও করা হয়নি।** প্রমাণ: `NO_IMPL` intent + `SERVICE_INVALID (9)` — GMS fake-এর signature null (`FakeSystemPackages` ইচ্ছাকৃতভাবে signature দেয় না); আসল GMS service bind করার মতো কিছু নেই (P100 fail-closed bind লাইন); clone-এ Google account 0, authenticator নেই (GMS install নয়); caller identity kernel UID দিয়ে ঠিক হয়, forge করা যায় না (AppSystemEnv কমেন্ট: "uid 决定，不可伪造")। Link 1-এর সরু ফিক্স (host signature জোড়া / GMS clone হিসেবে install) পরের লিংকেই ভাঙবে — এটা research project, Patch 101 ফিক্স নয়।
+- **ইউজারের নির্দেশ:** ক্লোনে email/password লগইন (সেটাই এই প্যাচের বাকি অংশ ঠিক করছে), বা আসল Mako অ্যাপে (ক্লোনের বাইরে) Google লগইন। ক্লোনের ভেতরে Google লগইন কখনো কাজ করবে না।
+- **আলাদা রাখা জরুরি:** এটা native Google Sign-In বোতামের ফ্লো। Gmail/WebView OAuth ফ্লো (REGRESSION.md (a) — `accounts.google.com` WebView-এ লোড) আলাদা ফ্লো — সেটা Part 1 bind ফিক্সের প্রার্থী, এখনো খোলা। দুটো গুলিয়ে লেখা যাবে না।
+
+## Look-back চেকলিস্ট (Part 5) — P89–P100, Patch 101 অবস্থাসহ
+- **A1 Password লগইন, vivo PEM-এ মৃত্যু — কোডে ঠিক করা যায় না।** ৪ kill, সব `stop com.clonelab.app due to stop by com.vivo.pem`। Patch 101: কোডে ঠিক করা যায় না (vivo system force-stop)। বাকি: ফোন-সাইড whitelist যাচাই (NOT_DONE.md D1)।
+- **A2 Password "long spin" — কারণ অপ্রমাণিত, এখনো খোলা।** 23:xx attempt-গুলোর জন্য 0 ONREQ/NEXT/BUSINESS-STATUS/Dio/LOGINED। প্রমাণ লাগবে: attempt-এর ঠিক পরেই নেওয়া Diagnostics export, একই সেশনে (NOT_DONE.md দেখুন)।
+- **A3 Email লগইন সাফল্য — একবার প্রমাণিত (pre-P100), P101-তে আবার প্রমাণ বাকি।** ফোন টেস্ট: সঠিক পাসওয়ার্ড → BUSINESS-STATUS 100038/800003 + LOGINED + 0 FATAL, PEM-কে অনুমতি দিলে অ্যাপ বেঁচে থাকে।
+- **A4 Gmail/WebView OAuth — ফিক্স দাবি করা, ফোন প্রমাণ বাকি।** P100 F3 swallow 17:42:45-এ একবার ফায়ার করেছে (#18 L518 — মেকানিজম ফোন-প্রমাণিত), কিন্তু Gmail ফ্লো নিজে এখনো অপ্রমাণিত। প্রমাণ: Gmail → Next → `accounts.google.com` loadUrl + OAuth পেজ রেন্ডার + 0 `Service not registered`।
+- **A5 P90 authenticator cache — এখনো UNPROVEN।** install half ফোন-প্রমাণিত (`P90 pre-install ok`, #18); account half কখনো টেস্ট হয়নি (`Accounts: 0` সব export-এ)। প্রমাণ: account-backed অ্যাপে clone-এ লগইন, তারপর সঠিক per-user accounts ফাইলে account দেখা।
+- **A6 SignInHub instant-fail — Part 4 রায়: GENUINELY IMPOSSIBLE।** আর ফিক্সের প্রমাণ লাগবে না — সৎ বিবৃতিই deliverable।
+- **B1 WebView child-service bind (AMS 0) — Part 1 টার্গেট, ফোন প্রমাণ বাকি।** প্রমাণ: AMS non-0 return / onServiceConnected + রেন্ডার হওয়া পেজ (B2)।
+- **B2 Task tap — এখনো খোলা (পেজ-লোড)।** প্রমাণ: loadUrl `#/task` + getaddrinfo → `web.matchu.app` ফেচ + আসল রেন্ডার (ফাঁকা WebView বেঁচে থাকা প্রমাণ নয়)।
+- **B3 Credit tap — এখনো খোলা।** কোনো লগে কখনো ধরাই পড়েনি; B2-র মতোই প্রমাণ লাগবে।
+- **B4 Task/Credit spin, DNS — fixed (DNS অংশ), রেন্ডার প্রমাণ B2-তে।**
+- **B5 P89/P90 pre-install + host-install crash — fixed, carry।** #13–#18-তে 0 MissingWebViewPackageException, 0 Fragment not attached।
+- **B6 P91 ApkInfo NPE + PROFILE mislabel — fixed, carry।**
+- **B7 P92 BIND_EXTERNAL_SERVICE — fixed, carry।** #13–#18-তে 0 লাইন।
+- **B8 P93 NetworkCallback ক্লাস নাম — fixed, carry।**
+- **B9 P94 DNS — fixed, carry।**
+- **B10 P99 WebView 158 + LibraryProcessType গার্ড + LogcatTee — fixed (সীমাসহ: গার্ড ≠ bind ফিক্স)।** Tee কাজ করে (#18 diary-তে WITHOUT clean shutdown মার্কার)।
+- **B11 Mako খোলা ধীর (renderer 4–14 s) — কারণ অপ্রমাণিত, এখনো খোলা।** কোনো assigned সোর্সে এই টাইমিং নেই; P89-র একমাত্র যাচাইকৃত ধীরতা 3rd process-এর আগের 8 s gap। ফিক্সের আগে timed open trace লাগবে।
+- **C1 P97 MakoGate SIGSEGV — fixed, carry।** mylog #3/#4 + #13–#18-তে 0 tombstone/SIGSEGV; MakoGate 11/11 + 31/31।
+- **C2 P96 `!/` split-APK + NPE গার্ড — fixed, carry।**
+- **C3 P98 null-intent crash loop — fixed, carry (এখন post-fix অনুপস্থিতির প্রমাণসহ: #16/#17/#18 + mylog #3/#4-তে 0 recurrence)।**
+- **C4 P99 renderer death → app kill — mitigation দাবি করা, Task-ফ্লো ফোন প্রমাণ বাকি।** Setup-phase মৃত্যুতে `onRenderProcessGone` লাইন আসতেই পারে না (REGRESSION.md নোট)।
+- **C5 P99-fix1 compile fix — fixed, carry।**
+- **C6 P100 double-unbind swallow — মেকানিজম ফোন-প্রমাণিত (17:42:45, #18 L518), Gmail-ফ্লো প্রমাণ বাকি (A4)।** AMS-null প্রশ্ন এখনো খোলা (NOT_DONE.md)।
+- **C7 P95 :black গার্ড/Daemon — fixed, carry (watchdog firing অপ্রমাণিত ছিল — E2; Part 3 এখন restart যোগ করেছে, firing প্রমাণ ফোনে বাকি)।**
+- **C8 Chamet/P87 — Patch 101 scope-এর বাইরে, parked।** P88 halted — re-offer নয়।
+- **D1 vivo PEM (ফোন-সাইড) — কোডে ঠিক করা যায় না।** যাচাই ধাপ NOT_DONE.md-তে।
+- **D2 :p0 ~1 GiB balloon — Part 2 টার্গেট (mitigant)।** প্রমাণ: post-Part-2 রানে am_pss-এ `:p0` PSS লগইন জুড়ে ~800 MB-এর অনেক নিচে থাকা। PEM-ফিক্স নয় (kill 3 প্রমাণ: 135 MB-তেও PEM মারে)।
+- **D3 :p0 flat-but-dead — এখনো খোলা।** প্রমাণ A2-র মতোই।
+- **E1 DaemonService 3rd restart — Part 3 টার্গেট, ফোন প্রমাণ বাকি।** প্রমাণ: 3rd pruner kill-এর পর ~16–20 s-এ `:black` am_proc_start (DaemonService), বা DeathRecipient লাইন।
+- **E2 P95 Watchdog/MemorySampler firing — এখনো অপ্রমাণিত।** প্রমাণ: ভবিষ্যৎ export-এ WATCHDOG লাইন (Part 3-র restart লাইন এখন সেটাই দেবে)।
+- **F1 Google SignInHub — Part 4: GENUINELY IMPOSSIBLE।**
+- **G1 Crash লাইন হারানো — fixed, carry (LogcatTee)।** system_server লাইন শুধু adb/mylog দেয় — অ্যাপ পড়তে পারে না।
+- **G2 Call-site signature discipline — standing rule, Patch 101-তেও মানা হয়েছে (তালিকা NOT_DONE.md-তে)।**
+- **G3 Stale Diagnostics export — প্রক্রিয়াগত, এখনো খোলা।** নিয়ম: লগইন প্রমাণের export attempt-এর ঠিক পরেই, একই সেশনে নিতে হবে।
+- **H1 vcam Fix 8 — আওতার বাইরে, ছোঁয়া হয়নি।** প্রমাণ শুধু ইউজারের আসল answered call।
+- **H2 Patch 88 / Chamet — halted, ছোঁয়া হয়নি।**
+- **H3 Patch 43 / Prompto — halted, ছোঁয়া হয়নি।**
+
+## Part 5 সংশোধন (ডক বনাম লগ — লগ জিতেছে)
+1. **P99 CHANGES-এর "no loadUrl log" ভুল ছিল:** mylog #3-তে Pine `WebView.loadUrl(String, Map)` হুক ফায়ার করেছে (L21083) আর Flutter Task URL action লগ করেছে (L19193)। সত্যিকারের অনুপস্থিতি: `web.matchu.app`-এর getaddrinfo, ফেচ, রেন্ডার। সংশোধন: "loadUrl CALLED (hook fired); no success/completion, no DNS fetch, no render।" P99 সিদ্ধান্ত (পেজ রেন্ডার হয়নি) বহাল।
+2. **P100 "swallow did NOT fire" — সেশন qualifier লাগে:** mylog #4 window-এ (23:42–23:54) সত্যি (0 swallow, 49× registered=true)। কিন্তু swallow ফোনে একবার ফায়ার করেছে — #18 L518, 17:42:45, conn `WV.lw2@f829aec`। F3 মেকানিজম ফোন-প্রমাণিত; শুধু Gmail-ফ্লো প্রমাণ বাকি।
+3. **":p0 850 → 1,031 MB in 16 s" (kill 2) UNVERIFIED:** PID 17189-এর কোনো am_pss লাইন নেই; একমাত্র kill-2 সাইজ প্রমাণ am_kill last field 781212। 932→994 MB (kill 1) আর 1,021→1,090 MB (kill 4) am_pss থেকে যাচাইকৃত।
+4. **Diagnostics #18 MEMORY section session 2-তে stale:** `:p0=17189:228.5MB` 23:46:38–23:48:53 একইভাবে repeat; am_kill-এর সাথে মেলে না। kill-2 সাইজের জন্য MEMORY section cite করা যাবে না — am_kill/am_pss ব্যবহার করতে হবে।
+
+## যা বদলানো হয়নি (P89–P100 মার্কার সব অক্ষত)
+- P92 strip (flags `0x80000000` মাস্ক), WebViewRendererSlots remap, P95 Daemon/MemorySampler/Watchdog, P96 NPE গার্ড + `!/` fallback, P97 ৬৪ KiB হিপ + ৪ MiB স্ট্যাক + try/catch, P98 null-intent গার্ড, P99 WebViewClientWrapper + LogcatTee + WebView 158 হুক + LibraryProcessType গার্ড + fix1 `, null` (AppLogger.kt:111/113/122/140), P100 F1–F6 — সব ডিফে যাচাই করা হয়েছে। `isWebViewPackage`, `isChromiumInitCaller`, `Patch92 strip`, `patch94DnsServers`, `dhcp.dns2`, `NETWORK_CALLBACK_CLASS_NAME` — সব আছে।
+- PEM, Patch 88/43/Prompto (halted), data backup/restore (user-cancelled), vcam (আলাদা অ্যাপ) — ছোঁয়া হয়নি।
+
+## যাচাই (এই VM-এ যা করা হয়েছে)
+- P100 tree-র snapshot (`/tmp/patch101-p100`, এডিটের আগে) + P100 zip-এর ৭ ফাইল tree-র সাথে byte-for-byte মিল — tree P100 level-এ আছে বলে প্রমাণিত। এডিটের পর diff: শুধু নিচের ফাইলগুলো বদলেছে (লাইন সংখ্যা যাচাই সেকশনে)।
+- **Auditor repair (2026-12-09):** ৭টা item ফিক্স — (4) Fix 1 গার্ড এখন implicit intent-ও ধরে (`resolvesToWebViewRendererService`); (5) null fingerprint → stable `"unknown"` key, one-shot বহাল; (6) `forceWebViewReparse`-এ `getContext()` null হলে repair skip করে return; (7) BlackWatchdog লগ আসল branch-এর নাম লেখে; (1)/(3) NOT_DONE.md-র ফাইল count + getter লাইন রেফ ঠিক; (8) B11 — কোনো বদল নয় (auditor-নিশ্চিত)। নতুন ফাইল ০টা — ফাইল সংখ্যা ১৪-ই আছে।
+
+### লাইন সংখ্যা যাচাই (P100 → P101 diff)
+
+P100 tree (`/tmp/patch101-p100` snapshot) থেকে `diff -U0`-তে গোনা (`+++`/`---` হেডার বাদে) — ১৪টা ফাইলই নিচে, আর কিছু নয়।
+
+| ফাইল | যোগ (+) | বাদ (−) |
+|---|---|---|
+| Bcore/pine-core/src/main/java/top/canyie/pine/Pine.java | 18 | 1 |
+| Bcore/pine-core/src/main/java/top/canyie/pine/PineConfig.java | 5 | 1 |
+| Bcore/src/main/java/top/niunaijun/blackbox/BlackBoxCore.java | 28 | 1 |
+| Bcore/src/main/java/top/niunaijun/blackbox/app/BActivityThread.java | 14 | 2 |
+| Bcore/src/main/java/top/niunaijun/blackbox/app/dispatcher/AppServiceDispatcher.java | 76 | 0 |
+| Bcore/src/main/java/top/niunaijun/blackbox/core/system/pm/BPackageManagerService.java | 189 | 0 |
+| Bcore/src/main/java/top/niunaijun/blackbox/fake/hook/WebViewUserAgentHook.java | 63 | 8 |
+| Bcore/src/main/java/top/niunaijun/blackbox/fake/service/IActivityManagerProxy.java | 94 | 1 |
+| Bcore/src/main/java/top/niunaijun/blackbox/fake/service/libcore/OsStub.java | 14 | 0 |
+| CHANGES_BN.md | 126* | 0 |
+| NOT_DONE.md | 31 | 0 |
+| REGRESSION.md | 38 | 0 |
+| app/src/main/java/com/clonelab/app/util/BlackWatchdog.kt | 177 | 14 |
+| app/src/main/java/com/clonelab/app/view/main/MainActivity.kt | 11 | 0 |
+| **মোট** | **884*** | **28** |
+
+* CHANGES_BN.md-র row-এ এই টেবিলের নিজের লাইনগুলোও ধরা আছে (টেবিল যোগ করার পরের গণনা)।
+- ব্রেস/প্যারেন/ব্র্যাকেট ব্যালান্স (স্ট্রিং/কমেন্ট বাদ দিয়ে): ছোঁয়া সব Java/Kotlin ফাইল — সব ঠিক (সংখ্যা নিচে)।
+- Kotlin ≤1.4 স্ক্যান: ছোঁয়া `.kt` ফাইলে `lowercase()`/`sumOf` বা অন্য 1.5+ API নেই; strings.xml ছোঁয়া হয়নি।
+- প্রতিটা নতুন/বদলানো কল-সাইটের আর্গুমেন্ট সংখ্যা callee সিগনেচারের সাথে হাতে মেলানো (P99-fix1 শিক্ষা) — তালিকা NOT_DONE.md-র Patch 101 সেকশনে।
+- zip থেকে পড়ে যাচাই: CRC OK, 0 .apk, wrapper/nested ফোল্ডার নেই, সব মার্কার অক্ষত।
+- কম্পাইল হয়নি (VM-এ JDK/SDK/NDK নেই) — ফোনের সবুজ বিল্ডই আসল প্রমাণ।
+
 # Patch 100 — Gmail-লগইন WebView ক্র্যাশ: double-unbind ফিক্স + bind/unbind লগ (Diagnostics #17) (2026-12-08)
 
 ## সৎ সীমা — প্রথমেই পড়ুন

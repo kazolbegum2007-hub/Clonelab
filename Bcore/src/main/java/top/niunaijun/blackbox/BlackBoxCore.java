@@ -30,6 +30,7 @@ import black.android.os.BRUserHandle;
 import me.weishu.reflection.Reflection;
 import top.canyie.pine.PineConfig;
 import top.niunaijun.blackbox.app.LauncherActivity;
+import top.niunaijun.blackbox.app.LiveTrace;
 import top.niunaijun.blackbox.app.configuration.AppLifecycleCallback;
 import top.niunaijun.blackbox.app.configuration.ClientConfiguration;
 import top.niunaijun.blackbox.core.GmsCore;
@@ -153,7 +154,33 @@ public class BlackBoxCore extends ClientConfiguration {
                 }
             }
         }
-        PineConfig.debug = true;
+        // Patch 101: PineConfig.debug follows the LiveTrace /
+        // diagnostics flag (filesDir/diagnostics/live-trace.enabled,
+        // toggled from the Diagnostics screen), NOT "always on".
+        // The old unconditional `= true` made Pine log one
+        // "handleCall for method ..." line (Log.d string concat +
+        // logd write) on EVERY hooked call in every process — 22,768
+        // Pine lines in mylog #4 file A alone, ~4,300/s at burst —
+        // pure transient garbage + CPU in :p0 during the startup
+        // balloon. What the flag gate removes, and what replaces
+        // it: the per-call Pine lines are gone when tracing is off,
+        // but every evidence line Diagnostics actually reads is
+        // written by explicit Slog / HookAudit.recordPine /
+        // LiveTrace.record calls that do NOT depend on
+        // PineConfig.debug (bind lines, loadUrl, ONREQ/NEXT,
+        // MakoGate markers, HookHealth rows) — those keep working
+        // with tracing off, because HookAudit/LiveTrace have their
+        // own flag-file check. Why NOT BuildConfig.DEBUG: the user
+        // builds the Debug variant (compileCloneLab64DebugKotlin),
+        // so DEBUG would be true and this fix would do nothing.
+        // Semantics: the flag is read once per process at attach —
+        // enable LiveTrace BEFORE launching the clone to get Pine
+        // lines for that run; a clone already running keeps the
+        // value it started with (same as LiveTrace's own 1 s poll
+        // for its ring — a fresh clone launch is how diagnostics
+        // is collected anyway). PineConfig.debuggable is untouched
+        // (it gates native-side checks, not per-call logging).
+        PineConfig.debug = LiveTrace.isEnabled(getContext());
         PineConfig.debuggable = true;
         HookManager.get().init();
     }

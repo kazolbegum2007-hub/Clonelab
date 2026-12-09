@@ -19,6 +19,7 @@ import android.os.RemoteException;
 import android.text.TextUtils;
 
 import java.io.File;
+import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -924,6 +925,194 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
         for (BPackageSettings value : mPackages.values()) {
             mComponentResolver.removeAllComponents(value.pkg);
             mComponentResolver.addAllComponents(value.pkg);
+        }
+        // Patch 101 (Fix 2): WebView renderer-service map gap — the
+        // virtual resolver knows SandboxedProcessService0 but not
+        // 4/5, so those binds return the input intent and the hook
+        // hands the original intent to the real AMS (see Fix 1).
+        checkWebViewRendererServices();
+    }
+
+    // Patch 101 (Fix 2): WebView renderer-service map gap.
+    //
+    // Proven shape (mylog #4): the stored WebView record resolves
+    // SandboxedProcessService0 but NOT Service4/5 — same package,
+    // same user, same server — so the virtual bind for 4/5 fails
+    // and ActiveServices.bindService returns the input intent.
+    // Leading candidate (unproven WHY): the persisted BPackage
+    // parcel was written with an incomplete service list by an
+    // older build and never re-parsed, because reInstallBySystem
+    // only triggers on a sourceDir change (Settings.updatePackageLP).
+    // This method logs the exact state once per :black start (the
+    // "Patch101 webview services" Slog line — visible in a full
+    // mylog, same channel as the "loaded Package" lines) and
+    // repairs it:
+    //  - parcel itself incomplete (Service0/4/5 not all in
+    //    pkg.services) -> delete the stored record + conf file, so
+    //    BlackBoxSystem.installPreInstallPackagesForUser (called
+    //    right after systemReady in the same startup) re-parses the
+    //    APK fresh. One-shot per APK fingerprint (marker file), so
+    //    a still-broken re-install cannot delete+reinstall on every
+    //    :black start — it logs "STILL incomplete" instead.
+    //  - parcel complete but resolver incomplete -> re-populate the
+    //    resolver from the parcel (no delete, no reinstall).
+    private static final String WEBVIEW_PACKAGE = "com.google.android.webview";
+    private static final String RENDERER_SERVICE_PREFIX =
+            "org.chromium.content.app.SandboxedProcessService";
+    private static final String WEBVIEW_REPARSE_MARKER = "webview-renderer-reparse.marker";
+
+    private void checkWebViewRendererServices() {
+        BPackageSettings ps;
+        synchronized (mPackages) {
+            ps = mPackages.get(WEBVIEW_PACKAGE);
+        }
+        if (ps == null || ps.pkg == null) {
+            Slog.d(TAG, "Patch101 webview services: no stored record for " + WEBVIEW_PACKAGE
+                    + " — installPreInstallPackagesForUser will install it fresh");
+            return;
+        }
+        int serviceCount = ps.pkg.services == null ? 0 : ps.pkg.services.size();
+        boolean parcelHas0 = parcelHasRendererService(ps.pkg, 0);
+        boolean parcelHas4 = parcelHasRendererService(ps.pkg, 4);
+        boolean parcelHas5 = parcelHasRendererService(ps.pkg, 5);
+        boolean resolverHas0 = resolverHasRendererService(0);
+        boolean resolverHas4 = resolverHasRendererService(4);
+        boolean resolverHas5 = resolverHasRendererService(5);
+        Slog.d(TAG, "Patch101 webview services: pkg.services=" + serviceCount
+                + " parcel: Service0=" + parcelHas0 + " Service4=" + parcelHas4 + " Service5=" + parcelHas5
+                + " resolver: Service0=" + resolverHas0 + " Service4=" + resolverHas4 + " Service5=" + resolverHas5);
+        if (!parcelHas0 || !parcelHas4 || !parcelHas5) {
+            forceWebViewReparse(ps);
+            return;
+        }
+        if (!resolverHas0 || !resolverHas4 || !resolverHas5) {
+            Slog.w(TAG, "Patch101 webview services: parcel is complete but the resolver is missing services"
+                    + " — re-populating the resolver from the parcel (no delete, no reinstall)");
+            mComponentResolver.removeAllComponents(ps.pkg);
+            mComponentResolver.addAllComponents(ps.pkg);
+            Slog.d(TAG, "Patch101 webview services: after re-populate resolver: Service0="
+                    + resolverHasRendererService(0) + " Service4=" + resolverHasRendererService(4)
+                    + " Service5=" + resolverHasRendererService(5));
+        }
+    }
+
+    private static boolean parcelHasRendererService(BPackage pkg, int index) {
+        if (pkg == null || pkg.services == null) {
+            return false;
+        }
+        String wanted = RENDERER_SERVICE_PREFIX + index;
+        for (BPackage.Service service : pkg.services) {
+            if (service != null && service.info != null && wanted.equals(service.info.name)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private boolean resolverHasRendererService(int index) {
+        try {
+            return mComponentResolver.getService(
+                    new ComponentName(WEBVIEW_PACKAGE, RENDERER_SERVICE_PREFIX + index)) != null;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    // Patch 101 (Fix 2): delete the stale stored WebView record so
+    // the pre-install step re-parses the APK in this same startup.
+    // One-shot per APK fingerprint (see the marker): if a previous
+    // forced re-parse for this exact APK still left the map
+    // incomplete, the gap is parser-level, not a stale parcel, and
+    // deleting again every start would only churn.
+    private void forceWebViewReparse(BPackageSettings ps) {
+        // Patch 101 repair: getContext() is the static sContext, set
+        // only in doAttachBaseContext — if it is null here, the marker
+        // path below would NPE out of systemReady() (and abort the
+        // pre-install step that runs after it). Skip the repair for
+        // this start instead; the next :black start re-checks.
+        Context context = BlackBoxCore.getContext();
+        if (context == null) {
+            Slog.w(TAG, "Patch101 webview services: BlackBoxCore context is null — skipping forced re-parse this start");
+            return;
+        }
+        // Patch 101 repair: a null fingerprint (host query failed AND
+        // no stored baseCodePath) is normalised to the stable key
+        // "unknown" — the same value the marker writer below already
+        // used for null — so the one-shot still applies instead of
+        // deleting+reinstalling on every :black start.
+        String fingerprint = webViewApkFingerprint(ps);
+        if (fingerprint == null) {
+            fingerprint = "unknown";
+        }
+        File marker = new File(new File(context.getFilesDir(), "diagnostics"),
+                WEBVIEW_REPARSE_MARKER);
+        try {
+            if (marker.exists()) {
+                byte[] bytes = FileUtils.toByteArray(marker);
+                String previous = bytes == null ? null : new String(bytes, "UTF-8");
+                if (fingerprint.equals(previous)) {
+                    Slog.w(TAG, "Patch101 webview services: map STILL incomplete after a forced re-parse for this APK ("
+                            + fingerprint + ") — leaving the record alone; re-parsing again cannot fix a parser-level gap");
+                    return;
+                }
+            }
+        } catch (Throwable ignored) {
+            // A marker read failure must never block the repair.
+        }
+        Slog.w(TAG, "Patch101 webview services: stored record is STALE (Service0/4/5 not all in the parcel) — "
+                + "deleting it so installPreInstallPackagesForUser re-parses the APK in this same startup");
+        try {
+            synchronized (mPackages) {
+                mComponentResolver.removeAllComponents(ps.pkg);
+                mSettings.removePackage(WEBVIEW_PACKAGE);
+            }
+            File conf = BEnvironment.getPackageConf(WEBVIEW_PACKAGE);
+            if (conf != null && conf.exists() && !conf.delete()) {
+                Slog.w(TAG, "Patch101 webview services: could not delete stale conf " + conf);
+            }
+        } catch (Throwable e) {
+            Slog.e(TAG, "Patch101 webview services: forced re-parse cleanup failed", e);
+            return;
+        }
+        try {
+            File dir = marker.getParentFile();
+            if (dir != null && !dir.exists()) {
+                dir.mkdirs();
+            }
+            try (FileOutputStream out = new FileOutputStream(marker)) {
+                out.write(fingerprint.getBytes("UTF-8"));
+            }
+        } catch (Throwable ignored) {
+            // The marker only bounds churn; losing it is not fatal.
+        }
+    }
+
+    // Patch 101 (Fix 2): host sourceDir + lastModified of the WebView
+    // APK — changes when WebView updates, so a new version gets a
+    // fresh one-shot re-parse. Falls back to the stored baseCodePath
+    // when the host query fails; null when neither is known (the
+    // caller normalises null to the stable key "unknown", so the
+    // one-shot still applies).
+    private static String webViewApkFingerprint(BPackageSettings ps) {
+        try {
+            String sourceDir = null;
+            try {
+                PackageInfo hostInfo = BlackBoxCore.getPackageManager().getPackageInfo(WEBVIEW_PACKAGE, 0);
+                if (hostInfo != null && hostInfo.applicationInfo != null) {
+                    sourceDir = hostInfo.applicationInfo.sourceDir;
+                }
+            } catch (Throwable ignored) {
+                // Fall through to the stored path.
+            }
+            if (sourceDir == null && ps.pkg != null) {
+                sourceDir = ps.pkg.baseCodePath;
+            }
+            if (sourceDir == null) {
+                return null;
+            }
+            return sourceDir + "|" + new File(sourceDir).lastModified();
+        } catch (Throwable ignored) {
+            return null;
         }
     }
 }

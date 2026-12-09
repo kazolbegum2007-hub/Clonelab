@@ -24,6 +24,19 @@
   (`Service not registered: WV.lw2@dc7e131`, renderer `:p1` মৃত্যু, OAuth পেজ লোড হয়নি —
   0 loadUrl URL, 0 oauth/accounts.google.com লাইন)। F3 এই ক্র্যাশ ঠেকানোর জন্য লেখা, কিন্তু
   ফোনে Gmail লগইন করে প্রমাণ না হওয়া পর্যন্ত দাবি করা যাবে না।
+- Patch 101 অবস্থা: **অপ্রমাণিত (ফোন প্রমাণ বাকি)।** Part 1 bind ফিক্স (Fix 1+2, onBind
+  Layer 1+2) এই ফ্লোর প্রার্থী — renderer bind বসলে OAuth পেজ লোড হওয়ার কথা। কিন্তু
+  (a) আলাদা ফ্লো (a2)-র সাথে গুলিয়ে লেখা যাবে না: এটা WebView-এ OAuth পেজ, native
+  Google Sign-In বোতাম নয়।
+
+## (a2) Native Google Sign-In বোতাম (SignInHub) — অসম্ভব, ফিক্স নেই
+
+- ফ্লো: Mako-র Google লগইন বোতাম → SignInHubActivity → NO_IMPL-এ 120 ms-এ নিজে finish।
+- প্রমাণ (লগে যা ছিল): `Intent { act=com.google.android.gms.auth.NO_IMPL … }` + `SERVICE_INVALID`
+  + `com.clonelab.app requires Google Play services, but their signature is invalid`।
+- Patch 101 অবস্থা: **GENUINELY IMPOSSIBLE — কোনো ফিক্স নেই, ফোন প্রমাণ লাগবে না।**
+  ক্লোনে email/password লগইন, বা আসল Mako অ্যাপে (ক্লোনের বাইরে) Google লগইন। এই ফ্লো
+  REGRESSION-এর বাইরে রাখা হয়েছে — কোনো ভবিষ্যৎ প্যাচে "ঠিক হয়েছে" বলে দাবি করা যাবে না।
 
 ## (b) Email login — সঠিক পাসওয়ার্ড → লগইন সফল, ক্র্যাশ নয়
 
@@ -33,6 +46,11 @@
 - Patch 100 অবস্থা: **অপ্রমাণিত (ফোন প্রমাণ বাকি)।** mylog #3-র উইন্ডোতে একবার পরিষ্কার
   লগইন দেখা গেছে (LOGINED 37.227, sync শেষ 37.734), কিন্তু Patch 100-র পর ফোনে আবার
   যাচাই হয়নি। login-success PEM/মেমরি প্রশ্ন এখনো খোলা (NOT_DONE.md দেখুন)।
+- Patch 101 অবস্থা: **অপ্রমাণিত (ফোন প্রমাণ বাকি)।** mylog #4-তে password লগইন PEM-এ
+  মরেছে ৪ বার (kill 4: foreground oom_adj 0) — এই প্যাচ PEM থামায় না, তাই ফোন-সাইড
+  whitelist যাচাই (NOT_DONE.md D1) ছাড়া এই ফ্লো পাস করতে পারে না। প্রমাণের export
+  attempt-এর ঠিক পরেই, একই সেশনে নিতে হবে (G3 নিয়ম) — পুরনো export দিয়ে 23:xx
+  attempt প্রমাণ করা যাবে না।
 
 ## (c) Task tap — পেজ কনটেন্ট লোড হয়
 
@@ -44,6 +62,14 @@
   Diagnostics #16-তে loadUrl + DNS ফেচ এসেছিল কিন্তু পেজ রেন্ডারের আগেই ক্র্যাশ।
   Patch 100 bind ঠিক করার চেষ্টা করেনি (F6: fail-closed `return 0` রাখা হয়েছে) — শুধু
   double-unbind মৃত্যু ঠেকায়। পেজ লোড হলে বুঝতে হবে bind-ও বসেছে।
+- Patch 101 অবস্থা: **অপ্রমাণিত (ফোন প্রমাণ বাকি) — এই প্যাচের মূল প্রমাণ।** Part 1
+  (Fix 1 stub check + Fix 2 forced re-parse + onBind Layer 1+2) এই ফ্লো ঠিক করার জন্য
+  লেখা। প্রমাণ: F1 bind লাইনে AMS non-0 + `Patch101 webview services` লাইনে
+  Service0/4/5 সব present + loadUrl `#/task` + getaddrinfo → `web.matchu.app` ফেচ +
+  আসল রেন্ডার। **Part 5 সংশোধন:** P99 CHANGES-এর "no loadUrl log" ভুল ছিল — mylog #3-তে
+  Pine `WebView.loadUrl(String, Map)` হুক ফায়ার করেছে (L21083); যা ছিল না তা হলো
+  success/completion, DNS ফেচ, রেন্ডার। তাই (c)-র প্রমাণে loadUrl হুক-লাইন একা যথেষ্ট
+  নয় — ফেচ + রেন্ডার লাগবেই।
 
 ## (d) Credit tap — পেজ কনটেন্ট লোড হয়
 
@@ -51,6 +77,8 @@
 - প্রমাণ: (c)-র মতোই — loadUrl (URL-সহ) + ফেচ + রেন্ডার; 0 FATAL।
 - Patch 100 অবস্থা: **অপ্রমাণিত (ফোন প্রমাণ বাকি)।** Credit পথ কোনো লগে কখনো ধরাই পড়েনি —
   mylog #3-তে শুধু `#/task`, Diagnostics #16-তে শুধু ইউজারের গল্প (spin → crash)।
+- Patch 101 অবস্থা: **অপ্রমাণিত (ফোন প্রমাণ বাকি)।** (c)-র মতোই — একই renderer bind
+  ঠিক হলে Credit পেজও লোড হওয়ার কথা; আলাদা প্রমাণ লাগবে (loadUrl + ফেচ + রেন্ডার)।
 
 ## (e) Mako ৩০ সেকেন্ড খোলা থাকে, 0 FATAL
 
@@ -59,6 +87,12 @@
   `=== LOGCAT DIARY ===` সেকশনে ওপেন থেকে পুরো লগ।
 - Patch 100 অবস্থা: **অপ্রমাণিত (ফোন প্রমাণ বাকি)।** Diagnostics #17-তে `:p0` 246.9MB-তে
   স্থির ছিল (23:11:37–23:13:53), কিন্তু সেটা Patch 100-র আগের বিল্ড।
+- Patch 101 অবস্থা: **অপ্রমাণিত (ফোন প্রমাণ বাকি)।** Part 2 mitigant (Pine debug flag
+  gate + File hook + getCallbacks cache + OsStub cap) এই ফ্লোর প্রার্থী — কিন্তু
+  **Part 5 সংশোধন:** Diagnostics #18-র MEMORY section session 2-তে stale
+  (`:p0=17189:228.5MB` repeat, am_kill-এর সাথে মেলে না) — তাই (e)-র মেমরি প্রমাণ
+  am_pss লাইন দিয়ে নিতে হবে, MEMORY section দিয়ে নয়। লক্ষ্য: `:p0` PSS লগইন জুড়ে
+  ~800 MB-এর অনেক নিচে থাকা।
 
 ## (f) MakoGate verified + 11/11 + 31/31
 
@@ -68,6 +102,9 @@
   লাইন — গেটের প্রমাণ diary-তে খুঁজতে হবে না।)
 - Patch 100 অবস্থা: **অপ্রমাণিত (ফোন প্রমাণ বাকি)।** Patch 100 MakoGate ছোঁয়নি, কিন্তু
   নতুন বিল্ডে আবার যাচাই না হওয়া পর্যন্ত "আছে" বলা যাবে না।
+- Patch 101 অবস্থা: **অপ্রমাণিত (ফোন প্রমাণ বাকি)।** Part 2 Pine-debug গেটের পরেও
+  11/11 + 31/31 আসতে হবে — Pine লাইন বন্ধ থাকলে (tracing off) গেটের প্রমাণ Hook
+  Audit / Live Trace-এ খুঁজতে হবে, logcat diary-তে Pine লাইন খুঁজে নয়।
 
 ## (g) vcam আসল-কল পথ (আলাদা অ্যাপ — CloneLab প্যাচ দিয়ে পরীক্ষিত নয়)
 
@@ -78,6 +115,7 @@
 - Patch 100 অবস্থা: **CloneLab প্যাচের আওতার বাইরে — কখনোই এই ফাইল দিয়ে "প্রমাণিত" লেখা
   যাবে না।** vcam আলাদা অ্যাপ (bestforme), CloneLab প্যাচ vcam কোড ছোঁয় না। ইউজারের আসল
   কলের টেস্টই একমাত্র প্রমাণ।
+- Patch 101 অবস্থা: **আওতার বাইরে — ছোঁয়া হয়নি, অপরিবর্তিত।**
 
 ## Patch 100-র নিজের অবস্থা (সংক্ষেপে)
 

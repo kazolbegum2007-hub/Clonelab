@@ -12,8 +12,12 @@ import java.util.Locale;
     public static int sdkLevel;
     /**
      * Whether we need to print more detailed logs.
+     * Patch 101: default is false (was true). BlackBoxCore sets
+     * this from the LiveTrace/diagnostics flag at attach, so the
+     * default only matters for Pine use before attach — which
+     * must stay quiet instead of logging every hooked call.
      */
-    public static boolean debug = true;
+    public static boolean debug = false;
 
     /**
      * Whether the current process is debuggable.

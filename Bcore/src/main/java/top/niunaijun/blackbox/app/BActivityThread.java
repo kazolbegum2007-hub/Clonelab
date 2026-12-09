@@ -3047,7 +3047,16 @@ public class BActivityThread extends IBActivityThread.Stub {
                             Object target = callFrame.thisObject;
                             if (target instanceof File) {
                                 File file = (File) target;
-                                String abs = file.getAbsolutePath();
+                                // Patch 101: getAbsolutePath() allocates
+                                // a new String on every call; getPath()
+                                // returns the stored path (no allocation)
+                                // and is identical when already absolute.
+                                // Relative paths still go through
+                                // getAbsolutePath() — realPathFor only
+                                // matches absolute fake-dir prefixes, so
+                                // resolving a relative path against the
+                                // cwd is part of the old behaviour.
+                                String abs = file.isAbsolute() ? file.getPath() : file.getAbsolutePath();
                                 String real = realPathFor(paths, abs);
                                 if (!real.equals(abs)) {
                                     callFrame.thisObject = new File(real);
@@ -3171,7 +3180,10 @@ public class BActivityThread extends IBActivityThread.Stub {
                         Object[] args = callFrame.args;
                         if (args != null && args.length > 0 && args[0] instanceof File) {
                             File file = (File) args[0];
-                            String abs = file.getAbsolutePath();
+                            // Patch 101: same getPath() optimisation as
+                            // the File-method hook above — no allocation
+                            // when the path is already absolute.
+                            String abs = file.isAbsolute() ? file.getPath() : file.getAbsolutePath();
                             String real = realPathFor(paths, abs);
                             if (!real.equals(abs)) {
                                 args[0] = new File(real);

@@ -21,6 +21,7 @@ import java.util.regex.Pattern;
 import top.canyie.pine.Pine;
 import top.canyie.pine.callback.MethodHook;
 import top.niunaijun.blackbox.BlackBoxCore;
+import top.niunaijun.blackbox.app.BActivityThread;
 import top.niunaijun.blackbox.app.HookAudit;
 import top.niunaijun.blackbox.app.VirtualUserSettings;
 import top.niunaijun.blackbox.utils.Slog;
@@ -130,6 +131,33 @@ public final class WebViewUserAgentHook {
     }
 
     /**
+     * Patch 101: true only when this process is the guest's main
+     * process — guest processName equals guest packageName. A
+     * renderer stub (:p1 hosting SandboxedProcessService*) runs
+     * with processName "com.google.android.webview
+     * :sandboxed_process0" and packageName
+     * "com.google.android.webview"; a guest second process
+     * ("com.matchu.machat:background") likewise differs. Unknown
+     * identity (null either side) answers false — the fail-safe
+     * direction, since skipping the provider warm-up only makes
+     * the provider initialise lazily later. Callers: install()
+     * step 1 (the real-default-UA read that initialises the
+     * provider in-process as a browser).
+     */
+    private static boolean isMainGuestProcess() {
+        try {
+            String processName = BActivityThread.getAppProcessName();
+            String packageName = BActivityThread.getAppPackageName();
+            if (processName == null || packageName == null) {
+                return false;
+            }
+            return processName.equals(packageName);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    /**
      * Install the hooks. Idempotent. Must be called in the guest app
      * process, after {@code WebView.setDataDirectorySuffix(...)} and
      * before any app code creates a WebView (i.e. from
@@ -147,16 +175,43 @@ public final class WebViewUserAgentHook {
         // re-enter this class). The value is only kept to initialise
         // the WebView provider — it is never returned to a caller;
         // the fake comes from VirtualUserSettings.effectiveUserAgent().
-        try {
-            Context ctx = BlackBoxCore.getContext();
-            if (ctx != null) {
-                String real = WebSettings.getDefaultUserAgent(ctx);
-                if (real != null && !real.isEmpty()) {
-                    sRealDefaultUa = real;
+        // Patch 101: this read INITIALISES the WebView provider in
+        // THIS process as a browser (Chromium's LibraryLoader sets
+        // LibraryProcessType to PROCESS_WEBVIEW, 3 — see the
+        // BActivityThread comment at the install() call site), and
+        // install() runs in handleBindApplication in EVERY guest
+        // process, including the :pN stub that later hosts a
+        // SandboxedProcessService. That stub's onBind then calls
+        // setLibraryProcessType(PROCESS_WEBVIEW_CHILD, 4), which
+        // throws "Trying to change the LibraryProcessType from 3 to
+        // 4" — the P99 collision (mylog #3, :p1 22:31:37.620) — so
+        // onBind returns null and the renderer binder never
+        // arrives. The read is therefore done ONLY in the main
+        // guest process (processName == packageName), where the
+        // provider-as-browser is correct. In any other guest
+        // process the provider simply initialises lazily on first
+        // real WebView use (or never, in a renderer stub — which
+        // is exactly what a renderer stub needs). The only loss
+        // outside :p0 is the "REAL" audit label for
+        // getDefaultUserAgent calls there (sRealDefaultUa stays
+        // null, so those calls classify FAKE) and the early
+        // warm-up; the fake UA itself is unaffected.
+        if (isMainGuestProcess()) {
+            try {
+                Context ctx = BlackBoxCore.getContext();
+                if (ctx != null) {
+                    String real = WebSettings.getDefaultUserAgent(ctx);
+                    if (real != null && !real.isEmpty()) {
+                        sRealDefaultUa = real;
+                    }
                 }
+            } catch (Throwable e) {
+                Slog.e(TAG, "cannot read real default UA, fallback UA will be used", e);
             }
-        } catch (Throwable e) {
-            Slog.e(TAG, "cannot read real default UA, fallback UA will be used", e);
+        } else {
+            Slog.d(TAG, "Patch101: skipping real-default-UA read in non-main guest process "
+                    + BActivityThread.getAppProcessName()
+                    + " — the WebView provider must not initialise here as a browser (LibraryProcessType collision)");
         }
 
         // 2. After every WebView construction, overwrite its UA with

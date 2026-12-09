@@ -8,6 +8,7 @@ import android.os.Handler;
 import android.os.IBinder;
 import android.util.Log;
 
+import java.lang.reflect.Field;
 import java.util.HashMap;
 import java.util.Map;
 
@@ -81,6 +82,30 @@ public class AppServiceDispatcher {
             return record.getBinder(intent);
         }
 
+        // Patch 101 (onBind collision, second layer): if this stub
+        // process already initialised the WebView provider as a
+        // browser (LibraryProcessType 3) — e.g. the step-1 UA read
+        // ran here before the Patch 101 gate, or the guest
+        // Application initialised WebView in this process — the
+        // child-service onBind below throws "Trying to change the
+        // LibraryProcessType from 3 to 4" and returns null (P99
+        // guard). Try to unset the static first (best effort):
+        // Chromium's LibraryLoader keeps the type in a static int
+        // (sLibraryProcessType, PROCESS_UNSPECIFIED = 0); setting it
+        // back to 0 lets onBind's setter put 4 in. The class name
+        // cannot be obfuscated (native code looks it up by name),
+        // but the private field name can differ per WebView build,
+        // so a miss only logs and onBind proceeds exactly as
+        // before (P99 guard). Bounded downside: the alternative to
+        // this attempt is a guaranteed null binder; a reset that
+        // lands can only turn a certain failure into a working
+        // binder (phone proof: F1 bind lines + onServiceConnected
+        // + a rendered page). It runs only for WebView child
+        // services, never for other services.
+        if (isWebViewChildService(service)) {
+            resetLibraryProcessType(service);
+        }
+
         try {
             IBinder iBinder = service.onBind(intent);
             record.addBinder(intent, iBinder);
@@ -144,6 +169,57 @@ public class AppServiceDispatcher {
         String msg = e.getMessage();
         return msg != null
                 && msg.startsWith("Trying to change the LibraryProcessType");
+    }
+
+    /**
+     * Patch 101: true when the service just created in this stub
+     * process is a WebView renderer (child) service — the only
+     * services whose onBind calls LibraryLoader
+     * .setLibraryProcessType(PROCESS_WEBVIEW_CHILD).
+     */
+    private static boolean isWebViewChildService(Service service) {
+        if (service == null) {
+            return false;
+        }
+        String name = service.getClass().getName();
+        return name != null
+                && name.startsWith("org.chromium.content.app.SandboxedProcessService");
+    }
+
+    /**
+     * Patch 101 (best effort, never throws): reset Chromium's
+     * LibraryLoader static process-type to PROCESS_UNSPECIFIED (0)
+     * so the child-service onBind can set PROCESS_WEBVIEW_CHILD
+     * (4). No-op (logged) when the type is already unset. When the
+     * class or field is absent on this WebView build, logs once
+     * and returns — onBind then proceeds exactly as before, and
+     * the P99 guard still names the collision if it throws.
+     * Runs on the stub-process thread that called onBind; the
+     * field is a static int on a provider class loaded in this
+     * process, so no cross-process effect.
+     */
+    private static void resetLibraryProcessType(Service service) {
+        try {
+            Class<?> loaderClass = Class.forName(
+                    "org.chromium.base.library_loader.LibraryLoader",
+                    true, service.getClass().getClassLoader());
+            Field field = loaderClass.getDeclaredField("sLibraryProcessType");
+            field.setAccessible(true);
+            int current = field.getInt(null);
+            if (current == 0) {
+                Log.d(TAG, "Patch101: LibraryProcessType already unset (0) before "
+                        + service.getClass().getName() + ".onBind — child-service setter can run");
+            } else {
+                field.setInt(null, 0);
+                Log.w(TAG, "Patch101: reset LibraryLoader.sLibraryProcessType "
+                        + current + " -> 0 (PROCESS_UNSPECIFIED) before "
+                        + service.getClass().getName()
+                        + ".onBind — if onBind now returns a binder, the collision is cleared");
+            }
+        } catch (Throwable e) {
+            Log.w(TAG, "Patch101: could not reset LibraryProcessType (class/field absent on this WebView build?)"
+                    + " — onBind proceeds; P99 guard still applies: " + e);
+        }
     }
 
     public int onStartCommand(Intent proxyIntent, int flags, int startId) {

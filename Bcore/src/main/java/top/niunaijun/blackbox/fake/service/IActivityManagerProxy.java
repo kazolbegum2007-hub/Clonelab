@@ -98,6 +98,54 @@ public class IActivityManagerProxy extends ClassInvocationStub {
         return "?";
     }
 
+    // Patch 101 (Fix 1): WebView renderer-service class prefix — the
+    // same prefix WebViewRendererSlots uses (its SERVICE_PREFIX is
+    // private, so it is repeated here rather than reached for).
+    private static final String WEBVIEW_RENDERER_SERVICE_PREFIX =
+            "org.chromium.content.app.SandboxedProcessService";
+
+    // Patch 101 (Fix 1): true when the bind target is a WebView
+    // renderer service (SandboxedProcessService0..39). Only these
+    // binds get the non-stub guard below — every other open-package
+    // pass-through keeps exactly the old behaviour (see the hook).
+    private static boolean isWebViewRendererService(Intent intent) {
+        if (intent == null || intent.getComponent() == null) {
+            return false;
+        }
+        String className = intent.getComponent().getClassName();
+        return className != null && className.startsWith(WEBVIEW_RENDERER_SERVICE_PREFIX);
+    }
+
+    // Patch 101 (Fix 1): true when the intent names a host stub
+    // (ProxyService$PN in the host package) — the only thing the
+    // real AMS may ever be handed. ActiveServices.bindService
+    // returns the INPUT intent unchanged when virtual resolution
+    // fails, so a non-stub package name here means "no virtual
+    // bind happened", not "here is a stub".
+    private static boolean isHostStubIntent(Intent intent) {
+        if (intent == null || intent.getComponent() == null) {
+            return false;
+        }
+        return BlackBoxCore.getHostPkg().equals(intent.getComponent().getPackageName());
+    }
+
+    // Patch 101 (Fix 1, repair): the effective target AFTER
+    // resolution. An implicit intent that resolves to a renderer
+    // service gets its component set from resolveInfo AFTER the
+    // guard below (the setComponent call inside the proxyIntent
+    // != null branch), so the explicit-component check alone
+    // would miss it and the old AMS path would still run. The
+    // resolved service name closes that hole: same prefix, same
+    // narrow scope, no new behaviour for any other target.
+    // resolveInfo.serviceInfo is non-null here — the hook nulls
+    // resolveInfo when serviceInfo is null, just above — the
+    // extra null checks are belt-and-braces only.
+    private static boolean resolvesToWebViewRendererService(ResolveInfo resolveInfo) {
+        return resolveInfo != null && resolveInfo.serviceInfo != null
+                && resolveInfo.serviceInfo.name != null
+                && resolveInfo.serviceInfo.name.startsWith(WEBVIEW_RENDERER_SERVICE_PREFIX);
+    }
+
     @Override
     protected Object getWho() {
         Object iActivityManager = null;
@@ -420,7 +468,43 @@ public class IActivityManagerProxy extends ClassInvocationStub {
                         + " delegate=" + (connection == null ? "null-conn"
                                 : (ServiceConnectionDelegate.getDelegate(connection.asBinder()) != null ? "hit" : "none"))
                         + " proxyIntent=" + (proxyIntent == null ? "null" : proxyIntent.getComponent()));
-                if (proxyIntent != null) {
+                // Patch 101 (Fix 1): verify the virtual bind actually
+                // produced a host stub BEFORE the real AMS is invoked.
+                // ActiveServices.bindService returns the INPUT intent
+                // unchanged when virtual resolution fails (mylog #4:
+                // SandboxedProcessService4/5 resolve to null, so
+                // proxyIntent came back as the ORIGINAL Chromium
+                // intent), and the old code trusted it as a stub and
+                // handed it to the real AMS — which rejects a plain
+                // (non-external) bind to an externalService=true
+                // service (AOSP 16 throws SecurityException
+                // "BIND_EXTERNAL_SERVICE required …"; this vivo ROM
+                // answers 0). A non-stub proxyIntent for a WebView
+                // renderer service therefore fails closed HERE, with
+                // a distinct log line, and the real AMS is never
+                // called. Scope is deliberately narrow: only
+                // SandboxedProcessService* targets are guarded.
+                // Genuine open-system-package pass-through (e.g.
+                // package "android") is untouched — for those, a
+                // non-stub proxyIntent still takes the old path
+                // below. The real unblock for the renderer bind is
+                // Fix 2 (the virtual resolver must know Service4/5
+                // so a stub is produced at all); this guard only
+                // stops the invalid AMS call. Patch 101 repair:
+                // the target check also covers the RESOLVED service
+                // name, so an implicit intent that resolves to a
+                // renderer service (its component is set from
+                // resolveInfo after this guard) is guarded too.
+                boolean nonStubRendererBind = proxyIntent != null
+                        && (isWebViewRendererService(intent)
+                                || resolvesToWebViewRendererService(resolveInfo))
+                        && !isHostStubIntent(proxyIntent);
+                if (nonStubRendererBind) {
+                    Log.w(TAG, "Patch101 BindService: virtual bind returned NON-STUB intent for " + intent
+                            + " (proxyIntent=" + proxyIntent.getComponent()
+                            + ") — real AMS NOT called; fail-closed return 0");
+                }
+                if (proxyIntent != null && !nonStubRendererBind) {
                     if (connection != null) {
                         if (intent.getComponent() == null && resolveInfo != null) {
                             intent.setComponent(new ComponentName(resolveInfo.serviceInfo.packageName, resolveInfo.serviceInfo.name));
@@ -463,6 +547,15 @@ public class IActivityManagerProxy extends ClassInvocationStub {
             // package) this returns 0 ("bind failed") instead of invoking
             // the real host AMS. The only method.invoke() above runs with
             // the virtual proxy intent, never the original one.
+            // Patch 101 (Fix 1 correction): that last sentence was
+            // FALSE for WebView renderer binds — ActiveServices
+            // .bindService returns the input intent on resolution
+            // failure, so method.invoke() DID run with the original
+            // Chromium intent (mylog #4, AMS returned 0). The
+            // nonStubRendererBind guard above is what makes it true
+            // for renderer binds now; non-renderer open-package
+            // pass-through still invokes with the original intent,
+            // as before, by design.
             // Patch 100 (F1/F6): the fail-closed return 0 is KEPT
             // (correct answer for an unresolvable service; F3 makes it
             // safe) — but it is now logged with the intent, so the

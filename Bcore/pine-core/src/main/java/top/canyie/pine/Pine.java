@@ -936,6 +936,16 @@ public final class Pine {
         public int paramNumber;
         public Class<?>[] paramTypes;
         private Set<MethodHook> callbacks = new HashSet<>();
+        // Patch 101: cached snapshot of callbacks as an array.
+        // getCallbacks() used to allocate a new array via toArray on
+        // EVERY hooked call (handleCall runs per call). The snapshot
+        // is rebuilt only when the set changes (add/remove) and is
+        // otherwise returned as-is. SAFETY: the array must never
+        // escape or mutate — the only caller is handleCall, which
+        // only reads indexes and length; all three methods are
+        // synchronized on the same monitor, so the cached field is
+        // always read/written under that lock.
+        private MethodHook[] cachedCallbacks;
         public volatile Object paramTypesCache;
         public boolean skipUpdateDeclaringClass;
 
@@ -946,10 +956,12 @@ public final class Pine {
 
         public synchronized void addCallback(MethodHook callback) {
             callbacks.add(callback);
+            cachedCallbacks = null;
         }
 
         public synchronized void removeCallback(MethodHook callback) {
             callbacks.remove(callback);
+            cachedCallbacks = null;
         }
 
         public synchronized boolean emptyCallbacks() {
@@ -957,7 +969,12 @@ public final class Pine {
         }
 
         public synchronized MethodHook[] getCallbacks() {
-            return callbacks.toArray(new MethodHook[callbacks.size()]);
+            MethodHook[] cached = cachedCallbacks;
+            if (cached == null) {
+                cached = callbacks.toArray(new MethodHook[callbacks.size()]);
+                cachedCallbacks = cached;
+            }
+            return cached;
         }
 
         public boolean isPending() {
