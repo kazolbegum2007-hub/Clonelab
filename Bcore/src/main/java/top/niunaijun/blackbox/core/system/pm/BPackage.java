@@ -289,6 +289,26 @@ public class BPackage implements Parcelable {
                 intents.add(new ServiceIntentInfo(intentInfo));
             }
         }
+
+        // Patch 102: synthetic renderer service — built from a
+        // ServiceInfo cloned from a parsed renderer service (or
+        // from the package ApplicationInfo when the parser returned
+        // none), for the parser-level gap the framework parser
+        // leaves (Diagnostics #22: only 15 services parsed for the
+        // WebView APK, Service4/5 absent). owner must be the stored
+        // BPackage (its mExtras is the BPackageSettings, so the
+        // resolver's newResult path can generate a ServiceInfo);
+        // info.name must be non-null (the builder always sets
+        // RENDERER_SERVICE_PREFIX + index); intents stays empty —
+        // renderer services are bound by explicit component, never
+        // by intent filter.
+        public Service(BPackage owner, ServiceInfo info) {
+            this.owner = owner;
+            this.info = info;
+            this.className = info.name;
+            this.metaData = info.metaData;
+            this.intents = new ArrayList<>();
+        }
     }
 
     public static final class Provider extends Component<ProviderIntentInfo> {
@@ -549,6 +569,14 @@ public class BPackage implements Parcelable {
         public String className;
         public Bundle metaData;
         public ComponentName componentName;
+
+        // Patch 102: synthetic-component constructor — a component
+        // built from a ServiceInfo instead of a parsed
+        // PackageParser entry or a Parcel (see Service(BPackage,
+        // ServiceInfo)). No parsed data exists for it, so the
+        // subclass sets className/metaData itself.
+        protected Component() {
+        }
 
         public Component(Parcel parcel) {
             this.className = parcel.readString();

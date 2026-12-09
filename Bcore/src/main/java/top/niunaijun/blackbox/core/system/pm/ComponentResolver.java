@@ -65,6 +65,22 @@ public class ComponentResolver {
         }
     }
 
+    // Patch 102: register ONE synthetic service (a WebView renderer
+    // service the framework parser failed to return) directly in
+    // the service resolver. The caller owns the decision (which
+    // index is missing) and the Service object; this only puts it
+    // in the map the same way addServicesLocked does for parsed
+    // services (fixProcessName there is a no-op for a non-null
+    // processName, and the builder sets the final value). The
+    // resolver's addService is package-private to the nested
+    // ServiceIntentResolver, so the dedicated entry point lives
+    // here instead of reaching for it from BPackageManagerService.
+    void addService(BPackage.Service service) {
+        synchronized (mLock) {
+            mServices.addService(service);
+        }
+    }
+
     void removeAllComponents(BPackage pkg) {
         synchronized (mLock) {
             removeAllComponentsLocked(pkg);

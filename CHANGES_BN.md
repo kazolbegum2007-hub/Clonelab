@@ -1,3 +1,93 @@
+# Patch 102 — synthetic renderer registration: parser-level gap-এর আসল ফিক্স (2026-12-09)
+
+## সৎ সীমা — প্রথমেই পড়ুন
+- **এই VM-এ কম্পাইল করা হয়নি** — JDK/SDK/NDK নেই। আসল প্রমাণ ফোনের সবুজ extract-triggered বিল্ড + লগ।
+- **Task/Credit এই প্যাচে ফোনে প্রমাণ হয়নি** — synthetic registration কোডে লেখা, কিন্তু `:p1`/`:p3`/`:p5`-তে Task পেজ কনটেন্টসহ রেন্ডার না হওয়া পর্যন্ত "ঠিক হয়েছে" বলা যাবে না (REGRESSION.md (c)/(d))। তবে একটা জিনিস #22-তে আগেই প্রমাণিত: `:p0`-তে (Service0, যেটা resolver-এ আছে) Task আর Credit প্রথমবারের মতো রেন্ডার হয়েছে — WebView পথটা কাজ করে যখন renderer service resolve হয়।
+- **vivo PEM কোডে ঠিক করা যায় না** — এই প্যাচের কোনো ফিক্স PEM force-stop থামায় না (NOT_DONE.md দেখুন)।
+- **item 6 (ActiveServices fail-open → null) ইচ্ছাকৃতভাবে করা হয়নি** — কারণসহ নিচে (সিদ্ধান্ত সেকশন)।
+- **ProxyService$P2 ANR-এর ফিক্স নেই** — কারণ অজানা, traces.txt ছাড়া নিরাপদ ফিক্স সম্ভব নয় (NOT_DONE.md)।
+- **vcam DiagnosticLog SIGSEGV এই প্যাচে নেই** — vcam-সাইড ফিক্স, CloneLab প্যাচের আওতার বাইরে (NOT_DONE.md)।
+
+## কেন — প্রমাণিত তথ্য (Diagnostics #22 + mylog #7, নতুন করে তদন্ত করা হয়নি)
+- **Parser-level gap প্রমাণিত:** mylog A L27948 `Patch101 webview services: pkg.services=15 parcel: Service0=true Service4=false Service5=false resolver: Service0=true Service4=false Service5=false`; L27949 `map STILL incomplete after a forced re-parse ... re-parsing again cannot fix a parser-level gap`। Framework parser এই ডিভাইসে WebView APK-র মাত্র 15টা service ফেরত দেয়; forced re-parse আগেই চেষ্টা করা হয়েছে, ফেল করেছে; one-shot marker পথ এটা ঠিক করতে পারে না।
+- **Bind failure চারটা slot/process-এ প্রমাণিত:** Mako `:p1` → Service4/5, Mako `:p5` → 20/21, Mako `:p3` → 12/13, vcam `:p1` → 4/5।
+- **Task/Credit প্রথমবার রেন্ডার হয়েছে — slot `:p0`-তে (Service0, যেটা resolver-এ আছে):** Task 15:07:08.953 → পেজ JS চলেছে 15:07:09.691; Credit (`#/user-income-diamond`) 15:07:21.726 → JS 15:07:21.861; slot `:p0` pid 28733; পেজ JS executed + Mako API কল (`getAppUser`, `app/task/v2/list`, `app/sign/list`, `app/mine/vip`, `app/mine/income`)। এটাই প্রমাণ করে WebView পথ কাজ করে যখন renderer service resolve হয় — আর `:p0` ছাড়া অন্য slot-এ bind ফেল করাই spin-এর কারণ।
+- **Spin মেকানিজম (mylog #5 + P101 কোড থেকে প্রমাণিত):** tap → loadUrl → Patch92 strip + remap → Patch101 NON-STUB check → Patch100 fail-closed return 0 → `E/cr_ChildProcessConn: Failed to establish the service connection.` — সেই মুহূর্ত থেকে লোড মৃত: zero retry, zero fallback, zero renderer start, zero DNS (`web.matchu.app`), zero page callback, zero timeout, zero crash।
+- **JobService NPE (#21, Diary 4550–4562):** `NullPointerException: Attempt to read from field 'android.content.pm.ServiceInfo top.niunaijun.blackbox.entity.JobRecord.mServiceInfo' on a null object reference` — `AppJobServiceDispatcher.getJobService(AppJobServiceDispatcher.java:94)`, via onStartJob:32 → ProxyJobService.onStartJob:23। #22-তে 0 hit — তবু খোলা ছিল।
+- **RockerView NPE (#22):** `NullPointerException: Attempt to invoke virtual method 'void android.graphics.Canvas.drawColor(int, android.graphics.PorterDuff$Mode)' on a null object reference` — `RockerView.run(RockerView.java:294)`, #22-তে 5 distinct + mylog B-তে 8 event, caught/non-fatal, `SurfaceHolder: Surface has already been released` IllegalStateException-এর সঙ্গে জোড়া — draw thread pause/stop-এর পরেও আঁকতে থাকে।
+- **ProxyService$P2 background ANR (#22, mylog L23941):** `am_anr [0,31453,com.clonelab.app:p2,...,executing service com.clonelab.app/top.niunaijun.blackbox.proxy.ProxyService$P2, waited 32004ms]` + `am_kill ... bg anr` — প্রথম ProxyService ANR। ফিক্স নেই (নিচে NOT_DONE দেখুন)।
+
+## কী বদলানো হয়েছে — ১: synthetic registration (CORE)
+- `Bcore/.../core/system/pm/BPackageManagerService.java` — **checkWebViewRendererServices() full-pool rewrite (0–39):**
+  - P101-র শুধু 0/4/5 probe সরানো হয়েছে — প্রমাণিত blind spot (0/4/5 আছে কিন্তু 12/13/20/21 নেই এমন parcel/resolver নীরবে পাস করত)। এখন 40টা index-ই probe হয়; `Patch101 webview services:` লগ লাইনের prefix আগের মতোই (ফোন যাচাই comparable থাকে), এখন `parcel: X/40 (missing=...) resolver: Y/40 (missing=...)` আকারে।
+  - Parcel incomplete হলে **delete করার আগে in-memory parser diagnostic** (`diagnoseWebViewParser()`) — `parserApk(sourceDir)` দিয়ে APK আবার parse করে parsed service count + কোন `SandboxedProcessService` index পাওয়া গেল, তা লগ করে (`Patch102 webview parser: parsed services=... renderer indices=[...]`)। In-memory parse-ও incomplete হলে parser-level gap **confirmed** — delete+reinstall skip করা হয়, marker লেখা হয় না, সরাসরি synthetic registration-এ যাওয়া হয়। In-memory parse complete হলে (parcel আসলেই stale) আগের P101 forced re-parse পথ (delete + marker one-shot) চলে।
+  - Parcel complete কিন্তু resolver incomplete হলে আগের মতো re-populate (removeAll+addAll); তারপরেও incomplete থাকলে বাকিগুলো synthetically register হয়।
+  - **`registerSyntheticRendererServices()` (CORE):** resolver-এ missing প্রতিটা index 0–39-এর জন্য synthetic `BPackage.Service` বানানো হয় — নাম `org.chromium.content.app.SandboxedProcessService<N>`, processName parsed template-এর নিজের processName থেকে trailing number বদলে (`:sandboxed_process0` বা expanded `com.google.android.webview:sandboxed_process0` — যেটাই এই ডিভাইসে parser দিয়েছে, Service0-র working bind দিয়ে প্রমাণিত form; অনুমান নয়), বাকি সব ফিল্ড parsed template service-র `ServiceInfo` clone (exported, enabled, permission, flags, applicationInfo)। কোনো parsed renderer না থাকলে minimal `ServiceInfo` (package ApplicationInfo থেকে, exported=false, process `:sandboxed_process<N>`)।
+  - **CRITICAL placement — দুটো নিয়মই মানা হয়েছে:** (1) synthetic entry resolver-এ যায় (`ComponentResolver.addService`) **আর** `ps.pkg.services`-এ append হয় — তাই পরের removeAllComponents + addAllComponents-এও সেটা আবার add হয়; (2) registration চলে `systemReady()`-র শেষে (re-add লুপের পরে) **আর** `BlackBoxSystem.startup()`-এ install-এর পরেও (`ensureWebViewRendererServices()`) — fresh parse-ও ভাঙা থাকলে একই startup-এ repair হয়। **Unconditional** — one-shot marker-এর ওপর নির্ভর করে না। Idempotent — শুধু এখন missing index-গুলোই add হয়।
+  - **Thread-safety:** `ps.pkg.services`-এ append `synchronized (mPackages)`-এর ভেতরে — install/uninstall/query পথ যে লক ধরে ওই list iterate করে, সেই লকই; দুটো লক sequential-ভাবে নেওয়া হয় (append-এর `synchronized (mPackages)` ব্লক বন্ধ হওয়ার পর `addService`, যেটা ভেতরে resolver mLock নেয়) — install পথের মতোই sequential, আর কোনো পথই resolver mLock ধরে `mPackages` নেয় না (কোনো reversal নেই)। [Patch 102 repair (auditor N6): আগের "lock order mPackages → resolver mLock, install পথের মতোই" বাক্যটা imprecise ছিল — install পথ লক দুটো nested নয়, sequential-ভাবে নেয়।]
+  - **`writeWebViewRendererStateFile()`:** ফলাফল `diagnostics/webview-renderer-state.txt`-এ লেখা হয় (status `ok` / `synthetic` / `reparse` + resolver X/40 + missing list) — export-এ দেখা যায়, `:black` start ধরা লাগে না। Best effort — লেখা ফেল করলে startup ভাঙে না।
+  - `webViewApkFingerprint()` এখন `webViewApkSourceDir()` হেল্পার ব্যবহার করে (আচরণ একই) — diagnostic আর fingerprint একই sourceDir লজিক শেয়ার করে।
+  - P101-র `forceWebViewReparse()` + marker one-shot + `STILL incomplete` লাইন অক্ষত — শুধু তখনই চলে যখন in-memory parse complete (parcel আসলেই stale)।
+- `Bcore/.../core/system/pm/BPackage.java` — synthetic ctor: `Component`-এ protected no-arg ctor + `Service(BPackage owner, ServiceInfo info)` — owner + info + className (= info.name) + metaData সেট করে, intents খালি থাকে (renderer service explicit component-এ bind হয়, intent filter-এ নয়)। `getComponentName()` (owner.packageName + className) তাই resolver key ঠিক দেয়; owner-র mExtras BPackageSettings বলে resolver-র `newResult` পথ `generateServiceInfo` চালাতে পারে।
+- `Bcore/.../core/system/pm/ComponentResolver.java` — নতুন `addService(BPackage.Service)` (package-private): mLock-এর ভেতরে `mServices.addService(s)` — `ServiceIntentResolver.addService` package-private বলে dedicated entry point এখানেই, `BPackageManagerService` থেকে reach করা হয়নি। `addServicesLocked`-এর `fixProcessName` ধাপ এখানে লাগে না — non-null processName-এ সেটা no-op, আর builder final value সেট করেই দেয়।
+- `Bcore/.../core/system/BlackBoxSystem.java` — `startup()`-এ pre-install লুপের পর `BPackageManagerService.get().ensureWebViewRendererServices()` — systemReady() install-এর আগে চলে বলে তখন missing/stale রেকর্ড repair করা যায়নি; install-এর পর আবার check করে একই startup-এ post-repair state লগ + state ফাইল লেখা হয়।
+
+## কী বদলানো হয়েছে — ৫: guest-visible diagnostic
+- `Bcore/.../fake/service/IActivityManagerProxy.java` — `BindService` hook-এ renderer bind-এর সময় `logRendererResolverStateOnce(userId)` — প্রতি process-এ একবার, প্রথম renderer bind-এ: `Patch102 BindService: renderer resolver state: X/40 (missing=...)` (Log.d, `ActivityManagerStub` ট্যাগ)। এই hook guest process-এ চলে (mylog #5/#7-তে Mako `:p0` pid 28733 আর vcam pid 31356-এর Patch100 BindService লাইনই প্রমাণ) — তাই app চলাকালীন নেওয়া mylog-ই synthetic registration-এর প্রমাণ দেয়, `:black` start ধরা লাগে না। 40টা `getServiceInfo` কল (প্রতিটা :black-এ binder IPC), শুধু প্রথম renderer bind-এ; try/catch-এ মোড়া — ফেল করলে bind-এর আচরণ একদম আগের মতোই থাকে।
+
+## কী বদলানো হয়েছে — ৭: JobService NPE guard
+- `Bcore/.../app/dispatcher/AppJobServiceDispatcher.java` — `getJobService()`-এ `queryJobRecord()`-র ফলাফল null-check: `record == null || record.mServiceInfo == null` হলে null ফেরত। `BJobManagerService.queryJobRecord` plain `mJobRecords.get` (map miss → null), আর `BJobManager.queryJobRecord` RemoteException-এও null ফেরে — তাই job কখনো schedule না হলে record null-ই আসে, আর পুরনো কোড `record.mServiceInfo` dereference করে NPE করত। দুই caller-ই (`onStartJob` L32, `onStopJob`) ফলাফল null-check করে false ফেরে — null ফেরত upstream-এ NPE করতে পারে না। লগ একবারই (static guard): `Slog.w` + `HookAudit.recordPine` — `BActivityThread.createJobService`-এর failed-create প্যাটার্নেরই জোড়া। নতুন import দুটো: `top.niunaijun.blackbox.app.HookAudit`, `top.niunaijun.blackbox.utils.Slog`।
+
+## কী বদলানো হয়েছে — ৮: RockerView null-Canvas guard
+- `app/.../widget/RockerView.java` — `run()`-এ: প্রতি iteration-এ `canvas = null` reset (failed `lockCanvas()`-এর পর আগের iteration-এর already-posted canvas finally-তে double-unlock হতো); `lockCanvas()`-র পর null-check — null হলে draw skip করে পরের cycle-এ আবার চেষ্টা (surface destroyed হলে, বা দুটো draw thread race করলে, `lockCanvas()` throw না করে null ফেরে — এটাই #22-র `RockerView.java:294` NPE)। `surfaceCreated()`-এ: flag reset "visible থাকলেই draw" (onVisibilityChanged-এর নিয়ম), আর নতুন thread শুধু তখনই যখন আগেরটা মৃত — rapid destroy/create-এ দুটো draw thread এক SurfaceHolder-এ race করত (NPE-র একটা উৎস); পুরনো thread বেঁচে থাকলে সেটাই reuse হয় (holder একই object, নতুন surface-এ re-attach হয়)। `surfaceDestroyed()`-এ: flag false + দুই thread-কেই interrupt — sleep (30 ms draw / 300 ms callback) শেষ হওয়ার আগেই thread বেরিয়ে যায়, released surface-এ আর draw করে না; interrupt-এ `InterruptedException` নীরবে ধরা হয় (error নয়, break)।
+
+## সিদ্ধান্ত — ৬: ActiveServices fail-open → null করা হয়নি (ইচ্ছাকৃত, কারণসহ)
+- `ActiveServices.bindService` resolution ফেল করলে input intent ফেরত দেয় (L114–121)। null ফেরত দিলে hook fail-closed return 0 করত (L563–565-র fall-through) — renderer bind-এর ক্ষেত্রে P101 guard ইতিমধ্যে ঠিক সেই outcome দেয় (NON-STUB → return 0, AMS ডাকা হয় না), তাই renderer-এর জন্য null-change কোনো নতুন protection দিত না।
+- কিন্তু fail-open **load-bearing**: `resolveInfo == null` + `isOpenPackage(target) == true` হলে hook আসল AMS-এ original intent পাঠিয়ে host pass-through bind করে (যেমন package "android"-এর service, Gboard, camera — `AppSystemEnv.sSystemPackages`-এর open package-গুলো)। null ফেরত দিলে ওই pass-through bind-গুলো ভেঙে যেত (return 0) — renderer সমস্যার বাইরে অনেক বড় behaviour change।
+- তাই **কোনো বদল নয়** — P101 guard-ই renderer fail-closed করে, আর non-renderer open-package fail-open ইচ্ছাকৃত pass-through, বাগ নয়। এই সিদ্ধান্ত NOT_DONE.md-তেও লেখা আছে।
+
+## ছোঁয়া হয়নি — ৯: no-change (ইচ্ছাকৃত)
+- Layer 2 (`resetLibraryProcessType`, AppServiceDispatcher) — কখনো চলেনি; প্রমাণ আসতে হবে resolver repair-এর পর আসল Task-page load থেকে। ছোঁয়া হয়নি।
+- `WebViewRendererSlots` remap — সঠিক বলে খণ্ডন-প্রমাণিত (slot = bpid % 10, mapped = slot*4+index; `:p5` → 20/21 mylog-এর সংখ্যার সঙ্গে মেলে)। ছোঁয়া হয়নি।
+- Parcel read/write কোড — field-by-field faithful বলে যাচাইকৃত। ছোঁয়া হয়নি।
+- Parser-এ কোনো `externalService` carve-out নেই — খুঁজে পাওয়া যায়নি, বানানো হয়নি।
+- `PackageParserCompat` (Marshmallow-era reflection mirror) — parser-level gap-এর উৎস সন্দেহভাজন, কিন্তু parser নিজে ঠিক করার চেষ্টা করা হয়নি (synthetic registration-ই ফিক্স)।
+
+## যাচাই (এই VM-এ যা করা হয়েছে — কম্পাইল নয়)
+- ৭টা ফাইলের ডিফ: `BPackage.java`, `ComponentResolver.java`, `BPackageManagerService.java`, `BlackBoxSystem.java`, `IActivityManagerProxy.java`, `AppJobServiceDispatcher.java`, `RockerView.java` + ৩টা ডক। নতুন ফাইল ০টা।
+- **Repair (auditor, 2026-12-09 — ৬টা actionable non-blocker; N4/N7 ইচ্ছাকৃতভাবে ছোঁয়া হয়নি):** (N1) per-file লাইন সংখ্যা — নিচের টেবিল (P101 baseline-এর সঙ্গে diff, `diff`-এ যাচাইকৃত; `BPackage.java` **+28/−0**, `ComponentResolver.java` **+16/−0** — আগের রিপোর্টের ভুল সংখ্যা docs-এ কোথাও ছিল না, তাই টেবিলেই সঠিক সংখ্যা লেখা হলো); (N2) `RockerView.surfaceCreated()`-এ পুরনো thread-এর bounded join (150 ms) `isAlive()` চেকের আগে — alive-but-exiting thread-এ আর নতুন thread না-শুরুর race বন্ধ, main thread-এ indefinite block নেই; (N3) `AppJobServiceDispatcher.sNullJobRecordLogged` এখন `volatile`; (N5) "parcel is complete but the resolver is missing services" লাইনের prefix `Patch102` → `Patch101` ফেরত — `Patch101 webview services` BPackageManagerService-এ আবার **১০ বার**; (N6) `registerSyntheticRendererServices`-এর lock-order কমেন্ট ঠিক করা হয়েছে (install পথ sequential, nested নয় — উপরের Thread-safety বাক্যও সেই অনুযায়ী ঠিক করা); (N8) `systemReady()` আর `ensureWebViewRendererServices()`-এ `checkWebViewRendererServices()` কল `try/catch (Throwable)`-এ মোড়া — ফেল করলে `Slog.e` (Patch102 prefix) লগ করে startup চলতে থাকে; `BlackBoxSystem.startup()`-এর পথ `ensure...()`-এর ভেতরেই গার্ড করা, তাই BlackBoxSystem.java-তে বদল লাগেনি। N4 (guest diagnostic-এর 40 IPC, একবার per process) আর N7 (fallback processName form) — কোনো বদল নয়।
+- **Repair-পর per-file লাইন সংখ্যা (P101 baseline-এর সঙ্গে diff):**
+| ফাইল | যোগ (+) | বাদ (−) |
+|---|---|---:|
+| Bcore/src/main/java/top/niunaijun/blackbox/core/system/pm/BPackage.java | 28 | 0 |
+| Bcore/src/main/java/top/niunaijun/blackbox/core/system/pm/ComponentResolver.java | 16 | 0 |
+| Bcore/src/main/java/top/niunaijun/blackbox/core/system/pm/BPackageManagerService.java | 435 | 48 |
+| Bcore/src/main/java/top/niunaijun/blackbox/core/system/BlackBoxSystem.java | 10 | 0 |
+| Bcore/src/main/java/top/niunaijun/blackbox/fake/service/IActivityManagerProxy.java | 57 | 0 |
+| Bcore/src/main/java/top/niunaijun/blackbox/app/dispatcher/AppJobServiceDispatcher.java | 46 | 0 |
+| app/src/main/java/com/clonelab/app/widget/RockerView.java | 111 | 15 |
+| CHANGES_BN.md | 90 | 0 |
+| NOT_DONE.md | 25 | 0 |
+| REGRESSION.md | 29 | 0 |
+- ব্রেস/প্যারেন/ব্র্যাকেট ব্যালান্স (string/comment বাদ দিয়ে গোনা): ৭/৭ ঠিক।
+- P89–P101 মার্কার অক্ষত — কোনো patch-এর মার্কার সংখ্যা কমেনি, grep-এ যাচাই। `Patch101 webview services` BPackageManagerService-এ ৯ বার, NON-STUB গার্ড + `forceWebViewReparse` + `STILL incomplete` লাইন অক্ষত।
+- strings.xml ছোঁয়া হয়নি — তবু পুরো tree-র ৪টা strings.xml-এ apostrophe স্ক্যান করা হয়েছে (unescaped ০টা, backslash গুনে; ফলাফল NOT_DONE.md-তে)।
+- কোনো `.kt` ফাইল বদলানো হয়নি (Kotlin ≤1.4 স্ক্যান লাগেনি)।
+- কল-সাইট সিগনেচার যাচাই (P99-fix1 শিক্ষা — হাতে মেলানো, parameter by parameter): NOT_DONE.md-র কল-সাইট তালিকা দেখুন।
+- zip থেকে যাচাই: size + SHA-256 + `unzip -t` CRC OK + ফাইল সংখ্যা + root path (কোনো `Clonelab-main/` prefix নেই) + 0 `.apk` — NOT_DONE.md দেখুন।
+
+## ফোন-টেস্ট চেকলিস্ট (Patch 102-র প্রমাণ — কী খুঁজতে হবে)
+- বিল্ড: **extract-triggered** Actions run সবুজ হতে হবে (upload-triggered run কখনো নয়); reinstall-এর পর "Photos and videos" permission আবার দিতে হবে; mylog CloneLab খোলার **আগে** চালু করতে হবে।
+- **Synthetic registration কাজ করেছে — এই লাইনগুলোই প্রমাণ:**
+  - `:black` start-এ (full logcat ধরলে): `Patch101 webview services: pkg.services=... parcel: X/40 (missing=...) resolver: Y/40 (missing=...)` — তারপর `Patch102 webview services: parser-level gap CONFIRMED ...` + `Patch102 webview services: registered N synthetic renderer services (indices: ...)` — আর পরের start-এ `resolver: 40/40 (missing=none)`।
+  - `Patch102 webview parser: parsed services=15 renderer indices=[0]` — parser gap-এর confirmatory প্রমাণ (15টা service, শুধু index 0)।
+  - **Guest-এ (mylog-এই যথেষ্ট, `:black` start লাগে না):** প্রথম renderer bind-এ `Patch102 BindService: renderer resolver state: 40/40 (missing=none)` — Mako বা vcam process-এ।
+  - Export-এ `diagnostics/webview-renderer-state.txt`: `Patch102 webview renderer state: synthetic` (বা `ok`) + `resolver=40/40` + `resolver-missing=none`।
+- **Task/Credit সাফল্যের প্রমাণ (REGRESSION.md (c)/(d)):** `:p1`/`:p3`/`:p5` যেকোনো slot-এ Task চাপ → `Patch100 BindService: AMS returned` non-0 + loadUrl `#/task` + getaddrinfo → `web.matchu.app` ফেচ + পেজ JS চলা + 0 `Failed to establish the service connection`। `:p0`-তে আগেই প্রমাণিত — এই প্যাচের প্রমাণ অন্য slot-এ হতে হবে।
+- **JobService guard:** `Patch102 getJobService:` লাইন (একবার) + তারপর ওই jobId-তে আর NPE নয়; `onStartJob` false ফেরে, অ্যাপ বাঁচে।
+- **RockerView guard:** RockerView খোলা/বন্ধ + rotate/pause-এ 0 `RockerView.java:294` NPE + 0 `Surface has already been released` লুপ।
+- **Layer 2 প্রমাণ (resolver repair-এর পর):** Task-page load-এ `Patch101: LibraryProcessType already unset` বা `reset ... 3 -> 0` লাইন — এই প্যাচে Layer 2 বদলানো হয়নি, শুধু প্রমাণের শর্ত তৈরি হয়েছে।
+
 # Patch 101 — comprehensive patch: WebView bind + :p0 মেমরি + :black রিস্টার্ট + SignInHub রায় (2026-12-09)
 
 ## সৎ সীমা — প্রথমেই পড়ুন

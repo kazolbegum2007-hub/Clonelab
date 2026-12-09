@@ -930,36 +930,75 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
         // virtual resolver knows SandboxedProcessService0 but not
         // 4/5, so those binds return the input intent and the hook
         // hands the original intent to the real AMS (see Fix 1).
-        checkWebViewRendererServices();
+        // Patch 102 repair (auditor N8): defense in depth — the
+        // renderer check must never kill :black startup, whatever
+        // a future edit does inside it. Slog.e(TAG, String,
+        // Throwable) is the 3-arg overload (Slog.java:81).
+        try {
+            checkWebViewRendererServices();
+        } catch (Throwable t) {
+            Slog.e(TAG, "Patch102 webview services: renderer check failed — continuing startup", t);
+        }
     }
 
-    // Patch 101 (Fix 2): WebView renderer-service map gap.
+    // Patch 102 (items 1-4): full-pool rewrite of the Patch 101
+    // check.
     //
-    // Proven shape (mylog #4): the stored WebView record resolves
-    // SandboxedProcessService0 but NOT Service4/5 — same package,
-    // same user, same server — so the virtual bind for 4/5 fails
-    // and ActiveServices.bindService returns the input intent.
-    // Leading candidate (unproven WHY): the persisted BPackage
-    // parcel was written with an incomplete service list by an
-    // older build and never re-parsed, because reInstallBySystem
-    // only triggers on a sourceDir change (Settings.updatePackageLP).
-    // This method logs the exact state once per :black start (the
-    // "Patch101 webview services" Slog line — visible in a full
-    // mylog, same channel as the "loaded Package" lines) and
-    // repairs it:
-    //  - parcel itself incomplete (Service0/4/5 not all in
-    //    pkg.services) -> delete the stored record + conf file, so
-    //    BlackBoxSystem.installPreInstallPackagesForUser (called
-    //    right after systemReady in the same startup) re-parses the
-    //    APK fresh. One-shot per APK fingerprint (marker file), so
-    //    a still-broken re-install cannot delete+reinstall on every
-    //    :black start — it logs "STILL incomplete" instead.
-    //  - parcel complete but resolver incomplete -> re-populate the
-    //    resolver from the parcel (no delete, no reinstall).
+    // Proven shape (Diagnostics #22, mylog A L27948-27949): the
+    // framework parser returns only 15 services for the WebView APK
+    // on this device — Service0 present, Service4/5 absent — and a
+    // forced re-parse does NOT fix it ("map STILL incomplete after
+    // a forced re-parse ... re-parsing again cannot fix a
+    // parser-level gap"). So this check now:
+    //  - probes ALL 40 renderer indices (0-39), not just 0/4/5 —
+    //    the P101 probe was a blind spot: a parcel with 0/4/5 but
+    //    without 12/13/20/21 passed silently, and those are exactly
+    //    the slots Mako :p3/:p5 need (bind failures proven in four
+    //    slots: :p1 -> 4/5, :p3 -> 12/13, :p5 -> 20/21, vcam :p1
+    //    -> 4/5);
+    //  - runs the in-memory parser diagnostic BEFORE deleting
+    //    anything, so a parser-level gap is detected rather than
+    //    churning delete+reinstall (the P101 one-shot marker is
+    //    only written when the in-memory parse IS complete, i.e.
+    //    the parcel really is stale);
+    //  - repairs a parser-level gap with SYNTHETIC registration
+    //    (registerSyntheticRendererServices): the missing
+    //    SandboxedProcessService<N> entries are built from the
+    //    parsed Service0 template and put in the resolver directly,
+    //    unconditionally — never gated on the one-shot marker;
+    //  - runs AFTER every re-add: systemReady() re-adds all
+    //    components first, and this check runs last, so synthetic
+    //    entries survive the re-add (they are also appended to
+    //    ps.pkg.services, so a later re-add re-adds them too), and
+    //    BlackBoxSystem.startup() calls ensureWebViewRendererServices
+    //    again after installPreInstallPackagesForUser, so a fresh
+    //    parse that still lacks the services is repaired in the
+    //    same startup;
+    //  - writes the result to diagnostics/webview-renderer-state.txt
+    //    so the export shows it without catching a :black start.
+    // The "Patch101 webview services" Slog prefix is kept so phone
+    // verification stays comparable; "Patch102 ..." lines carry the
+    // new detail.
     private static final String WEBVIEW_PACKAGE = "com.google.android.webview";
     private static final String RENDERER_SERVICE_PREFIX =
             "org.chromium.content.app.SandboxedProcessService";
     private static final String WEBVIEW_REPARSE_MARKER = "webview-renderer-reparse.marker";
+    private static final int RENDERER_POOL_SIZE = 40;
+    private static final String WEBVIEW_RENDERER_STATE_FILE = "webview-renderer-state.txt";
+
+    // Patch 102: public entry for BlackBoxSystem.startup() — see
+    // ensureWebViewRendererServices() below.
+    // Patch 102 repair (auditor N8): same defense in depth as in
+    // systemReady() — this is the BlackBoxSystem.startup() path
+    // (after installPreInstallPackagesForUser), so it is guarded
+    // here rather than at the BlackBoxSystem call site.
+    public void ensureWebViewRendererServices() {
+        try {
+            checkWebViewRendererServices();
+        } catch (Throwable t) {
+            Slog.e(TAG, "Patch102 webview services: renderer check failed — continuing startup", t);
+        }
+    }
 
     private void checkWebViewRendererServices() {
         BPackageSettings ps;
@@ -971,28 +1010,363 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
                     + " — installPreInstallPackagesForUser will install it fresh");
             return;
         }
-        int serviceCount = ps.pkg.services == null ? 0 : ps.pkg.services.size();
-        boolean parcelHas0 = parcelHasRendererService(ps.pkg, 0);
-        boolean parcelHas4 = parcelHasRendererService(ps.pkg, 4);
-        boolean parcelHas5 = parcelHasRendererService(ps.pkg, 5);
-        boolean resolverHas0 = resolverHasRendererService(0);
-        boolean resolverHas4 = resolverHasRendererService(4);
-        boolean resolverHas5 = resolverHasRendererService(5);
+        int serviceCount;
+        boolean[] parcelHas = new boolean[RENDERER_POOL_SIZE];
+        boolean[] resolverHas = new boolean[RENDERER_POOL_SIZE];
+        synchronized (mPackages) {
+            serviceCount = ps.pkg.services == null ? 0 : ps.pkg.services.size();
+            for (int i = 0; i < RENDERER_POOL_SIZE; i++) {
+                parcelHas[i] = parcelHasRendererService(ps.pkg, i);
+            }
+        }
+        for (int i = 0; i < RENDERER_POOL_SIZE; i++) {
+            resolverHas[i] = resolverHasRendererService(i);
+        }
         Slog.d(TAG, "Patch101 webview services: pkg.services=" + serviceCount
-                + " parcel: Service0=" + parcelHas0 + " Service4=" + parcelHas4 + " Service5=" + parcelHas5
-                + " resolver: Service0=" + resolverHas0 + " Service4=" + resolverHas4 + " Service5=" + resolverHas5);
-        if (!parcelHas0 || !parcelHas4 || !parcelHas5) {
+                + " parcel: " + countTrue(parcelHas) + "/" + RENDERER_POOL_SIZE
+                + " (missing=" + missingList(parcelHas) + ")"
+                + " resolver: " + countTrue(resolverHas) + "/" + RENDERER_POOL_SIZE
+                + " (missing=" + missingList(resolverHas) + ")");
+        if (countTrue(parcelHas) < RENDERER_POOL_SIZE) {
+            // Parcel incomplete — ask the parser itself before
+            // deleting: if an in-memory parse ALSO lacks the
+            // services, the gap is parser-level and delete+reinstall
+            // cannot help (Diagnostics #22 proved exactly this).
+            int[] parsed = diagnoseWebViewParser(ps);
+            if (parsed != null && !containsAllRendererServices(parsed)) {
+                Slog.w(TAG, "Patch102 webview services: parser-level gap CONFIRMED — in-memory parse of the "
+                        + "WebView APK also lacks renderer services; skipping delete+reinstall and registering "
+                        + "synthetic services instead (no marker written)");
+                registerSyntheticRendererServices(ps);
+                writeWebViewRendererStateFile(ps, "synthetic");
+                return;
+            }
+            if (parsed == null) {
+                Slog.w(TAG, "Patch102 webview services: in-memory parser diagnostic failed — falling back to "
+                        + "the Patch 101 forced re-parse path");
+            }
+            // In-memory parse IS complete: the stored parcel really
+            // is stale — the Patch 101 delete+reinstall path.
             forceWebViewReparse(ps);
+            writeWebViewRendererStateFile(ps, "reparse");
             return;
         }
-        if (!resolverHas0 || !resolverHas4 || !resolverHas5) {
+        if (countTrue(resolverHas) < RENDERER_POOL_SIZE) {
             Slog.w(TAG, "Patch101 webview services: parcel is complete but the resolver is missing services"
                     + " — re-populating the resolver from the parcel (no delete, no reinstall)");
             mComponentResolver.removeAllComponents(ps.pkg);
             mComponentResolver.addAllComponents(ps.pkg);
-            Slog.d(TAG, "Patch101 webview services: after re-populate resolver: Service0="
-                    + resolverHasRendererService(0) + " Service4=" + resolverHasRendererService(4)
-                    + " Service5=" + resolverHasRendererService(5));
+            for (int i = 0; i < RENDERER_POOL_SIZE; i++) {
+                resolverHas[i] = resolverHasRendererService(i);
+            }
+            Slog.d(TAG, "Patch101 webview services: after re-populate resolver: "
+                    + countTrue(resolverHas) + "/" + RENDERER_POOL_SIZE
+                    + " (missing=" + missingList(resolverHas) + ")");
+        }
+        if (countTrue(resolverHas) < RENDERER_POOL_SIZE) {
+            // Re-populate did not close the gap (the parcel claims
+            // the services but the resolver still lacks them) —
+            // register the remainder synthetically.
+            Slog.w(TAG, "Patch102 webview services: resolver STILL incomplete after re-populate — "
+                    + "registering the remaining services synthetically");
+            registerSyntheticRendererServices(ps);
+            writeWebViewRendererStateFile(ps, "synthetic");
+            return;
+        }
+        writeWebViewRendererStateFile(ps, "ok");
+    }
+
+    private static int countTrue(boolean[] values) {
+        int count = 0;
+        for (boolean value : values) {
+            if (value) {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    // Compact missing-index list: "1, 2, 5", or "none" when the
+    // pool is complete.
+    private static String missingList(boolean[] present) {
+        StringBuilder missing = new StringBuilder();
+        for (int i = 0; i < present.length; i++) {
+            if (!present[i]) {
+                if (missing.length() > 0) {
+                    missing.append(", ");
+                }
+                missing.append(i);
+            }
+        }
+        return missing.length() == 0 ? "none" : missing.toString();
+    }
+
+    private static String arrayToString(int[] values) {
+        StringBuilder out = new StringBuilder("[");
+        for (int i = 0; i < values.length; i++) {
+            if (i > 0) {
+                out.append(", ");
+            }
+            out.append(values[i]);
+        }
+        out.append("]");
+        return out.toString();
+    }
+
+    private static boolean containsAllRendererServices(int[] indices) {
+        if (indices == null) {
+            return false;
+        }
+        boolean[] found = new boolean[RENDERER_POOL_SIZE];
+        for (int index : indices) {
+            if (index >= 0 && index < RENDERER_POOL_SIZE) {
+                found[index] = true;
+            }
+        }
+        return countTrue(found) == RENDERER_POOL_SIZE;
+    }
+
+    // Patch 102 (item 4): parse the host WebView APK in memory via
+    // the existing parserApk() path and log the parsed service
+    // count + which SandboxedProcessService indices the parser
+    // actually returns, independent of the stored parcel. Returns
+    // the found indices, or null when the parse itself failed (or
+    // no sourceDir is known). Runs only when the stored parcel is
+    // incomplete, once per :black start at most.
+    private int[] diagnoseWebViewParser(BPackageSettings ps) {
+        String sourceDir = webViewApkSourceDir(ps);
+        if (sourceDir == null) {
+            Slog.w(TAG, "Patch102 webview parser: no sourceDir known for " + WEBVIEW_PACKAGE
+                    + " — cannot run the in-memory parser diagnostic");
+            return null;
+        }
+        PackageParser.Package parsed = parserApk(sourceDir);
+        if (parsed == null || parsed.services == null) {
+            Slog.w(TAG, "Patch102 webview parser: in-memory parse of " + sourceDir + " failed");
+            return null;
+        }
+        ArrayList<Integer> found = new ArrayList<>();
+        for (PackageParser.Service service : parsed.services) {
+            if (service == null || service.info == null || service.info.name == null) {
+                continue;
+            }
+            if (service.info.name.startsWith(RENDERER_SERVICE_PREFIX)) {
+                try {
+                    int index = Integer.parseInt(service.info.name.substring(RENDERER_SERVICE_PREFIX.length()));
+                    if (index >= 0 && index < RENDERER_POOL_SIZE) {
+                        found.add(index);
+                    }
+                } catch (NumberFormatException ignored) {
+                    // A renderer-prefixed name with no trailing
+                    // number is not a pool service — ignore it.
+                }
+            }
+        }
+        int[] indices = new int[found.size()];
+        for (int i = 0; i < found.size(); i++) {
+            indices[i] = found.get(i);
+        }
+        Slog.d(TAG, "Patch102 webview parser: parsed services=" + parsed.services.size()
+                + " renderer indices=" + arrayToString(indices));
+        return indices;
+    }
+
+    // Patch 102 (item 1, CORE): register every missing renderer
+    // service 0..39 directly as a synthetic BPackage.Service.
+    //
+    // Why this is needed: the framework parser returns only 15
+    // services for the WebView APK on this device (Diagnostics
+    // #22), so delete+reinstall can never complete the map. The
+    // synthetic entries are faithful copies of the real manifest
+    // entries: name SandboxedProcessService<N>, processName derived
+    // from the parsed template's own processName (see
+    // rendererProcessName), every other field cloned from the
+    // parsed template service (exported, enabled, permission,
+    // flags, applicationInfo).
+    //
+    // Placement rules (both apply):
+    //  - the entry goes into the resolver (via
+    //    ComponentResolver.addService) AND is appended to
+    //    ps.pkg.services, so a later removeAllComponents +
+    //    addAllComponents re-adds it — the entry survives the
+    //    systemReady() re-add loop, which runs BEFORE this check;
+    //  - the registration itself runs at the END of systemReady()
+    //    (via this check) and again after installPreInstallPackages
+    //    in BlackBoxSystem.startup(), so a fresh parse that still
+    //    lacks the services gets repaired in the same startup.
+    //    It is UNCONDITIONAL when any service is missing — never
+    //    gated on the one-shot re-parse marker.
+    // Idempotent: only indices missing from the resolver right now
+    // are added. The pkg.services append runs under
+    // synchronized (mPackages) — the same lock the install /
+    // uninstall / query paths hold while iterating that list — so
+    // the append cannot interleave with an addAllComponents pass.
+    // The two locks are taken SEQUENTIALLY here (the append's
+    // synchronized (mPackages) block closes before addService,
+    // which takes resolver mLock inside ComponentResolver) — the
+    // same sequential shape as the install path, which closes its
+    // synchronized (mPackages) block before removeAllComponents /
+    // addAllComponents; the query path nests them the other way
+    // (mPackages -> mLock, e.g. getServiceInfo). No path ever holds
+    // resolver mLock while taking mPackages, so no lock-order
+    // reversal exists.
+    // Patch 102 repair (auditor N6): the old comment said the lock
+    // order "matches the install paths" — the install path takes
+    // the two locks sequentially, not nested, so that wording was
+    // imprecise; the justification above is the accurate one.
+    private void registerSyntheticRendererServices(BPackageSettings ps) {
+        if (ps == null || ps.pkg == null) {
+            return;
+        }
+        BPackage.Service template = findParsedRendererService(ps.pkg);
+        ServiceInfo templateInfo = template == null ? null : template.info;
+        int added = 0;
+        StringBuilder addedIndices = new StringBuilder();
+        for (int i = 0; i < RENDERER_POOL_SIZE; i++) {
+            if (resolverHasRendererService(i)) {
+                continue;
+            }
+            ServiceInfo info = buildSyntheticServiceInfo(templateInfo, ps.pkg, i);
+            if (info == null) {
+                Slog.w(TAG, "Patch102 webview services: cannot build synthetic ServiceInfo for index " + i
+                        + " (no parsed template and no package ApplicationInfo) — skipped");
+                continue;
+            }
+            BPackage.Service synthetic = new BPackage.Service(ps.pkg, info);
+            synchronized (mPackages) {
+                ps.pkg.services.add(synthetic);
+            }
+            mComponentResolver.addService(synthetic);
+            added++;
+            if (addedIndices.length() > 0) {
+                addedIndices.append(", ");
+            }
+            addedIndices.append(i);
+        }
+        if (added > 0) {
+            Slog.w(TAG, "Patch102 webview services: registered " + added
+                    + " synthetic renderer services (indices: " + addedIndices + ")"
+                    + (template == null ? " — no parsed template, minimal ServiceInfo used"
+                            : " — cloned from " + template.info.name));
+        } else {
+            Slog.d(TAG, "Patch102 webview services: no synthetic registration needed — resolver already complete");
+        }
+    }
+
+    // First parsed renderer service in the stored package (Service0
+    // when present) — the template for synthetic clones. Null when
+    // the parser returned no renderer service at all.
+    private static BPackage.Service findParsedRendererService(BPackage pkg) {
+        if (pkg == null || pkg.services == null) {
+            return null;
+        }
+        for (BPackage.Service service : pkg.services) {
+            if (service != null && service.info != null && service.info.name != null
+                    && service.info.name.startsWith(RENDERER_SERVICE_PREFIX)) {
+                return service;
+            }
+        }
+        return null;
+    }
+
+    // Build the ServiceInfo for synthetic SandboxedProcessService<N>.
+    // Template path (normal): clone the parsed renderer's
+    // ServiceInfo — every manifest field (exported, enabled,
+    // permission, flags, applicationInfo) is exactly the real
+    // entry's — and only change name + processName. The processName
+    // is derived from the template's own processName by replacing
+    // its trailing number (Service0's ":sandboxed_process0" — or
+    // the expanded "com.google.android.webview:sandboxed_process0"
+    // on devices whose parser expands it — becomes
+    // "...sandboxed_process<N>"), so the form is proven by the
+    // working Service0 bind instead of assumed. Fallback (no
+    // parsed renderer at all): a minimal ServiceInfo from the
+    // package ApplicationInfo, exported=false like the real
+    // manifest entry, process ":sandboxed_process<N>".
+    private static ServiceInfo buildSyntheticServiceInfo(ServiceInfo template, BPackage pkg, int index) {
+        String name = RENDERER_SERVICE_PREFIX + index;
+        if (template != null) {
+            ServiceInfo info = new ServiceInfo(template);
+            info.name = name;
+            info.processName = rendererProcessName(template.processName, index);
+            return info;
+        }
+        if (pkg == null || pkg.applicationInfo == null) {
+            return null;
+        }
+        ServiceInfo info = new ServiceInfo();
+        info.name = name;
+        info.packageName = WEBVIEW_PACKAGE;
+        info.processName = ":sandboxed_process" + index;
+        info.exported = false;
+        info.enabled = true;
+        info.applicationInfo = pkg.applicationInfo;
+        return info;
+    }
+
+    // Replace the trailing decimal number of the template
+    // processName with the target index. "...sandboxed_process0"
+    // -> "...sandboxed_process<N>" in either the raw
+    // (":sandboxed_...") or the expanded
+    // ("com.google.android.webview:sandboxed_...") form. Falls back
+    // to the raw manifest form when the template name has no
+    // trailing number.
+    private static String rendererProcessName(String templateProcessName, int index) {
+        if (templateProcessName != null) {
+            int end = templateProcessName.length();
+            int start = end;
+            while (start > 0 && Character.isDigit(templateProcessName.charAt(start - 1))) {
+                start--;
+            }
+            if (start < end) {
+                return templateProcessName.substring(0, start) + index;
+            }
+        }
+        return ":sandboxed_process" + index;
+    }
+
+    // Patch 102 (item 5, file half): write the check result to
+    // diagnostics/webview-renderer-state.txt so the diagnostics
+    // export shows it without catching a :black start in full
+    // logcat. Best effort — a failure here must never break the
+    // repair above. Status is "synthetic" (synthetics registered),
+    // "reparse" (forced re-parse requested) or "ok" (pool complete).
+    private void writeWebViewRendererStateFile(BPackageSettings ps, String status) {
+        Context context = BlackBoxCore.getContext();
+        if (context == null || ps == null || ps.pkg == null) {
+            return;
+        }
+        try {
+            File dir = new File(context.getFilesDir(), "diagnostics");
+            if (!dir.exists()) {
+                dir.mkdirs();
+            }
+            File file = new File(dir, WEBVIEW_RENDERER_STATE_FILE);
+            StringBuilder out = new StringBuilder();
+            out.append("Patch102 webview renderer state: ").append(status).append("\n");
+            out.append("time=").append(System.currentTimeMillis()).append("\n");
+            synchronized (mPackages) {
+                out.append("pkg.services=").append(ps.pkg.services == null ? 0 : ps.pkg.services.size()).append("\n");
+            }
+            int present = 0;
+            StringBuilder missing = new StringBuilder();
+            for (int i = 0; i < RENDERER_POOL_SIZE; i++) {
+                if (resolverHasRendererService(i)) {
+                    present++;
+                } else {
+                    if (missing.length() > 0) {
+                        missing.append(",");
+                    }
+                    missing.append(i);
+                }
+            }
+            out.append("resolver=").append(present).append("/").append(RENDERER_POOL_SIZE).append("\n");
+            out.append("resolver-missing=").append(missing.length() == 0 ? "none" : missing.toString()).append("\n");
+            try (FileOutputStream stream = new FileOutputStream(file)) {
+                stream.write(out.toString().getBytes("UTF-8"));
+            }
+        } catch (Throwable ignored) {
+            // Diagnostics only — never fail the startup path.
         }
     }
 
@@ -1087,13 +1461,11 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
         }
     }
 
-    // Patch 101 (Fix 2): host sourceDir + lastModified of the WebView
-    // APK — changes when WebView updates, so a new version gets a
-    // fresh one-shot re-parse. Falls back to the stored baseCodePath
-    // when the host query fails; null when neither is known (the
-    // caller normalises null to the stable key "unknown", so the
-    // one-shot still applies).
-    private static String webViewApkFingerprint(BPackageSettings ps) {
+    // Patch 102: host sourceDir of the WebView APK, falling back
+    // to the stored baseCodePath when the host query fails; null
+    // when neither is known. Shared by webViewApkFingerprint()
+    // below and the in-memory parser diagnostic.
+    private static String webViewApkSourceDir(BPackageSettings ps) {
         try {
             String sourceDir = null;
             try {
@@ -1104,12 +1476,27 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
             } catch (Throwable ignored) {
                 // Fall through to the stored path.
             }
-            if (sourceDir == null && ps.pkg != null) {
+            if (sourceDir == null && ps != null && ps.pkg != null) {
                 sourceDir = ps.pkg.baseCodePath;
             }
-            if (sourceDir == null) {
-                return null;
-            }
+            return sourceDir;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    // Patch 101 (Fix 2): host sourceDir + lastModified of the WebView
+    // APK — changes when WebView updates, so a new version gets a
+    // fresh one-shot re-parse. Falls back to the stored baseCodePath
+    // when the host query fails; null when neither is known (the
+    // caller normalises null to the stable key "unknown", so the
+    // one-shot still applies).
+    private static String webViewApkFingerprint(BPackageSettings ps) {
+        String sourceDir = webViewApkSourceDir(ps);
+        if (sourceDir == null) {
+            return null;
+        }
+        try {
             return sourceDir + "|" + new File(sourceDir).lastModified();
         } catch (Throwable ignored) {
             return null;

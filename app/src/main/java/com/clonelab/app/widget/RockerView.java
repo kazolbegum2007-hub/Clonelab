@@ -40,6 +40,13 @@ public class RockerView extends SurfaceView implements Runnable, SurfaceHolder.C
     private static final int DEFAULT_REFRESH_CYCLE = 30;
     private static final int DEFAULT_CALLBACK_CYCLE = 300;
 
+    // Patch 102 repair (auditor N2): bounded join for the old
+    // thread in surfaceCreated below — the draw thread sleeps at
+    // most 30 ms per frame and the callback thread 300 ms, so
+    // 150 ms is ample for an interrupted thread to exit, and the
+    // join never blocks the main thread indefinitely.
+    private static final int JOIN_TIMEOUT_MS = 150;
+
     private SurfaceHolder mHolder;
     private static Thread mDrawThread;
     private static Thread mCallbackThread;
@@ -183,26 +190,79 @@ public class RockerView extends SurfaceView implements Runnable, SurfaceHolder.C
             mRockerRadius = (int) (tempRadius * 0.25);
     }
 
+    // Patch 102 repair (auditor N2): best-effort bounded join —
+    // waits for the thread to exit, but at most JOIN_TIMEOUT_MS,
+    // then returns either way; the isAlive() check after it still
+    // decides. Never blocks indefinitely. Thread.join(long) is
+    // java.lang — no import needed.
+    private static void joinQuietly(Thread thread) {
+        if (thread == null) {
+            return;
+        }
+        try {
+            thread.join(JOIN_TIMEOUT_MS);
+        } catch (InterruptedException ignored) {
+            // Best-effort only: the isAlive() check below still decides.
+        }
+    }
+
     @Override
     public void surfaceCreated(SurfaceHolder holder) {
+        // Patch 102: the flags are reset here (surfaceDestroyed
+        // cleared them) to "draw only while visible" — the same
+        // rule onVisibilityChanged applies — and a new thread is
+        // started ONLY when the previous one is gone.
+        // surfaceCreated can fire again while an old draw thread is
+        // still exiting (rapid destroy/create): starting a second
+        // thread then makes two draw threads race on one
+        // SurfaceHolder, and lockCanvas() returns null for the loser
+        // (the RockerView.java:294 NPE in Diagnostics #22). When the
+        // old thread is still alive it is reused — the holder is the
+        // same object, re-attached to the new surface — so no
+        // drawing is lost.
+        // Patch 102 repair (auditor N2): join the old thread
+        // (bounded, JOIN_TIMEOUT_MS) BEFORE the isAlive() check —
+        // isAlive() stays true while a thread that already took
+        // the InterruptedException break is still exiting, so
+        // without the join no new thread starts and the rocker
+        // stops drawing until the next surfaceCreated. surfaceCreated
+        // runs on the main thread (SurfaceHolder.Callback); the old
+        // draw thread sleeps at most 30 ms per frame, so a 150 ms
+        // bounded join cannot stall the UI thread — and if it times
+        // out (e.g. the 300 ms callback thread is still sleeping),
+        // the isAlive() check below reuses the live thread, exactly
+        // as before.
         try {
-            mDrawThread = new Thread(this);
-            mDrawThread.start();
+            boolean visible = getVisibility() == VISIBLE;
+            mDrawOk = visible;
+            mCallbackOk = visible;
+            joinQuietly(mDrawThread);
+            if (mDrawThread == null || !mDrawThread.isAlive()) {
+                mDrawThread = new Thread(this);
+                mDrawThread.start();
+            }
 
-            mCallbackThread = new Thread(() -> {
-                while (mCallbackOk) {
+            joinQuietly(mCallbackThread);
+            if (mCallbackThread == null || !mCallbackThread.isAlive()) {
+                mCallbackThread = new Thread(() -> {
+                    while (mCallbackOk) {
 
-                    // listener callback
-                    listenerCallback();
+                        // listener callback
+                        listenerCallback();
 
-                    try {
-                        Thread.sleep(mCallbackCycle);
-                    } catch (Exception e) {
-                        e.printStackTrace();
+                        try {
+                            Thread.sleep(mCallbackCycle);
+                        } catch (InterruptedException ignored) {
+                            // Patch 102: surfaceDestroyed interrupts
+                            // the thread so it exits now — not an error.
+                            break;
+                        } catch (Exception e) {
+                            e.printStackTrace();
+                        }
                     }
-                }
-            });
-            mCallbackThread.start();
+                });
+                mCallbackThread.start();
+            }
 
         } catch (Exception e) {
             e.printStackTrace();
@@ -217,6 +277,18 @@ public class RockerView extends SurfaceView implements Runnable, SurfaceHolder.C
     public void surfaceDestroyed(SurfaceHolder holder) {
         mDrawOk = false;
         mCallbackOk = false;
+        // Patch 102: wake the threads so they exit NOW instead of
+        // drawing on the released surface until the next sleep cycle
+        // ends — the draw thread sleeps 30 ms per frame and the
+        // callback thread 300 ms; without the interrupt they keep
+        // locking a dead canvas in between (paired with the NPE
+        // loop: "Surface has already been released").
+        if (mDrawThread != null) {
+            mDrawThread.interrupt();
+        }
+        if (mCallbackThread != null) {
+            mCallbackThread.interrupt();
+        }
     }
 
     @Override
@@ -288,9 +360,29 @@ public class RockerView extends SurfaceView implements Runnable, SurfaceHolder.C
 
         while (mDrawOk) {
             boolean canMove = this.canMove;
+            // Patch 102: reset per iteration — a failed lockCanvas()
+            // below used to leave the PREVIOUS (already posted)
+            // canvas in this variable, and the finally block would
+            // unlockCanvasAndPost it a second time.
+            canvas = null;
             try {
                 if (canMove) {
                     canvas = mHolder.lockCanvas();
+                    // Patch 102: lockCanvas() returns null (instead
+                    // of throwing) when the surface is gone — the
+                    // surface was destroyed, or a second draw thread
+                    // lost the race for it. The old code called
+                    // canvas.drawColor(...) unconditionally and NPE'd
+                    // here (Diagnostics #22, RockerView.java:294, 5
+                    // distinct + 8 events in mylog B, caught but
+                    // looping). A null canvas means "nothing to draw
+                    // this frame" — skip it and try again next cycle;
+                    // the loop exits on its own when surfaceDestroyed
+                    // clears mDrawOk.
+                    if (canvas == null) {
+                        Thread.sleep(mRefreshCycle);
+                        continue;
+                    }
                     canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR);
 
                     drawArea(canvas);
@@ -298,6 +390,10 @@ public class RockerView extends SurfaceView implements Runnable, SurfaceHolder.C
                 }
                 Thread.sleep(mRefreshCycle);    // 休眠
 
+            } catch (InterruptedException ignored) {
+                // Patch 102: surfaceDestroyed interrupts the thread
+                // so it stops drawing now — not an error.
+                break;
             } catch (Exception e) {
                 e.printStackTrace();
             } finally {

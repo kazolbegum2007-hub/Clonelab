@@ -28,6 +28,9 @@
   Layer 1+2) এই ফ্লোর প্রার্থী — renderer bind বসলে OAuth পেজ লোড হওয়ার কথা। কিন্তু
   (a) আলাদা ফ্লো (a2)-র সাথে গুলিয়ে লেখা যাবে না: এটা WebView-এ OAuth পেজ, native
   Google Sign-In বোতাম নয়।
+- Patch 102 অবস্থা: **অপ্রমাণিত (ফোন প্রমাণ বাকি)।** Gmail লগইন #22-তে টেস্টই হয়নি —
+  synthetic registration এই ফ্লোরও প্রার্থী (OAuth পেজ WebView-এ লোড হয়, renderer bind
+  লাগে), কিন্তু Gmail → Next → OAuth পেজ ফোনে লোড না হওয়া পর্যন্ত দাবি করা যাবে না।
 
 ## (a2) Native Google Sign-In বোতাম (SignInHub) — অসম্ভব, ফিক্স নেই
 
@@ -51,6 +54,9 @@
   whitelist যাচাই (NOT_DONE.md D1) ছাড়া এই ফ্লো পাস করতে পারে না। প্রমাণের export
   attempt-এর ঠিক পরেই, একই সেশনে নিতে হবে (G3 নিয়ম) — পুরনো export দিয়ে 23:xx
   attempt প্রমাণ করা যাবে না।
+- Patch 102 অবস্থা: **অপ্রমাণিত (ফোন প্রমাণ বাকি)।** #22-তে লগইন সফল প্রমাণিত হয়নি
+  (কোনো ফাইলেই লগইন লাইন নেই; ইউজারের দাবি corroborate হয়নি; দুটো password spin
+  4–6 মিনিটের — কোনো session-ই 4 মিনিট কভার করে না)। এই প্যাচ লগইন পথ ছোঁয়নি।
 
 ## (c) Task tap — পেজ কনটেন্ট লোড হয়
 
@@ -70,6 +76,13 @@
   Pine `WebView.loadUrl(String, Map)` হুক ফায়ার করেছে (L21083); যা ছিল না তা হলো
   success/completion, DNS ফেচ, রেন্ডার। তাই (c)-র প্রমাণে loadUrl হুক-লাইন একা যথেষ্ট
   নয় — ফেচ + রেন্ডার লাগবেই।
+- Patch 102 অবস্থা: **অর্ধ-প্রমাণিত — `:p0`-তে PROVEN, অন্য slot-এ বাকি।** Diagnostics
+  #22-তে Task **প্রথমবারের মতো রেন্ডার হয়েছে** — 15:07:08.953 tap → পেজ JS চলেছে
+  15:07:09.691, slot `:p0` pid 28733 (Service0, যেটা resolver-এ ছিল), Mako API কলসহ
+  (`getAppUser`, `app/task/v2/list`, `app/sign/list`)। কিন্তু এটা P101 বিল্ডে, module
+  OFF অবস্থায়, শুধু `:p0` slot-এ — synthetic registration-এর প্রমাণ নয়। **এই প্যাচের
+  আসল প্রমাণ: `:p1`/`:p3`/`:p5` যেকোনো slot-এ Task পেজ কনটেন্টসহ লোড হওয়া**
+  (AMS non-0 + ফেচ + রেন্ডার + 0 `Failed to establish the service connection`)।
 
 ## (d) Credit tap — পেজ কনটেন্ট লোড হয়
 
@@ -79,6 +92,12 @@
   mylog #3-তে শুধু `#/task`, Diagnostics #16-তে শুধু ইউজারের গল্প (spin → crash)।
 - Patch 101 অবস্থা: **অপ্রমাণিত (ফোন প্রমাণ বাকি)।** (c)-র মতোই — একই renderer bind
   ঠিক হলে Credit পেজও লোড হওয়ার কথা; আলাদা প্রমাণ লাগবে (loadUrl + ফেচ + রেন্ডার)।
+- Patch 102 অবস্থা: **অর্ধ-প্রমাণিত — `:p0`-তে PROVEN, অন্য slot-এ বাকি।** Diagnostics
+  #22-তে Credit **প্রথমবারের মতো রেন্ডার হয়েছে** — `#/user-income-diamond`
+  15:07:21.726 tap → JS চলেছে 15:07:21.861, slot `:p0` pid 28733 (Mako API কল
+  `app/mine/income` সহ)। কিন্তু (c)-র মতোই: P101 বিল্ডে, module OFF অবস্থায়, শুধু
+  `:p0` slot-এ — synthetic registration-এর প্রমাণ নয়। আসল প্রমাণ: অন্য slot-এ Credit
+  পেজ কনটেন্টসহ লোড হওয়া।
 
 ## (e) Mako ৩০ সেকেন্ড খোলা থাকে, 0 FATAL
 
@@ -93,6 +112,9 @@
   (`:p0=17189:228.5MB` repeat, am_kill-এর সাথে মেলে না) — তাই (e)-র মেমরি প্রমাণ
   am_pss লাইন দিয়ে নিতে হবে, MEMORY section দিয়ে নয়। লক্ষ্য: `:p0` PSS লগইন জুড়ে
   ~800 MB-এর অনেক নিচে থাকা।
+- Patch 102 অবস্থা: **অপ্রমাণিত (ফোন প্রমাণ বাকি)।** এই প্যাচ মেমরি ছোঁয়নি। #22-তে
+  MEMORY আবার frozen (Mako `:p0` 28733 ~915 MB, `:p3` 31626 ~1.18 GB — দুটোই single
+  sample, বৃদ্ধি অপ্রমাণিত)।
 
 ## (f) MakoGate verified + 11/11 + 31/31
 
@@ -105,6 +127,10 @@
 - Patch 101 অবস্থা: **অপ্রমাণিত (ফোন প্রমাণ বাকি)।** Part 2 Pine-debug গেটের পরেও
   11/11 + 31/31 আসতে হবে — Pine লাইন বন্ধ থাকলে (tracing off) গেটের প্রমাণ Hook
   Audit / Live Trace-এ খুঁজতে হবে, logcat diary-তে Pine লাইন খুঁজে নয়।
+- Patch 102 অবস্থা: **অর্ধ-প্রমাণিত — 4 Mako start-এর 2টায় PROVEN।** Diagnostics #22-তে
+  MakoGate 2 of 4 starts-এ live ছিল (11/11 + 31/31); Dio collapse টানা ৩য় export-এ
+  অনুপস্থিত; Mako-তে 0 FATAL। বাকি 2 starts-এ গেটের প্রমাণ নেই — এই প্যাচ MakoGate
+  ছোঁয়নি, তাই 4/4 প্রমাণ নতুন বিল্ডে আবার নিতে হবে।
 
 ## (g) vcam আসল-কল পথ (আলাদা অ্যাপ — CloneLab প্যাচ দিয়ে পরীক্ষিত নয়)
 
@@ -116,6 +142,9 @@
   যাবে না।** vcam আলাদা অ্যাপ (bestforme), CloneLab প্যাচ vcam কোড ছোঁয় না। ইউজারের আসল
   কলের টেস্টই একমাত্র প্রমাণ।
 - Patch 101 অবস্থা: **আওতার বাইরে — ছোঁয়া হয়নি, অপরিবর্তিত।**
+- Patch 102 অবস্থা: **আওতার বাইরে — ছোঁয়া হয়নি, অপরিবর্তিত।** #22-তে নতুন তথ্য:
+  vcam DiagnosticLog SIGSEGV (15:09:11.995, `pruneLimited` null deref) — vcam-সাইড
+  ফিক্সের প্রার্থী (Fix 9), CloneLab প্যাচে নয়। আসল-কল পথ এখনো অপ্রমাণিত।
 
 ## Patch 100-র নিজের অবস্থা (সংক্ষেপে)
 

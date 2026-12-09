@@ -78,6 +78,12 @@ public class IActivityManagerProxy extends ClassInvocationStub {
     private static final Set<IBinder> sHostPassThroughBinders =
             Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<IBinder, Boolean>()));
 
+    // Patch 102 (item 5, guest half): the once-per-process guard
+    // for logRendererResolverStateOnce() below — set BEFORE the
+    // probe runs, so a concurrent second renderer bind cannot
+    // start a second 40-call probe.
+    private static volatile boolean sRendererResolverStateLogged;
+
     // Patch 100 (F1): one-line identity for a ServiceConnection in
     // bind/unbind logs — class + identity hash, never toString()
     // (a connection's toString could run app code).
@@ -144,6 +150,48 @@ public class IActivityManagerProxy extends ClassInvocationStub {
         return resolveInfo != null && resolveInfo.serviceInfo != null
                 && resolveInfo.serviceInfo.name != null
                 && resolveInfo.serviceInfo.name.startsWith(WEBVIEW_RENDERER_SERVICE_PREFIX);
+    }
+
+    // Patch 102 (item 5, guest half): log the virtual resolver
+    // state for WebView renderer services once per process, on the
+    // first renderer bind this process attempts. The :black-side
+    // "Patch101 webview services" line is only visible in a full
+    // logcat that catches a :black start; this line fires in the
+    // GUEST process (Mako/vcam — this hook runs there, see the
+    // Patch100 BindService lines in mylog #5/#7), so a mylog taken
+    // while the app runs proves the synthetic registration worked
+    // (40/40) — or shows exactly which indices are still missing
+    // — without any :black start in the window. Once per process
+    // (40 getServiceInfo calls, each one binder IPC to :black,
+    // only on the first renderer bind); best effort — a failure
+    // here must never change the bind outcome.
+    private static void logRendererResolverStateOnce(int userId) {
+        if (sRendererResolverStateLogged) {
+            return;
+        }
+        sRendererResolverStateLogged = true;
+        try {
+            int present = 0;
+            StringBuilder missing = new StringBuilder();
+            for (int i = 0; i < 40; i++) {
+                boolean has = BlackBoxCore.getBPackageManager().getServiceInfo(
+                        new ComponentName("com.google.android.webview",
+                                "org.chromium.content.app.SandboxedProcessService" + i),
+                        0, userId) != null;
+                if (has) {
+                    present++;
+                } else {
+                    if (missing.length() > 0) {
+                        missing.append(",");
+                    }
+                    missing.append(i);
+                }
+            }
+            Log.d(TAG, "Patch102 BindService: renderer resolver state: "
+                    + present + "/40 (missing=" + (missing.length() == 0 ? "none" : missing.toString()) + ")");
+        } catch (Throwable ignored) {
+            // Diagnostic only — the bind proceeds exactly as before.
+        }
     }
 
     @Override
@@ -450,6 +498,15 @@ public class IActivityManagerProxy extends ClassInvocationStub {
                 return method.invoke(who, args);
             }
             if (resolveInfo != null || AppSystemEnv.isOpenPackage(intent.getComponent())) {
+                // Patch 102 (item 5, guest half): once per process,
+                // log the resolver state for renderer binds — the
+                // guest-visible proof the synthetic registration
+                // worked. Runs before the virtual bind; the probe
+                // reads the resolver, it never changes it.
+                if (isWebViewRendererService(intent)
+                        || resolvesToWebViewRendererService(resolveInfo)) {
+                    logRendererResolverStateOnce(userId);
+                }
                 Intent proxyIntent = BlackBoxCore.getBActivityManager().bindService(intent,
                         connection == null ? null : connection.asBinder(),
                         resolvedType,

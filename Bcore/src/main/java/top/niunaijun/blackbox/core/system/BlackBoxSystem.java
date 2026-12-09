@@ -91,6 +91,16 @@ public class BlackBoxSystem {
         for (BUserInfo user : BUserManagerService.get().getUsers()) {
             installPreInstallPackagesForUser(user.id);
         }
+        // Patch 102: the WebView renderer check in systemReady()
+        // ran BEFORE this install — a record that did not exist yet
+        // (or was just deleted for a forced re-parse) could not be
+        // repaired there. Re-check now that the pre-install
+        // packages are in: a fresh parse that still lacks renderer
+        // services (parser-level gap) gets synthetic registration
+        // in this same startup, and the post-repair state is logged
+        // + written to diagnostics/webview-renderer-state.txt.
+        // Idempotent and unconditional (not marker-gated).
+        BPackageManagerService.get().ensureWebViewRendererServices();
         initJarEnv();
     }
 
