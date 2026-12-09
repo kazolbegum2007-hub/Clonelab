@@ -57,15 +57,29 @@ import java.io.OutputStreamWriter
  * the buffer dump on start backfills the ~30 s before that.
  *
  * Never throws, never blocks startup: start() swallows everything; a failed exec logs one
- * AppLogger FAILURE line and the tee simply does not run for this launch (the next launch
- * retries). A failed tee write drops that line and reopens the writer — the tee never dies
- * because of one bad line.
+ * AppLogger FAILURE line and the tee retries with backoff (Patch 104 watchdog, below) instead
+ * of silently never running for this launch. A failed tee write drops that line and reopens
+ * the writer — the tee never dies because of one bad line.
+ *
+ * Patch 104 (P104-4) watchdog: the tee used to die silently — readLine() returning null
+ * (logcat stream EOF) broke the loop with no log at all, and openWriter() returning null
+ * dropped every kept line with a bare `continue`. Both paths now log a FAILURE line, and
+ * when an attempt ends the watchdog restarts the tee (up to MAX_TEE_RESTARTS times, with
+ * growing backoff, never a spin-loop) and logs each restart with the previous exit reason.
+ * If restarts are exhausted it logs one FAILURE line and stops trying for this launch.
+ * No death TIME is ever asserted: the log says only what happened (EOF / read failed /
+ * writer null / restart attempt N), because a gap with no tee-worthy lines looks exactly
+ * like a dead tee until a kept line arrives.
  */
 object LogcatTee {
     private const val FILE_NAME = "logcat-diary.log"
     private const val ROTATED_NAME = "logcat-diary.log.1"
     private const val MAX_BYTES = 4 * 1024 * 1024L
     private const val ROTATION_CHECK_EVERY_LINES = 50
+    /** Patch 104 (P104-4): bounded tee restarts after an attempt ends. */
+    private const val MAX_TEE_RESTARTS = 5
+    /** Patch 104 (P104-4): backoff before restart attempts 1..5 (ms). */
+    private val TEE_RESTART_DELAYS_MS = longArrayOf(2000L, 5000L, 10000L, 20000L, 30000L)
 
     @Volatile private var started = false
     @Volatile private var running = false
@@ -208,7 +222,47 @@ object LogcatTee {
         }
     }
 
+    /**
+     * Patch 104 (P104-4): watchdog around one tee attempt. Runs on the same daemon thread
+     * start() spawned; when an attempt ends (EOF, read failure, exec failure, unexpected
+     * exception) it sleeps with growing backoff and restarts, up to MAX_TEE_RESTARTS times.
+     * Bounded, so it can never spin-loop; after the last restart fails it logs one FAILURE
+     * line, clears `started` so a later start() call may try again, and returns.
+     */
     private fun runTee(context: Context) {
+        var attempt = 0
+        while (true) {
+            val reason = runTeeAttempt(context, attempt)
+            if (attempt >= MAX_TEE_RESTARTS) {
+                AppLogger.failure("LOGCAT_TEE", "Logcat tee gave up after " + (attempt + 1)
+                        + " attempts (last exit: " + reason + "); no further restarts this launch")
+                started = false
+                return
+            }
+            val delayMs = if (attempt < TEE_RESTART_DELAYS_MS.size) TEE_RESTART_DELAYS_MS[attempt]
+                    else TEE_RESTART_DELAYS_MS[TEE_RESTART_DELAYS_MS.size - 1]
+            AppLogger.warning("LOGCAT_TEE", "Logcat tee exited (" + reason + "); restarting in "
+                    + delayMs + " ms (attempt " + (attempt + 2) + " of " + (MAX_TEE_RESTARTS + 1) + ")")
+            attempt++
+            try {
+                Thread.sleep(delayMs)
+            } catch (e: Exception) {
+                AppLogger.failure("LOGCAT_TEE", "Logcat tee watchdog sleep interrupted; not restarting", e)
+                started = false
+                return
+            }
+        }
+    }
+
+    /**
+     * One tee attempt: exec logcat, stream it, write kept lines. Returns a short exit reason
+     * ("eof", "read-failed", "exec-failed", "exception", "stopped") for the watchdog to log.
+     * Patch 104 (P104-4): the two previously silent failure paths now log — a null readLine
+     * (EOF) logs a FAILURE line instead of breaking quietly, and a null writer logs once
+     * (plus a recovery line with the dropped-line count when it opens again) instead of
+     * dropping every kept line with a bare `continue`.
+     */
+    private fun runTeeAttempt(context: Context, attempt: Int): String {
         // Streaming logcat (no -d): dumps the current buffer first, then follows live.
         // No "-T" / time filter: the buffer dump is the backfill for the seconds before the
         // tee started, and the KEEP filter drops the storm from it.
@@ -216,19 +270,29 @@ object LogcatTee {
             Runtime.getRuntime().exec(arrayOf("logcat", "-v", "threadtime"))
         } catch (e: Exception) {
             AppLogger.failure("LOGCAT_TEE", "Could not start logcat tee", e)
-            return
+            return "exec-failed"
         }
         running = true
-        AppLogger.info("LOGCAT_TEE", "Continuous logcat tee started (filtered, main process only)")
+        AppLogger.info("LOGCAT_TEE", "Continuous logcat tee started (filtered, main process only)"
+                + if (attempt == 0) "" else " (restart attempt " + (attempt + 1) + ")")
         var writer: BufferedWriter? = null
         var linesSinceRotationCheck = 0
+        var droppedWhileWriterNull = 0
+        var writerNullLogged = false
+        var exitReason = "stopped"
         try {
             BufferedReader(InputStreamReader(process.inputStream, Charsets.UTF_8)).use { reader ->
                 while (running) {
-                    val raw: String = try {
-                        reader.readLine() ?: break
+                    val raw: String? = try {
+                        reader.readLine()
                     } catch (e: Exception) {
                         AppLogger.failure("LOGCAT_TEE", "Logcat tee stopped: read failed", e)
+                        exitReason = "read-failed"
+                        break
+                    }
+                    if (raw == null) {
+                        AppLogger.failure("LOGCAT_TEE", "Logcat tee stopped: logcat stream reached EOF (readLine returned null)")
+                        exitReason = "eof"
                         break
                     }
                     if (!isTeeWorthy(raw)) continue
@@ -237,7 +301,19 @@ object LogcatTee {
                         if (w == null) {
                             w = openWriter(context)
                             writer = w
-                            if (w == null) continue
+                            if (w == null) {
+                                droppedWhileWriterNull++
+                                if (!writerNullLogged) {
+                                    writerNullLogged = true
+                                    AppLogger.failure("LOGCAT_TEE", "Logcat tee cannot open logcat-diary.log writer (openWriter returned null); dropping kept lines until the writer opens")
+                                }
+                                continue
+                            }
+                            if (droppedWhileWriterNull > 0) {
+                                AppLogger.info("LOGCAT_TEE", "Logcat tee writer reopened after dropping " + droppedWhileWriterNull + " kept lines")
+                                droppedWhileWriterNull = 0
+                                writerNullLogged = false
+                            }
                         }
                         // Redact before writing, same rule as the diary and LogcatReader.
                         w.write(AppLogger.redact(raw))
@@ -261,6 +337,7 @@ object LogcatTee {
             }
         } catch (e: Exception) {
             AppLogger.failure("LOGCAT_TEE", "Logcat tee stopped", e)
+            exitReason = "exception"
         } finally {
             running = false
             try {
@@ -272,6 +349,7 @@ object LogcatTee {
             } catch (ignored: Exception) {
             }
         }
+        return exitReason
     }
 
     /**

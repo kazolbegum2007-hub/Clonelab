@@ -10,6 +10,16 @@
 যে ফ্লো যাচাই হয়নি, সেটা NOT_DONE.md-তে "ফোন প্রমাণ বাকি" হিসেবে লিখতে হবে, "কাজ করে"
 বলে দাবি করা যাবে না।
 
+## Patch 104 অবস্থা — Diagnostics #27-র প্রমাণ দিয়ে (২০২৬-১২-০৯, সংক্ষেপে)
+
+- **(a) Gmail login:** লগে অপ্রমাণিত — #27-তে Gmail লগইন সফলের কোনো লগ-প্রমাণ নেই। এই প্যাচ লগইন পথ ছোঁয়নি।
+- **(b) Email login:** **USER-REPORTED (ইউজার, 2026-12-09 21:03 +06): পাসওয়ার্ড দেওয়ার পর লগইন এখন INSTANT — কোনো loading নেই**, আগের মিনিটখানেকের লোডিং থেকে বদলে গেছে। **লগইন গতি "ঠিক হয়েছে" বলে দাবি করা হয়নি — লগ-প্রমাণ বাকি।** #27-র প্রমাণে: একটাই `Mako.Gate.proceed` লগইন event (20:50:09.347), তার +১.৪৮ সেকেন্ডে প্রথম post-login business response, +৬.৬ সেকেন্ডে Task loadUrl — দ্রুত লগইনের সঙ্গে সামঞ্জস্যপূর্ণ, কিন্তু লগইনের duration মাপা যায় না (কোনো LOGINED/handleResponse লাইন নেই — **টানা ৯ম export**, #19–#27)। পরিবর্তনের কারণও অজানা — কোনো ফিক্স দাবি করা হয়নি।
+- **(c) Task:** কোনো slot-এ রেন্ডার **প্রমাণ হয়নি** — #27-তে renderer কাজ করে (Chromium error পেজ রেন্ডার হয়, স্ক্রিনশট প্রমাণ: `net::ERR_HTTP_RESPONSE_CODE_FAILURE`), কিন্তু পেজ কনটেন্ট লোড হয়নি — ব্যর্থতা এখন HTTP স্তরে। আসল status P104-1 হুকের লাইনে পরের run-এ জানা যাবে। Resolver অর্ধেক **প্রমাণিত** (`=== WEBVIEW RENDERER STATE ===` + Diary লাইন, 40/40, pkg.services=53)।
+- **(d) Credit:** #27-তে Task-এর মতোই Chromium error পেজ (`net::ERR_HTTP_RESPONSE_CODE_FAILURE`, 20:50:29 স্ক্রিনশট) — রেন্ডার **প্রমাণ হয়নি**।
+- **(e) ৩০ সেকেন্ড খোলা / gate:** MakoGate LIVE; #27-তে FATAL ০; `:black` ~৪০ সেকেন্ডে ৪ বার মারা গেছে (DeathRecipient restart কাজ করেছে, কারণ অপ্রমাণিত — P104-6)।
+- **(f) MakoGate:** #27-তে LIVE।
+- **P100–P103 ফ্লোর regression:** Patch 104 ওই পথগুলোর hook আচরণ ছোঁয়নি — শুধু diagnostic লগিং যোগ হয়েছে (P104-1/2), একটা test-only flag (P104-3, default OFF), tee watchdog (P104-4), আর Pine লগ throttle (P104-5, hook অপরিবর্তিত)। তবু পরের instrumented run-এ Task/Credit + লগইন + ৩০ সেকেন্ড খোলা আবার যাচাই করতেই হবে।
+
 ## Patch 103 অবস্থা — Diagnostics #26-র প্রমাণ দিয়ে (২০২৬-১২-০৯, সংক্ষেপে)
 
 - **(a) Gmail login:** লগে অপ্রমাণিত — #26-তে Gmail attempt-ই নেই (আগের মতোই)।

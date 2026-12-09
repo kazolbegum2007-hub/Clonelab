@@ -3985,9 +3985,11 @@ public class BActivityThread extends IBActivityThread.Stub {
     /**
      * Patch 93: log-only WebView.loadUrl hook (diagnostic). Settles
      * whether Mako ever navigates to the task / credit-score page:
-     * each loadUrl call logs the page HOST only — never the full
-     * URL, path, or query (same privacy rule as the socket hook:
-     * host:port only). beforeCall only; args are never modified,
+     * each loadUrl call logs the page HOST + PATH — never the full
+     * URL, query, or fragment (same privacy rule as the socket hook:
+     * host:port only; Patch 104 added the path so the Task/Credit
+     * page (/new/index.html) can be told apart from other pages on
+     * the same host). beforeCall only; args are never modified,
      * nothing is wrapped, nothing is blocked. One try/catch per
      * overload; an absent overload is skipped silently, same
      * pattern as hookPatch55CallbackRegistration. The aggregate
@@ -4016,7 +4018,7 @@ public class BActivityThread extends IBActivityThread.Stub {
         }
         if (hooked > 0) {
             HookHealth.recordOk("net.WebView.loadUrl",
-                    "Pine hook installed on " + hooked + " loadUrl overload(s) (log-only, host only)");
+                    "Pine hook installed on " + hooked + " loadUrl overload(s) (log-only, host+path only)");
         } else {
             HookHealth.recordSkipped("net.WebView.loadUrl",
                     "no loadUrl overload found on this Android version");
@@ -4025,26 +4027,31 @@ public class BActivityThread extends IBActivityThread.Stub {
 
     /** One WebView.loadUrl overload: 1 if hooked, 0 if Pine threw
      * (HookAudit ERROR line — install failure must be visible,
-     * never silent). beforeCall only, log-only, host only. */
+     * never silent). beforeCall only, log-only, host+path only. */
     private int hookPatch93WebViewLoadUrl(final Method method) {
         try {
             Pine.hook(method, new MethodHook() {
                 @Override
                 public void beforeCall(Pine.CallFrame callFrame) {
                     try {
-                        String host = "unparseable";
+                        String hostPath = "unparseable";
                         Object[] args = callFrame.args;
                         if (args != null && args.length > 0 && args[0] instanceof String) {
                             try {
-                                String parsed = android.net.Uri.parse((String) args[0]).getHost();
-                                if (parsed != null) {
-                                    host = parsed;
+                                android.net.Uri uri = android.net.Uri.parse((String) args[0]);
+                                String parsedHost = uri.getHost();
+                                String parsedPath = uri.getPath();
+                                if (parsedHost != null) {
+                                    // Path only: Uri.getPath() never
+                                    // includes the query or fragment,
+                                    // so no query value can leak here.
+                                    hostPath = parsedHost + (parsedPath != null ? parsedPath : "");
                                 }
                             } catch (Throwable ignored) {
-                                // host stays "unparseable"
+                                // hostPath stays "unparseable"
                             }
                         }
-                        LiveTrace.record("Net.WebView.loadUrl", "BY_DESIGN", host, true, "ok");
+                        LiveTrace.record("Net.WebView.loadUrl", "BY_DESIGN", hostPath, true, "ok");
                     } catch (Throwable e) {
                         LiveTrace.record("Net.WebView.loadUrl",
                                 "ERROR", null, false, e.getClass().getSimpleName());

@@ -1,6 +1,8 @@
 package top.niunaijun.blackbox.fake.hook;
 
+import android.content.Context;
 import android.graphics.Bitmap;
+import android.net.Uri;
 import android.net.http.SslError;
 import android.os.Message;
 import android.view.KeyEvent;
@@ -15,6 +17,10 @@ import android.webkit.WebResourceResponse;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 
+import java.io.File;
+import java.io.FileOutputStream;
+
+import top.niunaijun.blackbox.BlackBoxCore;
 import top.niunaijun.blackbox.app.LiveTrace;
 import top.niunaijun.blackbox.utils.Slog;
 
@@ -45,8 +51,14 @@ import top.niunaijun.blackbox.utils.Slog;
  * <p>Rules this wrapper follows (Patch 29's risk list):
  * <ul>
  * <li>Every method except {@code onRenderProcessGone} forwards to
- * the wrapped original client, with no try/catch — the original's
- * exceptions propagate exactly as they would without the wrapper.
+ * the wrapped original client, with no try/catch around the forward
+ * itself — the original's exceptions propagate exactly as they
+ * would without the wrapper.
+ * <li>Patch 104 (P104-1): the three error callbacks
+ * ({@code onReceivedError} x2, {@code onReceivedHttpError}) log
+ * first (Slog + AppLogger diary, never throws, host+path only),
+ * then forward unwrapped — the original's exceptions still
+ * propagate exactly as before.
  * <li>{@code onRenderProcessGone} never calls the original and
  * never throws: it logs (Slog + LiveTrace, including
  * {@code didCrash()}) and always returns {@code true}. No
@@ -175,18 +187,186 @@ public class WebViewClientWrapper extends WebViewClient {
 
     @Override
     public void onReceivedError(WebView view, int errorCode, String description, String failingUrl) {
+        logReceivedErrorDeprecated(errorCode, description, failingUrl);
         mOriginal.onReceivedError(view, errorCode, description, failingUrl);
     }
 
     @Override
     public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
+        logReceivedError(request, error);
         mOriginal.onReceivedError(view, request, error);
     }
 
     @Override
     public void onReceivedHttpError(WebView view, WebResourceRequest request,
             WebResourceResponse errorResponse) {
+        logReceivedHttpError(request, errorResponse);
         mOriginal.onReceivedHttpError(view, request, errorResponse);
+    }
+
+    // ------------------------------------------------------------------
+    // Patch 104 (P104-1): HTTP-failure diagnostics. Chromium surfaces
+    // net::ERR_HTTP_RESPONSE_CODE_FAILURE ONLY through these
+    // WebViewClient callbacks, never through logcat, so the exact
+    // status / error code is otherwise unknowable (Diagnostics #27).
+    // Both onReceivedError overloads AND onReceivedHttpError are
+    // logged — it is not established which one carries this failure.
+    // Every failure is logged, main-frame and sub-frame (marked).
+    // Logging never throws and never wraps the forward above: the
+    // original's exceptions still propagate exactly as before.
+    // URL value is host + path ONLY — query and fragment are never
+    // logged (same privacy rule as the Patch 93 loadUrl hook).
+    // ------------------------------------------------------------------
+    private void logReceivedErrorDeprecated(int errorCode, String description, String failingUrl) {
+        try {
+            String msg = "Patch104 WebView onReceivedError(deprecated): code=" + errorCode
+                    + " desc=" + flat(description)
+                    + " url=" + hostAndPath(failingUrl)
+                    + " mainFrame=unknown";
+            logHttpFailure(msg);
+        } catch (Throwable ignored) {
+            // Diagnostic only — the forward still runs.
+        }
+    }
+
+    private void logReceivedError(WebResourceRequest request, WebResourceError error) {
+        try {
+            int code = -1;
+            if (error != null) {
+                try {
+                    code = error.getErrorCode();
+                } catch (Throwable ignored) {
+                    // code stays -1: the line below still fires.
+                }
+            }
+            String desc = "null";
+            if (error != null) {
+                try {
+                    desc = flat(error.getDescription());
+                } catch (Throwable ignored) {
+                    // desc stays "null": the line below still fires.
+                }
+            }
+            boolean mainFrame = false;
+            boolean mainFrameKnown = false;
+            if (request != null) {
+                try {
+                    mainFrame = request.isForMainFrame();
+                    mainFrameKnown = true;
+                } catch (Throwable ignored) {
+                    // mainFrame stays unknown: the line below still fires.
+                }
+            }
+            String msg = "Patch104 WebView onReceivedError: code=" + code
+                    + " desc=" + desc
+                    + " url=" + hostAndPath(request == null ? null : request.getUrl())
+                    + " mainFrame=" + (mainFrameKnown ? String.valueOf(mainFrame) : "unknown");
+            logHttpFailure(msg);
+        } catch (Throwable ignored) {
+            // Diagnostic only — the forward still runs.
+        }
+    }
+
+    private void logReceivedHttpError(WebResourceRequest request, WebResourceResponse errorResponse) {
+        try {
+            int status = -1;
+            if (errorResponse != null) {
+                try {
+                    status = errorResponse.getStatusCode();
+                } catch (Throwable ignored) {
+                    // status stays -1: the line below still fires.
+                }
+            }
+            boolean mainFrame = false;
+            boolean mainFrameKnown = false;
+            if (request != null) {
+                try {
+                    mainFrame = request.isForMainFrame();
+                    mainFrameKnown = true;
+                } catch (Throwable ignored) {
+                    // mainFrame stays unknown: the line below still fires.
+                }
+            }
+            String msg = "Patch104 WebView onReceivedHttpError: status=" + status
+                    + " url=" + hostAndPath(request == null ? null : request.getUrl())
+                    + " mainFrame=" + (mainFrameKnown ? String.valueOf(mainFrame) : "unknown");
+            logHttpFailure(msg);
+        } catch (Throwable ignored) {
+            // Diagnostic only — the forward still runs.
+        }
+    }
+
+    /** One line to logcat AND the AppLogger diary (same content both places). Never throws. */
+    private void logHttpFailure(String msg) {
+        try {
+            Slog.w(TAG, msg);
+        } catch (Throwable ignored) {
+            // Logging must never break the callback.
+        }
+        appendDiaryLine(msg);
+    }
+
+    /** Null-safe single-line text: null stays "null", newlines flattened so one event stays one diary line. */
+    private static String flat(CharSequence value) {
+        if (value == null) {
+            return "null";
+        }
+        return value.toString().replace('\n', ' ').replace('\r', ' ');
+    }
+
+    /** Host + path of a URL, never query or fragment; "null"/"unparseable" when absent. */
+    private static String hostAndPath(Uri uri) {
+        if (uri == null) {
+            return "null";
+        }
+        return hostAndPath(uri.toString());
+    }
+
+    private static String hostAndPath(String url) {
+        if (url == null) {
+            return "null";
+        }
+        try {
+            Uri uri = Uri.parse(url);
+            String host = uri.getHost();
+            String path = uri.getPath();
+            if (host == null) {
+                return "unparseable";
+            }
+            return path == null ? host : host + path;
+        } catch (Throwable ignored) {
+            return "unparseable";
+        }
+    }
+
+    /**
+     * Patch 104 (P104-2): append one line to the AppLogger diary
+     * (filesDir/diagnostics/clonelab-diagnostics.log) — the file the
+     * Diagnostics export reads. Bcore cannot import
+     * com.clonelab.app.util.AppLogger (the app module depends on
+     * Bcore, not vice versa), so this writes the file directly,
+     * exactly like BPackageManagerService.writeWebViewRendererStateFile
+     * (P103-3a): FileOutputStream in append mode, open/write/close
+     * per line, so the line is on disk the moment the call returns.
+     * Best effort — never throws.
+     */
+    private static void appendDiaryLine(String line) {
+        try {
+            Context ctx = BlackBoxCore.getContext();
+            if (ctx == null || ctx.getFilesDir() == null) {
+                return;
+            }
+            File dir = new File(ctx.getFilesDir(), "diagnostics");
+            if (!dir.exists()) {
+                dir.mkdirs();
+            }
+            File diary = new File(dir, "clonelab-diagnostics.log");
+            try (FileOutputStream stream = new FileOutputStream(diary, true)) {
+                stream.write((line + "\n").getBytes("UTF-8"));
+            }
+        } catch (Throwable ignored) {
+            // Diagnostics only — never break the WebView callback.
+        }
     }
 
     @Override

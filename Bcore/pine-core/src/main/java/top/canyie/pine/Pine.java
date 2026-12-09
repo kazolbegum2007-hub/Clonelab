@@ -58,6 +58,27 @@ public final class Pine {
 
     private static HookListener sHookListener;
 
+    /**
+     * Patch 104 (P104-5): per-call log throttle state. With PineConfig.debug on
+     * (LiveTrace/diagnostics enabled), handleCall used to Log.d one line per
+     * hooked call — the Patch 72 DataPath hooks (ContextImpl.getFilesDir /
+     * getDatabasePath, java.io.File.exists/isDirectory/isFile/...) fire in a
+     * ~1 Hz burst from Mako/Flutter, ~2,500 lines/s, filling the 4 MB mylog
+     * buffer in ~12 s. The throttle keeps the FIRST occurrence per method
+     * plus one summary line every PINE_LOG_SUMMARY_EVERY calls, and skips
+     * the rest — the hook itself is untouched, only its logging is cut.
+     * Keys are the hooked Member (identity) for handleCall and the constant
+     * format string for Pine.log (never the formatted text: bridge messages
+     * carry per-call addresses, so keying on them would throttle nothing).
+     * Counts are per distinct method / format string, held in a
+     * ConcurrentHashMap (bounded: one entry per hooked method / log format).
+     * Every helper below catches Throwable and fails open (skip the line,
+     * never break the hook).
+     */
+    private static final ConcurrentHashMap<Member, long[]> sHandleCallLogCounts = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<String, long[]> sPineLogCounts = new ConcurrentHashMap<>();
+    private static final int PINE_LOG_SUMMARY_EVERY = 1000;
+
     /** Internal API, used by enhances library. DO NOT USE THEM. */
     public static long openElf, findElfSymbol, closeElf, getMethodDeclaringClass, syncMethodEntry,
             suspendVM, resumeVM;
@@ -712,10 +733,13 @@ public final class Pine {
             throws Throwable {
         // WARNING: DO NOT print thisObject or args, else the toString() method will be called on it
         // At this time the object may not "ready"
+        // Patch 104 (P104-5): throttled — first occurrence per method + one
+        // summary line every PINE_LOG_SUMMARY_EVERY calls. The old
+        // unconditional Log.d here was the ~2,500 lines/s storm.
         if (PineConfig.debug)
             /*Log.d(TAG, "handleCall: target=" + hookRecord.target + " thisObject=" +
                     thisObject + " args=" + Arrays.toString(args));*/
-            Log.d(TAG, "handleCall for method " + hookRecord.target);
+            logHandleCallThrottled(hookRecord);
 
         if (PineConfig.disableHooks || hookRecord.emptyCallbacks()) {
             try {
@@ -783,24 +807,91 @@ public final class Pine {
     }
 
     /**
-     * Print a log with "Pine" tag if {@code PineConfig#debug} is set, or do nothing.
-     * @param message The message you want print.
+     * Patch 104 (P104-5): throttled handleCall logging. Logs the first call of each hooked
+     * method, then one summary line every PINE_LOG_SUMMARY_EVERY calls ("call #1000",
+     * "#2000", ...). Suppressed calls log nothing and allocate nothing beyond the map
+     * lookup. Never throws: any internal failure skips the line and the hook runs on.
      */
-    public static void log(String message) {
-        if (PineConfig.debug) {
-            Log.i(TAG, message);
+    private static void logHandleCallThrottled(HookRecord hookRecord) {
+        try {
+            Member target = hookRecord.target;
+            long[] state = sHandleCallLogCounts.get(target);
+            if (state == null) {
+                long[] fresh = new long[] {1L};
+                long[] prev = sHandleCallLogCounts.putIfAbsent(target, fresh);
+                if (prev == null) {
+                    Log.d(TAG, "handleCall for method " + target);
+                    return;
+                }
+                state = prev;
+            }
+            long count;
+            synchronized (state) {
+                count = ++state[0];
+            }
+            if (count % PINE_LOG_SUMMARY_EVERY == 0) {
+                Log.d(TAG, "handleCall for method " + target + " (call #" + count + ", throttled)");
+            }
+        } catch (Throwable ignored) {
+            // Fail-open: throttling must never break the hook.
+        }
+    }
+
+    /**
+     * Patch 104 (P104-5): occurrence counter for Pine.log. Returns the 1-based count for
+     * this key (first call returns 1), or -1 on any internal failure (caller then skips
+     * the line). The caller logs on count 1 and on every PINE_LOG_SUMMARY_EVERY-th call.
+     */
+    private static long pineLogOccurrence(String key) {
+        try {
+            long[] state = sPineLogCounts.get(key);
+            if (state == null) {
+                long[] fresh = new long[] {1L};
+                long[] prev = sPineLogCounts.putIfAbsent(key, fresh);
+                if (prev == null) {
+                    return 1L;
+                }
+                state = prev;
+            }
+            synchronized (state) {
+                return ++state[0];
+            }
+        } catch (Throwable ignored) {
+            return -1L;
         }
     }
 
     /**
      * Print a log with "Pine" tag if {@code PineConfig#debug} is set, or do nothing.
+     * Patch 104 (P104-5): throttled like handleCall — first occurrence plus every
+     * PINE_LOG_SUMMARY_EVERY-th, keyed on the message itself.
+     * @param message The message you want print.
+     */
+    public static void log(String message) {
+        if (PineConfig.debug) {
+            long count = pineLogOccurrence(message);
+            if (count == 1L || (count > 1L && count % PINE_LOG_SUMMARY_EVERY == 0)) {
+                Log.i(TAG, message);
+            }
+        }
+    }
+
+    /**
+     * Print a log with "Pine" tag if {@code PineConfig#debug} is set, or do nothing.
+     * Patch 104 (P104-5): throttled — first occurrence plus every
+     * PINE_LOG_SUMMARY_EVERY-th, keyed on the constant format string (the only
+     * callers are the bridge entries, whose formatted text varies per call).
+     * Suppressed calls skip String.format entirely.
      * @param fmt The message format you want print.
      * @param args The args used to format {@code format}.
      * @see String#format(String, Object...)
      */
     public static void log(String fmt, Object... args) {
         if (PineConfig.debug) {
-            Log.i(TAG, String.format(fmt, args));
+            long count = pineLogOccurrence(fmt);
+            if (count == 1L || (count > 1L && count % PINE_LOG_SUMMARY_EVERY == 0)) {
+                Log.i(TAG, String.format(fmt, args));
+            }
         }
     }
 

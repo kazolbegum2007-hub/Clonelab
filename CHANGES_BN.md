@@ -1,3 +1,78 @@
+# Patch 104 — HTTP-failure diagnostic hook + diary লাইন + test-slot flag + tee watchdog + Pine throttle (2026-12-09)
+
+## সৎ সীমা — প্রথমেই পড়ুন
+- **এই VM-এ কম্পাইল করা হয়নি** — JDK/SDK/NDK নেই। আসল প্রমাণ ফোনের সবুজ extract-triggered বিল্ড + লগ।
+- **HTTP-র কারণ এখনো অজানা (#27 প্রমাণ থেকে নির্ধারণ করা যায়নি)** — এই প্যাচে কোনো HTTP ফিক্স বানানো হয়নি, শুধু কারণটা ধরার diagnostic হুক যোগ হয়েছে। পরের instrumented run-এ নতুন হুকের লাইনেই আসল status/error code দেখা যাবে (NOT_DONE.md দেখুন)।
+- **Task/Credit এই প্যাচেও ফোনে প্রমাণ হয়নি** — #27-তে renderer এখন কাজ করে (Chromium error পেজ রেন্ডার হয়, স্ক্রিনশট প্রমাণ), কিন্তু পেজটা HTTP-তে ফেল করে (`net::ERR_HTTP_RESPONSE_CODE_FAILURE`)। এই প্যাচের আইটেমগুলো কোডে লেখা, কিন্তু Task/Credit পেজ কনটেন্টসহ রেন্ডার না হওয়া পর্যন্ত "ঠিক হয়েছে" বলা যাবে না।
+- **এই ডক-সেকশনটা ডক লেখার ওয়ার্কার লিখেছে** — প্যাচে কোড বদল আছে (নিচে "কী বদলানো হয়েছে" দেখুন); এই লাইনটা শুধু বলছে ডক-লেখক নিজে কোড ছোঁয়নি, আর কোড-সাইড যাচাই (ব্রেস ব্যালান্স, কল-সাইট সিগনেচার) কোড-ওয়ার্কার/অডিটর করেছে। যাচাইয়ের সারাংশ নিচে "যাচাই (ডক-ওয়ার্কার)" সেকশনে।
+- **vivo PEM কোডে ঠিক করা যায় না** — এই প্যাচের কোনো ফিক্স PEM force-stop থামায় না (NOT_DONE.md দেখুন)।
+- **CNFE ফিক্স এখনো অপ্রমাণিত** — Trichrome dex injection (P103) non-`:p0` রানে এখনো টেস্ট হয়নি; এই প্যাচ সেই টেস্টটা সম্ভব করার flag যোগ করেছে, নিজে CNFE ঠিক করেনি।
+
+## কেন — প্রমাণিত তথ্য (Diagnostics #27 + ২টা mylog, 2026-12-09 — নতুন করে তদন্ত করা হয়নি)
+- **Renderer এখন কাজ করে, ব্যর্থতা HTTP স্তরে সরে গেছে:** ইউজারের ২টা স্ক্রিনশট (20:50:21 Task, 20:50:29 Credit) — Task আর Credit এখন চিরকাল ঘোরার বদলে Chromium error পেজ দেখায়: `Web page not available — net::ERR_HTTP_RESPONSE_CODE_FAILURE`। অর্থাৎ bind → instantiate → load → Chromium রেন্ডার — সব হয়; পেজের request-টা failing HTTP response পেয়েছে। Task URL: `https://web.matchu.app/new/index.html#/task?link_from=app&version=0&lang=en`; Credit URL: `https://web.matchu.app/new/index.html#/user-income-diamond?link_from=app&version=735&lang=en`। দুটোই একইভাবে ফেল করেছে — version-এর পার্থক্য (0 বনাম 735) একা কারণ নয়।
+- **আসল status অজানা:** Chromium-এর network error logcat-এ আসে না, কোনো channel-এও ধরা পড়েনি — তাই `ERR_HTTP_RESPONSE_CODE_FAILURE`-এর পেছনের exact HTTP status #27-র প্রমাণ থেকে জানা যায়নি। এটাই P104-1-এর কারণ।
+- **P103 আংশিক প্রমাণিত:** P103-3 প্রমাণিত (`=== WEBVIEW RENDERER STATE ===` সেকশন + Diary লাইন, resolver 40/40, pkg.services=53 — `:black`-সাইড repair ৩য় বার প্রমাণিত)। P103-1 অপ্রমাণিত (Trichrome dex injected লাইন ০ বার — bind blind gap-এ হয়েছে)। P103-2 অপ্রমাণিত (`BindService 40/40` ০ বার, টানা ৪র্থ; renderer bind outcome লাইন ০ বার)।
+- **CNFE ফিক্স অপরীক্ষিত:** Service8/9 কখনো attempt-ই হয়নি — Mako `:p0`-তে চলেছে (slot 0 → Service0..3, পুরনো working পথ)। এটাই P104-3-এর কারণ।
+- **Diary tee 20:49:08-এ মারা গেছে** (প্রথম loadUrl-এর ৬৭ সেকেন্ড আগে) — আর mylog-এর effective window মাত্র ~১২ সেকেন্ড (Pine `File.exists()` storm ~২,৫০০ লাইন/সেকেন্ডে ৪ MB বাফার ভরে যায়)। এটাই P104-2 (diary লাইন) আর P104-5 (Pine throttle)-এর কারণ।
+- **`:black` ~৪০ সেকেন্ডে ৪ বার মারা গেছে** (DeathRecipient restart কাজ করেছে; কারণ অপ্রমাণিত)। P104-6-এ এর কোনো কোড ফিক্স নেই — capture requirement NOT_DONE.md-তে।
+- **লগইন এখন INSTANT (ইউজারের রিপোর্ট, 2026-12-09 21:03 +06):** পাসওয়ার্ড দেওয়ার পর আর loading নেই — আগের মিনিটখানেকের লোডিং (18:30 +06-এ রিপোর্ট করা, আর 2026-12-07-এর ৩–৭ মিনিটের first-login slowness) থেকে বদলে গেছে। **এটা USER-REPORTED, লগ-প্রমাণ বাকি — লগইন গতি "ঠিক হয়েছে" বলে দাবি করা হয়নি** (REGRESSION.md (b) দেখুন)।
+
+## কী বদলানো হয়েছে — ১: HTTP-failure diagnostic হুক (P104-1, CORE diagnostic)
+- `Bcore/.../fake/hook/WebViewClientWrapper.java` (243 → 423 লাইন): `onReceivedError` (দুটো overload-ই) আর `onReceivedHttpError` এখন প্রথমে লগ করে (Slog + diary, কখনো throw করে না, host+path শুধু), তারপর original-কে unwrapped forward করে — original-এর exception আগের মতোই propagate হয়।
+  - লগ হয়: `onReceivedError` — errorCode / description / failingUrl / isForMainFrame; `onReceivedHttpError` — statusCode / request URL / isForMainFrame। প্রতিটা ফিল্ড আলাদা try/catch-এ নেওয়া, fallback-সহ — একটা ফিল্ড ফেল করলেও লাইনটা আসে।
+  - URL host+path শুধু — query/fragment কখনো লগ হয় না (Patch 93 loadUrl হুকের privacy নিয়ম)।
+  - তিনটে callback-ই লগ করা হয় — কোনটায় এই failure আসে, সেটা প্রতিষ্ঠিত নয় বলে।
+- `Bcore/.../app/BActivityThread.java` — Patch 93 loadUrl region শুধু (L3986–4057): লগ করা value host-only থেকে host+path হয়েছে (`Uri.getPath()`, কখনো query/fragment নয়) — যাতে একই host-এর Task/Credit পেজ (`/new/index.html`) অন্য পেজ থেকে আলাদা করা যায়।
+- প্রমাণের লাইন: `Patch104 WebView onReceivedError: code=... desc=... url=<host+path> mainFrame=...`, `Patch104 WebView onReceivedHttpError: status=... url=<host+path> mainFrame=...` (logcat + diary দুই জায়গায়)।
+
+## কী বদলানো হয়েছে — ২: diary লাইন (P104-2)
+- `WebViewTrichromeDex.java` (214 → 252 লাইন): `injectOneApk()`-এর success লাইন এখন একবার `injectedMsg` হিসেবে বানিয়ে Slog-এ লগ করা হয়, তারপর একই content diary-তে append করা হয়। `appendDiaryLine()` নতুন (FileOutputStream append, UTF-8, Throwable ধরে, কখনো throw করে না)।
+- `AppServiceDispatcher.java` (549 → 593 লাইন): `logRendererResolverStateOnce()` আর `logRendererBindOutcome()` এখন logcat লাইনের একই content diary-তেও append করে। `appendDiaryLine()` নতুন। Outcome-লাইনের "প্রতি bind-এ ঠিক একটা লাইন" গ্যারান্টি অক্ষত — `appendDiaryLine` কখনো throw করে না।
+- Diary পথ (কোড থেকে যাচাই করা): সব process host app-এর filesDir share করে, তাই Bcore-সাইড FileOutputStream append `filesDir/diagnostics/clonelab-diagnostics.log`-এ গিয়ে পড়ে — Diagnostics export যে ফাইল পড়ে — P103-3a-র `BPackageManagerService.writeWebViewRendererStateFile()`-এরই precedent। `AppLogger.kt` ছোঁয়া হয়নি, নতুন dependency নেই।
+
+## কী বদলানো হয়েছে — ৩: test-slot flag (P104-3)
+- `Bcore/.../utils/WebViewRendererSlots.java` (125 → 237 লাইন): test-only renderer-slot override, default-এ OFF। `slotForCurrentProcess()` প্রথমে override দেখে, তারপর আগের bpid slotting।
+  - Opt-in: clone launch করার **আগে** `filesDir/diagnostics/webview-renderer-test-slot` ফাইলটা বানাতে হয়। খালি ফাইল → slot 1 (Service4..7); ১–৯ সংখ্যা → সেই slot (২ → Service8..11, অপরীক্ষিত range)। ফাইল process-প্রতি একবার পড়া হয় (প্রথম renderer bind) আর cache করা হয়; পড়া না গেলে / সংখ্যা না হলে / range-এর বাইরে হলে ignore করা হয় (warning-সহ) আর normal bpid slotting চলে। ফাইল মুছলে আবার normal।
+  - **এই flag ফাইলের কোনো UI নেই** — run-as/adb দিয়ে হাতে বানাতে হয় (নিচে test procedure দেখুন)।
+  - **bpid steering ইচ্ছাকৃতভাবে বাতিল:** bpid guest process-এর identity — `:pN` stub process নাম, proc dir, আর `:black` process map / restart path-এর key ঠিক করে — জোর করে বদলালে Mako-র সব process সরে যেত, শুধু renderer bind নয়। Override remap call site-এ বসানো হয়েছে, তাই শুধু WebView renderer bind-কেই ছোঁয়, আর কিছু নয়। `BProcessManagerService.java` আর `IActivityManagerProxy.java` ইচ্ছাকৃতভাবে ছোঁয়া হয়নি।
+- **Test procedure (পরের instrumented run):**
+  1. Clone launch করার আগে flag ফাইল বানান (Debug build, run-as কাজ করার কথা):
+     `adb shell run-as com.clonelab.app sh -c 'mkdir -p files/diagnostics && echo 2 > files/diagnostics/webview-renderer-test-slot'`
+  2. Mako launch করে Task চাপুন।
+  3. Pass = mylog-এ `remap webview renderer service 0 -> 8` লাইন + CNFE ছাড়া Service8 bind।
+  4. ফাইলটা মুছে ফেললে আবার normal slotting।
+- **No-code alternative:** আগে অন্য কোনো cloned app launch করুন, যাতে সেটা `:p0` দখল করে — তারপর Mako launch করলে (bpid 1 → slot 1 → Service4) Service4..7 range-এ bind হবে।
+
+## কী বদলানো হয়েছে — ৪: logcat tee watchdog (P104-4)
+- `app/.../util/LogcatTee.kt` (319 → 397 লাইন): tee এখন watchdog-এর ভেতরে চলে — একটা attempt শেষ হলে (EOF / read failure / exec failure / unexpected exception) growing backoff-এ restart হয়, সর্বোচ্চ `MAX_TEE_RESTARTS = 5` বার (backoff 2s / 5s / 10s / 20s / 30s)। Bounded — কখনো spin-loop নয়। ৬টা attempt-এর পর একটা FAILURE লাইন লিখে থেমে যায় আর `started` clear করে, যাতে পরের `start()` আবার চেষ্টা করতে পারে।
+- আগে silent ছিল এমন দুটো failure পথ এখন লগ করে: `readLine()` null (EOF) → FAILURE লাইন; `openWriter()` null → একটা FAILURE লাইন + writer আবার খুললে dropped-line count-সহ INFO recovery লাইন।
+- **মৃত্যুর কোনো TIME assert করা হয় না:** লগে শুধু কী ঘটেছে লেখা থাকে (EOF / read failed / writer null / restart attempt N) — কারণ tee-যোগ্য লাইন না আসা gap দেখতে ঠিক মরা tee-র মতোই। 20:49:42-এর "second tee started but captured nothing" কেস পুরোপুরি ব্যাখ্যা হয়নি (NOT_DONE.md) — watchdog + failure লাইন পরের occurrence-টা diagnosable করে।
+
+## কী বদলানো হয়েছে — ৫: Pine log throttle (P104-5)
+- `Bcore/pine-core/.../top/canyie/pine/Pine.java` (1126 → 1217 লাইন): `handleCall`-এর per-call `Log.d` এখন throttled — প্রতি method-এর প্রথম call লগ হয়, তারপর প্রতি ১০০০তম call-এ একটা summary লাইন (`call #1000`, `#2000`, …), keyed by `Member` (`ConcurrentHashMap`, fail-open try/catch)। `Pine.log()`-ও একইভাবে throttled — constant format string-এ key করা (formatted text-এ নয়: bridge message-এ per-call address থাকে, সেটায় key করলে throttle হতোই না)। Hook নিজে ছোঁয়া হয়নি — শুধু তার logging কাটা হয়েছে। `PineConfig.java` আর `BlackBoxCore.java` ইচ্ছাকৃতভাবে ছোঁয়া হয়নি।
+- কেন: PineConfig.debug on থাকলে Patch 72 DataPath হুকগুলো ~২,৫০০ লাইন/সেকেন্ড লিখত — ৪ MB mylog বাফার ~১২ সেকেন্ডে ভরে যেত।
+
+## কী বদলানো হয়নি — ৬: `:black` churn (P104-6)
+- **কোনো কোড বানানো হয়নি:** `:black` ~৪০ সেকেন্ডে ৪ বার মরার কোনো কোড-ফিক্স নির্দেশিত হয়নি — কারণ অপ্রমাণিত (LMK সন্দেহ করা হচ্ছে, কোনো kill লাইন নেই)। Watchdog ইতিমধ্যে `:black`-কে ১ সেকেন্ডের কমে restart করে। পরের run-এর capture requirement NOT_DONE.md-তে।
+
+## যাচাই (ডক-ওয়ার্কার)
+- Pristine Patch 103 tree নতুন করে বানানো হয়েছে (base `Clonelab-main__10-03e0ab45.zip` + patch 96, 97, 98, 99, 99-fix1, 100, 101, 102, 103 — patch zip-গুলো repo root-এ unzip) আর P104 tree-র সঙ্গে `diff -rq` করা হয়েছে: **ঠিক ৭টা কোড ফাইলই বদলেছে, আর কিছু নয়** — কোনো stray ফাইল নেই, দুই implementer-এর মধ্যে কোনো overlap নেই, ৩টা ডক implementer-রা ছোঁয়নি (size/mtime P103-র মতোই)। অপরিবর্তিত থাকা নিশ্চিত (SHA-256 মিলেছে): `BProcessManagerService.java`, `IActivityManagerProxy.java`, `PineConfig.java`, `BlackBoxCore.java`, `AppLogger.kt`।
+- প্রতিটা বদলানো ফাইল হাতে পড়া হয়েছে: প্রতিটা নতুন import-এর symbol ব্যবহৃত (যেমন `BlackBoxCore.getContext()` — `public static Context getContext()`, ০ আর্গুমেন্ট; `Slog.d/w` ২- আর ৩-আর্গুমেন্ট overload; `AppLogger.warning/failure/info` আছে); প্রতিটা নতুন/বদলানো কল-সাইটের আর্গুমেন্ট সংখ্যা callee সিগনেচারের সঙ্গে মেলা; প্রতিটা local-এর scope; brace/paren/bracket ব্যালান্স (string/comment বাদ দিয়ে গোনা) — ৬/৬ ফাইল ঠিক; `BActivityThread.java`-তে একই naive গোনায় pristine P103-ও একই imbalance দেখায় (stripper artifact — string-এর ভেতরের `//` URL), P104-র delta নিজে balanced (+২/+২ paren)।
+- **একটা মন্তব্য ঠিক করা হয়েছে (verifier-এর fix):** `WebViewRendererSlots.java`-তে class-level কমেন্টে `empty-of-digits` লেখা ছিল — কিন্তু খালি/whitespace-only ফাইল ignore হয় না, slot 1 force করে (`readTestSlotFile`) — কমেন্ট কোডের সঙ্গে মিলছিল না। `non-numeric` করে দেওয়া হয়েছে। এছাড়া কোনো কোড ফাইল বদলানো হয়নি।
+- **Mandatory স্ক্যান:** পুরো tree-র ৪টা `strings.xml` (৫৫২টা string entry) — unescaped apostrophe **০টা** (consecutive backslash গুনে); সব Kotlin ফাইল — post-1.4 API **নেই** (`.lowercase()`/`.uppercase()` ০টা; শুধু সঠিক ১.৪ API `.toLowerCase()` ৭ বার, `UserProfileActivity.kt`-তে, আগের কোড)।
+- **Parse/balance যাচাই compile যাচাই নয়** — এই VM-এ JDK/SDK/NDK নেই, তাই কম্পাইল করা হয়নি। আসল প্রমাণ GitHub Actions-এর সবুজ বিল্ড + ফোনের instrumented run।
+
+## ফাইল তালিকা (Patch 104, cumulative — Patch 103 tree-র ওপর)
+- `Bcore/src/main/java/top/niunaijun/blackbox/fake/hook/WebViewClientWrapper.java` (P104-1)
+- `Bcore/src/main/java/top/niunaijun/blackbox/app/BActivityThread.java` (P104-1, loadUrl region শুধু)
+- `Bcore/src/main/java/top/niunaijun/blackbox/utils/WebViewTrichromeDex.java` (P104-2)
+- `Bcore/src/main/java/top/niunaijun/blackbox/app/dispatcher/AppServiceDispatcher.java` (P104-2)
+- `Bcore/src/main/java/top/niunaijun/blackbox/utils/WebViewRendererSlots.java` (P104-3)
+- `app/src/main/java/com/clonelab/app/util/LogcatTee.kt` (P104-4)
+- `Bcore/pine-core/src/main/java/top/canyie/pine/Pine.java` (P104-5)
+- `CHANGES_BN.md`, `NOT_DONE.md`, `REGRESSION.md` (এই ডকগুলো)
+- ০ .apk, ০ vcam ফাইল।
+
 # Patch 103 — Trichrome dex injection + আসল bind পথে probe + state ফাইলের diary/export (2026-12-09)
 
 ## সৎ সীমা — প্রথমেই পড়ুন

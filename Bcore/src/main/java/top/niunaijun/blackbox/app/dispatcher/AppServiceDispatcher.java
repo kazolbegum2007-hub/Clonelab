@@ -2,6 +2,7 @@ package top.niunaijun.blackbox.app.dispatcher;
 
 import android.app.Service;
 import android.content.ComponentName;
+import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
 import android.content.res.Configuration;
@@ -9,6 +10,8 @@ import android.os.Handler;
 import android.os.IBinder;
 import android.util.Log;
 
+import java.io.File;
+import java.io.FileOutputStream;
 import java.lang.reflect.Field;
 import java.util.HashMap;
 import java.util.Map;
@@ -312,9 +315,13 @@ public class AppServiceDispatcher {
                     missing.append(i);
                 }
             }
-            Log.d(TAG, "Patch102 BindService: renderer resolver state: "
+            String stateMsg = "Patch102 BindService: renderer resolver state: "
                     + present + "/" + RENDERER_POOL_SIZE
-                    + " (missing=" + (missing.length() == 0 ? "none" : missing.toString()) + ")");
+                    + " (missing=" + (missing.length() == 0 ? "none" : missing.toString()) + ")";
+            Log.d(TAG, stateMsg);
+            // Patch 104 (P104-2): same line to the AppLogger diary,
+            // so it survives in the Diagnostics export.
+            appendDiaryLine(stateMsg);
         } catch (Throwable ignored) {
             // Diagnostic only — the bind proceeds exactly as before.
         }
@@ -325,12 +332,49 @@ public class AppServiceDispatcher {
      * prefix, naming the outcome — was the service created, and did
      * onBind return a binder. Called at every onBind exit for
      * renderer binds only, so exactly one outcome line fires per
-     * renderer bind. Cannot throw (plain string concat + Log.d).
+     * renderer bind. Cannot throw (plain string concat + Log.d +
+     * a never-throwing diary append).
      */
     private static void logRendererBindOutcome(String serviceName, boolean created, IBinder binder) {
-        Log.d(TAG, "Patch102 BindService: renderer bind " + serviceName
+        String outcomeMsg = "Patch102 BindService: renderer bind " + serviceName
                 + " created=" + created
-                + " binder=" + (binder == null ? "null" : "non-null"));
+                + " binder=" + (binder == null ? "null" : "non-null");
+        Log.d(TAG, outcomeMsg);
+        // Patch 104 (P104-2): same line to the AppLogger diary, so
+        // it survives in the Diagnostics export. appendDiaryLine
+        // never throws, so the exactly-one-outcome-line-per-bind
+        // guarantee still holds on every exit.
+        appendDiaryLine(outcomeMsg);
+    }
+
+    /**
+     * Patch 104 (P104-2): append one line to the AppLogger diary
+     * (filesDir/diagnostics/clonelab-diagnostics.log) — the file the
+     * Diagnostics export reads. Bcore cannot import
+     * com.clonelab.app.util.AppLogger (the app module depends on
+     * Bcore, not vice versa), so this writes the file directly,
+     * exactly like BPackageManagerService.writeWebViewRendererStateFile
+     * (P103-3a): FileOutputStream in append mode, open/write/close
+     * per line, so the line is on disk the moment the call returns.
+     * Best effort — never throws.
+     */
+    private static void appendDiaryLine(String line) {
+        try {
+            Context ctx = BlackBoxCore.getContext();
+            if (ctx == null || ctx.getFilesDir() == null) {
+                return;
+            }
+            File dir = new File(ctx.getFilesDir(), "diagnostics");
+            if (!dir.exists()) {
+                dir.mkdirs();
+            }
+            File diary = new File(dir, "clonelab-diagnostics.log");
+            try (FileOutputStream stream = new FileOutputStream(diary, true)) {
+                stream.write((line + "\n").getBytes("UTF-8"));
+            }
+        } catch (Throwable ignored) {
+            // Diagnostics only — never break the bind.
+        }
     }
 
     /**

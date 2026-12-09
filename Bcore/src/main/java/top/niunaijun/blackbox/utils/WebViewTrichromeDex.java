@@ -1,9 +1,11 @@
 package top.niunaijun.blackbox.utils;
 
+import android.content.Context;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 
 import java.io.File;
+import java.io.FileOutputStream;
 import java.lang.reflect.Array;
 import java.lang.reflect.Field;
 import java.util.ArrayList;
@@ -183,9 +185,45 @@ public final class WebViewTrichromeDex {
         System.arraycopy(trichromeElements, 0, merged, 0, trichromeCount);
         System.arraycopy(appElements, 0, merged, trichromeCount, appCount);
         setFieldValue(appPathList, "dexElements", merged);
-        Slog.i(TAG, "Patch103 trichrome dex injected: " + apkPath
+        String injectedMsg = "Patch103 trichrome dex injected: " + apkPath
                 + " (" + trichromeCount + " element(s) before " + appCount
-                + " for " + packageName + ")");
+                + " for " + packageName + ")";
+        Slog.i(TAG, injectedMsg);
+        // Patch 104 (P104-2): same line to the AppLogger diary, so
+        // it survives in the Diagnostics export — logcat channels do
+        // not cover the bind window (Diagnostics #27: the diary died
+        // 67s before the first loadUrl).
+        appendDiaryLine(injectedMsg);
+    }
+
+    /**
+     * Patch 104 (P104-2): append one line to the AppLogger diary
+     * (filesDir/diagnostics/clonelab-diagnostics.log) — the file the
+     * Diagnostics export reads. Bcore cannot import
+     * com.clonelab.app.util.AppLogger (the app module depends on
+     * Bcore, not vice versa), so this writes the file directly,
+     * exactly like BPackageManagerService.writeWebViewRendererStateFile
+     * (P103-3a): FileOutputStream in append mode, open/write/close
+     * per line, so the line is on disk the moment the call returns.
+     * Best effort — never throws.
+     */
+    private static void appendDiaryLine(String line) {
+        try {
+            Context ctx = BlackBoxCore.getContext();
+            if (ctx == null || ctx.getFilesDir() == null) {
+                return;
+            }
+            File dir = new File(ctx.getFilesDir(), "diagnostics");
+            if (!dir.exists()) {
+                dir.mkdirs();
+            }
+            File diary = new File(dir, "clonelab-diagnostics.log");
+            try (FileOutputStream stream = new FileOutputStream(diary, true)) {
+                stream.write((line + "\n").getBytes("UTF-8"));
+            }
+        } catch (Throwable ignored) {
+            // Diagnostics only — never break the injection.
+        }
     }
 
     private static Object getFieldValue(Object target, String name)

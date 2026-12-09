@@ -1,9 +1,15 @@
 package top.niunaijun.blackbox.utils;
 
 import android.content.ComponentName;
+import android.content.Context;
 import android.content.Intent;
 import android.os.Process;
 
+import java.io.BufferedReader;
+import java.io.File;
+import java.io.FileReader;
+
+import top.niunaijun.blackbox.BlackBoxCore;
 import top.niunaijun.blackbox.app.BActivityThread;
 
 /**
@@ -35,6 +41,35 @@ public final class WebViewRendererSlots {
     private static final int SLOTS_PER_PROCESS = 4;
 
     private static final Object sLock = new Object();
+
+    /**
+     * Patch 104 (P104-3): test-only renderer-slot override, OFF by default.
+     *
+     * <p>Diagnostics #27: Service8/9 were never attempted because Mako ran in :p0
+     * (slot = bpid % 10 = 0), so only Service0..3 were ever bound. Steering the
+     * bpid itself was rejected: bpid is the guest process's identity — it picks
+     * the :pN stub process name (ProxyManifest.getProcessName), the proc dir,
+     * and the AppConfig the :black process map and the restart path key on —
+     * forcing it would shift ALL of Mako's processes, not just the renderer
+     * bind, and could break process lookup/restart. The override lives here
+     * instead, at the remap call site, so it affects ONLY WebView renderer
+     * binds and nothing else.</p>
+     *
+     * <p>Opt-in: create the file {@code filesDir/diagnostics/webview-renderer-test-slot}
+     * (same directory as the live-trace flag file) BEFORE launching the clone.
+     * An empty file forces slot 1 (Service4..7); a file containing a single
+     * number 1..9 forces that slot (2 -&gt; Service8..11, the untested range).
+     * The file is read once per process (first renderer bind) and cached; an
+     * unreadable, non-numeric, or out-of-range file is ignored with a
+     * warning and normal bpid slotting applies. Delete the file to go back to
+     * normal. No UI writes this file — it is a manual test hook.</p>
+     */
+    private static final String TEST_SLOT_FILE_NAME = "webview-renderer-test-slot";
+    /** testSlotOverride() has not read the file yet in this process. */
+    private static final int TEST_SLOT_UNREAD = -2;
+    /** No override: use the normal bpid slot. */
+    private static final int TEST_SLOT_NONE = -1;
+    private static volatile int sTestSlot = TEST_SLOT_UNREAD;
 
     private WebViewRendererSlots() {
     }
@@ -108,6 +143,13 @@ public final class WebViewRendererSlots {
     }
 
     private static int slotForCurrentProcess() {
+        // Patch 104 (P104-3): test override first — it affects only renderer
+        // binds (see TEST_SLOT_FILE_NAME above). Fail-open: any failure
+        // reading it falls through to the normal bpid slot below.
+        int testSlot = testSlotOverride();
+        if (testSlot >= 0) {
+            return testSlot;
+        }
         // 注意：容器框架类在每个 guest 进程里各有一份，statics 不共享，
         // 所以不能用自己的计数器分配槽位（每个进程都会从 0 开始）。
         // 必须用容器在 :black 里统一分配的 guest 进程编号 bpid，它跨进程唯一。
@@ -121,5 +163,75 @@ public final class WebViewRendererSlots {
         }
         // 兜底：bpid 尚未初始化时按 pid 取模，至少不会所有进程都撞在 0 号。
         return Process.myPid() % (POOL_SIZE / SLOTS_PER_PROCESS);
+    }
+
+    /**
+     * Patch 104 (P104-3): read the test-slot flag file once per process and
+     * cache the result. Returns the forced slot (1..9), or TEST_SLOT_NONE
+     * when the file is absent, unreadable, or out of range. Never throws —
+     * any failure means "no override", never a broken bind.
+     */
+    private static int testSlotOverride() {
+        int cached = sTestSlot;
+        if (cached != TEST_SLOT_UNREAD) {
+            return cached;
+        }
+        synchronized (sLock) {
+            if (sTestSlot != TEST_SLOT_UNREAD) {
+                return sTestSlot;
+            }
+            int slot = TEST_SLOT_NONE;
+            try {
+                Context ctx = BlackBoxCore.getContext();
+                if (ctx != null) {
+                    File flag = new File(new File(ctx.getFilesDir(), "diagnostics"), TEST_SLOT_FILE_NAME);
+                    if (flag.exists()) {
+                        slot = readTestSlotFile(flag);
+                    }
+                }
+            } catch (Throwable ignored) {
+                slot = TEST_SLOT_NONE;
+            }
+            sTestSlot = slot;
+            if (slot >= 0) {
+                Slog.d(TAG, "Patch104 test slot override: forcing renderer slot " + slot
+                        + " (file diagnostics/" + TEST_SLOT_FILE_NAME + ")");
+            }
+            return slot;
+        }
+    }
+
+    /**
+     * Parse the test-slot file: empty (or whitespace-only) means slot 1;
+     * otherwise a single integer 1..9. Out-of-range or unparseable content
+     * is ignored (TEST_SLOT_NONE) with a warning. Never throws.
+     */
+    private static int readTestSlotFile(File flag) {
+        BufferedReader reader = null;
+        try {
+            reader = new BufferedReader(new FileReader(flag));
+            String line = reader.readLine();
+            if (line == null || line.trim().length() == 0) {
+                return 1;
+            }
+            String trimmed = line.trim();
+            int slot = Integer.parseInt(trimmed);
+            if (slot >= 1 && slot <= (POOL_SIZE / SLOTS_PER_PROCESS) - 1) {
+                return slot;
+            }
+            Slog.w(TAG, "Patch104 test slot file has out-of-range value '" + trimmed
+                    + "' (want 1-9); ignoring");
+            return TEST_SLOT_NONE;
+        } catch (Throwable t) {
+            Slog.w(TAG, "Patch104 test slot file unreadable; ignoring", t);
+            return TEST_SLOT_NONE;
+        } finally {
+            if (reader != null) {
+                try {
+                    reader.close();
+                } catch (Throwable ignored) {
+                }
+            }
+        }
     }
 }
