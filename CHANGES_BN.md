@@ -1,3 +1,62 @@
+# Patch 105 — renderer bind Service0-এ force + CNFE diary লাইন + আসল tee watchdog (2026-12-09)
+
+## সৎ সীমা — প্রথমেই পড়ুন
+- **এই VM-এ কম্পাইল করা হয়নি** — JDK/SDK/NDK নেই। আসল প্রমাণ ফোনের সবুজ extract-triggered বিল্ড + লগ।
+- **তিনটে আইটেমের কোনোটারই ফোন প্রমাণ নেই** — এই প্যাচের ফিক্সগুলো কোডে লেখা, কিন্তু Task/Credit পেজ কনটেন্টসহ রেন্ডার না হওয়া পর্যন্ত "ঠিক হয়েছে" বলা যাবে না (REGRESSION.md দেখুন)।
+- **এই ডক-সেকশনটা কোড লেখার ওয়ার্কারই লিখেছে** — প্যাচে কোড বদল আছে (নিচে "কী বদলানো হয়েছে" দেখুন); কোড-সাইড যাচাই (ব্রেস ব্যালান্স, কল-সাইট সিগনেচার, স্ক্যান) নিচে "যাচাই" সেকশনে।
+
+## কেন — প্রমাণিত তথ্য (Diagnostics #28 + #29, 2026-12-09 — নতুন করে তদন্ত করা হয়নি, export ফাইলগুলো পড়ে যাচাই করা হয়েছে)
+- **CNFE-ই আসল কারণ — #29-তে প্রমাণিত:** Service12 CNFE 22:19:05.500 আর Service13 CNFE 22:19:14.723, দুটোতেই DexPathList-এ শুধু WebView base.apk — Service12/13 ওই dex-এ নেই। Service0 base.apk-তে আছে — #28 phase (a)-তে created=true প্রমাণিত, Task/Credit Service0 দিয়ে খুলেছিল। Chromium CNFE-র পর Service0-তে fallback করে না — চিরকাল ঘোরে। Mako `:p3`-তে চলে → slot 3 → service 12–15, তাই Service0 কখনো attempt-ই হয় না।
+- **#28-র "CNFE = 0" ভুল ছিল — সংশোধন:** ওটা Diary-blindness artifact ছিল — AppLogger diary-তে printStackTrace লাইন কখনো আসেই না (BActivityThread শুধু logcat-এ লেখে), আর #28-র System Logcat window blind ছিল। CNFE তখনো হচ্ছিল; diary পড়ে "০" বলা ভুল ছিল। এই প্যাচের P105-2 সেই অন্ধত্বটা ঠিক করে (নিচে)।
+- **P103-র premise এই ফোনে ভুল — সংশোধন:** Trichrome library APK host-এ নেই (monolithic WebView, splits=<none>), `Patch103: no Trichrome library APK found` ×২ — dex injection-এর কোনো source নেই। P103-র কোড ছোঁয়া হয়নি (harmless fail-open), P105-1 তার ওপর নির্ভর করে না।
+- **Diary tee ৪র্থ বার stall করেছে:** #28-তে শেষ event 21:53:25, #29-তে শেষ event 22:10:02 — #29-র পুরো session (22:19:00–22:19:24, Task tap + CNFE) diary-তে নেই — অথচ export-এ "Tee running now: yes"। P104-4 watchdog-এর কোনো restart লাইন নেই। কারণটা কোড থেকে প্রমাণিত (নিচে P105-3): P104-4 শুধু exit দেখে, stuck read দেখে না।
+
+## কী বদলানো হয়েছে — ১: সব renderer bind Service0-এ force (P105-1, CORE)
+- `Bcore/.../app/dispatcher/AppServiceDispatcher.java` (593 → 657 লাইন): `getOrCreateService()` এখন `createService()` ডাকার আগে `rewriteRendererServiceForInstantiation(serviceInfo)` ডাকে। নাম `org.chromium.content.app.SandboxedProcessServiceN` (N=1..39) হলে instantiation target `...Service0` হয় — original ServiceInfo কখনো mutate হয় না, copy ctor-এ নাম বদলে দেওয়া হয়।
+  - Intent / record key অপরিবর্তিত — outcome লগ এখনো requested নামেই আসে (`renderer bind ...Service12 created=...`)। `serviceInfo.processName` ছোঁয়া হয় না — stub-process placement আগের মতোই থাকে (শুধু ক্লাস বদলায়)। Service0 নিজে আর non-renderer service pass-through (কোনো rewrite লাইন নেই) — #28(a)-র working পথ অপরিবর্তিত।
+  - Rationale (কোড কমেন্টেও লেখা): ৪০টা SandboxedProcessServiceN ক্লাস identical entry point — একই ChildProcessService, একই binder protocol; শুধু manifest-এর process আলাদা, আর সেটা processName থেকে আসে, class name থেকে নয়।
+  - প্রমাণের লাইন (Log + diary দুই জায়গায়): `Patch105 renderer bind org.chromium.content.app.SandboxedProcessService12 -> org.chromium.content.app.SandboxedProcessService0`।
+  - P103-র injection কোড ছোঁয়া হয়নি — rewrite তার ওপর নির্ভর করে না; P104-3 test-slot flag-ও আগের মতোই কাজ করে (flag এখনো কোন stub process-এ bind হবে সেটা বদলায় — শুধু instantiation সব slot-এ Service0)।
+
+## কী বদলানো হয়েছে — ২: CNFE diary-তে আনা (P105-2)
+- `Bcore/.../app/BActivityThread.java` (5390 → 5439 লাইন): `createService()`-র catch-এ Slog.e লাইনের পাশাপাশি এক লাইনের diary entry — `Patch105 Unable to instantiate service <name>: <exception>` — নতুন `appendDiaryLine()` helper (P104-2-র `AppServiceDispatcher.appendDiaryLine`-এরই pattern, Bcore AppLogger import করতে পারে না বলে direct FileOutputStream append; কখনো throw করে না)। Failure path শুধু — প্রতি bind-এ নয়, প্রতি failed instantiation-এ এক লাইন। `createJobService()` ছোঁয়া হয়নি — renderer service ওই পথে যায় না (NOT_DONE.md দেখুন)।
+- `app/.../util/LogcatTee.kt` KEEP list + `app/.../util/LogcatReader.kt` interesting list (দুটোই sync-এ রাখার convention): নতুন চারটে substring — `BActivityThread`, `Unable to instantiate service`, `ClassNotFoundException`, `SandboxedProcessService`। সৎ নোট: tee-র filter-এ `System.err` আগেই ছিল — System.err CNFE stack লাইনগুলো filter-এ আটকায়নি; #28-র "CNFE = 0" tee-র দোষ নয়, tee stuck (P105-3) + diary coverage gap-এর দোষ। নতুন substring-গুলো ধরবে Slog.e লাইনটা, যেটা আগে কোনো substring-ই ধরত না ( #29-তে System Logcat সেকশনে ওটা বেঁচেছিল শুধু DexPathList পাথের ভেতরের "WebView" দিয়ে — accident)।
+
+## কী বদলানো হয়েছে — ৩: আসল tee watchdog — liveness watchdog (P105-3)
+- `app/.../util/LogcatTee.kt` (397 → 611 লাইন): **P104-4 কেন ফেল করেছে, কোড থেকে নির্ণয়** — P104-4 একটা EXIT watchdog: `runTee()` লুপ `runTeeAttempt()` ফেরার পরেই চলে। `BufferedReader.readLine()`-এ চিরকাল আটকে থাকা thread কখনো ফেরে না — তাই কোনো exit লাইন নেই, কোনো restart নেই, আর `running` true-ই থাকে (শুধু finally-তে false হয়) — export "Tee running now: yes" বলে, diary-তে কিছু আসে না। #28/#29-র প্রমাণ এর সঙ্গে মেলে: tee instance 2 (pid 21289, 21:53:27 থেকে) আর instance 4 (pid 16121, ~22:18 থেকে) শূন্য লাইন capture করেছে — নিজের "tee started" লাইনটাও না — watchdog লাইন শূন্য; instance 1 আর 3 মিনিটখানেক কাজ করেছে; instance 3 মাঝ-session-এ 22:10:02-এ থেমেছে, exit লাইন ছাড়া।
+- **ফিক্স — progress দেখে, thread life দেখে নয়:** আলাদা daemon thread (`logcat-tee-watchdog`) প্রতি ১০ সেকেন্ডে একটা heartbeat লগ লাইন পাঠায় (tag `LogcatTeeHeartbeat`, KEEP list-এ আছে — diary-তেও পড়ে) আর `running` true থাকা অবস্থায় ১২০ সেকেন্ড (১২টা missed heartbeat) কোনো heartbeat ফিরে না দেখলে বর্তমান logcat child-কে `destroy()` করে — তাতে আটকে থাকা readLine() EOF/throw পায়, P104-4 লুপ attempt restart করে আর লগ করে (reason তখন `"stuck"`, "eof" নয়)। Idle অ্যাপে legitimately কোনো kept লাইন নাও আসতে পারে — তাই "kept লাইন নেই" কখনো death-এর প্রমাণ নয়; heartbeat নিজে লগ করা হয় বলেই stream-এর প্রমাণ মেলে।
+- **stderr drain:** `runTeeAttempt()` এখন child-এর stderr আলাদা daemon thread-এ drain করে (discard) — `Runtime.exec` stderr drain করে না; ভর্তি stderr pipe-এ আটকে থাকা child stdout-ও আটকে দেয় — silent-but-live child-এর দ্বিতীয় candidate কারণ।
+- **`started` flag race ঠিক:** `start()`-এ `started = true` এখন main-process চেকের পরে বসে — আগে চেকের আগে বসত, তাই early startup-এ `isMainProcess()` transiently false হলে tee কোনো thread ছাড়াই "started" থেকে যেত আর ওই launch-এ কখনো চলত না।
+- **Export header এখন সত্যি বলে:** `Tee running now: yes (last logcat line read Xs ago) (heartbeat seen Ys ago)` — "running: yes" একা #28/#29-তে মিথ্যে বলেছিল; পরের audit export থেকেই stuck বনাম live আলাদা করতে পারবে।
+- **নতুন লাইন:** `Patch105 Diary tee restarted (stuck: no heartbeat seen for Xs; destroying logcat child to force a restart)` (AppLogger WARNING — APP LOG সেকশনেও আসে) + P104-4-র `Logcat tee exited (stuck); restarting in ... ms` লাইন।
+
+## ছোঁয়া হয়নি — no-change (ইচ্ছাকৃত)
+- `WebViewTrichromeDex.java` (P103 injection) — এক লাইনও বদলানো হয়নি; premise ভুল হলেও fail-open harmless, আর P105-1 তার ওপর নির্ভর করে না। কোনো vcam ফাইল নেই, কোনো `.apk` নেই।
+- Non-renderer bind আর Service0 পথ — rewrite শুধু N=1..39 renderer নামে চলে; বাকি সব pass-through।
+- `WebViewRendererSlots.java` (P104-3 test-slot flag) — অপরিবর্তিত; flag এখনো stub placement বদলায়, instantiation Service0-তে collapse হয়।
+
+## যাচাই (এই VM-এ যা করা হয়েছে — কম্পাইল নয়)
+- Pristine Patch 104 tree নতুন করে বানানো হয়েছে (base `Clonelab-main__10-03e0ab45.zip` + patch 96, 97, 98, 99, 99-fix1, 100, 101, 102, 103, 104 — patch zip-গুলো repo root-এ unzip; stale `clonelab-patch-work/base` tree ব্যবহার করা হয়নি, `Clonelab-main__13.zip` ব্যবহার করা হয়নি) আর P105 tree-র সঙ্গে `diff -rq` করা হয়েছে: **ঠিক ৪টা কোড ফাইলই বদলেছে, আর কিছু নয়** — `AppServiceDispatcher.java`, `BActivityThread.java`, `LogcatTee.kt`, `LogcatReader.kt`। P103/P104 marker অক্ষত (কোনো patch-এর marker সংখ্যা কমেনি — `Patch 10x` grep-এ যাচাই: dispatcher 20→23, BActivityThread 4→7, LogcatTee 8→30, LogcatReader 2→3 — বাড়তি সব "Patch 105" mention; P102 outcome লাইন byte-identical)।
+- প্রতিটা বদলানো ফাইল হাতে পড়া হয়েছে: প্রতিটা নতুন import-এর symbol ব্যবহৃত (`FileOutputStream` — `appendDiaryLine`-এ; `android.util.Log` — `runWatchdog`-এর `Log.d`-তে); প্রতিটা নতুন/বদলানো কল-সাইটের আর্গুমেন্ট সংখ্যা callee সিগনেচারের সঙ্গে মেলা — `new ServiceInfo(ServiceInfo)` copy ctor ১ আর্গুমেন্ট (P102-তেই এই codebase-এ ব্যবহৃত, প্রমাণিত); `Integer.parseInt(String)` ১; `String.startsWith/substring` ১; `Log.d(TAG, String)` ২; `appendDiaryLine(String)` ১ (দুটো ফাইলেই local static); `BlackBoxCore.getContext()` ০ আর্গুমেন্ট (BActivityThread-এ আগেই ব্যবহৃত); `process.errorStream.bufferedReader(Charsets.UTF_8)` — `InputStream.bufferedReader` Kotlin 1.0+ stdlib; `Thread(Runnable, String)` — আগের কোডেরই pattern; `AppLogger.warning/info/failure` আগের মতোই; `StringBuilder.append(Long)` — export header-এর age গণনায়।
+- **একটা compile-level ভুল ধরা পড়েছে (verifier-এর fix, কোড লেখার সময়েই):** `LogcatTee.kt`-এ `currentLogcatProcess: Process?` লেখা হয়েছিল — কিন্তু ফাইলে `android.os.Process` import আছে, `java.lang.Process` নয় — type mismatch হতো। `java.lang.Process?` (fully qualified) করে দেওয়া হয়েছে; আর কোনো `Process` নামের সংঘাত নেই (`Process.myPid()` — `isMainProcess`-এ — `android.os.Process`-ই চায়, অপরিবর্তিত)।
+- Brace/paren/bracket ব্যালান্স (string/comment বাদ দিয়ে গোনা) — ৪/৪ ফাইল ঠিক।
+- **Mandatory স্ক্যান:** পুরো tree-র ৪টা `strings.xml` (৯টা apostrophe) — unescaped apostrophe **০টা** (consecutive backslash গুনে; কোনো strings.xml ছোঁয়া হয়নি); সব Kotlin ফাইল — post-1.4 API **নেই** (`.lowercase()`/`.uppercase()` ০টা); নতুন Kotlin কোডে শুধু ১.৪ API (`System.currentTimeMillis()`, `Thread.sleep`, `Log.d`, `bufferedReader`, `.use`, `contains`)।
+- **Parse/balance যাচাই compile যাচাই নয়** — এই VM-এ JDK/SDK/NDK নেই, তাই কম্পাইল করা হয়নি। আসল প্রমাণ GitHub Actions-এর সবুজ বিল্ড + ফোনের instrumented run।
+
+## ফাইল তালিকা (Patch 105, cumulative — Patch 104 tree-র ওপর)
+- `Bcore/src/main/java/top/niunaijun/blackbox/app/dispatcher/AppServiceDispatcher.java` (593 → 657 লাইন, P105-1)
+- `Bcore/src/main/java/top/niunaijun/blackbox/app/BActivityThread.java` (5390 → 5439 লাইন, P105-2 diary লাইন)
+- `app/src/main/java/com/clonelab/app/util/LogcatTee.kt` (397 → 611 লাইন, P105-2 KEEP + P105-3 watchdog)
+- `app/src/main/java/com/clonelab/app/util/LogcatReader.kt` (164 → 176 লাইন, P105-2 interesting list)
+- `CHANGES_BN.md`, `NOT_DONE.md`, `REGRESSION.md` (এই ডকগুলো)
+- ০ .apk, ০ vcam ফাইল।
+
+## ফোন-টেস্ট চেকলিস্ট (Patch 105-র প্রমাণ — কী খুঁজতে হবে)
+- Fresh start, Mako খোলা, Task একবার tap, ১০ সেকেন্ড অপেক্ষা, খোলা অবস্থায় export (mylog CloneLab খোলার আগে চালু): `Patch105 renderer bind org.chromium.content.app.SandboxedProcessService12 -> org.chromium.content.app.SandboxedProcessService0` (logcat + diary); তারপর `renderer bind ...Service12 created=true binder=non-null` (requested নামেই outcome লাইন); তারপর Task পেজ কনটেন্টসহ রেন্ডার।
+- CNFE এলে (rewrite কাজ না করলে): APP LOG সেকশনে `Patch105 Unable to instantiate service ...Service12: java.lang.ClassNotFoundException...` এক লাইন; LOGCAT DIARY-তে System.err CNFE stack লাইন; System Logcat-এ `E BActivityThread: Unable to instantiate service...`।
+- Tee প্রমাণ: LOGCAT DIARY-তে `LogcatTeeHeartbeat` লাইন প্রতি ১০ সেকেন্ডে; export header-এ `Tee running now: yes (last logcat line read Xs ago) (heartbeat seen Ys ago)` — heartbeat age ১২০ সেকেন্ডের নিচে থাকতে হবে; stuck হলে `Patch105 Diary tee restarted (stuck: ...)` + `Logcat tee exited (stuck); restarting in ...` লাইন।
+- Regression: Gmail লগইন, email লগইন, Credit, ৩০ সেকেন্ড খোলা, gate — REGRESSION.md (a)–(f) দেখুন।
+
 # Patch 104 — HTTP-failure diagnostic hook + diary লাইন + test-slot flag + tee watchdog + Pine throttle (2026-12-09)
 
 ## সৎ সীমা — প্রথমেই পড়ুন

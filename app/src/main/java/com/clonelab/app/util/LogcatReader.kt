@@ -78,7 +78,19 @@ object LogcatReader {
         "Force stopping",
         "Killing ",
         "Uncaught",
-        "UNCAUGHT_EXCEPTION"
+        "UNCAUGHT_EXCEPTION",
+        // Patch 105 (P105-2): same four as LogcatTee's KEEP list —
+        // the two lists are kept in sync (see the comment above this
+        // list). BActivityThread's "Unable to instantiate service"
+        // Slog line matched none of the old substrings on its own
+        // merits (in #29 it survived here only by accident, via
+        // "WebView" inside the DexPathList path); the heartbeat line
+        // proves the main process was alive at export time.
+        "BActivityThread",
+        "Unable to instantiate service",
+        "ClassNotFoundException",
+        "SandboxedProcessService",
+        "LogcatTeeHeartbeat"
     )
 
     fun read(): Result {

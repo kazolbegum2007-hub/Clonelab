@@ -41,6 +41,7 @@ import android.widget.Toast;
 import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.FileWriter;
 import java.io.InputStreamReader;
 import java.lang.reflect.Constructor;
@@ -336,6 +337,24 @@ public class BActivityThread extends IBActivityThread.Stub {
             e.printStackTrace();
             Slog.e(TAG, "Unable to instantiate service " + serviceInfo.name
                     + ": " + e.toString());
+            // Patch 105 (P105-2): the same failure, one line, to the
+            // AppLogger diary (filesDir/diagnostics
+            // /clonelab-diagnostics.log). The printStackTrace above
+            // goes only to logcat (System.err) and the Slog line only
+            // to logcat — neither reaches the diary, so the #28 audit
+            // read "CNFE = 0" from the diary while the CNFE was
+            // happening all along (System.err lines are invisible to
+            // the diary, and the #28 System Logcat window was blind).
+            // One single-line entry (e.toString(), no stack trace):
+            // the full stack stays in logcat / the System Logcat
+            // section. Same direct-file pattern as
+            // AppServiceDispatcher.appendDiaryLine (P104-2) — Bcore
+            // cannot import com.clonelab.app.util.AppLogger — and it
+            // never throws, so a diary failure cannot break the bind.
+            // Failure path only, so the diary grows by one line per
+            // failed instantiation, never per bind.
+            appendDiaryLine("Patch105 Unable to instantiate service " + serviceInfo.name
+                    + ": " + e.toString());
             return null;
         }
 
@@ -360,6 +379,36 @@ public class BActivityThread extends IBActivityThread.Stub {
             throw new RuntimeException(
                     "Unable to create service " + serviceInfo.name
                             + ": " + e.toString(), e);
+        }
+    }
+
+    /**
+     * Patch 105 (P105-2): append one line to the AppLogger diary
+     * (filesDir/diagnostics/clonelab-diagnostics.log) — the file the
+     * Diagnostics export reads. Same direct-file pattern as
+     * AppServiceDispatcher.appendDiaryLine (P104-2): Bcore cannot
+     * import com.clonelab.app.util.AppLogger (the app module depends
+     * on Bcore, not vice versa), so this writes the file directly —
+     * FileOutputStream in append mode, open/write/close per line, so
+     * the line is on disk the moment the call returns. Best effort —
+     * never throws. Used only on the createService failure path.
+     */
+    private static void appendDiaryLine(String line) {
+        try {
+            Context ctx = BlackBoxCore.getContext();
+            if (ctx == null || ctx.getFilesDir() == null) {
+                return;
+            }
+            File dir = new File(ctx.getFilesDir(), "diagnostics");
+            if (!dir.exists()) {
+                dir.mkdirs();
+            }
+            File diary = new File(dir, "clonelab-diagnostics.log");
+            try (FileOutputStream stream = new FileOutputStream(diary, true)) {
+                stream.write((line + "\n").getBytes("UTF-8"));
+            }
+        } catch (Throwable ignored) {
+            // Diagnostics only — never break service creation.
         }
     }
 

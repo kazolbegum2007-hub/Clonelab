@@ -582,12 +582,76 @@ public class AppServiceDispatcher {
         if (record != null && record.getService() != null) {
             return record.getService();
         }
-        Service service = BActivityThread.currentActivityThread().createService(serviceInfo, token);
+        // Patch 105 (P105-1): the renderer class rewrite — see
+        // rewriteRendererServiceForInstantiation below. The intent /
+        // record key is untouched (the outcome log still names the
+        // requested service), only the class createService loads.
+        ServiceInfo instantiateInfo = rewriteRendererServiceForInstantiation(serviceInfo);
+        Service service = BActivityThread.currentActivityThread().createService(instantiateInfo, token);
         if (service == null)
             return null;
         record = new ServiceRecord();
         record.setService(service);
         mService.put(new Intent.FilterComparison(intent), record);
         return service;
+    }
+
+    /**
+     * Patch 105 (P105-1): force ALL Chromium renderer binds to
+     * SandboxedProcessService0 — the only renderer class present in
+     * the WebView base.apk on this phone.
+     *
+     * <p>Proof (Diagnostics #29, 2026-12-09): Service12 CNFE
+     * 22:19:05.500 and Service13 CNFE 22:19:14.723, both with a
+     * DexPathList holding ONLY base.apk; Service12/13 are NOT in
+     * it. Service0 IS in base.apk — created=true proven in #28
+     * phase (a), Task/Credit opened via Service0. Chromium does NOT
+     * fall back to Service0 after a CNFE — it spins forever. Mako in
+     * :p3 lands on slot 3 (services 12-15), so Service0 is never
+     * attempted without this rewrite.</p>
+     *
+     * <p>Why Service0 is a valid stand-in: all 40
+     * SandboxedProcessServiceN classes are identical entry points
+     * (same ChildProcessService, same binder protocol) — only the
+     * manifest-declared process differs, and that comes from
+     * serviceInfo.processName, which this rewrite NEVER touches
+     * (stub-process placement is unchanged). P103's trichrome dex
+     * injection is left exactly as is (harmless fail-open — its
+     * premise, a trichrome library APK on the host, is false on
+     * this phone); this rewrite does not depend on it.</p>
+     *
+     * <p>Shape: the original ServiceInfo is never mutated — a copy
+     * (ServiceInfo copy ctor) carries the rewritten name, so the
+     * caller's record, the resolver probe and the outcome log all
+     * still see the requested name. Non-renderer services and
+     * Service0 itself pass through untouched (index 0 and any
+     * non-numeric / out-of-pool suffix return the original).
+     * The rewrite is logged (Log + diary) so the next audit can
+     * see "requested N, instantiated 0" on one grep.</p>
+     */
+    private static ServiceInfo rewriteRendererServiceForInstantiation(ServiceInfo serviceInfo) {
+        if (serviceInfo == null || serviceInfo.name == null) {
+            return serviceInfo;
+        }
+        String name = serviceInfo.name;
+        if (!name.startsWith(RENDERER_SERVICE_PREFIX)) {
+            return serviceInfo;
+        }
+        int index;
+        try {
+            index = Integer.parseInt(name.substring(RENDERER_SERVICE_PREFIX.length()));
+        } catch (Throwable t) {
+            return serviceInfo;
+        }
+        if (index <= 0 || index >= RENDERER_POOL_SIZE) {
+            return serviceInfo;
+        }
+        ServiceInfo rewritten = new ServiceInfo(serviceInfo);
+        rewritten.name = RENDERER_SERVICE_PREFIX + "0";
+        String rewriteMsg = "Patch105 renderer bind " + name + " -> " + rewritten.name;
+        Log.d(TAG, rewriteMsg);
+        // Same diary helper as the P104-2 lines — never throws.
+        appendDiaryLine(rewriteMsg);
+        return rewritten;
     }
 }

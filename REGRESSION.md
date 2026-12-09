@@ -10,6 +10,17 @@
 যে ফ্লো যাচাই হয়নি, সেটা NOT_DONE.md-তে "ফোন প্রমাণ বাকি" হিসেবে লিখতে হবে, "কাজ করে"
 বলে দাবি করা যাবে না।
 
+## Patch 105 অবস্থা — Diagnostics #28/#29-র প্রমাণ দিয়ে (২০২৬-১২-০৯, সংক্ষেপে)
+
+- **(a) Gmail login:** লগে অপ্রমাণিত — #28/#29-তে Gmail লগইন attempt-ই নেই। এই প্যাচ লগইন পথ ছোঁয়নি।
+- **(b) Email login:** **#28-র mylog-এ প্রথমবার LOGINED প্রমাণিত** (`V2NIM_LOGIN_STATUS_LOGINED` 21:57:52.381, session 3 — টানা ১০ export-এ প্রথম) + **USER-REPORTED instant লগইন** (2026-12-09 21:03 +06, পাসওয়ার্ডের পর কোনো loading নেই)। কিন্তু এটা P105-র প্রমাণ নয় — এই প্যাচ লগইন পথ ছোঁয়নি; লগইন গতির কারণ এখনো অজানা, "ঠিক হয়েছে" বলে দাবি করা হয়নি।
+- **(c) Task:** **এই প্যাচের ফিক্স অপ্রমাণিত (ফোন প্রমাণ বাকি)।** #28(a)-তে Task Service0 দিয়ে খুলেছিল (প্রমাণিত), #28(b)-তে Service4/5 `created=false`, #28(c)-তে WebView channel dead ("poor network" লেবেল); #29-তে Task ১০ সেকেন্ড ঘুরে CNFE (Service12 22:19:05.500, Service13 22:19:14.723)। P105-1 (Service0 rewrite) এই CNFE-রই ফিক্স — কিন্তু Task পেজ কনটেন্টসহ রেন্ডার না হওয়া পর্যন্ত দাবি করা যাবে না। Resolver অর্ধেক **প্রমাণিত** (40/40, #28/#29 দুটোতেই)।
+- **(d) Credit:** #28(a)-তে Task-এর মতোই খুলেছিল, তারপর #28(b)/(c)-তে একইভাবে ফেল করেছে; #29-তে চেষ্টাই হয়নি। **অপ্রমাণিত (ফোন প্রমাণ বাকি)।**
+- **(e) ৩০ সেকেন্ড খোলা / gate:** #28/#29-তে `Mako.Gate.proceed`/`handleResponse` লাইন ০ — gate LIVE-এর লগ-প্রমাণ এই দুই export-এ নেই; #28-তে `:black` churn চলেছে (DeathRecipient restart কাজ করেছে)। **অপ্রমাণিত।**
+- **(f) MakoGate:** #28/#29-তে proceed/handleResponse ০ — **অপ্রমাণিত।**
+- **দুটো সংশোধন (এই প্যাচে রেকর্ড করা):** (1) #28-র "CNFE = 0" ভুল ছিল — Diary-blindness artifact (AppLogger diary-তে printStackTrace লাইন আসে না, System Logcat window blind ছিল); CNFE তখনো হচ্ছিল। (2) P103-র premise এই ফোনে ভুল — Trichrome library APK host-এ নেই, dex injection-এর source নেই; P103 কোড অপরিবর্তিত (harmless fail-open), P105-1 তার ওপর নির্ভর করে না।
+- **P100–P104 ফ্লোর regression:** Patch 105 renderer instantiation পথ (P105-1), diary/filter (P105-2) আর tee watchdog (P105-3) ছোঁয় — Service0-র working পথ (#28(a)) অপরিবর্তিত থাকার কথা (rewrite Service0-কে pass-through করে), কিন্তু পরের instrumented run-এ Task/Credit + লগইন + ৩০ সেকেন্ড খোলা আবার যাচাই করতেই হবে। Tee watchdog-এর heartbeat লাইন (প্রতি ১০ সেকেন্ডে `LogcatTeeHeartbeat`) আর export header-এর age-ই পরের audit-এ tee alive-এর প্রমাণ হবে।
+
 ## Patch 104 অবস্থা — Diagnostics #27-র প্রমাণ দিয়ে (২০২৬-১২-০৯, সংক্ষেপে)
 
 - **(a) Gmail login:** লগে অপ্রমাণিত — #27-তে Gmail লগইন সফলের কোনো লগ-প্রমাণ নেই। এই প্যাচ লগইন পথ ছোঁয়নি।

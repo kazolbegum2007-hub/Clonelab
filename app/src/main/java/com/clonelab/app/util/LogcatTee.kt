@@ -3,6 +3,7 @@ package com.clonelab.app.util
 import android.app.ActivityManager
 import android.content.Context
 import android.os.Process
+import android.util.Log
 import java.io.BufferedReader
 import java.io.BufferedWriter
 import java.io.File
@@ -70,6 +71,28 @@ import java.io.OutputStreamWriter
  * No death TIME is ever asserted: the log says only what happened (EOF / read failed /
  * writer null / restart attempt N), because a gap with no tee-worthy lines looks exactly
  * like a dead tee until a kept line arrives.
+ *
+ * Patch 105 (P105-3) — why P104-4 still missed the stall, proven from the code (the
+ * #28/#29 exports only confirm the symptom): P104-4 is an EXIT watchdog — it runs only
+ * AFTER runTeeAttempt returns. A tee thread blocked forever in BufferedReader.readLine(),
+ * with a live logcat child that emits nothing, NEVER returns: no exit line, no restart,
+ * and `running` stays true (it is cleared only in runTeeAttempt's finally), so the export
+ * says "Tee running now: yes" while the diary gains nothing. That is exactly #28/#29:
+ * tee instances 2 (pid 21289, from 21:53:27) and 4 (pid 16121, from ~22:18) captured ZERO
+ * lines — not even their own "tee started" line — with zero watchdog lines, while instances
+ * 1 and 3 worked for minutes; instance 3 then stopped mid-session at 22:10:02, again with
+ * no exit line. So the P104-4 loop cannot be the repair for a stuck read — a second,
+ * concurrent watchdog is needed that watches PROGRESS, not thread life: it emits a
+ * heartbeat log line every 10 s (LogcatTeeHeartbeat, kept by the filter below) and, if no
+ * heartbeat has been seen back for 120 s while `running` is true, destroys the logcat
+ * child — which forces readLine() to EOF/throw, so the P104-4 loop restarts the attempt
+ * and logs it. A heartbeat the tee itself logs proves the stream flows even when the app
+ * is idle (an idle app legitimately produces no kept lines, so "no kept line" alone can
+ * never prove death). The child's stderr is drained on its own thread too: Runtime.exec
+ * leaves it undrained, and a child blocked on a full stderr pipe stalls stdout the same
+ * way — the other candidate cause for a silent-but-live child. The export header now also
+ * prints the age of the last line read and the last heartbeat seen, so the next audit can
+ * tell stuck from live from the export alone.
  */
 object LogcatTee {
     private const val FILE_NAME = "logcat-diary.log"
@@ -81,8 +104,41 @@ object LogcatTee {
     /** Patch 104 (P104-4): backoff before restart attempts 1..5 (ms). */
     private val TEE_RESTART_DELAYS_MS = longArrayOf(2000L, 5000L, 10000L, 20000L, 30000L)
 
+    /**
+     * Patch 105 (P105-3): liveness-watchdog tuning. The watchdog
+     * thread polls every WATCHDOG_POLL_MS and emits one heartbeat
+     * log line per poll (tag LogcatTeeHeartbeat — kept by the filter
+     * below, so each heartbeat also lands in the diary as proof the
+     * tee was alive then). A heartbeat not seen back within
+     * HEARTBEAT_STUCK_AFTER_MS means the stream is stuck, not idle:
+     * 12 missed heartbeats is far beyond any GC pause or buffer-dump
+     * backlog, and an idle app still logs its own heartbeat. After a
+     * forced destroy the watchdog waits at least
+     * STUCK_DESTROY_QUIET_MS before acting again, so a destroy that
+     * did not unblock readLine() cannot spam the diary.
+     */
+    private const val WATCHDOG_POLL_MS = 10000L
+    private const val HEARTBEAT_STUCK_AFTER_MS = 120000L
+    private const val STUCK_DESTROY_QUIET_MS = 60000L
+    /** Tag of the watchdog heartbeat log line (also a KEEP entry). */
+    private const val HEARTBEAT_TAG = "LogcatTeeHeartbeat"
+
     @Volatile private var started = false
     @Volatile private var running = false
+    /** Patch 105 (P105-3): true once the watchdog thread is running. */
+    @Volatile private var watchdogStarted = false
+    /** Patch 105 (P105-3): the logcat child of the current attempt. Fully qualified: this file imports android.os.Process, which is a different class. */
+    @Volatile private var currentLogcatProcess: java.lang.Process? = null
+    /** Patch 105 (P105-3): wall time of the last line readLine() returned (any line, kept or not). */
+    @Volatile private var lastLineReadMs = 0L
+    /** Patch 105 (P105-3): wall time the tee last read back a heartbeat line (0 = never). */
+    @Volatile private var lastHeartbeatSeenMs = 0L
+    /** Patch 105 (P105-3): wall time of the first heartbeat the watchdog emitted (0 = none yet). */
+    @Volatile private var firstHeartbeatSentMs = 0L
+    /** Patch 105 (P105-3): wall time the watchdog last destroyed a stuck child (0 = never). */
+    @Volatile private var lastStuckDestroyMs = 0L
+    /** Patch 105 (P105-3): set by the watchdog before destroying a stuck child; the attempt then reports reason "stuck" instead of "eof". */
+    @Volatile private var stuckDestroyIssued = false
 
     /**
      * Substrings that make a logcat line worth keeping. Matched against the whole line (tag +
@@ -126,7 +182,26 @@ object LogcatTee {
         "Force stopping",
         "Killing ",
         "Uncaught",
-        "UNCAUGHT_EXCEPTION"
+        "UNCAUGHT_EXCEPTION",
+        // Patch 105 (P105-2): the single most informative renderer
+        // line — BActivityThread's Slog.e "Unable to instantiate
+        // service ..." — matched NONE of the old substrings on its
+        // own merits (in #29 it survived in the System Logcat section
+        // only by accident, via "WebView" inside the DexPathList
+        // path). The System.err CNFE stack lines were already kept
+        // ("System.err" above) — the #28 "CNFE = 0" was NOT a tee
+        // filter miss: the tee was stuck (P105-3) and the AppLogger
+        // diary never receives printStackTrace lines at all (fixed
+        // Bcore-side in BActivityThread.createService, P105-2).
+        // "SandboxedProcessService" keeps every renderer bind/create
+        // line whatever its tag.
+        "BActivityThread",
+        "Unable to instantiate service",
+        "ClassNotFoundException",
+        "SandboxedProcessService",
+        // Patch 105 (P105-3): the watchdog heartbeat — kept so each
+        // heartbeat lands in the diary as proof the tee was alive.
+        "LogcatTeeHeartbeat"
     )
 
     /** Fatal-level logcat lines (threadtime format: "... PID TID F TAG: msg"). */
@@ -139,13 +214,31 @@ object LogcatTee {
      */
     fun start(context: Context) {
         if (started) return
-        started = true
         try {
             val appContext = context.applicationContext
             if (!isMainProcess(appContext, appContext.packageName)) return
+            // Patch 105 (P105-3): set `started` ONLY after the
+            // main-process check passed. Before, it was set first —
+            // so a main process where isMainProcess() transiently
+            // returned false at early startup (runningAppProcesses
+            // not yet listing our own pid) kept started=true with no
+            // thread ever spawned, and the tee silently never ran for
+            // that launch. Non-main processes still return here with
+            // started untouched, so a later start() call may retry.
+            started = true
             val thread = Thread({ runTee(appContext) }, "logcat-tee")
             thread.isDaemon = true
             thread.start()
+            // Patch 105 (P105-3): the liveness watchdog runs on its
+            // own daemon thread, concurrently with the tee — it must
+            // be alive while the tee is blocked in readLine(), which
+            // is exactly when the P104-4 exit-watchdog cannot run.
+            if (!watchdogStarted) {
+                watchdogStarted = true
+                val watchdogThread = Thread({ runWatchdog() }, "logcat-tee-watchdog")
+                watchdogThread.isDaemon = true
+                watchdogThread.start()
+            }
         } catch (e: Throwable) {
             // Never let tee startup break app startup; a later launch retries.
             started = false
@@ -256,11 +349,14 @@ object LogcatTee {
 
     /**
      * One tee attempt: exec logcat, stream it, write kept lines. Returns a short exit reason
-     * ("eof", "read-failed", "exec-failed", "exception", "stopped") for the watchdog to log.
-     * Patch 104 (P104-4): the two previously silent failure paths now log — a null readLine
+     * ("eof", "read-failed", "exec-failed", "exception", "stopped", "stuck") for the watchdog
+     * to log. Patch 104 (P104-4): the two previously silent failure paths now log — a null readLine
      * (EOF) logs a FAILURE line instead of breaking quietly, and a null writer logs once
      * (plus a recovery line with the dropped-line count when it opens again) instead of
      * dropping every kept line with a bare `continue`.
+     * Patch 105 (P105-3): "stuck" is the reason when the P105-3 liveness watchdog destroyed
+     * this attempt's logcat child (stuckDestroyIssued) — an EOF/read-failure right after a
+     * forced destroy is a repair, not a fresh death, and the audit must be able to tell.
      */
     private fun runTeeAttempt(context: Context, attempt: Int): String {
         // Streaming logcat (no -d): dumps the current buffer first, then follows live.
@@ -272,6 +368,27 @@ object LogcatTee {
             AppLogger.failure("LOGCAT_TEE", "Could not start logcat tee", e)
             return "exec-failed"
         }
+        // Patch 105 (P105-3): publish the child so the liveness
+        // watchdog can destroy exactly this attempt's process, and
+        // drain its stderr on its own thread — Runtime.exec leaves
+        // stderr undrained, and a child blocked on a full stderr pipe
+        // stalls stdout the same way a stuck read does (the other
+        // candidate cause for a silent-but-live child). The drain
+        // discards everything; logcat writes nothing useful there.
+        currentLogcatProcess = process
+        stuckDestroyIssued = false
+        val stderrThread = Thread({
+            try {
+                process.errorStream.bufferedReader(Charsets.UTF_8).use { errReader ->
+                    while (true) {
+                        if (errReader.readLine() == null) break
+                    }
+                }
+            } catch (ignored: Throwable) {
+            }
+        }, "logcat-tee-stderr")
+        stderrThread.isDaemon = true
+        stderrThread.start()
         running = true
         AppLogger.info("LOGCAT_TEE", "Continuous logcat tee started (filtered, main process only)"
                 + if (attempt == 0) "" else " (restart attempt " + (attempt + 1) + ")")
@@ -287,13 +404,25 @@ object LogcatTee {
                         reader.readLine()
                     } catch (e: Exception) {
                         AppLogger.failure("LOGCAT_TEE", "Logcat tee stopped: read failed", e)
-                        exitReason = "read-failed"
+                        exitReason = if (stuckDestroyIssued) "stuck" else "read-failed"
+                        stuckDestroyIssued = false
                         break
                     }
                     if (raw == null) {
                         AppLogger.failure("LOGCAT_TEE", "Logcat tee stopped: logcat stream reached EOF (readLine returned null)")
-                        exitReason = "eof"
+                        exitReason = if (stuckDestroyIssued) "stuck" else "eof"
+                        stuckDestroyIssued = false
                         break
+                    }
+                    // Patch 105 (P105-3): progress bookkeeping for the
+                    // liveness watchdog — every line read (kept or
+                    // not) proves the stream flows, and a heartbeat
+                    // line read back proves the child is live right
+                    // now. Checked BEFORE the filter, so a heartbeat
+                    // counts even if the filter list ever changes.
+                    lastLineReadMs = System.currentTimeMillis()
+                    if (raw.contains(HEARTBEAT_TAG)) {
+                        lastHeartbeatSeenMs = lastLineReadMs
                     }
                     if (!isTeeWorthy(raw)) continue
                     try {
@@ -340,6 +469,10 @@ object LogcatTee {
             exitReason = "exception"
         } finally {
             running = false
+            // Patch 105 (P105-3): unpublish the child first, so the
+            // liveness watchdog can never destroy a NEXT attempt's
+            // process through a stale reference.
+            currentLogcatProcess = null
             try {
                 writer?.close()
             } catch (ignored: Exception) {
@@ -353,6 +486,70 @@ object LogcatTee {
     }
 
     /**
+     * Patch 105 (P105-3): the liveness watchdog. Runs on its own
+     * daemon thread, concurrently with the tee — this is the whole
+     * point: the P104-4 exit-watchdog lives inside runTee(), which
+     * is blocked waiting for a stuck runTeeAttempt to return, so it
+     * can never fire for a stuck read. This thread polls every
+     * WATCHDOG_POLL_MS: it emits one heartbeat log line (which the
+     * tee must read back — proof the stream flows even when the app
+     * is idle and produces no kept lines) and, if no heartbeat has
+     * been seen back for HEARTBEAT_STUCK_AFTER_MS while `running`
+     * is true, destroys the current logcat child. Destroying the
+     * child closes its stdout, so the stuck readLine() returns null
+     * (or throws) and the P104-4 loop restarts the attempt and logs
+     * it — the restart line then names reason "stuck" (see
+     * runTeeAttempt). The watchdog never throws: a dead watchdog is
+     * the P104-4 failure again, so every body is guarded and the
+     * loop only ends when the tee gives up (started=false) or the
+     * sleep is interrupted. One heartbeat per poll is ~6 lines/min
+     * in the diary — negligible against the 4 MB cap, and each one
+     * is dated proof the tee was alive then.
+     */
+    private fun runWatchdog() {
+        var heartbeatCount = 0
+        while (started) {
+            try {
+                Thread.sleep(WATCHDOG_POLL_MS)
+            } catch (e: Exception) {
+                return
+            }
+            try {
+                heartbeatCount++
+                if (firstHeartbeatSentMs == 0L) {
+                    firstHeartbeatSentMs = System.currentTimeMillis()
+                }
+                Log.d(HEARTBEAT_TAG, "LogcatTee heartbeat " + heartbeatCount)
+                if (!running) continue
+                val now = System.currentTimeMillis()
+                val lastSeen = lastHeartbeatSeenMs
+                val stuck = if (lastSeen == 0L) {
+                    now - firstHeartbeatSentMs > HEARTBEAT_STUCK_AFTER_MS
+                } else {
+                    now - lastSeen > HEARTBEAT_STUCK_AFTER_MS
+                }
+                if (stuck && now - lastStuckDestroyMs > STUCK_DESTROY_QUIET_MS) {
+                    lastStuckDestroyMs = now
+                    stuckDestroyIssued = true
+                    val waitedSec = if (lastSeen == 0L) {
+                        (now - firstHeartbeatSentMs) / 1000
+                    } else {
+                        (now - lastSeen) / 1000
+                    }
+                    AppLogger.warning("LOGCAT_TEE", "Patch105 Diary tee restarted (stuck: no heartbeat seen for "
+                            + waitedSec + " s; destroying logcat child to force a restart)")
+                    try {
+                        currentLogcatProcess?.destroy()
+                    } catch (ignored: Throwable) {
+                    }
+                }
+            } catch (e: Throwable) {
+                // Never die: fall through to the next poll.
+            }
+        }
+    }
+
+    /**
      * The "=== LOGCAT DIARY ===" export section: previous (.1) + current, oldest first — the
      * full continuous record from app open, including crashed sessions. No getString() calls:
      * the export thread calls this too. Returns a "no diary yet" note instead of an empty
@@ -360,8 +557,25 @@ object LogcatTee {
      */
     fun exportText(context: Context): String {
         val out = StringBuilder()
-        out.append("Continuous filtered logcat, from app open — every line below was written to this file the moment it appeared, flushed per line, so a crash loses nothing already written. Own UID only (Android does not let an app read other apps' logs). The Pine File.exists/isDirectory storm is excluded by design; kept: crashes, FATAL, process deaths this UID can see, Chromium (cr_*) + WebView + ChildProcessService lines, loadUrl, MakoGate, the LibraryProcessType collision, Patch 100: cr_JniAndroid + \"Crashing due to uncaught Java exception\" + \"Service not registered\". System-server lines (am_proc_died, am_kill, PEM force-stop) are NOT visible to any app and can only come from a full logcat capture (adb / mylog). Cap: 4 MB per file, current + previous = 8 MB max; the file is never wiped on launch.\n")
-        out.append("Tee running now: ").append(if (running) "yes" else "no").append("\n\n")
+        out.append("Continuous filtered logcat, from app open — every line below was written to this file the moment it appeared, flushed per line, so a crash loses nothing already written. Own UID only (Android does not let an app read other apps' logs). The Pine File.exists/isDirectory storm is excluded by design; kept: crashes, FATAL, process deaths this UID can see, Chromium (cr_*) + WebView + ChildProcessService lines, loadUrl, MakoGate, the LibraryProcessType collision, Patch 100: cr_JniAndroid + \"Crashing due to uncaught Java exception\" + \"Service not registered\". System-server lines (am_proc_died, am_kill, PEM force-stop) are NOT visible to any app and can only come from a full logcat capture (adb / mylog). Cap: 4 MB per file, current + previous = 8 MB max; the file is never wiped on launch. Patch 105: BActivityThread \"Unable to instantiate service\" / ClassNotFoundException / SandboxedProcessService lines are kept too, and the watchdog heartbeat (LogcatTeeHeartbeat, one line per 10 s) proves the tee was alive — a heartbeat older than 120 s with \"running: yes\" means the stream is stuck, and the watchdog destroys the logcat child and restarts (see the \"Patch105 Diary tee restarted\" line).\n")
+        out.append("Tee running now: ").append(if (running) "yes" else "no")
+        // Patch 105 (P105-3): "running: yes" alone lied in #28/#29
+        // (stuck thread, running=true, zero lines) — so the header
+        // now also prints how stale the stream is. Ages are computed
+        // here, on the export thread, from the volatile timestamps
+        // the tee and watchdog maintain.
+        val nowMs = System.currentTimeMillis()
+        if (lastLineReadMs == 0L) {
+            out.append(" (no logcat line read yet)")
+        } else {
+            out.append(" (last logcat line read ").append((nowMs - lastLineReadMs) / 1000).append(" s ago)")
+        }
+        if (lastHeartbeatSeenMs == 0L) {
+            out.append(" (heartbeat never seen)")
+        } else {
+            out.append(" (heartbeat seen ").append((nowMs - lastHeartbeatSeenMs) / 1000).append(" s ago)")
+        }
+        out.append("\n\n")
         val dir = diagnosticsDir(context)
         val current = File(dir, FILE_NAME)
         val previous = File(dir, ROTATED_NAME)
