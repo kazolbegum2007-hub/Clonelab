@@ -1,6 +1,7 @@
 package top.niunaijun.blackbox.app.dispatcher;
 
 import android.app.Service;
+import android.content.ComponentName;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
 import android.content.res.Configuration;
@@ -48,13 +49,59 @@ public class AppServiceDispatcher {
     // fact — the Chromium static is set once per process).
     private static volatile boolean sLibraryProcessTypeCollisionLogged;
 
+    // Patch 103 (P103-2): WebView renderer-service bind probe — same
+    // values as BPackageManagerService's RENDERER_POOL_SIZE /
+    // RENDERER_SERVICE_PREFIX / WEBVIEW_PACKAGE (duplicated here:
+    // those are private there, and this dispatcher must not reach
+    // into :black-side internals). sRendererResolverStateLogged is
+    // the one-shot guard: the 40-call probe runs once per stub
+    // process, on the first renderer bind.
+    private static final String RENDERER_SERVICE_PREFIX =
+            "org.chromium.content.app.SandboxedProcessService";
+    private static final String WEBVIEW_PACKAGE = "com.google.android.webview";
+    private static final int RENDERER_POOL_SIZE = 40;
+    private static volatile boolean sRendererResolverStateLogged;
+
     public IBinder onBind(Intent proxyIntent) {
         ProxyServiceRecord serviceRecord = ProxyServiceRecord.create(proxyIntent);
         Intent intent = serviceRecord.mServiceIntent;
         ServiceInfo serviceInfo = serviceRecord.mServiceInfo;
 
-        if (intent == null || serviceInfo == null)
+        // Patch 103 re-audit (minor): compute the renderer name BEFORE
+        // the null check below — serviceInfo comes from the
+        // "_B_|_service_info_" intent extra and can be missing while
+        // the intent still names a SandboxedProcessServiceN. A bind
+        // that fails resolution must still leave its outcome line, so
+        // the "exactly one outcome line per renderer bind" claim holds
+        // on every exit. rendererServiceName() is null-safe for both
+        // arguments (serviceInfo first, intent component as fallback).
+        String rendererServiceName = rendererServiceName(serviceInfo, intent);
+        boolean isRendererBind = rendererServiceName != null;
+        if (intent == null || serviceInfo == null) {
+            if (isRendererBind) {
+                logRendererBindOutcome(rendererServiceName, false, null);
+            }
             return null;
+        }
+
+        // Patch 103 (P103-2): the guest-side "Patch102 BindService"
+        // line (IActivityManagerProxy.logRendererResolverStateOnce)
+        // fired 0 times in Diagnostics #24/#25/#26 although binds
+        // DO reach this stub (old E/cr_ChildProcessConn bind failure
+        // = 0; the stub starts, onBind runs, then CNFE) — the bind
+        // path bypasses the IActivityManager.bindService proxy hook
+        // it lives in, so the probe moves here, onto the real bind
+        // path. The guest hook stays (it may still fire on paths
+        // that DO go through the proxy); this line keeps the SAME
+        // prefix so the two stay comparable in one grep. The check
+        // must run BEFORE the service is created — serviceInfo.name
+        // (resolved) or the intent component names the renderer
+        // service either way — so the line fires even when
+        // instantiation then fails (CNFE): that is the whole point,
+        // the line proves the bind reached the stub.
+        if (isRendererBind) {
+            logRendererResolverStateOnce();
+        }
 
 //        Log.d(TAG, "onBind: " + component.toString());
 
@@ -68,8 +115,12 @@ public class AppServiceDispatcher {
         } catch (Throwable e) {
             e.printStackTrace();
         }
-        if (service == null)
+        if (service == null) {
+            if (isRendererBind) {
+                logRendererBindOutcome(rendererServiceName, false, null);
+            }
             return null;
+        }
         intent.setExtrasClassLoader(service.getClassLoader());
 
         ServiceRecord record = findRecord(intent);
@@ -79,7 +130,11 @@ public class AppServiceDispatcher {
                 service.onRebind(intent);
                 record.setRebind(false);
             }
-            return record.getBinder(intent);
+            IBinder existingBinder = record.getBinder(intent);
+            if (isRendererBind) {
+                logRendererBindOutcome(rendererServiceName, true, existingBinder);
+            }
+            return existingBinder;
         }
 
         // Patch 101 (onBind collision, second layer): if this stub
@@ -109,6 +164,9 @@ public class AppServiceDispatcher {
         try {
             IBinder iBinder = service.onBind(intent);
             record.addBinder(intent, iBinder);
+            if (isRendererBind) {
+                logRendererBindOutcome(rendererServiceName, true, iBinder);
+            }
             return iBinder;
         } catch (IllegalStateException e) {
             // Patch 99 (c): WebView 158's ChildProcessService.onBind
@@ -156,6 +214,14 @@ public class AppServiceDispatcher {
         } catch (Throwable e) {
             e.printStackTrace();
         }
+        // Patch 103 (P103-2): both catch paths above fall through
+        // here — service was created but onBind returned no binder
+        // (collision or other throw). One outcome line, same as the
+        // success exits, so every renderer bind ends with exactly
+        // one outcome line.
+        if (isRendererBind) {
+            logRendererBindOutcome(rendererServiceName, true, null);
+        }
         return null;
     }
 
@@ -184,6 +250,87 @@ public class AppServiceDispatcher {
         String name = service.getClass().getName();
         return name != null
                 && name.startsWith("org.chromium.content.app.SandboxedProcessService");
+    }
+
+    /**
+     * Patch 103 (P103-2): the renderer service name for this bind,
+     * or null when it is not a WebView renderer bind. Checks
+     * serviceInfo.name first (the resolved name — same shape as
+     * isWebViewChildService above, but usable BEFORE the service is
+     * created) and falls back to the intent component (same shape as
+     * IActivityManagerProxy.isWebViewRendererService). One helper
+     * returns the matched name so the probe and the outcome log
+     * can never disagree about which service this bind is.
+     */
+    private static String rendererServiceName(ServiceInfo serviceInfo, Intent intent) {
+        if (serviceInfo != null && serviceInfo.name != null
+                && serviceInfo.name.startsWith(RENDERER_SERVICE_PREFIX)) {
+            return serviceInfo.name;
+        }
+        if (intent != null && intent.getComponent() != null) {
+            String className = intent.getComponent().getClassName();
+            if (className != null && className.startsWith(RENDERER_SERVICE_PREFIX)) {
+                return className;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Patch 103 (P103-2): query the :black resolver once per stub
+     * process for the whole SandboxedProcessService 0..39 pool and
+     * log the result with the SAME prefix as the guest-side
+     * IActivityManagerProxy line, so a mylog grep stays comparable.
+     * Runs on the binder thread that called onBind — no lock is held
+     * here (mService is a plain HashMap, no lock) — and the 40
+     * getServiceInfo calls are one-shot per process. Fully
+     * exception-guarded: a probe failure must never break the bind
+     * (getServiceInfo itself only printStackTraces on
+     * RemoteException; a dead :black binder would NPE inside it,
+     * which this catch swallows).
+     */
+    private static void logRendererResolverStateOnce() {
+        if (sRendererResolverStateLogged) {
+            return;
+        }
+        sRendererResolverStateLogged = true;
+        try {
+            int userId = BActivityThread.getUserId();
+            int present = 0;
+            StringBuilder missing = new StringBuilder();
+            for (int i = 0; i < RENDERER_POOL_SIZE; i++) {
+                boolean has = BlackBoxCore.getBPackageManager().getServiceInfo(
+                        new ComponentName(WEBVIEW_PACKAGE,
+                                RENDERER_SERVICE_PREFIX + i),
+                        0, userId) != null;
+                if (has) {
+                    present++;
+                } else {
+                    if (missing.length() > 0) {
+                        missing.append(",");
+                    }
+                    missing.append(i);
+                }
+            }
+            Log.d(TAG, "Patch102 BindService: renderer resolver state: "
+                    + present + "/" + RENDERER_POOL_SIZE
+                    + " (missing=" + (missing.length() == 0 ? "none" : missing.toString()) + ")");
+        } catch (Throwable ignored) {
+            // Diagnostic only — the bind proceeds exactly as before.
+        }
+    }
+
+    /**
+     * Patch 103 (P103-2): one line per renderer bind, on the same
+     * prefix, naming the outcome — was the service created, and did
+     * onBind return a binder. Called at every onBind exit for
+     * renderer binds only, so exactly one outcome line fires per
+     * renderer bind. Cannot throw (plain string concat + Log.d).
+     */
+    private static void logRendererBindOutcome(String serviceName, boolean created, IBinder binder) {
+        Log.d(TAG, "Patch102 BindService: renderer bind " + serviceName
+                + " created=" + created
+                + " binder=" + (binder == null ? "null" : "non-null"));
     }
 
     /**

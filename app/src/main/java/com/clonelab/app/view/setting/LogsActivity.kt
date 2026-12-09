@@ -372,6 +372,30 @@ class LogsActivity : AppCompatActivity() {
     }
 
     /**
+     * Patch 103 (P103-3b): the WebView renderer-state file
+     * (filesDir/diagnostics/webview-renderer-state.txt), written by
+     * :black at every renderer check via
+     * BPackageManagerService.writeWebViewRendererStateFile — status
+     * + resolver pool state, verbatim. When the file is missing no
+     * :black renderer check has run since install, so the section
+     * says so instead of showing nothing. Never crashes, never
+     * returns null — the export always has the section. Same file
+     * shape as readHookAuditLines above.
+     */
+    private fun buildWebViewRendererStateText(): String {
+        val file = File(File(filesDir, "diagnostics"), "webview-renderer-state.txt")
+        if (!file.exists()) {
+            return "not written yet (no :black renderer check has run since install)"
+        }
+        return try {
+            file.readText(Charsets.UTF_8).takeIf { it.isNotBlank() }
+                ?: "not written yet (no :black renderer check has run since install)"
+        } catch (e: Exception) {
+            "could not read webview-renderer-state.txt (" + (e.message ?: "?") + ")"
+        }
+    }
+
+    /**
      * Patch 54: the "Profile fake check" block — the generated fake
      * values, read back in the clone process at clone start by
      * ProfileFakeCheck (filesDir/diagnostics/profile-fake-check-<userId>.txt).
@@ -1045,6 +1069,9 @@ class LogsActivity : AppCompatActivity() {
             // while a clone runs (MemorySampler, diagnostic only).
             val memory = MemorySampler.exportText(this@LogsActivity)
             val appLog = AppLogger.exportText(this@LogsActivity)
+            // Patch 103 (P103-3b): the :black renderer-state file —
+            // read on the export thread, no getString() calls.
+            val webviewRendererState = buildWebViewRendererStateText()
             // Patch 99 (d): the continuous logcat diary — the full record from app open, including
             // crashed sessions. This is the section that must contain the crash: the SYSTEM LOGCAT
             // section below is only the ring buffer's recent tail and expires within ~30 s under
@@ -1056,7 +1083,7 @@ class LogsActivity : AppCompatActivity() {
             } else {
                 systemResult.text
             }
-            val text = "$identity\n=== PERSONA CHECK ===\n$persona\n\n=== HOOK HEALTH ===\n$hookHealth\n=== HOOK AUDIT ===\n$hookAudit\n\n=== PROFILE FAKE CHECK ===\n$profileFakeCheck\n=== LIVE TRACE ===\n$liveTrace\n\n=== MEMORY ===\n$memory\n\n=== CLONELAB APP LOG ===\n$appLog\n\n=== LOGCAT DIARY (continuous, from app open — survives crashes) ===\n$logcatDiary\n\n=== SYSTEM LOGCAT (this app's UID only — recent ring-buffer tail) ===\n$systemLog\n"
+            val text = "$identity\n=== PERSONA CHECK ===\n$persona\n\n=== HOOK HEALTH ===\n$hookHealth\n=== HOOK AUDIT ===\n$hookAudit\n\n=== PROFILE FAKE CHECK ===\n$profileFakeCheck\n=== LIVE TRACE ===\n$liveTrace\n\n=== MEMORY ===\n$memory\n\n=== WEBVIEW RENDERER STATE ===\n$webviewRendererState\n\n=== CLONELAB APP LOG ===\n$appLog\n\n=== LOGCAT DIARY (continuous, from app open — survives crashes) ===\n$logcatDiary\n\n=== SYSTEM LOGCAT (this app's UID only — recent ring-buffer tail) ===\n$systemLog\n"
             runOnUiThread {
                 pendingExportText = text
                 val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {

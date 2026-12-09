@@ -1365,6 +1365,30 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
             try (FileOutputStream stream = new FileOutputStream(file)) {
                 stream.write(out.toString().getBytes("UTF-8"));
             }
+            // Patch 103 (P103-3a): also append ONE line to the
+            // AppLogger diary (diagnostics/clonelab-diagnostics.log,
+            // same filesDir — the name is AppLogger.FILE_NAME) so a
+            // Diagnostics export shows the state even when the state
+            // file above is never read. The diary is the one file
+            // every process appends to (AppLogger: each write opens,
+            // writes, closes), so this line survives a :black restart
+            // and lands in the export's CLONELAB APP LOG section.
+            // Plain FileOutputStream in append mode, best effort — a
+            // failure here must never break the repair or the
+            // state-file write above (which already completed).
+            // Same values as the state file: status + resolver
+            // present/missing.
+            try {
+                File diary = new File(dir, "clonelab-diagnostics.log");
+                String line = "Patch102 webview renderer state: " + status
+                        + " resolver=" + present + "/" + RENDERER_POOL_SIZE
+                        + " missing=" + (missing.length() == 0 ? "none" : missing.toString()) + "\n";
+                try (FileOutputStream diaryStream = new FileOutputStream(diary, true)) {
+                    diaryStream.write(line.getBytes("UTF-8"));
+                }
+            } catch (Throwable ignored) {
+                // Diagnostics only — the state file is already written.
+            }
         } catch (Throwable ignored) {
             // Diagnostics only — never fail the startup path.
         }

@@ -110,6 +110,7 @@ import top.niunaijun.blackbox.xposed.LibXposedLoader;
 import top.niunaijun.blackbox.utils.NativeUtils;
 import top.niunaijun.blackbox.utils.Reflector;
 import top.niunaijun.blackbox.utils.Slog;
+import top.niunaijun.blackbox.utils.WebViewTrichromeDex;
 import top.niunaijun.blackbox.utils.compat.ActivityManagerCompat;
 import top.niunaijun.blackbox.utils.compat.BuildCompat;
 import top.niunaijun.blackbox.utils.compat.ContextCompat;
@@ -843,6 +844,20 @@ public class BActivityThread extends IBActivityThread.Stub {
                 ProfileFakeCheck.runAndWrite(getUserId(), packageName);
             } catch (Throwable e) {
                 Slog.e(TAG, "profile fake check failed", e);
+            }
+            // Patch 103 (P103-1): Trichrome dex injection — Diagnostics #26
+            // proved Service0's class loads in the renderer stub while
+            // Service8/9 CNFE with a DexPathList of WebView base.apk
+            // only: the chromium service classes live in the Trichrome
+            // library APK, a separate package, not in base.apk. Put
+            // its dex in front of the app loader before any app code
+            // runs (same window as the hotfix inject below). Fail-open
+            // by contract: any failure logs and the bind proceeds
+            // exactly as before.
+            try {
+                WebViewTrichromeDex.inject(packageContext.getClassLoader(), packageName);
+            } catch (Throwable e) {
+                Slog.w(TAG, "handleBindApplication: WebViewTrichromeDex.inject failed for " + packageName, e);
             }
             // 业务类尚未加载，把补丁 dex 前插到应用类加载器的 dexElements 头部
             if (packageContext != null) {

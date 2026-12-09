@@ -1,3 +1,60 @@
+# Patch 103 — Trichrome dex injection + আসল bind পথে probe + state ফাইলের diary/export (2026-12-09)
+
+## সৎ সীমা — প্রথমেই পড়ুন
+- **এই VM-এ কম্পাইল করা হয়নি** — JDK/SDK/NDK নেই। আসল প্রমাণ ফোনের সবুজ extract-triggered বিল্ড + লগ।
+- **Task/Credit এই প্যাচেও ফোনে প্রমাণ হয়নি** — Diagnostics #26-তে Task দুবার চাপা হয়েছে, loadUrl ৫ বার এসেছে, DNS একবার resolve হয়েছে, কিন্তু রেন্ডারের প্রমাণ ০ (REGRESSION.md (c))। এই প্যাচের তিনটে আইটেমই কোডে লেখা, কিন্তু `:p1`/`:p3`/`:p5`-তে Task পেজ কনটেন্টসহ রেন্ডার না হওয়া পর্যন্ত "ঠিক হয়েছে" বলা যাবে না।
+- **এই ডক-সেকশনটা ডক লেখার ওয়ার্কার লিখেছে** — প্যাচে কোড বদল আছে (নিচে "কী বদলানো হয়েছে" দেখুন); এই লাইনটা শুধু বলছে ডক-লেখক নিজে কোড ছোঁয়নি, আর কোড-সাইড যাচাই (ব্রেস ব্যালান্স, কল-সাইট সিগনেচার) কোড-ওয়ার্কার/অডিটর করেছে।
+- **vivo PEM কোডে ঠিক করা যায় না** — এই প্যাচের কোনো ফিক্স PEM force-stop থামায় না (NOT_DONE.md দেখুন)।
+- **Service0-বনাম-Service8/9 প্রশ্নের উত্তর এখনো অপ্রমাণিত** — ফিক্সটা ওই উত্তরের ওপর নির্ভর করে না (নিচে দেখুন), কিন্তু উত্তরটা নিজে এখনো খোলা (NOT_DONE.md)।
+
+## কেন — প্রমাণিত তথ্য (Diagnostics #26, 2026-12-09 — নতুন করে তদন্ত করা হয়নি)
+- **একই রানে দুই বিপরীত ফল:** Service0-র ক্লাস renderer stub-এ (`:p1`, ChildProcessService created) লোড হয়েছে, আর Service8/9 একই রানে CNFE করেছে — `DexPathList = WebView base.apk only`। অর্থাৎ base.apk-শুধু পথে Service0 লোড হয়, Service8/9 হয় না।
+- **parsed-vs-synthetic পার্থক্য খণ্ডন-প্রমাণিত:** `createService` আসল parsed আর synthetic entry-র জন্য একই classloader ব্যবহার করে — তাই parsed-vs-synthetic পার্থক্য দিয়ে CNFE ব্যাখ্যা করা যায় না, আর parsed entry-র structure কপি করলেও ফিক্স হবে না।
+- **Chromium ক্লাসগুলো Trichrome library APK-তে থাকে** — আলাদা প্যাকেজ (`com.google.android.trichrome_library` + beta/dev/canary)। Framework ওই APK-কে renderer-এর classloader পথে তোলে না — #26-র CNFE-ই তার প্রমাণ।
+- **Patch 102 guest diagnostic কখনো ফায়ার করেনি:** `Patch102 BindService: renderer resolver state: X/40` লাইন #24/#25/#26-তে ০ বার — যদিও bind stub পর্যন্ত পৌঁছেছে। অর্থাৎ bind পথ IActivityManagerProxy হুকটাকে bypass করে।
+- **State ফাইল export-এ দেখা যেত না:** `webview-renderer-state.txt` লেখা হতো, কিন্তু export-এ তার কোনো সেকশন ছিল না, আর diary-তেও লাইন আসত না — তাই `:black` start না ধরলে repair-এর অবস্থা দেখা যেত না।
+
+## কী বদলানো হয়েছে — ১: Trichrome dex injection (CORE)
+- `Bcore/.../utils/WebViewTrichromeDex.java` (NEW) + `Bcore/.../app/BActivityThread.java` (call site, `handleBindApplication`-এ):
+  - `handleBindApplication`-এ, package context তৈরি হওয়ার পর আর কোনো app code চলার আগে, **শুধু WebView প্যাকেজের জন্য**, Trichrome APK-র dex element-গুলো package classloader-এর `dexElements`-এর সামনে prepend করা হয় (HotfixManager প্যাটার্ন) — ৪০টা renderer service-ই তখন একই classloader দিয়ে লোড হতে পারে, Service0 কেন একা লোড হয়েছিল তার উত্তরের ওপর নির্ভর না করে।
+  - **Fail-open:** যেকোনো ব্যর্থতায় লগ লিখে bind আগের মতোই চলে — injection ফেল করলে আচরণ একদম আগের মতো থাকে।
+  - **Native lib পথ ছোঁয়া হয়নি** — native load `:p1` success case-এ আগেই প্রমাণিতভাবে কাজ করে।
+  - প্রমাণের লাইন: `Patch103 trichrome dex injected: <apk path>` (logcat)।
+
+## কী বদলানো হয়েছে — ২: আসল bind পথে resolver probe
+- `Bcore/.../app/dispatcher/AppServiceDispatcher.java` — `onBind`-এ এখন renderer bind-এর সময় `:black` resolver-কে একবার per stub process probe করা হয় — আগের IActivityManagerProxy হুকের ৪০টা `getServiceInfo` কল (আগের AIDL দিয়েই), service তৈরি হওয়ার **আগে**, একই prefix/format (`Patch102 BindService: renderer resolver state: X/40 (missing=...)`)।
+  - আর প্রতি renderer bind-এ একটা outcome লাইন, প্রতিটা `onBind` exit-এ: `renderer bind <name> created=<true/false> binder=<null/non-null>`।
+  - পুরনো proxy-hook লাইন অক্ষত থাকে (অন্য পথে ফায়ার করতে পারে)।
+  - Probe diagnostic-only — সম্পূর্ণ exception-guarded; ফেল করলে bind-এর আচরণ আগের মতোই।
+
+## কী বদলানো হয়েছে — ৩: state ফাইলের diary লাইন + export সেকশন
+- `Bcore/.../core/system/pm/BPackageManagerService.java` — `writeWebViewRendererStateFile()` এখন ফাইল লেখার সঙ্গে সঙ্গে AppLogger diary-তেও (`diagnostics/clonelab-diagnostics.log`, একই filesDir) এক লাইন append করে (`Patch102 webview renderer state:` লাইন)।
+- `LogsActivity.kt` (`exportLogs`) — Diagnostics export-এ নতুন `=== WEBVIEW RENDERER STATE ===` সেকশন, `webview-renderer-state.txt` পড়ে; ফাইল না থাকলে "not written yet..." লেখে, কখনো crash করে না।
+
+## ছোঁয়া হয়নি — no-change (ইচ্ছাকৃত)
+- `fixJar()`-এ sharedLibraryFiles overwrite — তদন্ত করে ইচ্ছাকৃতভাবে বদলানো হয়নি: renderer loader আসল host record থেকে IPackageManagerProxy WebView exemption দিয়ে বানানো হয়, আর framework তবু Trichrome-কে পথে তোলে না (#26 CNFE-ই প্রমাণ)। Trichrome injection কখনো অপ্রয়োজনীয় প্রমাণিত হলে fixJar-ই আবার দেখার জায়গা (NOT_DONE.md)।
+- P100–P102-র NON-STUB গার্ড, bind/unbind লজিক, synthetic registration, RockerView/JobService গার্ড — ছোঁয়া হয়নি; এই প্যাচে শুধু additive onBind লগিং আর WebView-প্যাকেজ-শুধু dex injection যোগ হয়েছে।
+- Layer 2 (`resetLibraryProcessType`) — ছোঁয়া হয়নি; প্রমাণ আসতে হবে resolver repair-এর পর আসল Task-page load থেকে।
+- vcam ফাইল — ছোঁয়া হয়নি; আলাদা অ্যাপ।
+
+## যাচাই (এই VM-এ যা করা হয়েছে — কম্পাইল নয়, ডক-ওয়ার্কার)
+- এই ওয়ার্কার শুধু ৩টা ডক ফাইল বদলেছে (CHANGES_BN.md, NOT_DONE.md, REGRESSION.md) — কোনো কোড ফাইল ছোঁয়া হয়নি, কোনো zip বানানো হয়নি।
+- আগের সব সেকশন (Patch 102, 101, 100, …) verbatim সংরক্ষিত — কোনো পুরনো লাইন rewrite/condense/delete করা হয়নি।
+- কোড-সাইড যাচাই (নতুন ফাইলের ব্রেস/প্যারেন ব্যালান্স, `WebViewTrichromeDex` কল-সাইট সিগনেচার, `onBind` probe-র AIDL কল, `writeWebViewRendererStateFile`-এর diary append, export সেকশনের null-সেফটি) — কোড-ওয়ার্কার/অডিটরের দায়িত্ব; এই ডকে দাবি করা হয়নি।
+
+## ফোন-টেস্ট চেকলিস্ট (Patch 103-র প্রমাণ — কী খুঁজতে হবে)
+- বিল্ড: **extract-triggered** Actions run সবুজ হতে হবে (upload-triggered run কখনো নয়); reinstall-এর পর "Photos and videos" permission আবার দিতে হবে; mylog CloneLab খোলার **আগে** চালু করতে হবে।
+- **Trichrome injection কাজ করেছে — এই লাইনগুলোই প্রমাণ:**
+  - logcat-এ `Patch103 trichrome dex injected: <apk path>`;
+  - `:p3`/`:p4`-তে Service8/9 CNFE ছাড়া লোড হওয়া (0 `Didn't find class "org.chromium.content.app.SandboxedProcessService8/9"`)।
+- **আসল bind পথের probe:**
+  - প্রথম renderer bind-এ stub process-এ `Patch102 BindService: renderer resolver state: 40/40 (missing=none)`;
+  - প্রতি bind-এ একটা `renderer bind <name> created=... binder=...` outcome লাইন।
+- **Diary + export:**
+  - Export-এর App Log সেকশনে `Patch102 webview renderer state:` লাইন;
+  - Export-এ `=== WEBVIEW RENDERER STATE ===` সেকশন (`resolver=40/40` সহ)।
+- **Task/Credit সাফল্যের প্রমাণ (REGRESSION.md (c)/(d)):** `:p1`/`:p3`/`:p5` যেকোনো slot-এ Task চাপ → AMS non-0 + loadUrl `#/task` + getaddrinfo → `web.matchu.app` ফেচ + পেজ JS চলা + 0 `Failed to establish the service connection`। এটাই Patch 103-র আসল প্রমাণ — injection/probe লাইন একা "ঠিক হয়েছে" নয়।
+
 # Patch 102 — synthetic renderer registration: parser-level gap-এর আসল ফিক্স (2026-12-09)
 
 ## সৎ সীমা — প্রথমেই পড়ুন
