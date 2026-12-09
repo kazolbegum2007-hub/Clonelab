@@ -1,3 +1,9 @@
+# Patch 105-fix1 অবস্থা — শুধু ডক/নিট ফিক্স, ফোন প্রমাণ বাকি (২০২৬-১২-০৯)
+
+- **এই fix1 P105-1/2/3-র আচরণ বদলায় না (nit 5–6 ছাড়া):** nit 5 (watchdogStarted reset) আর nit 6 (stop-এর পর heartbeat গার্ড) ছাড়া বাকি ৫টা nit শুধু ডক/কমেন্ট সংশোধন। P105-র ফোন-টেস্ট চেকলিস্ট (CHANGES_BN.md P105) অপরিবর্তিত — Task/Credit রেন্ডার, `created=true binder=non-null`, heartbeat প্রতি ১০ সেকেন্ডে — এখনো ফোন প্রমাণ বাকি।
+- **(b) Email login — LOGINED attribution fix1-এ file-by-file যাচাই করা হয়েছে:** P105 (b) বুলেটে যাচাই-নোট যোগ করা হয়েছে (mylog-92988e79.txt L4553/L4584, session 3, main pid 31370 — বিস্তারিত ওই বুলেটে)। "টানা ১০ export-এ প্রথম" #28 audit record অনুযায়ী — fix1-এ ১০টা export আবার মেলানো হয়নি।
+- **Patch 105 অবস্থা অপরিবর্তিত:** নিচে verbatim সংরক্ষিত — কোনো পুরনো লাইন rewrite/condense/delete করা হয়নি।
+
 # REGRESSION.md — ইউজারের আসল ফ্লো (প্রতিটা প্যাচে ফোন লগ দিয়ে আবার যাচাই করতে হবে)
 
 এই ফাইলটা Patch 100-এ নতুন। কারণ (Diagnostics #17, 2026-12-08): Gmail লগইন ক্র্যাশটা
@@ -13,7 +19,7 @@
 ## Patch 105 অবস্থা — Diagnostics #28/#29-র প্রমাণ দিয়ে (২০২৬-১২-০৯, সংক্ষেপে)
 
 - **(a) Gmail login:** লগে অপ্রমাণিত — #28/#29-তে Gmail লগইন attempt-ই নেই। এই প্যাচ লগইন পথ ছোঁয়নি।
-- **(b) Email login:** **#28-র mylog-এ প্রথমবার LOGINED প্রমাণিত** (`V2NIM_LOGIN_STATUS_LOGINED` 21:57:52.381, session 3 — টানা ১০ export-এ প্রথম) + **USER-REPORTED instant লগইন** (2026-12-09 21:03 +06, পাসওয়ার্ডের পর কোনো loading নেই)। কিন্তু এটা P105-র প্রমাণ নয় — এই প্যাচ লগইন পথ ছোঁয়নি; লগইন গতির কারণ এখনো অজানা, "ঠিক হয়েছে" বলে দাবি করা হয়নি।
+- **(b) Email login:** **#28-র mylog-এ প্রথমবার LOGINED প্রমাণিত** (`V2NIM_LOGIN_STATUS_LOGINED` 21:57:52.381, session 3 — টানা ১০ export-এ প্রথম) + **USER-REPORTED instant লগইন** (2026-12-09 21:03 +06, পাসওয়ার্ডের পর কোনো loading নেই)। কিন্তু এটা P105-র প্রমাণ নয় — এই প্যাচ লগইন পথ ছোঁয়নি; লগইন গতির কারণ এখনো অজানা, "ঠিক হয়েছে" বলে দাবি করা হয়নি। **Patch 105-fix1-এ file-by-file যাচাই (2026-12-09):** `mylog-92988e79.txt` L4553 (একই লাইনের duplicate কপি L4584) — `12-09 21:57:52.381 I/LoginService(31462): :onLoginStatus: V2NIM_LOGIN_STATUS_LOGINED` — timestamp হুবহু মেলে; session 3 = #28-র ৩য় session (pid 12582 21:50:32 → pid 21289 21:53:27 → pid 31370 21:57:39); main pid 31370 প্রমাণিত — `am_proc_start [0,31370,10841,com.clonelab.app,...]` 21:57:38.936 (mylog L706) আর `SESSION: === new session pid=31370 ===` 21:57:39.504 (mylog L766); LOGINED লাইনটা guest pid 31462-র (LoginService/flutter)। `CloneLab-diagnostics__28-0ceb17c9.txt`-এ LOGINED ০ বার — ওই export-এর diary/logcat window তখন blind ছিল (tee stalled), তাই প্রমাণটা mylog-only — ওপরে "mylog-এ" বলাই ঠিক আছে। "টানা ১০ export-এ প্রথম" — #28 audit record অনুযায়ী, fix1-এ ১০টা export আবার file-by-file মেলানো হয়নি।
 - **(c) Task:** **এই প্যাচের ফিক্স অপ্রমাণিত (ফোন প্রমাণ বাকি)।** #28(a)-তে Task Service0 দিয়ে খুলেছিল (প্রমাণিত), #28(b)-তে Service4/5 `created=false`, #28(c)-তে WebView channel dead ("poor network" লেবেল); #29-তে Task ১০ সেকেন্ড ঘুরে CNFE (Service12 22:19:05.500, Service13 22:19:14.723)। P105-1 (Service0 rewrite) এই CNFE-রই ফিক্স — কিন্তু Task পেজ কনটেন্টসহ রেন্ডার না হওয়া পর্যন্ত দাবি করা যাবে না। Resolver অর্ধেক **প্রমাণিত** (40/40, #28/#29 দুটোতেই)।
 - **(d) Credit:** #28(a)-তে Task-এর মতোই খুলেছিল, তারপর #28(b)/(c)-তে একইভাবে ফেল করেছে; #29-তে চেষ্টাই হয়নি। **অপ্রমাণিত (ফোন প্রমাণ বাকি)।**
 - **(e) ৩০ সেকেন্ড খোলা / gate:** #28/#29-তে `Mako.Gate.proceed`/`handleResponse` লাইন ০ — gate LIVE-এর লগ-প্রমাণ এই দুই export-এ নেই; #28-তে `:black` churn চলেছে (DeathRecipient restart কাজ করেছে)। **অপ্রমাণিত।**

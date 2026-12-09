@@ -187,8 +187,12 @@ object LogcatTee {
         // line — BActivityThread's Slog.e "Unable to instantiate
         // service ..." — matched NONE of the old substrings on its
         // own merits (in #29 it survived in the System Logcat section
-        // only by accident, via "WebView" inside the DexPathList
-        // path). The System.err CNFE stack lines were already kept
+        // via LogcatReader's E-level fallback (\s[EF]\s) — the line
+        // is E-level; the DexPathList path holds only lowercase
+        // "com.google.android.webview", no capital-W "WebView", so
+        // the case-sensitive "WebView" substring never matched —
+        // Patch 105-fix1 correction of the P105 "via WebView" claim).
+        // The System.err CNFE stack lines were already kept
         // ("System.err" above) — the #28 "CNFE = 0" was NOT a tee
         // filter miss: the tee was stuck (P105-3) and the AppLogger
         // diary never receives printStackTrace lines at all (fixed
@@ -225,6 +229,11 @@ object LogcatTee {
             // thread ever spawned, and the tee silently never ran for
             // that launch. Non-main processes still return here with
             // started untouched, so a later start() call may retry.
+            // Patch 105-fix1 (honest note): the benefit is
+            // theoretical — the only caller is App.onCreate
+            // (App.kt:73), once per process, so no second start()
+            // call exists in practice to do the retry. The move is
+            // kept: it is not worse than before, only unproven.
             started = true
             val thread = Thread({ runTee(appContext) }, "logcat-tee")
             thread.isDaemon = true
@@ -237,7 +246,17 @@ object LogcatTee {
                 watchdogStarted = true
                 val watchdogThread = Thread({ runWatchdog() }, "logcat-tee-watchdog")
                 watchdogThread.isDaemon = true
-                watchdogThread.start()
+                // Patch 105-fix1: Thread.start() throwing (practically
+                // unreachable) must not leave watchdogStarted=true
+                // forever — reset it so a later start() can retry.
+                // Deliberately NOT rethrown: the tee thread above
+                // already started, and the outer catch would clear
+                // `started` and kill it too.
+                try {
+                    watchdogThread.start()
+                } catch (e: Throwable) {
+                    watchdogStarted = false
+                }
             }
         } catch (e: Throwable) {
             // Never let tee startup break app startup; a later launch retries.
@@ -512,6 +531,16 @@ object LogcatTee {
             try {
                 Thread.sleep(WATCHDOG_POLL_MS)
             } catch (e: Exception) {
+                // Patch 105-fix1: watchdog thread ending — reset so a
+                // later start() can start a fresh one.
+                watchdogStarted = false
+                return
+            }
+            // Patch 105-fix1: `started` may have flipped false
+            // during the sleep — do not emit one heartbeat after
+            // stop.
+            if (!started) {
+                watchdogStarted = false
                 return
             }
             try {
@@ -547,6 +576,9 @@ object LogcatTee {
                 // Never die: fall through to the next poll.
             }
         }
+        // Patch 105-fix1: loop ended (started=false) — reset so a
+        // later start() can start a fresh watchdog.
+        watchdogStarted = false
     }
 
     /**

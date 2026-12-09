@@ -83,8 +83,12 @@ object LogcatReader {
         // the two lists are kept in sync (see the comment above this
         // list). BActivityThread's "Unable to instantiate service"
         // Slog line matched none of the old substrings on its own
-        // merits (in #29 it survived here only by accident, via
-        // "WebView" inside the DexPathList path); the heartbeat line
+        // merits (in #29 it survived here via the E-level fallback
+        // below (\s[EF]\s) — the line is E-level; the DexPathList
+        // path holds only lowercase "com.google.android.webview",
+        // no capital-W "WebView", so the case-sensitive "WebView"
+        // substring never matched — Patch 105-fix1 correction of
+        // the P105 "via WebView" claim); the heartbeat line
         // proves the main process was alive at export time.
         "BActivityThread",
         "Unable to instantiate service",
