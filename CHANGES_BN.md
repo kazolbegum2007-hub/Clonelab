@@ -1,3 +1,23 @@
+# Patch 106-fix2 — GitHub compile failure ফিক্স: logcatChildPid()-এর process.pid() মুছে reflection-only করা (2026-12-10)
+
+Patch 106-র দুটো GitHub Actions run-ই COMPILE FAIL করেছে — একই একটা error (2026-12-10): `e: app/src/main/java/com/clonelab/app/util/LogcatTee.kt: (527, 31): Unresolved reference: pid` (run 1, 02:52 UTC, `compileCloneLab64DebugKotlin FAILED`, `BUILD FAILED in 2m 41s`) আর `(540, 31)` (run 2, 02:53 UTC, `BUILD FAILED in 2m 39s` — লাইন আলাদা কারণ fix1-র LogcatTee.kt ১৩ লাইন লম্বা)। দুটো লগে আর কোনো compile error নেই — শুধু এই একটাই লাইন। এই fix2 শুধু ওই error + ডক ঠিক করে — 106-1 ছোঁয়া হয়নি।
+
+## ROOT CAUSE — ভুল ধারণা: java.lang.Process.pid() Android-এ নেই
+
+- `logcatChildPid()` (LogcatTee.kt) সরাসরি `process.pid()` ডাকত। Android-র `java.lang.Process` — compileSdk-র android.jar থেকে resolve হয়, Android build-এর bootclasspath — এর কোনো `pid()` method নেই। JDK-র `Process.pid()` Java 9+ API, Android-এ নেই। তাই কম্পাইলার "Unresolved reference: pid" দেয়।
+- P106-র কমেন্ট ("java.lang.Process.pid() is API 26+ (compileSdk 29, so it compiles)") ভুল ছিল, আর P106 auditor-র "Process.pid() API 26+" চেকটাও ভুল ছিল — সেভাবেই এটা ship হয়েছে। (ফাইলে `android.os.Process` import আছে — ওরও `pid()` নেই, শুধু `myPid()` — তবে কলটা `java.lang.Process` প্যারামিটারের ওপর, তাই missing method-টা JDK-রটাই।)
+- **ফিক্স:** `process.pid()` কল + ওর try/catch পুরোপুরি মুছে ফেলা। শুধু reflection পথ আছে (`process.javaClass.getDeclaredField("pid")` + `isAccessible = true` + `get(process)`, ব্যর্থ হলে -1)। কমেন্ট সত্যিটা লিখে বদলে দেওয়া হয়েছে। `describeLogcatChild()`-এর মেসেজ স্ট্রিংও ঠিক করা হয়েছে ("pid() and reflection both failed" → "reflection failed" — pid() পথ আর নেই, diary-তে মিথ্যা দাবি থাকবে না)।
+
+## দ্বিতীয় error-এর চেক — আর কিছু লুকিয়ে নেই
+
+- P106/fix1-র ছোঁয়া ৫টা ফাইল (MainKeepAliveService.java, MainKeepAlive.kt, App.kt, AndroidManifest.xml, LogcatTee.kt) grep করা হয়েছে: `.pid()` আর কোথাও নেই (শুধু নতুন কমেন্টের উল্লেখ); অন্য কোনো JDK-9+ java.lang API-ও নেই (ProcessHandle, readAllBytes, readNBytes, transferTo, List/Set/Map.of, Files.readString/writeString, orElseThrow, ifPresentOrElse, takeWhile, dropWhile, strip, repeat — ০ hit)। দুটো GitHub লগের সব `##[error]` লাইন যাচাই করা হয়েছে — "Unresolved reference: pid" ছাড়া শুধু generic "Process completed with exit code 1" trailer।
+
+## যাচাই করা হয়েছে
+
+- fix1 tree নতুন করে বানানো (base + patch 96–106-fix1) আর `diff -r` (০ পার্থক্য); fix2 tree-র সঙ্গে `diff -rq` (ঠিক ৪টা ফাইল — LogcatTee.kt + ৩টা ডক; 106-1 ছোঁয়া হয়নি)।
+- LogcatTee.kt 757 → 758 লাইন (কমেন্ট লম্বা হয়েছে, কোড ছোট হয়েছে: function ১৫ → ১০ লাইন)।
+- ব্রেস/প্যারেন/ব্র্যাকেট ব্যালান্স (LogcatTee.kt); Kotlin ≤1.4 স্ক্যান (post-1.4 API ০টা); call-site hand-check (`getDeclaredField`, `isAccessible`, `get`, `File.writeText/readText` — signature মিলেছে); strings.xml ছোঁয়া হয়নি।
+
 # Patch 106-fix1 — tee restart budget 5 → 19 (auditor BLOCKER fix) (2026-12-10)
 
 Patch 106-র independent audit **FAIL — ১টা BLOCKER** (2026-12-10)। বাকি সব PASS: 106-1 keep-alive (gate, mirror, manifest, starter, App.kt) সম্পূর্ণ সঠিক; 106-2a oom write plausible + self-logging; 106-2c state log সঠিক; স্ক্যান + ডক (nit ছাড়া) সঠিক। Auditor বলেছে: blocker ঠিক করে re-ship করো; keep-alive-র re-audit লাগবে না — শুধু threshold/budget বদলটা যাচাই দরকার। এই fix1 শুধু ওই blocker + ১টা ডক nit ঠিক করে — 106-1 ছোঁয়া হয়নি।

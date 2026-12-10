@@ -529,18 +529,19 @@ object LogcatTee {
     }
 
     /**
-     * Patch 106 (P106-2a/c): the native pid of a java.lang.Process
-     * child. java.lang.Process.pid() is API 26+ (compileSdk 29, so
-     * it compiles); on older runtimes it throws NoSuchMethodError —
-     * caught, reflection fallback on the "pid" field. Returns -1
-     * when neither works. Never throws.
+     * Patch 106 (P106-2a/c), fix2: the native pid of a
+     * java.lang.Process child — reflection ONLY. Android's
+     * java.lang.Process (from the compileSdk's android.jar, the
+     * bootclasspath for Android builds) has NO pid() method: the
+     * JDK's Process.pid() is Java 9+ and does not exist on Android,
+     * so a direct call does not compile — "Unresolved reference:
+     * pid" killed both P106 GitHub runs (fix2 deletes the call).
+     * The only way is reflection on the "pid" field — and Android's
+     * hidden-API rules may block even that read on the phone, so
+     * any failure returns -1 and the Log.d line reports
+     * success/failure; the tee works either way. Never throws.
      */
     private fun logcatChildPid(process: java.lang.Process): Int {
-        try {
-            val pid = process.pid()
-            if (pid > 0L) return pid.toInt()
-        } catch (ignored: Throwable) {
-        }
         try {
             val field = process.javaClass.getDeclaredField("pid")
             field.isAccessible = true
@@ -586,7 +587,7 @@ object LogcatTee {
      */
     private fun describeLogcatChild(process: java.lang.Process): String {
         val pid = logcatChildPid(process)
-        if (pid <= 0) return "pid=unknown (pid() and reflection both failed)"
+        if (pid <= 0) return "pid=unknown (reflection failed)"
         val stat = try {
             File("/proc/" + pid + "/stat").readText(Charsets.UTF_8)
         } catch (e: Throwable) {

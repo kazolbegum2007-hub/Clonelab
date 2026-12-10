@@ -1,3 +1,14 @@
+# Patch 106-fix2 অবস্থা — শুধু compile error ফিক্স, ফোন প্রমাণ বাকি (২০২৬-১২-১০)
+
+- **এই fix2 শুধু GitHub compile error ঠিক করে (`process.pid()` মুছে reflection-only করা):** 106-1 keep-alive (MainKeepAliveService.java, MainKeepAlive.kt, App.kt, AndroidManifest.xml) ছোঁয়া হয়নি, renderer instantiation পথ ছোঁয়া হয়নি, ৩০ সেকেন্ড stuck threshold ছোঁয়া হয়নি, restart বাজেট (২০ attempt) ছোঁয়া হয়নি। P106 + fix1-র regression চেকলিস্ট (নিচে) অপরিবর্তিত — Task/Credit + লগইন + ৩০ সেকেন্ড খোলা পরের run-এ আবার যাচাই করতেই হবে।
+- **(a) Gmail login:** অপ্রমাণিত (P106-র মতোই) — এই fix2 লগইন পথ ছোঁয়নি।
+- **(b) Email login:** অপ্রমাণিত (P106-র মতোই) — এই fix2 লগইন পথ ছোঁয়নি।
+- **(c) Task:** #31-তে RENDER PROVEN (P106-র মতোই) — পরের run-এ আবার রেন্ডার হতে হবে। এই fix2 renderer পথ ছোঁয়নি।
+- **(d) Credit:** #31-তে RENDER PROVEN (P106-র মতোই) — পরের run-এ আবার রেন্ডার হতে হবে। এই fix2 renderer পথ ছোঁয়নি।
+- **(e) ৩০ সেকেন্ড খোলা / main-এর বেঁচে থাকা + tee survival + compile — এই fix2-র আসল পরীক্ষা:** প্রথমে GitHub বিল্ড সবুজ হতে হবে (এই fix2-র আসল প্রমাণ — `compileCloneLab64DebugKotlin` পাস)। তারপর P106-র (e) চেক (একটাই session + keep-alive লাইন) আর fix1-র (e) চেক (restart লাইনে "attempt N of **20**", ১৪+ মিনিটে tee বেঁচে থাকে কি না) অপরিবর্তিত। বাড়তি চেক: mylog-এ `Patch106 logcat child oom_score_adj set to 0 (pid=...)` লাইন — set হলে reflection কাজ করেছে, `NOT set (child pid unknown)` হলে hidden-API ব্লক প্রমাণিত (NOT_DONE.md দেখুন)।
+- **(f) MakoGate:** #31-তে LIVE PROVEN (P106-র মতোই) — এই fix2 gate ছোঁয়নি।
+- **Patch 106-fix1 অবস্থা অপরিবর্তিত:** নিচে verbatim সংরক্ষিত — কোনো পুরনো লাইন rewrite/condense/delete করা হয়নি।
+
 # Patch 106-fix1 অবস্থা — শুধু tee budget ফিক্স, ফোন প্রমাণ বাকি (২০২৬-১২-১০)
 
 - **এই fix1 শুধু tee restart বাজেট বদলায় (MAX_TEE_RESTARTS 5 → 19, ২০ attempt):** 106-1 keep-alive (MainKeepAliveService.java, MainKeepAlive.kt, App.kt, AndroidManifest.xml) ছোঁয়া হয়নি, renderer instantiation পথ ছোঁয়া হয়নি, ৩০ সেকেন্ড stuck threshold ছোঁয়া হয়নি। P106-র regression চেকলিস্ট (নিচে) অপরিবর্তিত — Task/Credit + লগইন + ৩০ সেকেন্ড খোলা পরের run-এ আবার যাচাই করতেই হবে।
