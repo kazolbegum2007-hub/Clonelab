@@ -1,3 +1,34 @@
+# Patch 106-fix1 — tee restart budget 5 → 19 (auditor BLOCKER fix) (2026-12-10)
+
+Patch 106-র independent audit **FAIL — ১টা BLOCKER** (2026-12-10)। বাকি সব PASS: 106-1 keep-alive (gate, mirror, manifest, starter, App.kt) সম্পূর্ণ সঠিক; 106-2a oom write plausible + self-logging; 106-2c state log সঠিক; স্ক্যান + ডক (nit ছাড়া) সঠিক। Auditor বলেছে: blocker ঠিক করে re-ship করো; keep-alive-র re-audit লাগবে না — শুধু threshold/budget বদলটা যাচাই দরকার। এই fix1 শুধু ওই blocker + ১টা ডক nit ঠিক করে — 106-1 ছোঁয়া হয়নি।
+
+## BLOCKER — ৩০ সেকেন্ড threshold × ৫-restart বাজেট = ৬ attempt-এ tee মরে যেত
+
+- **সমস্যা:** `LogcatTee.kt`-তে `HEARTBEAT_STUCK_AFTER_MS = 30000L` (৩০ সেকেন্ড) আর `MAX_TEE_RESTARTS = 5` (৬ attempt, তারপর "Logcat tee gave up after 6 attempts... no further restarts this launch", `started = false`)। #31-র PROVEN recurring-stall pattern-এ (tee প্রতিটা start-এর ~১–১০ সেকেন্ডের মধ্যেই stall করে) P106-র tee ৬ attempt ~৫.৮ মিনিটেই পুড়িয়ে ফেলত আর run-এর মাঝখানে মরে যেত — P105-র ১২০ সেকেন্ড threshold (~১১ মিনিট survival)-এর চেয়েও খারাপ। ডকের "harmless" দাবিটা attempt বাজেটটাই ধরেনি — সেটাই আসল ভুল। এটা আসল phone-behavior regression।
+- **ফিক্স:** threshold ৩০ সেকেন্ডই আছে (১২০-তে ফেরানো হয়নি — দ্রুত detection-ই উদ্দেশ্য)। বাজেট বাড়ানো হয়েছে: **`MAX_TEE_RESTARTS = 5 → 19` (২০ attempt)** — `LogcatTee.kt:113`, একটাই constant।
+
+## সৎ বাজেট গণিত (যাচাই করা)
+
+- **প্রতি cycle ≈ ৪০–৭০ সেকেন্ড:** ৩০ সেকেন্ড stuck wait (প্রথম heartbeat ~১০ সেকেন্ডে আসে, তারপর ৩০ সেকেন্ড না দেখলে destroy — `runWatchdog()`, `lastSeen == 0` হলে `firstHeartbeatSentMs` থেকে গোনা হয়) + backoff ২→৩০ সেকেন্ড (cap ৩০)।
+- **২০ attempt ≈ ১৪–২৩ মিনিট; সতর্ক floor ১৪+ মিনিট।** Backoff-এর মোট: ১৯ restart-এ 2+5+10+20+30×15 = **৪৮৭ সেকেন্ড**; stuck wait ২০×৩০ = ৬০০ সেকেন্ড; মোট ≈ ১০৮৭–১২৮৭ সেকেন্ড ≈ ১৮–২১ মিনিট #31 pattern-এ — তাই "১৪+ মিনিট" সুরক্ষিতভাবে সতর্ক। P105: ৬ attempt × ~১১০ সেকেন্ড ≈ ১১ মিনিট। **Fix1: P105-র সমান বা ভালো survival, detection ৪ গুণ দ্রুত (৩০ সেকেন্ড blind window, ১২০ নয়)।**
+- **তবু finite — free lunch নয়:** খুব লম্বা run-এ tee এখনো give up করতে পারে; give-up লাইন সেটা plainly বলে। ৩০ সেকেন্ডের লাভ blind window ছোট হওয়া, মৃত্যু অসম্ভব হওয়া নয়।
+
+## যাচাই (এই VM-এ যা করা হয়েছে — কম্পাইল নয়)
+
+- **Give-up লাইন dynamic — যাচাই করা:** `LogcatTee.kt:362-363` `"Logcat tee gave up after " + (attempt + 1) + " attempts (last exit: " + reason + "); no further restarts this launch"` — attempt ১৯-এ পৌঁছালে লাইনে "gave up after **20** attempts" আসবে, ৬ নয়। কোনো hardcoded "6" নেই।
+- **Restart লাইনও dynamic:** `LogcatTee.kt:369-370` `"(attempt " + (attempt + 2) + " of " + (MAX_TEE_RESTARTS + 1) + ")"` — এখন "attempt N of **20**" আসবে।
+- **Backoff clamp — যাচাই করা:** `LogcatTee.kt:367-368` `if (attempt < TEE_RESTART_DELAYS_MS.size) TEE_RESTART_DELAYS_MS[attempt] else TEE_RESTART_DELAYS_MS[TEE_RESTART_DELAYS_MS.size - 1]` — attempt ৫..১৮-এ শেষ value 30000L reuse হয়; index-out-of-bounds নেই, spin নেই (৩০ সেকেন্ড sleep)। Array ৫টা entry-ই আছে — বাড়ানোর দরকার নেই।
+- **Whole-tree grep (c):** `MAX_TEE_RESTARTS` — সব hit `LogcatTee.kt`-তে (L68, L113, L353, L361, L370 — সব symbolic reference, constant বদলালেই ঠিক) + `CHANGES_BN.md:204` (P104 historical সেকশন — P104 যেভাবে ship হয়েছিল, সেভাবেই আছে; verbatim রাখা হয়েছে, fix1 সেকশন ওপরে নতুন value বলে)। `gave up` — শুধু ওই একটাই log লাইন (dynamic)। ৩০ সেকেন্ডের "harmless" দাবি — P106 সেকশনে CHANGES_BN.md + NOT_DONE.md-তে জায়গাতেই ঠিক করা হয়েছে (105-fix1 precedent অনুযায়ী parent patch-এর সেকশন in-place ঠিক হয়); P98/P101/P102/P103/P105 সেকশনের অন্য বিষয়ের "harmless" mention ছোঁয়া হয়নি।
+- **Nit 1 — ফাইল সংখ্যা ঠিক করা হয়েছে:** P106 zip-এ আসলে **৮টা ফাইল** (unzip -l দিয়ে যাচাই: ৫টা কোড/manifest + ৩টা ডক)। P106-র CHANGES_BN.md verification সেকশন আর NOT_DONE.md P106 সেকশনে "ঠিক ৫টা ফাইলই বদলেছে" লেখা ভুল ছিল — কোড ফাইল গুনে মোট হিসেবে লেখা হয়েছিল। দুই জায়গাতেই ৮ ফাইল (৫ কোড/manifest + ৩ ডক) লেখা হয়েছে।
+- **Tree reconstruct যাচাই:** P106 tree নতুন করে বানানো হয়েছে (base `Clonelab-main__10-03e0ab45.zip` + patch 96, 97, 98, 99, 99-fix1, 100, 101, 102, 103, 104, 105, 105-fix1, 106 — repo root-এ unzip; stale `clonelab-patch-work/base` tree ব্যবহার করা হয়নি) আর পুরনো `clonelab-patch-work/p106` tree-র সঙ্গে `diff -r` করা হয়েছে: **০ পার্থক্য**। তারপর fix1 tree-র সঙ্গে `diff -rq` করা হয়েছে: **ঠিক ৪টা ফাইলই বদলেছে, আর কিছু নয়** — `LogcatTee.kt` + ৩টা ডক। 106-1 ফাইল (MainKeepAliveService.java, MainKeepAlive.kt, App.kt, AndroidManifest.xml) ছোঁয়া হয়নি — `diff`-এ ০।
+- **Scans:** brace/paren/bracket ব্যালান্স (string/comment বাদ দিয়ে গোনা) — LogcatTee.kt ঠিক। Kotlin ≤1.4 স্ক্যান: বদল একটা constant + কমেন্ট — post-1.4 API ০টা (`.lowercase()` ০টা)। Constant-এর প্রতিটা reference যাচাই করা হয়েছে (ওপরে)। কোনো strings.xml ছোঁয়া হয়নি (apostrophe স্ক্যান লাগেনি)।
+- **Parse/balance যাচাই compile যাচাই নয়** — এই VM-এ JDK/SDK/NDK নেই, তাই কম্পাইল করা হয়নি। আসল প্রমাণ GitHub Actions-এর সবুজ বিল্ড + ফোনের instrumented run।
+
+## ফাইল তালিকা (Patch 106-fix1, cumulative — Patch 106 tree-র ওপর)
+- `app/src/main/java/com/clonelab/app/util/LogcatTee.kt` (744 → 757 লাইন, শুধু MAX_TEE_RESTARTS 5 → 19 + কমেন্ট)
+- `CHANGES_BN.md` (4481 → 4512 লাইন), `NOT_DONE.md` (1114 → 1122 লাইন), `REGRESSION.md` (210 → 221 লাইন) (এই ডকগুলো)
+- ০ .apk, ০ vcam ফাইল। 106-1-র ৪টা ফাইল ছোঁয়া হয়নি।
+
 # Patch 106 — main process keep-alive + tee hardening (2026-12-10)
 
 Diagnostics #31-তে main process ৩ বার মারা গেছে ("previous session ended WITHOUT clean shutdown", main 8369 → 12272 → 14621, ~২.৫ মিনিট পরপর) — কোনো Java crash ছাড়া (FATAL real = 0)। সিস্টেম kill, কোড crash নয়। কারণের শ্রেণি প্রমাণিত: ভয়াবহ memory pressure (CloneLab TOTAL 903.6 MB; ৭টার বেশি অন্য অ্যাপ LMK-kill; :black pruner-এ ৬ বার, oom_adj 200-তেও) + guest (Mako) foreground থাকলে main background/cached হয় (mylog L5100 `am_app_frozen [0,10843,com.clonelab.app,from fast_freezer]`) — freeze → kill → অ্যাপ উধাও → ইউজার আবার খোলে → নতুন session। খুনির নাম (pruner না LMK না PEM) এই লগে নেই — কিন্তু ফিক্সটা নামের ওপর নির্ভর করে না: তিনজনই cached/background process আগে মারে।
@@ -19,11 +50,11 @@ Diagnostics #31-তে main process ৩ বার মারা গেছে ("pr
 ## 106-2 — tee hardening (LogcatTee.kt, একই root-cause family)
 
 - **(a) logcat child-এর oom_score_adj "0" লেখা হয়** exec-এর পরপরই (best-effort, কখনো throw করে না): child component-less process, system ওকে cached adj-এ ঠেলে দেয়; #31-তে tee প্রতিটা start-এর কয়েক সেকেন্ডের মধ্যেই stall করেছে, অথচ main heartbeat লিখেই যাচ্ছিল। "0" হলো unprivileged process-এর লেখা সর্বনিম্ন (negative-এ CAP_SYS_RESOURCE লাগে)। প্রতি attempt-এ একটা Log.d লাইন (সফল/ব্যর্থ — mylog/system logcat-এ দেখা যাবে; diary-তে নয়, কারণ KEEP substring মেলে না — tee নিজের লাইন নিজে খেতে পারে না)।
-- **(b) stuck threshold 120 s → 30 s** (heartbeat ১০ সেকেন্ডই আছে — ৩টা missed heartbeat): P105-3 watchdog এখন ৩০ সেকেন্ডে fire করবে। STUCK_DESTROY_QUIET_MS ৬০ সেকেন্ড অপরিবর্তিত (destroy spam ঠেকায়)। P105 NOT_DONE-র judgment-call আইটেম বদলে গেছে: ৩০ সেকেন্ডে buffer-dump backlog-এ spurious restart বেশি হতে পারে — harmless (নতুন attempt আবার buffer dump করে, কিছু হারায় না)।
+- **(b) stuck threshold 120 s → 30 s** (heartbeat ১০ সেকেন্ডই আছে — ৩টা missed heartbeat): P105-3 watchdog এখন ৩০ সেকেন্ডে fire করবে। STUCK_DESTROY_QUIET_MS ৬০ সেকেন্ড অপরিবর্তিত (destroy spam ঠেকায়)। P105 NOT_DONE-র judgment-call আইটেম বদলে গেছে: ৩০ সেকেন্ডে buffer-dump backlog-এ spurious restart বেশি হতে পারে — নতুন attempt আবার buffer dump করে, কিছু হারায় না (শুধু একটা "stuck" লাইন আসে)। **কিন্তু "harmless" দাবিটা ভুল ছিল — ৩০ সেকেন্ড threshold-এর সঙ্গে পুরনো ৫-restart বাজেট (৬ attempt) মিলে #31-র recurring-stall pattern-এ tee ~৫.৮ মিনিটেই মরে যেত — P105-র ১২০ সেকেন্ডের (~১১ মিনিট) চেয়েও খারাপ (auditor BLOCKER, independent audit FAIL 2026-12-10)। Patch 106-fix1-এ বাজেট ১৯ restart (২০ attempt) করা হয়েছে — সৎ গণিত ওপরে fix1 সেকশনে।**
 - **(c) watchdog destroy-এর আগে child-এর /proc state লগ হয়:** `Patch106 logcat child state at destroy: pid=... state=T oom_score=...` (AppLogger WARNING, diary-তে) — state char `/proc/<pid>/stat` field 3 থেকে (শেষ `)`-এর পর — comm-এ space/paren থাকতে পারে), oom_score `/proc/<pid>/oom_score` থেকে। T = stopped/frozen (vivo fast_freezer SIGSTOP ব্যবহার করে), R/S = running/sleeping, Z = zombie। পরের audit-এ এই লাইন freeze hypothesis প্রমাণ বা refute করবে।
 
 ## যাচাই (এই VM-এ যা করা হয়েছে — কম্পাইল নয়)
-- Pristine fix1 tree নতুন করে বানানো হয়েছে (base + patch 96–105-fix1) আর P106 tree-র সঙ্গে `diff -rq` করা হয়েছে: **ঠিক ৫টা ফাইলই বদলেছে, আর কিছু নয়** — ২টা নতুন (MainKeepAliveService.java, MainKeepAlive.kt) + ৩টা edited (AndroidManifest.xml, App.kt, LogcatTee.kt)। ০ .apk, ০ vcam ফাইল।
+- Pristine fix1 tree নতুন করে বানানো হয়েছে (base + patch 96–105-fix1) আর P106 tree-র সঙ্গে `diff -rq` করা হয়েছে: **৮টা ফাইল বদলেছে** — ৫টা কোড/manifest (২টা নতুন: MainKeepAliveService.java, MainKeepAlive.kt; ৩টা edited: AndroidManifest.xml, App.kt, LogcatTee.kt) + ৩টা ডক (CHANGES_BN.md, NOT_DONE.md, REGRESSION.md)। [Patch 106-fix1-এ ঠিক করা হয়েছে — P106-তে "ঠিক ৫টা ফাইলই বদলেছে" লেখা ভুল ছিল; কোড ফাইল গুনে মোট হিসেবে লেখা হয়েছিল।]
 - Gate যাচাই: উপরে (manifest process + সব startForeground/startForegroundService call site)।
 - Brace/paren/bracket ব্যালান্স (string/comment বাদ দিয়ে গোনা) — ৪/৪ কোড ফাইল ঠিক। Manifest XML parse OK।
 - Kotlin ≤1.4 স্ক্যান: নতুন/বদলানো Kotlin কোডে post-1.4 API ০টা (`.lowercase()` ০টা)। কোনো strings.xml ছোঁয়া হয়নি (apostrophe স্ক্যান লাগেনি)।

@@ -1,3 +1,14 @@
+# Patch 106-fix1 অবস্থা — শুধু tee budget ফিক্স, ফোন প্রমাণ বাকি (২০২৬-১২-১০)
+
+- **এই fix1 শুধু tee restart বাজেট বদলায় (MAX_TEE_RESTARTS 5 → 19, ২০ attempt):** 106-1 keep-alive (MainKeepAliveService.java, MainKeepAlive.kt, App.kt, AndroidManifest.xml) ছোঁয়া হয়নি, renderer instantiation পথ ছোঁয়া হয়নি, ৩০ সেকেন্ড stuck threshold ছোঁয়া হয়নি। P106-র regression চেকলিস্ট (নিচে) অপরিবর্তিত — Task/Credit + লগইন + ৩০ সেকেন্ড খোলা পরের run-এ আবার যাচাই করতেই হবে।
+- **(a) Gmail login:** অপ্রমাণিত (P106-র মতোই) — এই fix1 লগইন পথ ছোঁয়নি।
+- **(b) Email login:** অপ্রমাণিত (P106-র মতোই) — এই fix1 লগইন পথ ছোঁয়নি।
+- **(c) Task:** #31-তে RENDER PROVEN (P106-র মতোই) — পরের run-এ আবার রেন্ডার হতে হবে। এই fix1 renderer পথ ছোঁয়নি।
+- **(d) Credit:** #31-তে RENDER PROVEN (P106-র মতোই) — পরের run-এ আবার রেন্ডার হতে হবে।
+- **(e) ৩০ সেকেন্ড খোলা / main-এর বেঁচে থাকা + tee survival — এই fix1-র আসল পরীক্ষা:** P106-র (e) চেক (একটাই session + keep-alive লাইন) অপরিবর্তিত। বাড়তি চেক: tee stall হলে restart লাইনে "attempt N of **20**" আসে কি না; লম্বা run-এ (১৪+ মিনিট) tee বেঁচে থাকে কি না — পুরনো "gave up after 6 attempts" লাইন আর আসা উচিত নয়। বাজেট এখনো finite — ২০+ মিনিট বারবার stall হলে give-up লাইন "gave up after 20 attempts" আসবে, সেটাই তখন signal (NOT_DONE.md দেখুন)।
+- **(f) MakoGate:** #31-তে LIVE PROVEN (P106-র মতোই) — এই fix1 gate ছোঁয়নি।
+- **Patch 106 অবস্থা অপরিবর্তিত:** নিচে verbatim সংরক্ষিত — কোনো পুরনো লাইন rewrite/condense/delete করা হয়নি।
+
 # Patch 106 অবস্থা — Diagnostics #31-র প্রমাণ দিয়ে (২০২৬-১২-১০, সংক্ষেপে)
 
 - **এই প্যাচের ফোকাস main-এর বেঁচে থাকা, renderer নয়:** P105-1 rewrite #31-তে PROVEN (Service12 → Service0, created=true ×3, পেজ রেন্ডার)। এই প্যাচ renderer instantiation পথ ছোঁয়নি — শুধু additive foreground service + tee diagnostic। তবু পরের instrumented run-এ Task/Credit + লগইন + ৩০ সেকেন্ড খোলা আবার যাচাই করতেই হবে।

@@ -99,9 +99,22 @@ object LogcatTee {
     private const val ROTATED_NAME = "logcat-diary.log.1"
     private const val MAX_BYTES = 4 * 1024 * 1024L
     private const val ROTATION_CHECK_EVERY_LINES = 50
-    /** Patch 104 (P104-4): bounded tee restarts after an attempt ends. */
-    private const val MAX_TEE_RESTARTS = 5
-    /** Patch 104 (P104-4): backoff before restart attempts 1..5 (ms). */
+    /** Patch 104 (P104-4): bounded tee restarts after an attempt ends.
+     * Patch 106-fix1: was 5 (6 attempts) — under #31's PROVEN
+     * recurring-stall pattern (tee stalls within ~1-10 s of every
+     * start) 6 attempts burn out in ~5.8 min, WORSE than P105's
+     * 120 s threshold (~11 min survival). 19 restarts (20 attempts)
+     * is the fix: each cycle is ~40-70 s (30 s stuck wait + backoff
+     * 2 s growing to 30 s, capped), so 20 attempts survive ~14-23 min
+     * (conservative floor 14+ min) in the same pattern — same-or-better
+     * than P105, with 4x faster detection (30 s blind window, not
+     * 120 s). Still finite: on a very long run the tee CAN still give
+     * up, and the give-up line says so plainly (attempt + 1). */
+    private const val MAX_TEE_RESTARTS = 19
+    /** Patch 104 (P104-4): backoff before restarts (ms). Grows for the
+     * first 5 restarts, then stays at 30000 ms — attempts 6..19 reuse
+     * the last value (see runTee's clamp), so the array need not grow
+     * with MAX_TEE_RESTARTS. */
     private val TEE_RESTART_DELAYS_MS = longArrayOf(2000L, 5000L, 10000L, 20000L, 30000L)
 
     /**
