@@ -1,3 +1,8 @@
+# Patch 107-fix1 অবস্থা — `process.pid()` compile error ফিক্স (২০২৬-১২-১০, সংক্ষেপে)
+
+- GitHub Actions-এ Patch 107 বিল্ড একটাই compile error-এ ভেঙেছিল (`LogcatTee.kt:842 Unresolved reference: pid`) — direct `process.pid()` মুছে reflection-only করা হয়েছে; আর কোনো unresolvable কল changed ফাইলগুলোতে নেই (খোঁজা হয়েছে)। Regression চেক: **পরের Actions run green হতে হবে** — সেটাই এই ফিক্সের প্রমাণ। তারপর ফোন-প্রমাণ (e)-র মতোই — ৫+ মিনিট Mako, mylog-এ `"stop by com.vivo.pem"` ০ বার।
+- Patch 107 অবস্থা অপরিবর্তিত: নিচে verbatim সংরক্ষিত — কোনো পুরনো লাইন rewrite/condense/delete করা হয়নি।
+
 # Patch 107 অবস্থা — vivo PEM ১৫০-সেকেন্ড force-stop-এর বিরুদ্ধে Quiet Host + mediaPlayback (২০২৬-১২-১০, সংক্ষেপে)
 
 - **এই প্যাচের ফোকাস main-এর বেঁচে থাকা, renderer নয়:** P105-1 rewrite #31-তে PROVEN (Service12 → Service0, created=true ×3, পেজ রেন্ডার)। এই প্যাচ renderer instantiation পথ ছোঁয়নি — শুধু host quiet করা + mediaPlayback FGS + সেকেন্ডারি watchdog। তবু পরের instrumented run-এ Task/Credit + লগইন + ৩০ সেকেন্ড খোলা আবার যাচাই করতেই হবে।

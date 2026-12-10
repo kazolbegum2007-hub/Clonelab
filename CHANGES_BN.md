@@ -1,3 +1,32 @@
+# Patch 107-fix1 — GitHub Actions build failure: `process.pid()` Unresolved reference (2026-12-10)
+
+**একটাই combined zip** — এই zip-এ পুরো Patch 107 (১৬ ফাইল) + এই ফিক্স আছে; আলাদা fix-only zip নয় (ইউজারের নিয়ম: একটার মধ্যে সব থাকবে)।
+
+## বিল্ড ব্যর্থতা (প্রমাণিত, ইউজারের আপলোড করা লগ)
+
+- ইউজারের বিল্ড লগ `logs_131241047503.zip` (`build/7_Build 64-bit debug APK.txt` লাইন 19513): `BUILD FAILED in 3m 25s`, exit 1, task `:app:compileCloneLab64DebugKotlin FAILED`।
+- **ঠিক একটাই error:** `e: .../app/src/main/java/com/clonelab/app/util/LogcatTee.kt: (842, 31): Unresolved reference: pid` — `logcatChildPid()`-এর `val pid = process.pid()` কল। লগে আর কোনো compile error নেই (দ্বিতীয় `##[error]` শুধু "Process completed with exit code 1" — ফেলের সারাংশ)।
+- **Root cause:** `java.lang.Process.pid()` Java 9+ API — Android compile stubs-এর বিরুদ্ধে resolve হয় না (compileSdk 29, AGP 4.0.1, Kotlin 1.4.31; `app/build.gradle:14`-এ `compileSdkVersion 29`)। কোডের কমেন্টের "compileSdk 29, so it compiles" দাবিটা **ভুল** ছিল — Patch 106-এর বিল্ডও একই boundary overreach-এ ভেঙেছিল। p106 tree-তেও একই কল ছিল (LogcatTee.kt:527) — কখনো ঠিক করে tree-তে ফেরানো হয়নি (p106 fix1/fix2 zip-এ merge হয়নি)।
+- **৪টা Patch 107 audit-ই PASS দিয়েছিল, তবুও এটা ধরতে পারেনি** — Kotlin ≤1.4 / apostrophe / balance স্ক্যান unresolved reference ধরতে পারে না; শুধু compilation ধরে। এই ফাঁকটা আর চুপচাপ রাখা হবে না (NOT_DONE.md দেখুন)।
+
+## ফিক্স (LogcatTee.kt, `logcatChildPid()`)
+
+- **Direct `process.pid()` try-block পুরো মুছে দেওয়া হয়েছে।** এখন শুধু reflection fallback আছে (`process.javaClass.getDeclaredField("pid")`, `field.isAccessible = true`, `Number` হলে `toInt()`, না হলে -1)। Reflection String-based lookup ব্যবহার করে — compile-time-এ resolve করার কোনো symbol-ই নেই — তাই **compile-safe by construction**। Function-টা কখনো throw করে না (`catch (ignored: Throwable)` + `return -1`)।
+- ভুল কমেন্ট ঠিক করা হয়েছে — এখন লেখা আছে direct `pid()` Android stubs-এর বিরুদ্ধে compile হয় না, reflection-ই একমাত্র পথ।
+- Call site-দুটো (line 866, 890) `logcatChildPid(process)` ডাকে — ওগুলো ছোঁয়া হয়নি, signature একই, তাই `lowerLogcatChildOomScore` আর state লাইনের আচরণ বদলায়নি।
+
+## অন্য Java-9+ / API-26+ কল খোঁজা হয়েছে — আর কিছু নেই
+
+- p107-র **৭টা changed code ফাইল** (LogcatTee, MemorySampler, BlackWatchdog, CloneSessionWatchdog, App, SettingFragment, MainKeepAliveService) + পুরো tree-তে খোঁজা হয়েছে: `ProcessHandle` ০, `List.of`/`Map.of`/`Set.of` ০, `String.strip`/`repeat`/`lines`/`formatted` ০, `readNBytes`/`transferTo` ০, `orElseThrow`/`toUnmodifiable`/`copyOf` ০, `Process.info`/`onExit`/`children`/`descendants` ০, `java.time` ০। `.isBlank()` আছে (MemorySampler.kt:255, UserProfileActivity.kt) — কিন্তু ওটা Kotlin stdlib (`kotlin.text.isBlank`, Kotlin 1.0), Java 11 API নয় — compile হয়। **একমাত্র unresolvable কল ছিল `process.pid()` — এটাই ঠিক করা হয়েছে।**
+
+## p106 tree-তেও একই ফিক্স করা হয়েছে (rebuild নয়)
+
+- p106 tree-র LogcatTee.kt:527-এ একই `process.pid()` কল ছিল — একই reflection-only ফিক্স p106 tree-র ফাইলেও করা হয়েছে (source-only, p106 zip rebuild করা হয়নি)। পরের প্যাচ p106 tree থেকে শুরু করলেও bug-টা আর ফিরবে না (ইউজারের নিয়ম: "তোমার এখানে আপডেট করে রেখো কারন তা না হলে পরের প্যাঁচে ভূল রয়ে যাবে")।
+
+## এই zip-এ কী বদলেছে (failed zip-এর তুলনায়)
+
+- **শুধু `LogcatTee.kt` + ৩টা ডক** (CHANGES_BN.md, NOT_DONE.md, REGRESSION.md)। বাকি ১২টা ফাইল failed zip-এর (SHA 73b92d72...) সঙ্গে byte-identical — স্বাধীন audit-এ যাচাই করা হয়েছে।
+
 # Patch 107 — vivo PEM ১৫০-সেকেন্ড force-stop-এর বিরুদ্ধে Quiet Host + mediaPlayback + সেকেন্ডারি watchdog (2026-12-10)
 
 গবেষণা রিপোর্ট `research-vivo-pem-crash-2026-12-10.md`-এর Fix 16 প্রস্তাব — Rank 1 + Rank 2 + Rank 3, একটাই combined zip, Patch 106-combined-এর ওপর cumulative।

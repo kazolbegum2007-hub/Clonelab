@@ -831,18 +831,18 @@ object LogcatTee {
     }
 
     /**
-     * Patch 106 (P106-2a/c): the native pid of a java.lang.Process
-     * child. java.lang.Process.pid() is API 26+ (compileSdk 29, so
-     * it compiles); on older runtimes it throws NoSuchMethodError —
-     * caught, reflection fallback on the "pid" field. Returns -1
-     * when neither works. Never throws.
+     * Patch 106 (P106-2a/c), fixed in Patch 107-fix1: the native pid
+     * of a java.lang.Process child. Direct java.lang.Process.pid()
+     * does NOT compile against the Android compile stubs
+     * (compileSdk 29, AGP 4.0.1, Kotlin 1.4.31) — the GitHub Actions
+     * build failed with "Unresolved reference: pid" (LogcatTee.kt
+     * 842), and the old comment claiming "compileSdk 29, so it
+     * compiles" was WRONG. The ONLY path is reflection on the
+     * "pid" field, resolved by String lookup, which has no
+     * compile-time symbol to resolve — compile-safe by
+     * construction. Returns -1 when reflection fails. Never throws.
      */
     private fun logcatChildPid(process: java.lang.Process): Int {
-        try {
-            val pid = process.pid()
-            if (pid > 0L) return pid.toInt()
-        } catch (ignored: Throwable) {
-        }
         try {
             val field = process.javaClass.getDeclaredField("pid")
             field.isAccessible = true
