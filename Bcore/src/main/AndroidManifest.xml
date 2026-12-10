@@ -312,6 +312,14 @@
         tools:ignore="ProtectedPermissions" />
 
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <!-- Patch 107 (Rank 2): the mediaPlayback foreground-service
+         type needs its own permission (API 29+; normal permission,
+         granted at install). The service TYPE itself is declared in
+         the app module's manifest, not here — this module compiles
+         against SDK 28, which predates the
+         android:foregroundServiceType attribute, and aapt would
+         reject it in this file. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />

@@ -5,6 +5,7 @@ import android.app.Application
 import android.content.Context
 import com.clonelab.app.util.AppLogger
 import com.clonelab.app.util.BlackWatchdog
+import com.clonelab.app.util.CloneSessionWatchdog
 import com.clonelab.app.util.LogcatTee
 import com.clonelab.app.util.MainKeepAlive
 import com.clonelab.app.util.MemorySampler
@@ -88,5 +89,13 @@ class App : Application() {
         // processes first. Probabilistic protection, not a
         // guarantee — see NOT_DONE.md.
         MainKeepAlive.start(this)
+        // Patch 107 (Rank 3): secondary watchdog for LMK/pruner
+        // deaths only — exact-alarm chain + 15-min WorkManager
+        // periodic check, both acting only while a clone runs.
+        // Same main-process-only, never-throws rules as above.
+        // It does NOT recover from a PEM force-stop (nothing can —
+        // force-stop cancels alarms and jobs); see
+        // CloneSessionWatchdog.kt.
+        CloneSessionWatchdog.arm(this)
     }
 }

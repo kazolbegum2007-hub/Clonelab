@@ -48,6 +48,29 @@
                 <action android:name="android.intent.action.MAIN" />
             </intent-filter>
         </activity>
+
+        <!-- Patch 107 (Rank 2): MainKeepAliveService is declared in
+             the Bcore library manifest (no android:process, so it
+             runs in the main process). Re-declaring it here merges
+             the mediaPlayback foreground-service type onto that
+             declaration — this module compiles against SDK 29, which
+             has the android:foregroundServiceType attribute (API 29);
+             Bcore compiles against SDK 28 and cannot carry it. The
+             2-arg startForeground() then runs the service as a
+             mediaPlayback foreground service; vivo's own doc exempts
+             "background music playback" from restriction. -->
+        <service
+            android:name="top.niunaijun.blackbox.core.system.MainKeepAliveService"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback" />
+
+        <!-- Patch 107 (Rank 3): secondary watchdog receiver — the
+             setExactAndAllowWhileIdle chain. Fires only while a
+             clone runs (CloneSessionWatchdog); never recovers from
+             a PEM force-stop, only from LMK/pruner deaths. -->
+        <receiver
+            android:name=".util.CloneSessionCheckReceiver"
+            android:exported="false" />
     </application>
 
 </manifest>

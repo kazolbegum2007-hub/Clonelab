@@ -2,6 +2,9 @@ package top.niunaijun.blackbox.core.system;
 
 import android.app.Service;
 import android.content.Intent;
+import android.content.res.AssetFileDescriptor;
+import android.media.AudioAttributes;
+import android.media.MediaPlayer;
 import android.os.IBinder;
 import android.util.Log;
 
@@ -50,6 +53,26 @@ import top.niunaijun.blackbox.utils.compat.BuildCompat;
  * deliberately different from DaemonService's 0xDAE001 and from
  * ProxyService's host-pkg hashCode, so no service cancels or
  * replaces another's notification. START_STICKY, like the daemon.
+ *
+ * Patch 107 (Rank 2 — mediaPlayback): the service now runs as a
+ * mediaPlayback foreground service (type declared in the app
+ * module's manifest — Bcore compiles against SDK 28, which
+ * predates the android:foregroundServiceType attribute) and plays
+ * a 1-second near-silent audio loop (res/raw/silence_loop.wav:
+ * 8 kHz mono, all-zero samples, so inaudible at any volume;
+ * volume is set to 0.1 as well). vivo's own doc exempts
+ * "background music playback" from restriction, and the power
+ * manager classifies a process as "actively playing media" only
+ * when audio is actually playing — a declared type with no
+ * playback behind it is just a label. No audio focus is
+ * requested on purpose: taking focus would duck or pause the
+ * clone's own audio (Mako is a video-call app). No wake lock is
+ * acquired (the FGS itself keeps the process alive; a wake lock
+ * would itself be PEM-visible power consumption). The loop is
+ * best-effort: if the player cannot start, the service still
+ * runs as a mediaPlayback foreground service. Honest limit (see
+ * NOT_DONE.md): mediaPlayback against vivo PEM specifically is
+ * UNPROVEN — the phone test decides.
  */
 public class MainKeepAliveService extends Service {
     public static final String TAG = "MainKeepAliveService";
@@ -59,6 +82,12 @@ public class MainKeepAliveService extends Service {
     // other's notification. A fixed constant distinct from both can
     // never collide with either by construction.
     private static final int NOTIFY_ID = 0xDAE002;
+
+    // Patch 107 (Rank 2): the near-silent audio loop player. Null
+    // when the loop never started (best-effort — the service runs
+    // without it). Created once, restarted on a later
+    // onStartCommand only if it stopped; released in onDestroy.
+    private MediaPlayer audioLoopPlayer;
 
     @Override
     public IBinder onBind(Intent intent) {
@@ -77,7 +106,92 @@ public class MainKeepAliveService extends Service {
                 Log.e(TAG, "MainKeepAliveService: startForeground failed", t);
             }
         }
+        // Patch 107: start (or restart) the silent audio loop
+        // after the foreground notification is up. Never throws.
+        startAudioLoop();
         return START_STICKY;
+    }
+
+    @Override
+    public void onDestroy() {
+        // Patch 107: stop the audio loop with the service. A leaked
+        // looping player would keep the process's audio session
+        // alive after the service is gone.
+        try {
+            if (audioLoopPlayer != null) {
+                try {
+                    audioLoopPlayer.stop();
+                } catch (Throwable ignored) {
+                    // stop() throws when the player never started;
+                    // release() below is still required.
+                }
+                audioLoopPlayer.release();
+            }
+        } catch (Throwable ignored) {
+        }
+        audioLoopPlayer = null;
+        super.onDestroy();
+    }
+
+    /**
+     * Patch 107 (Rank 2): start the 1-second silent audio loop.
+     * Idempotent: a later onStartCommand (START_STICKY restart)
+     * only restarts a stopped player, never creates a second one.
+     * The asset (res/raw/silence_loop.wav) is 1 s of digital
+     * silence — all-zero samples at 8 kHz mono — so it is
+     * inaudible at any volume; the volume is set to 0.1 as well.
+     * AudioAttributes are USAGE_MEDIA / CONTENT_TYPE_MUSIC (API
+     * 21+, minSdk 21). No audio focus is requested: taking focus
+     * would duck or pause the clone's own audio. Never throws: a
+     * failed start only logs, and the service keeps running as a
+     * mediaPlayback foreground service without the loop.
+     */
+    private void startAudioLoop() {
+        if (audioLoopPlayer != null) {
+            try {
+                if (!audioLoopPlayer.isPlaying()) {
+                    audioLoopPlayer.start();
+                }
+            } catch (Throwable t) {
+                Log.e(TAG, "MainKeepAliveService: audio loop restart failed", t);
+            }
+            return;
+        }
+        MediaPlayer player = null;
+        try {
+            AssetFileDescriptor fd = getResources().openRawResourceFd(R.raw.silence_loop);
+            if (fd == null) {
+                Log.e(TAG, "MainKeepAliveService: silence_loop raw resource not found; audio loop disabled");
+                return;
+            }
+            player = new MediaPlayer();
+            player.setAudioAttributes(new AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                    .build());
+            player.setDataSource(fd.getFileDescriptor(), fd.getStartOffset(), fd.getDeclaredLength());
+            try {
+                fd.close();
+            } catch (Throwable ignored) {
+            }
+            player.setLooping(true);
+            player.setVolume(0.1f, 0.1f);
+            player.prepare();
+            player.start();
+            audioLoopPlayer = player;
+            Log.i(TAG, "Patch107 mediaPlayback audio loop started (1 s silent loop, volume 0.1, no audio focus)");
+        } catch (Throwable t) {
+            // Best-effort only: the service keeps running as a
+            // mediaPlayback foreground service without the loop.
+            Log.e(TAG, "MainKeepAliveService: audio loop failed to start; continuing without it", t);
+            if (player != null) {
+                try {
+                    player.release();
+                } catch (Throwable ignored) {
+                }
+            }
+            audioLoopPlayer = null;
+        }
     }
 
     private void showNotification() {

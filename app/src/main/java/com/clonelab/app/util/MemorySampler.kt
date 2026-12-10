@@ -12,7 +12,7 @@ import java.util.Date
 import java.util.Locale
 
 /**
- * Patch 95 (diagnostic only, not a fix): 5-second memory sampler for the
+ * Patch 95 (diagnostic only, not a fix): 60-second memory sampler for the
  * CloneLab host processes (main / :black / :pN).
  *
  * Phase 2 F3 found the memory story had ZERO measurement: no
@@ -27,13 +27,29 @@ import java.util.Locale
  *   in every process, so start() checks the own process name first.
  * - Samples only while at least one clone (:pN) process is running;
  *   idle time writes nothing, so the ring buffer holds only clone runs.
+ * - Patch 107 (Rank 1 — Quiet Host): NEVER samples while a clone is
+ *   in the foreground — the host must stay quiet exactly when the
+ *   user is inside a clone (that is when vivo PEM sees it as a
+ *   "background power-hungry" app). Sampling resumes at 60 s when a
+ *   clone runs in the background (user back in CloneLab's UI).
+ *   The interval itself went 5 s -> 60 s for the same reason; the
+ *   values are diagnostic-only anyway, and Patch 96 showed they
+ *   are frozen/buggy (MEMORY section repeats the same number).
+ * - Patch 107 (Diagnostics master toggle, user decision
+ *   2026-12-10): start() returns without starting when
+ *   Diagnostics is OFF in Settings (the same key LogcatTee
+ *   reads — one source of truth). A later start() works when the
+ *   user turns Diagnostics on; stop() ends it at once. The
+ *   export labels the off state (stale samples) instead of
+ *   looking like no clone ever ran.
  * - Never throws and never touches a crash path: any failure in a tick
  *   is swallowed, and 3 consecutive failures stop the sampler silently.
  * - Ring buffer: filesDir/diagnostics/memory.log, capped at 128 KB
- *   (oldest half dropped), ~1 hour of 5 s samples at most.
+ *   (oldest half dropped), ~6 hours of 60 s samples at most.
  */
 object MemorySampler {
-    private const val SAMPLE_INTERVAL_MS = 5000L
+    /** Patch 107 (Rank 1): was 5000L — a 5 s tick is background activity PEM counts. */
+    private const val SAMPLE_INTERVAL_MS = 60000L
     private const val FILE_NAME = "memory.log"
     private const val MAX_BYTES = 128 * 1024L
     private const val MAX_KEEP_LINES = 360
@@ -76,15 +92,20 @@ object MemorySampler {
     }
 
     /**
-     * Starts the 5 s sampler. Safe to call from App.onCreate in any
+     * Starts the 60 s sampler. Safe to call from App.onCreate in any
      * process: only the main process (process name == package name)
      * actually starts; :black and :pN return immediately. Idempotent.
+     * Patch 107 (Diagnostics master toggle): returns without
+     * starting when Diagnostics is OFF in Settings. A later
+     * start() (after the user turns Diagnostics on) works,
+     * because `running` stays false.
      */
     fun start(context: Context) {
         if (running) return
         try {
             val pkg = context.packageName
             if (!isMainProcess(context, pkg)) return
+            if (!LogcatTee.isDiagnosticsEnabled(context)) return
             appContext = context.applicationContext
             running = true
             consecutiveFailures = 0
@@ -117,8 +138,10 @@ object MemorySampler {
 
     /**
      * One sample: PSS per host process via the binder API. Writes a line
-     * only while a clone (:pN) is running. Throws on any failure; the
-     * tick wrapper swallows it.
+     * only while a clone (:pN) is running AND no clone is in the
+     * foreground (Patch 107: the host stays quiet while the user is
+     * inside a clone). Throws on any failure; the tick wrapper
+     * swallows it.
      */
     private fun sampleOnce() {
         val context = appContext ?: return
@@ -127,14 +150,23 @@ object MemorySampler {
         val list = am.runningAppProcesses ?: return
         val own = ArrayList<ActivityManager.RunningAppProcessInfo>()
         var cloneRunning = false
+        var cloneForeground = false
         for (info in list) {
             val name = info.processName ?: continue
             if (name == pkg || name.startsWith("$pkg:")) {
                 own.add(info)
-                if (name.startsWith("$pkg:p")) cloneRunning = true
+                if (name.startsWith("$pkg:p")) {
+                    cloneRunning = true
+                    // Patch 107: a foreground clone means the user
+                    // is inside it — sample nothing until the user
+                    // comes back to CloneLab's UI.
+                    if (info.importance == ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND) {
+                        cloneForeground = true
+                    }
+                }
             }
         }
-        if (!cloneRunning || own.isEmpty()) return
+        if (!cloneRunning || cloneForeground || own.isEmpty()) return
         val pids = IntArray(own.size)
         for (i in own.indices) pids[i] = own[i].pid
         // Binder API only — never /proc/meminfo (fake inside clones).
@@ -205,12 +237,20 @@ object MemorySampler {
      */
     fun exportText(context: Context): String {
         val out = StringBuilder()
-        out.append("Memory (PSS) of the CloneLab host processes, sampled every 5 s while a clone (:pN) runs — ActivityManager.getProcessMemoryInfo(), never /proc/meminfo (fake inside clones). PSS is the memory the system counts against the app group; a climbing :p0 during a login spin is the number that decides a low-memory kill. Lines carry a WARN marker the first time a :pN process crosses 800 MB / 1 GB (Patch 96).\n")
+        out.append("Memory (PSS) of the CloneLab host processes, sampled every 60 s while a clone (:pN) runs in the background — never while a clone is in the foreground (Patch 107: the host stays quiet while the user is inside a clone). ActivityManager.getProcessMemoryInfo(), never /proc/meminfo (fake inside clones). PSS is the memory the system counts against the app group; a climbing :p0 during a login spin is the number that decides a low-memory kill. Lines carry a WARN marker the first time a :pN process crosses 800 MB / 1 GB (Patch 96).\n")
         val file = File(File(context.filesDir, "diagnostics"), FILE_NAME)
         val text = try {
             if (file.exists()) file.readText(Charsets.UTF_8) else ""
         } catch (e: Exception) {
             ""
+        }
+        // Patch 107 (Diagnostics master toggle): when Diagnostics
+        // is OFF, label the section — samples below, if any, are
+        // stale (from when Diagnostics was on), and no new samples
+        // are being recorded. Without this label a stale MEMORY
+        // section looks like live data.
+        if (!LogcatTee.isDiagnosticsEnabled(context)) {
+            out.append("Diagnostics OFF (Settings toggle) — memory sampling is not running. The samples below, if any, are stale (from when Diagnostics was on); no new samples are being recorded. Turn Diagnostics on in Settings to resume sampling.\n")
         }
         if (text.isBlank()) {
             out.append("No memory samples yet — no clone has run since this build was installed, or sampling stopped (3 consecutive failures stop it silently).\n")

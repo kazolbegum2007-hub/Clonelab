@@ -15,10 +15,14 @@ import top.niunaijun.blackbox.core.system.ServiceManager
 
 /**
  * Patch 95 (diagnostic only, not a fix): host watchdog for the :black
- * server. Polls every 30 s and toasts once when the :black binder is
- * dead while a clone (:pN) is running — the silent-spin death Phase 1
- * F3 described (binderDied only nulls the service, RemoteException
- * swallowed, so the user sees nothing but a spinner).
+ * server. Polls every 120 s (Patch 107: was 30 s — a 30 s tick is
+ * background activity vivo PEM counts; the DeathRecipient fast path
+ * below still catches a :black death in milliseconds, the tick is
+ * only the backstop that retries a failed restart) and toasts once
+ * when the :black binder is dead while a clone (:pN) is running — the
+ * silent-spin death Phase 1 F3 described (binderDied only nulls the
+ * service, RemoteException swallowed, so the user sees nothing but a
+ * spinner).
  *
  * Why App-level, not MainActivity: MainActivity is paused while a
  * clone is in the foreground, so an Activity-bound poller would sleep
@@ -45,7 +49,7 @@ import top.niunaijun.blackbox.core.system.ServiceManager
  *     restartDaemon() at once, before vivo's freezer gets to the
  *     UID; the recipient is re-linked after the next successful
  *     getService().
- *  2. Backstop — the 30 s tick: where it used to toast only, it
+ *  2. Backstop — the 120 s tick: where it used to toast only, it
  *     now calls restartDaemon() on EVERY tick while :black is dead
  *     (a restart attempt can fail, e.g. background-FGS rules, so
  *     it must be retried, not once-only); the toast stays once-only.
@@ -65,7 +69,8 @@ import top.niunaijun.blackbox.core.system.ServiceManager
  * protects a running service, not a pending restart.
  */
 object BlackWatchdog {
-    private const val WATCHDOG_INTERVAL_MS = 30000L
+    /** Patch 107 (Rank 1 — Quiet Host): was 30000L. The DeathRecipient fast path still fires in milliseconds; only the retry backstop slows down. */
+    private const val WATCHDOG_INTERVAL_MS = 120000L
     private const val RELINK_DELAY_MS = 2000L
 
     private val handler = Handler(Looper.getMainLooper())
@@ -93,6 +98,16 @@ object BlackWatchdog {
                     return
                 }
                 if (isCloneRunning(context)) {
+                    // Patch 107 (Rank 3): keep the secondary
+                    // watchdog chain armed while a clone runs — it
+                    // ends by itself when no clone runs, and this
+                    // tick re-arms it when a clone starts while
+                    // main is alive. Best-effort: never break the
+                    // tick.
+                    try {
+                        CloneSessionWatchdog.arm(context)
+                    } catch (ignored: Throwable) {
+                    }
                     if (isBlackServerAlive()) {
                         linkDeathRecipient()
                         deathToastShown = false
@@ -129,7 +144,7 @@ object BlackWatchdog {
     }
 
     /**
-     * Starts the 30 s watchdog. Safe to call from App.onCreate in any
+     * Starts the 120 s watchdog. Safe to call from App.onCreate in any
      * process: only the main process (process name == package name)
      * actually starts; :black and :pN return immediately. Idempotent.
      */
@@ -143,7 +158,7 @@ object BlackWatchdog {
             deathToastShown = false
             // Patch 101: link the fast path at once, so a :black
             // death any time after startup is caught in
-            // milliseconds instead of at the next 30 s tick.
+            // milliseconds instead of at the next 120 s tick.
             linkDeathRecipient()
             handler.postDelayed(tickRunnable, WATCHDOG_INTERVAL_MS)
         } catch (e: Throwable) {
@@ -167,7 +182,7 @@ object BlackWatchdog {
      * Patch 101: foreground re-check, called from
      * MainActivity.onResume. If :black is dead when the user
      * foregrounds CloneLab, restart it at once instead of waiting
-     * for the next 30 s tick. Never throws. No-op when the
+     * for the next 120 s tick. Never throws. No-op when the
      * watchdog was never started (appContext null).
      */
     fun recheckNow() {
@@ -190,7 +205,7 @@ object BlackWatchdog {
      * :black process, which runs BlackBoxCore.doAttachBaseContext
      * and starts the daemon). One attempt only; callers retry on
      * their own schedule (death path once + 2 s re-link, tick
-     * every 30 s while dead, recheckNow on foreground). Never
+     * every 120 s while dead, recheckNow on foreground). Never
      * throws: a failed start is logged, and the AMS START_STICKY
      * path plus the next retry still apply.
      */
@@ -243,7 +258,7 @@ object BlackWatchdog {
      * activity-manager binder dies — milliseconds after the kill,
      * before vivo's freezer gets to the UID and before any AMS
      * backoff gap. Restarts :black at once, then schedules a
-     * re-link attempt (the tick re-links too, but up to 30 s
+     * re-link attempt (the tick re-links too, but up to 120 s
      * later). Never throws, never touches the UI thread
      * (no toast here — the tick owns the toast).
      */

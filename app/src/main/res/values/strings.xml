@@ -79,6 +79,11 @@
     <string name="other">Others</string>
     <string name="diagnostic_logs_title">Diagnostics / Logs</string>
     <string name="diagnostic_logs_summary">View app events, successes, failures and error details; export logs as TXT</string>
+    <string name="diagnostics_setting">Diagnostics</string>
+    <string name="diagnostics_enabled_title">Diagnostics (logcat diary + memory sampler)</string>
+    <string name="diagnostics_enabled_summary">Records CloneLab diagnostics in the background while the app runs. Keep it off normally and turn it on only when debugging — mylog still has every log line. When off, the logcat diary and memory sampler do not run; the Diagnostics export still shows hook health, gate and WebView state. Takes effect right away, no restart needed. Default off.</string>
+    <string name="tee_disable_during_clone_title">Pause logcat diary while a clone runs</string>
+    <string name="tee_disable_during_clone_summary">Stops the continuous logcat recorder while a cloned app is in the foreground, so the host stays quiet and vivo PEM is less likely to stop CloneLab. Your mylog capture still has every log line and more, but start mylog before CloneLab and keep it running. The Diagnostics export still shows hook health, gate and WebView state. Only applies while Diagnostics is on. Default on.</string>
     <string name="daemon_enable">Daemon</string>
     <string name="gms_manager">GMS Manager</string>
     <string name="jump_gms">Go to Gms Manager</string>

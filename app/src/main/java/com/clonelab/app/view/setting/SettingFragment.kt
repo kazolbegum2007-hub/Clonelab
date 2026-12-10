@@ -1,7 +1,10 @@
 package com.clonelab.app.view.setting
 
+import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import androidx.preference.Preference
 import androidx.preference.PreferenceFragmentCompat
 import androidx.preference.SwitchPreferenceCompat
@@ -10,6 +13,8 @@ import top.niunaijun.blackbox.BlackBoxCore
 import com.clonelab.app.R
 import com.clonelab.app.app.AppManager
 import com.clonelab.app.util.AppRestart
+import com.clonelab.app.util.LogcatTee
+import com.clonelab.app.util.MemorySampler
 import com.clonelab.app.util.toast
 import com.clonelab.app.view.chook.LibcHookActivity
 import com.clonelab.app.view.gms.GmsManagerActivity
@@ -37,6 +42,34 @@ class SettingFragment : PreferenceFragmentCompat() {
         xpEnable.setOnPreferenceChangeListener { _, newValue ->
             BlackBoxCore.get().isXPEnable = (newValue == true)
             askRestart()
+            true
+        }
+        // Patch 107 (Diagnostics master toggle, user decision
+        // 2026-12-10): OFF normally, ON only when debugging is
+        // needed. Unlike the switches above, this one takes
+        // effect right away — no restart: turning it ON starts
+        // the logcat tee + memory sampler at once, turning it OFF
+        // stops them. The switch persists automatically (default
+        // SharedPreferences, key "diagnostics_enabled"); the
+        // checked state is read from the persisted value by the
+        // preference itself, so no isChecked line is needed here.
+        // The start/stop runs POSTED to the main looper: this
+        // listener fires BEFORE the new value is persisted, so a
+        // direct start() would read the OLD value from the
+        // preference and no-op. Posted, it runs after the persist,
+        // and start()'s gate reads the new value correctly.
+        val diagnosticsToggle: SwitchPreferenceCompat = findPreference("diagnostics_enabled")!!
+        diagnosticsToggle.setOnPreferenceChangeListener { _, newValue ->
+            val appContext: Context = requireContext().applicationContext
+            Handler(Looper.getMainLooper()).post {
+                if (newValue == true) {
+                    LogcatTee.start(appContext)
+                    MemorySampler.start(appContext)
+                } else {
+                    LogcatTee.stop()
+                    MemorySampler.stop()
+                }
+            }
             true
         }
         //xp模块跳转

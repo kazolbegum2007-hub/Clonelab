@@ -1,23 +1,13 @@
-# Patch 106-fix2 অবস্থা — শুধু compile error ফিক্স, ফোন প্রমাণ বাকি (২০২৬-১২-১০)
+# Patch 107 অবস্থা — vivo PEM ১৫০-সেকেন্ড force-stop-এর বিরুদ্ধে Quiet Host + mediaPlayback (২০২৬-১২-১০, সংক্ষেপে)
 
-- **এই fix2 শুধু GitHub compile error ঠিক করে (`process.pid()` মুছে reflection-only করা):** 106-1 keep-alive (MainKeepAliveService.java, MainKeepAlive.kt, App.kt, AndroidManifest.xml) ছোঁয়া হয়নি, renderer instantiation পথ ছোঁয়া হয়নি, ৩০ সেকেন্ড stuck threshold ছোঁয়া হয়নি, restart বাজেট (২০ attempt) ছোঁয়া হয়নি। P106 + fix1-র regression চেকলিস্ট (নিচে) অপরিবর্তিত — Task/Credit + লগইন + ৩০ সেকেন্ড খোলা পরের run-এ আবার যাচাই করতেই হবে।
-- **(a) Gmail login:** অপ্রমাণিত (P106-র মতোই) — এই fix2 লগইন পথ ছোঁয়নি।
-- **(b) Email login:** অপ্রমাণিত (P106-র মতোই) — এই fix2 লগইন পথ ছোঁয়নি।
-- **(c) Task:** #31-তে RENDER PROVEN (P106-র মতোই) — পরের run-এ আবার রেন্ডার হতে হবে। এই fix2 renderer পথ ছোঁয়নি।
-- **(d) Credit:** #31-তে RENDER PROVEN (P106-র মতোই) — পরের run-এ আবার রেন্ডার হতে হবে। এই fix2 renderer পথ ছোঁয়নি।
-- **(e) ৩০ সেকেন্ড খোলা / main-এর বেঁচে থাকা + tee survival + compile — এই fix2-র আসল পরীক্ষা:** প্রথমে GitHub বিল্ড সবুজ হতে হবে (এই fix2-র আসল প্রমাণ — `compileCloneLab64DebugKotlin` পাস)। তারপর P106-র (e) চেক (একটাই session + keep-alive লাইন) আর fix1-র (e) চেক (restart লাইনে "attempt N of **20**", ১৪+ মিনিটে tee বেঁচে থাকে কি না) অপরিবর্তিত। বাড়তি চেক: mylog-এ `Patch106 logcat child oom_score_adj set to 0 (pid=...)` লাইন — set হলে reflection কাজ করেছে, `NOT set (child pid unknown)` হলে hidden-API ব্লক প্রমাণিত (NOT_DONE.md দেখুন)।
-- **(f) MakoGate:** #31-তে LIVE PROVEN (P106-র মতোই) — এই fix2 gate ছোঁয়নি।
-- **Patch 106-fix1 অবস্থা অপরিবর্তিত:** নিচে verbatim সংরক্ষিত — কোনো পুরনো লাইন rewrite/condense/delete করা হয়নি।
-
-# Patch 106-fix1 অবস্থা — শুধু tee budget ফিক্স, ফোন প্রমাণ বাকি (২০২৬-১২-১০)
-
-- **এই fix1 শুধু tee restart বাজেট বদলায় (MAX_TEE_RESTARTS 5 → 19, ২০ attempt):** 106-1 keep-alive (MainKeepAliveService.java, MainKeepAlive.kt, App.kt, AndroidManifest.xml) ছোঁয়া হয়নি, renderer instantiation পথ ছোঁয়া হয়নি, ৩০ সেকেন্ড stuck threshold ছোঁয়া হয়নি। P106-র regression চেকলিস্ট (নিচে) অপরিবর্তিত — Task/Credit + লগইন + ৩০ সেকেন্ড খোলা পরের run-এ আবার যাচাই করতেই হবে।
-- **(a) Gmail login:** অপ্রমাণিত (P106-র মতোই) — এই fix1 লগইন পথ ছোঁয়নি।
-- **(b) Email login:** অপ্রমাণিত (P106-র মতোই) — এই fix1 লগইন পথ ছোঁয়নি।
-- **(c) Task:** #31-তে RENDER PROVEN (P106-র মতোই) — পরের run-এ আবার রেন্ডার হতে হবে। এই fix1 renderer পথ ছোঁয়নি।
-- **(d) Credit:** #31-তে RENDER PROVEN (P106-র মতোই) — পরের run-এ আবার রেন্ডার হতে হবে।
-- **(e) ৩০ সেকেন্ড খোলা / main-এর বেঁচে থাকা + tee survival — এই fix1-র আসল পরীক্ষা:** P106-র (e) চেক (একটাই session + keep-alive লাইন) অপরিবর্তিত। বাড়তি চেক: tee stall হলে restart লাইনে "attempt N of **20**" আসে কি না; লম্বা run-এ (১৪+ মিনিট) tee বেঁচে থাকে কি না — পুরনো "gave up after 6 attempts" লাইন আর আসা উচিত নয়। বাজেট এখনো finite — ২০+ মিনিট বারবার stall হলে give-up লাইন "gave up after 20 attempts" আসবে, সেটাই তখন signal (NOT_DONE.md দেখুন)।
-- **(f) MakoGate:** #31-তে LIVE PROVEN (P106-র মতোই) — এই fix1 gate ছোঁয়নি।
+- **এই প্যাচের ফোকাস main-এর বেঁচে থাকা, renderer নয়:** P105-1 rewrite #31-তে PROVEN (Service12 → Service0, created=true ×3, পেজ রেন্ডার)। এই প্যাচ renderer instantiation পথ ছোঁয়নি — শুধু host quiet করা + mediaPlayback FGS + সেকেন্ডারি watchdog। তবু পরের instrumented run-এ Task/Credit + লগইন + ৩০ সেকেন্ড খোলা আবার যাচাই করতেই হবে।
+- **(a) Gmail login:** লগে অপ্রমাণিত — #27-তে Gmail attempt-ই নেই। এই প্যাচ লগইন পথ ছোঁয়নি।
+- **(b) Email login:** #27-তে অপ্রমাণিত (login উইন্ডো কোনো ফাইলে নেই)। এই প্যাচ লগইন পথ ছোঁয়নি।
+- **(c) Task:** **#31-তে RENDER PROVEN** (bridge standard, session 1–2: loadUrl + bridge; session 3-তে tap হয়নি)। এই প্যাচের regression চেক: পরের run-এ Task আবার রেন্ডার হতে হবে — mediaPlayback সার্ভিস Task-এর WebView পথ ছোঁয় না, কিন্তু main বেঁচে থাকলে session-ই বাঁচে।
+- **(d) Credit:** **#31-তে RENDER PROVEN** (একই bridge standard, session 1–2; Task/Credit route attribution অপ্রমাণিত)। Regression চেক (c)-র মতোই।
+- **(e) ৫+ মিনিট খোলা / main-এর বেঁচে থাকা — এই প্যাচের আসল পরীক্ষা:** #27-তে main ৭ বার মারা গেছে (WITHOUT clean shutdown ×7, PEM ১৫০-সেকেন্ড টাইমার)। এই প্যাচের ফোন-প্রমাণ: পরের run-এ **mylog-এ `"stop by com.vivo.pem"` ০ বার + একই main pid ৫ মিনিটের বেশি** + `Patch107 mediaPlayback audio loop started` লাইন। সেটা না হলে Rank 1 + Rank 2 এই ফোনে কাজ করেনি — তখন পরের ধাপ Shizuku-পরীক্ষা (NOT_DONE.md দেখুন)।
+- **(f) MakoGate:** #31-তে LIVE PROVEN (BASE-ONREQ ×20, BASEURL `https://api.matchu.app/mako/` ×77, 31/31 intercepts 23:30:15.726)। এই প্যাচ gate ছোঁয়নি।
+- **Tee pause নোট (regression চেকের জন্য):** Diagnostics ডিফল্ট OFF থাকায় diary সাধারণত বন্ধ থাকবে — এটা বাগ নয়, ডিজাইন (ইউজারের সিদ্ধান্ত)। ডিবাগিংয়ের সময় ইউজার Diagnostics ON করবেন; তখন tee চলে (batched flush), কিন্তু tee-pause সুইচ (ডিফল্ট ON) clone চলাকালে diary pause করে — clone-session-এর diary চাইলে ওই সুইচটাও OFF করতে হবে। পরের run-এর লগ-প্রমাণ mylog-এ থাকবে (CloneLab খোলার আগে চালু করতে হবে); Diagnostics export-এ tee header-এ OFF থাকলে "Diagnostics OFF" নোট, pause থাকলে `(PAUSED by Settings: ...)` দেখা যাবে, আর HOOK HEALTH / gate / WebView সেকশন আগের মতোই থাকবে। MEMORY সেকশনে Diagnostics OFF থাকলে stale/খালি লেবেল থাকবে।
 - **Patch 106 অবস্থা অপরিবর্তিত:** নিচে verbatim সংরক্ষিত — কোনো পুরনো লাইন rewrite/condense/delete করা হয়নি।
 
 # Patch 106 অবস্থা — Diagnostics #31-র প্রমাণ দিয়ে (২০২৬-১২-১০, সংক্ষেপে)

@@ -17,12 +17,43 @@
 
     </PreferenceCategory>
 
+    <PreferenceCategory app:title="@string/diagnostics_setting">
+
+        <!-- Patch 107 (Diagnostics master toggle, user decision
+             2026-12-10): OFF normally, ON only when debugging is
+             needed. Default OFF. The switch persists automatically
+             (default SharedPreferences, key
+             "diagnostics_enabled"); LogcatTee and MemorySampler
+             read the same key at start(), and SettingFragment
+             starts/stops them at once when it flips — no restart. -->
+        <SwitchPreferenceCompat
+                app:key="diagnostics_enabled"
+                app:title="@string/diagnostics_enabled_title"
+                app:summary="@string/diagnostics_enabled_summary"
+                app:defaultValue="false" />
+
+    </PreferenceCategory>
+
     <PreferenceCategory app:title="@string/other">
 
         <Preference
                 app:key="diagnostic_logs"
                 app:title="@string/diagnostic_logs_title"
                 app:summary="@string/diagnostic_logs_summary" />
+
+        <!-- Patch 107 (Rank 1): pause the logcat diary while a
+             clone runs. Default ON — mylog (started before
+             CloneLab) still has every log line and more, and the
+             Diagnostics export still shows hook health, gate and
+             WebView state. Only applies while Diagnostics is on.
+             Persists automatically (default SharedPreferences);
+             LogcatTee reads it every 10 s, so flipping it takes
+             effect within seconds, no restart. -->
+        <SwitchPreferenceCompat
+                app:key="tee_disable_during_clone"
+                app:title="@string/tee_disable_during_clone_title"
+                app:summary="@string/tee_disable_during_clone_summary"
+                app:defaultValue="true" />
 
         <Preference
                 android:key="gms_manager"
