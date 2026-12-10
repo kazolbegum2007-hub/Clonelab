@@ -136,6 +136,14 @@
     <string name="user_profile_location_set">Default location: %1$s, %2$s</string>
     <string name="user_profile_choose_on_map">Choose on map</string>
     <string name="user_profile_clear_location">Clear</string>
+    <string name="user_profile_city">City</string>
+    <string name="user_profile_city_none">No city picked</string>
+    <string name="user_profile_city_hint">Pick a city to set the default location. Picking a city does not change the country or timezone.</string>
+    <string name="user_profile_custom_location">Custom location</string>
+    <string name="user_profile_latitude_hint">Latitude, e.g. 23.8103</string>
+    <string name="user_profile_longitude_hint">Longitude, e.g. 90.4125</string>
+    <string name="user_profile_apply_location">Apply</string>
+    <string name="user_profile_location_invalid">Enter a valid latitude (-90 to 90) and longitude (-180 to 180).</string>
     <string name="user_profile_save">Save</string>
     <string name="user_profile_skip">Skip</string>
     <string name="user_profile_reset">Reset to system defaults</string>

@@ -1,3 +1,50 @@
+# Patch 108 — জয়স্টিক সরানো + শহরের লোকেশন পিকার (2026-12-10)
+
+**একটাই combined zip** — এই zip-এ Patch 108-এর সবকিছু আছে (৬ ফাইল: ৪টা কোড/রিসোর্স + ২টা ডক); আলাদা fix-only zip নয় (ইউজারের নিয়ম: একটার মধ্যে সব থাকবে)। Patch 107-এর ওপর cumulative — Patch 107 আগে install থাকতে হবে।
+
+## ইউজারের কথা (2026-12-10 21:11)
+- "শুধু জয়স্টিক রিমুভ করতে" — Mako-র Message ট্যাবের উপরে-ডানে ভাসা ধূসর গোল জয়স্টিকটা (CloneLab-এর ফেক-লোকেশন rocker) সরাতে হবে।
+- "লোকেশন অনেক স্মুথ করতে — ধরো বাংলাদেশের বিভিন্ন জায়গায় ও জেনো লোকেশন দিতে পারি বা অন্য কোনো দেশের ক্ষেত্রে ও — এখন তো শুধু দেশ সিলেক্ট হয়" — এখন প্রোফাইলে দেশ সিলেক্ট করলে শুধু রাজধানীর লোকেশন বসে (BD → ঢাকা); শহরের নামে বেছে নেওয়ার উপায় নেই।
+
+## Part 1 — জয়স্টিক সরানো (RockerManager.kt)
+- `RockerManager.init()` এখন শুরুতেই `return` করে — float view তৈরি হয় না, activity callback রেজিস্টার হয় না। `BlackBoxLoader.kt:125`-এর কল এখন harmless no-op।
+- **ফেক লোকেশন অপরিবর্তিত** — `BLocationManager` ছোঁয়া হয়নি; ফেক লোকেশন এখন প্রোফাইল স্ক্রিন থেকেই সেট হয়। `RockerView.java`, `EnFloatView.kt`, `view_float_rocker.xml` মোছা হয়নি (অব্যবহৃত পড়ে আছে — ফিচার ফেরাতে চাইলে আবার চালু করা যাবে)। `changeLocation()` ও `initFloatView()` ফাইলেই আছে (initFloatView এখন unused — শুধু warning)।
+- `Activity` ও `Log` import সরানো হয়েছে (আর ব্যবহৃত হয় না)।
+
+## Part 2 — শহরের লোকেশন পিকার (UserProfileActivity.kt + layout + strings)
+- প্রোফাইল স্ক্রিনের Default location সেকশনে নতুন দুটো জিনিস:
+  - **City স্পিনার** — "No city picked" (কিছু করে না) + বাংলাদেশের ৯ শহর (ঢাকা, চট্টগ্রাম, সিলেট, খুলনা, রাজশাহী, বরিশাল, রংপুর, ময়মনসিংহ, কক্সবাজার) + বিশ্বের ১২ শহর (নিউ ইয়র্ক, লস অ্যাঞ্জেলেস, লন্ডন, প্যারিস, দুবাই, সিঙ্গাপুর, টোকিও, সিডনি, টরন্টো, মুম্বাই, দিল্লি, করাচি)। শহর পিক করলে শুধু লোকেশন (lat/lng) বদলায় — দেশ বা টাইমজোন ছোঁয়া হয় না।
+  - **Custom lat/lng ইনপুট** — দুটো নম্বর ফিল্ড + Apply বাটন। যেকোনো জায়গার coordinates টাইপ করে Apply করলেই লোকেশন বসে। ভুল ইনপুট (খালি, অ-সংখ্যা, NaN/Infinity, lat ±90-এর বাইরে, lng ±180-এর বাইরে) হলে toast দেখিয়ে কিছুই বদলায় না।
+- **গার্ড:** স্পিনারের `citySpinnerReady` গার্ড (country স্পিনারের মতোই) — স্ক্রিন লোডের সময় stored location কখনো ওভাররাইট হয় না। stored location কোনো প্রিসেট শহরের সঙ্গে হুবহু মিললে সেই শহর সিলেক্ট দেখায়, নইলে "No city picked"।
+- **সিঙ্ক:** শহর পিক / কাস্টম Apply / ম্যাপ পিকার / দেশ পিক / Clear — সব পথেই location text, city স্পিনার, custom ফিল্ড তিনটে সিঙ্ক থাকে। Clear করলে স্পিনার "No city picked"-এ ফেরে, ফিল্ড খালি হয়।
+- **সেভ অপরিবর্তিত:** `pendingLatitude`/`pendingLongitude` আগের মতোই সেভ হয়, আর বিদ্যমান `applyDefaultLocationToUser` কল নতুন default সব অ্যাপে পৌঁছে দেয়। দেশ পিকের `if (pendingLatitude == null || pendingLongitude == null)` শর্ত অপরিবর্তিত — হাতে বাছা শহর/custom লোকেশন দেশ পিক দিয়ে ওভাররাইট হয় না।
+- ৮টি নতুন ইংরেজি স্ট্রিং (`user_profile_city` ইত্যাদি) — অ্যাপের UI ইংরেজি বলেই ইংরেজি; কোনো পুরনো স্ট্রিং বদলানো হয়নি।
+
+## এই zip-এ কী আছে (৬ ফাইল)
+1. `app/src/main/java/com/clonelab/app/app/rocker/RockerManager.kt`
+2. `app/src/main/java/com/clonelab/app/view/profile/UserProfileActivity.kt`
+3. `app/src/main/res/layout/activity_user_profile.xml`
+4. `app/src/main/res/values/strings.xml`
+5. `CHANGES_BN.md` (এই ফাইল)
+6. `NOT_DONE.md`
+
+## যাচাই (স্ক্যান + স্বাধীন audit)
+- স্বাধীন audit **PASS, ০ blocker** (৮টা nit — সবই warning/কসমেটিক স্তরের, NOT_DONE.md দেখুন)।
+- `diff -rq` p107 বনাম p108: ঠিক ৪টা কোড/রিসোর্স ফাইলই আলাদা (ডক ২টা আলাদা)।
+- Unescaped apostrophe: ৩টি strings.xml-এ ০টি। নতুন স্ট্রিংয়ে apostrophe নেই। ("Cox's Bazar" Kotlin সোর্সে — Kotlin স্ট্রিংয়ে apostrophe বৈধ।)
+- Kotlin post-1.4 API: নতুন কোডে ০টি। Java 9+ API: `Process.pid()` ০টি।
+- ২১টি শহরের coordinates brief-এর সঙ্গে প্রোগ্রাম দিয়ে মিলিয়ে যাচাই — ভুল/বাদ/বাড়তি নেই।
+- লেআউটের ৭৮টি `@string/` রেফারেন্সের সবই strings.xml-এ আছে — ০ missing। ViewBinding id (citySpinner, latitudeEdit, longitudeEdit, applyLocationButton) লেআউটের id-র সঙ্গে মিলেছে।
+- **কম্পাইল VM-এ হয়নি** (java/gradle/Android SDK নেই) — কম্পাইল পাস হয়েছে বলে দাবি করা হচ্ছে না। প্রমাণ একমাত্র GitHub Actions বিল্ড সবুজ হওয়া।
+
+## ফোন-টেস্ট (যা করতে হবে)
+1. zip আপলোড → GitHub Actions green হওয়া পর্যন্ত অপেক্ষা → install।
+2. Mako খোলো — Message ট্যাবে উপরে-ডানের ধূসর গোল জয়স্টিক **আর দেখা যাবে না**।
+3. CloneLab-এ প্রোফাইল স্ক্রিন খোলো → Default location সেকশনে City স্পিনার থেকে **Chittagong** বেছে → Save করো।
+4. Mako খোলো — Mako-র লোকেশন এখন **চট্টগ্রাম** (22.3569, 91.7832) দেখাবে, Washington DC নয়।
+5. আবার প্রোফাইল স্ক্রিনে গিয়ে custom lat/lng-এ **23.8103 / 90.4125** (ঢাকা) টাইপ করে Apply → Save → Mako-তে ঢাকা দেখাবে।
+6. (ঐচ্ছিক) ভুল মান টাইপ করে Apply (যেমন lat 100) — invalid toast আসবে, লোকেশন বদলাবে না।
+
 # Patch 107-fix1 — GitHub Actions build failure: `process.pid()` Unresolved reference (2026-12-10)
 
 **একটাই combined zip** — এই zip-এ পুরো Patch 107 (১৬ ফাইল) + এই ফিক্স আছে; আলাদা fix-only zip নয় (ইউজারের নিয়ম: একটার মধ্যে সব থাকবে)।

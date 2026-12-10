@@ -1,8 +1,6 @@
 package com.clonelab.app.app.rocker
 
-import android.app.Activity
 import android.app.Application
-import android.util.Log
 import android.view.Gravity
 import android.widget.FrameLayout
 import android.widget.RelativeLayout
@@ -31,34 +29,13 @@ object RockerManager {
     private const val Eb = 6356725     //   极半径 
 
     fun init(application: Application?, userId: Int) {
-
-        if (application == null || !BLocationManager.isFakeLocationEnable()) {
-            return
-        }
-
-        val enFloatView = initFloatView()
-
-        if (enFloatView is EnFloatView) {
-            enFloatView.setListener { angle: Float, distance: Float ->
-                changeLocation(distance, angle, application.packageName,userId)
-            }
-        }
-
-
-        application.registerActivityLifecycleCallbacks(object : BaseActivityLifecycleCallback {
-
-            override fun onActivityStarted(activity: Activity) {
-                super.onActivityStarted(activity)
-                FloatingView.get().attach(activity)
-            }
-
-            override fun onActivityStopped(activity: Activity) {
-                super.onActivityStopped(activity)
-                FloatingView.get().detach(activity)
-            }
-
-        })
-
+        // Patch 108: the location joystick is removed. The fake
+        // location is set from the profile screen instead, so no
+        // float view is created and no activity callbacks are
+        // registered. BLocationManager is untouched. The float
+        // view code below (initFloatView) is kept unused so the
+        // feature can return later.
+        return
     }
 
     private fun initFloatView(): FloatingMagnetView? {

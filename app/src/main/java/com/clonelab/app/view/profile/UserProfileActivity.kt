@@ -170,6 +170,11 @@ class UserProfileActivity : LoadingActivity() {
     private var countrySpinnerReady = false
     private var lastAppliedCountry: String? = null
 
+    // Patch 108: guards the city spinner the same way — it fires
+    // once when the screen loads, and that first selection must
+    // not overwrite the stored location.
+    private var citySpinnerReady = false
+
     private val languageOptions = listOf(
         null to "System default",
         "en" to "English",
@@ -294,6 +299,42 @@ class UserProfileActivity : LoadingActivity() {
         "PH" to CountryDefaults("en", "Asia/Singapore", "63", 10, 9, 9, 14.5995, 120.9842)
     )
 
+    // Patch 108: city presets for the default fake location.
+    // The first entry is null ("No city picked") and does nothing
+    // — it keeps the current location. Picking a city sets ONLY
+    // the latitude/longitude, never the country or timezone.
+    // Bangladesh first, then world cities.
+    private data class CityPreset(
+        val name: String,
+        val latitude: Double,
+        val longitude: Double
+    )
+
+    private val cityOptions: List<CityPreset?> = listOf(
+        null,
+        CityPreset("Dhaka, Bangladesh", 23.8103, 90.4125),
+        CityPreset("Chittagong, Bangladesh", 22.3569, 91.7832),
+        CityPreset("Sylhet, Bangladesh", 24.8949, 91.8687),
+        CityPreset("Khulna, Bangladesh", 22.8456, 89.5403),
+        CityPreset("Rajshahi, Bangladesh", 24.3745, 88.6042),
+        CityPreset("Barisal, Bangladesh", 22.7010, 90.3535),
+        CityPreset("Rangpur, Bangladesh", 25.7439, 89.2752),
+        CityPreset("Mymensingh, Bangladesh", 24.7471, 90.4203),
+        CityPreset("Cox's Bazar, Bangladesh", 21.4272, 92.0058),
+        CityPreset("New York, USA", 40.7128, -74.0060),
+        CityPreset("Los Angeles, USA", 34.0522, -118.2437),
+        CityPreset("London, UK", 51.5074, -0.1278),
+        CityPreset("Paris, France", 48.8566, 2.3522),
+        CityPreset("Dubai, UAE", 25.2048, 55.2708),
+        CityPreset("Singapore, Singapore", 1.3521, 103.8198),
+        CityPreset("Tokyo, Japan", 35.6762, 139.6503),
+        CityPreset("Sydney, Australia", -33.8688, 151.2093),
+        CityPreset("Toronto, Canada", 43.6532, -79.3832),
+        CityPreset("Mumbai, India", 19.0760, 72.8777),
+        CityPreset("Delhi, India", 28.6139, 77.2090),
+        CityPreset("Karachi, Pakistan", 24.8607, 67.0011)
+    )
+
     // Screen presets the clone reports instead of the phone's real
     // resolution and density. The first entry is System default (the
     // real screen); the rest are common Android resolutions with
@@ -337,6 +378,25 @@ class UserProfileActivity : LoadingActivity() {
         // not translated strings. Selection is read in
         // saveAndFinish by position (0 = HTTP, 1 = SOCKS).
         setupSpinner(viewBinding.proxyTypeSpinner, listOf("HTTP", "SOCKS"))
+        // Patch 108: city presets. The listener is assigned here
+        // but stays guarded (citySpinnerReady) until the stored
+        // location has been loaded and the initial selection made
+        // below, so loading the screen never changes the location.
+        setupSpinner(
+            viewBinding.citySpinner,
+            cityOptions.map { it?.name ?: getString(R.string.user_profile_city_none) }
+        )
+        viewBinding.citySpinner.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: android.view.View?, position: Int, id: Long) {
+                if (!citySpinnerReady) return
+                val city = cityOptions[position] ?: return
+                pendingLatitude = city.latitude
+                pendingLongitude = city.longitude
+                updateLocationText()
+            }
+
+            override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {}
+        }
         // Patch 22 fields (operator name, fake-SIM summary, scan
         // networks) — built here so they exist before any field is
         // populated or any country pick can fill them.
@@ -379,6 +439,10 @@ class UserProfileActivity : LoadingActivity() {
         pendingLatitude = settings.locationLatitude
         pendingLongitude = settings.locationLongitude
         updateLocationText()
+        // Patch 108: the initial city selection above (inside
+        // updateLocationText) ran while guarded, so the stored
+        // location is untouched. City picks count from here on.
+        citySpinnerReady = true
         viewBinding.androidIdEdit.setText(settings.androidId ?: "")
         // Patch 73: stored Firebase Installation ID. Empty means
         // the ID is derived from the Android ID above at clone
@@ -542,6 +606,10 @@ class UserProfileActivity : LoadingActivity() {
             pendingLongitude = null
             updateLocationText()
         }
+        // Patch 108: typed latitude/longitude. updateLocationText
+        // above also resets the city spinner to "No city picked"
+        // and clears the custom fields on Clear.
+        viewBinding.applyLocationButton.setOnClickListener { applyCustomLocation() }
         viewBinding.saveButton.setOnClickListener { saveAndFinish() }
         viewBinding.skipButton.setOnClickListener { skipAndFinish() }
         viewBinding.resetButton.setOnClickListener {
@@ -629,6 +697,59 @@ class UserProfileActivity : LoadingActivity() {
         } else {
             getString(R.string.user_profile_location_not_set)
         }
+        // Patch 108: keep the two other location inputs in sync
+        // with the pending location, whichever way it changed
+        // (city pick, map picker, country pick, clear, reset).
+        updateCustomLocationEdits()
+        syncCitySpinnerToLocation()
+    }
+
+    // Patch 108: shows the pending coordinates in the custom
+    // latitude/longitude fields, or clears them when no location
+    // is set. Called from updateLocationText only, so it never
+    // overwrites text the user is typing mid-edit.
+    private fun updateCustomLocationEdits() {
+        viewBinding.latitudeEdit.setText(pendingLatitude?.toString() ?: "")
+        viewBinding.longitudeEdit.setText(pendingLongitude?.toString() ?: "")
+    }
+
+    // Patch 108: selects the preset city whose coordinates exactly
+    // match the pending location, or "No city picked" when the
+    // location is unset or is not a preset city. The guard is held
+    // off while selecting, so this never triggers a location change.
+    private fun syncCitySpinnerToLocation() {
+        val wasReady = citySpinnerReady
+        citySpinnerReady = false
+        viewBinding.citySpinner.setSelection(cityIndexForLocation(pendingLatitude, pendingLongitude))
+        citySpinnerReady = wasReady
+    }
+
+    private fun cityIndexForLocation(latitude: Double?, longitude: Double?): Int {
+        if (latitude == null || longitude == null) return 0
+        val index = cityOptions.indexOfFirst {
+            it != null && it.latitude == latitude && it.longitude == longitude
+        }
+        return if (index >= 0) index else 0
+    }
+
+    // Patch 108: applies the typed latitude/longitude. Both fields
+    // must parse as finite numbers in range; anything else (empty,
+    // text, NaN, Infinity, out of range) shows the invalid-input
+    // toast and changes nothing — it never clears the location.
+    private fun applyCustomLocation() {
+        val latitude = viewBinding.latitudeEdit.text.toString().trim().toDoubleOrNull()
+        val longitude = viewBinding.longitudeEdit.text.toString().trim().toDoubleOrNull()
+        if (latitude == null || longitude == null ||
+            latitude.isNaN() || latitude.isInfinite() ||
+            longitude.isNaN() || longitude.isInfinite() ||
+            latitude !in -90.0..90.0 || longitude !in -180.0..180.0
+        ) {
+            toast(getString(R.string.user_profile_location_invalid))
+            return
+        }
+        pendingLatitude = latitude
+        pendingLongitude = longitude
+        updateLocationText()
     }
 
     private fun openMapPicker() {
