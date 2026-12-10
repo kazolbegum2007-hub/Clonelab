@@ -367,6 +367,16 @@
             android:exported="false"
             android:process="@string/black_box_service_name" />
 
+        <!-- Patch 106 (P106-1): main-process keep-alive foreground
+             service. Deliberately NO android:process attribute: the
+             default process is the MAIN process, which is the whole
+             point (DaemonService above runs in :black and protects
+             only :black). Started from App.onCreate via
+             MainKeepAlive.start(). -->
+        <service
+            android:name="top.niunaijun.blackbox.core.system.MainKeepAliveService"
+            android:exported="false" />
+
         <activity
             android:name=".app.LauncherActivity"
             android:excludeFromRecents="true"

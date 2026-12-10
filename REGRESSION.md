@@ -1,3 +1,14 @@
+# Patch 106 অবস্থা — Diagnostics #31-র প্রমাণ দিয়ে (২০২৬-১২-১০, সংক্ষেপে)
+
+- **এই প্যাচের ফোকাস main-এর বেঁচে থাকা, renderer নয়:** P105-1 rewrite #31-তে PROVEN (Service12 → Service0, created=true ×3, পেজ রেন্ডার)। এই প্যাচ renderer instantiation পথ ছোঁয়নি — শুধু additive foreground service + tee diagnostic। তবু পরের instrumented run-এ Task/Credit + লগইন + ৩০ সেকেন্ড খোলা আবার যাচাই করতেই হবে।
+- **(a) Gmail login:** লগে অপ্রমাণিত — #31-তে Gmail attempt-ই নেই। এই প্যাচ লগইন পথ ছোঁয়নি।
+- **(b) Email login:** #31-তে অপ্রমাণিত (coverage gap — login উইন্ডো কোনো ফাইলে নেই; #28-এ NIM LOGINED আর #30-এ proceed-ই লগইনের প্রমাণ)। এই প্যাচ লগইন পথ ছোঁয়নি।
+- **(c) Task:** **#31-তে RENDER PROVEN** (bridge standard, session 1–2: loadUrl + bridge; session 3-তে tap হয়নি)। এই প্যাচের regression চেক: পরের run-এ Task আবার রেন্ডার হতে হবে — keep-alive service Task-এর WebView পথ ছোঁয় না, কিন্তু main বেঁচে থাকলে session-ই বাঁচে।
+- **(d) Credit:** **#31-তে RENDER PROVEN** (একই bridge standard, session 1–2; Task/Credit route attribution অপ্রমাণিত)। Regression চেক (c)-র মতোই।
+- **(e) ৩০ সেকেন্ড খোলা / main-এর বেঁচে থাকা — এই প্যাচের আসল পরীক্ষা:** #31-তে রান ~৬ মিনিট ২২ সেকেন্ড চলেছে, FATAL real ০ — কিন্তু main ৩ বার মারা গেছে (WITHOUT clean shutdown ×3, session 1→2→3)। এই প্যাচের ফোন-প্রমাণ: পরের run-এ **একটাই session** পুরো টেস্ট জুড়ে (WITHOUT clean shutdown ০ বার) + `Patch106 main-process keep-alive service started` লাইন। সেটা না হলে 106-1 কাজ করেনি — তখন adj-200 সুরক্ষা এই ফোনে যথেষ্ট নয় বলে ধরে নিতে হবে।
+- **(f) MakoGate:** #31-তে LIVE PROVEN (BASE-ONREQ ×20, BASEURL `https://api.matchu.app/mako/` ×77, 31/31 intercepts 23:30:15.726)। এই প্যাচ gate ছোঁয়নি।
+- **Patch 105-fix1 অবস্থা অপরিবর্তিত:** নিচে verbatim সংরক্ষিত — কোনো পুরনো লাইন rewrite/condense/delete করা হয়নি।
+
 # Patch 105-fix1 অবস্থা — শুধু ডক/নিট ফিক্স, ফোন প্রমাণ বাকি (২০২৬-১২-০৯)
 
 - **এই fix1 P105-1/2/3-র আচরণ বদলায় না (nit 5–6 ছাড়া):** nit 5 (watchdogStarted reset) আর nit 6 (stop-এর পর heartbeat গার্ড) ছাড়া বাকি ৫টা nit শুধু ডক/কমেন্ট সংশোধন। P105-র ফোন-টেস্ট চেকলিস্ট (CHANGES_BN.md P105) অপরিবর্তিত — Task/Credit রেন্ডার, `created=true binder=non-null`, heartbeat প্রতি ১০ সেকেন্ডে — এখনো ফোন প্রমাণ বাকি।

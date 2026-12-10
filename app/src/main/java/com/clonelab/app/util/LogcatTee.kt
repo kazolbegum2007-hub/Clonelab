@@ -84,7 +84,7 @@ import java.io.OutputStreamWriter
  * no exit line. So the P104-4 loop cannot be the repair for a stuck read — a second,
  * concurrent watchdog is needed that watches PROGRESS, not thread life: it emits a
  * heartbeat log line every 10 s (LogcatTeeHeartbeat, kept by the filter below) and, if no
- * heartbeat has been seen back for 120 s while `running` is true, destroys the logcat
+ * heartbeat has been seen back for 30 s while `running` is true, destroys the logcat
  * child — which forces readLine() to EOF/throw, so the P104-4 loop restarts the attempt
  * and logs it. A heartbeat the tee itself logs proves the stream flows even when the app
  * is idle (an idle app legitimately produces no kept lines, so "no kept line" alone can
@@ -111,14 +111,14 @@ object LogcatTee {
      * below, so each heartbeat also lands in the diary as proof the
      * tee was alive then). A heartbeat not seen back within
      * HEARTBEAT_STUCK_AFTER_MS means the stream is stuck, not idle:
-     * 12 missed heartbeats is far beyond any GC pause or buffer-dump
+     * 3 missed heartbeats is far beyond any GC pause or buffer-dump
      * backlog, and an idle app still logs its own heartbeat. After a
      * forced destroy the watchdog waits at least
      * STUCK_DESTROY_QUIET_MS before acting again, so a destroy that
      * did not unblock readLine() cannot spam the diary.
      */
     private const val WATCHDOG_POLL_MS = 10000L
-    private const val HEARTBEAT_STUCK_AFTER_MS = 120000L
+    private const val HEARTBEAT_STUCK_AFTER_MS = 30000L
     private const val STUCK_DESTROY_QUIET_MS = 60000L
     /** Tag of the watchdog heartbeat log line (also a KEEP entry). */
     private const val HEARTBEAT_TAG = "LogcatTeeHeartbeat"
@@ -395,6 +395,17 @@ object LogcatTee {
         // candidate cause for a silent-but-live child). The drain
         // discards everything; logcat writes nothing useful there.
         currentLogcatProcess = process
+        // Patch 106 (P106-2a): the logcat child is a component-less
+        // process spawned by Runtime.exec — the system pushes it to
+        // a high (cached) oom_adj, and #31's tee stalled within
+        // seconds of every start while main kept writing heartbeats.
+        // Best-effort: write a low oom_score_adj (0 — the lowest an
+        // unprivileged process may write; negative needs
+        // CAP_SYS_RESOURCE) so the child is no longer first in line
+        // for the killer. Never throws, never breaks the tee: a
+        // failed write is one debug line, and the tee runs exactly
+        // as before.
+        lowerLogcatChildOomScore(process)
         stuckDestroyIssued = false
         val stderrThread = Thread({
             try {
@@ -505,6 +516,84 @@ object LogcatTee {
     }
 
     /**
+     * Patch 106 (P106-2a/c): the native pid of a java.lang.Process
+     * child. java.lang.Process.pid() is API 26+ (compileSdk 29, so
+     * it compiles); on older runtimes it throws NoSuchMethodError —
+     * caught, reflection fallback on the "pid" field. Returns -1
+     * when neither works. Never throws.
+     */
+    private fun logcatChildPid(process: java.lang.Process): Int {
+        try {
+            val pid = process.pid()
+            if (pid > 0L) return pid.toInt()
+        } catch (ignored: Throwable) {
+        }
+        try {
+            val field = process.javaClass.getDeclaredField("pid")
+            field.isAccessible = true
+            val value = field.get(process)
+            if (value is Number) return value.toInt()
+        } catch (ignored: Throwable) {
+        }
+        return -1
+    }
+
+    /**
+     * Patch 106 (P106-2a): best-effort low oom_score_adj for the
+     * logcat child — one debug line per attempt (success or
+     * failure), never throws. The line goes to logcat only (Log.d,
+     * not the diary — no KEEP substring matches it, so the tee
+     * cannot re-ingest its own line); the next audit reads it from
+     * mylog / system logcat.
+     */
+    private fun lowerLogcatChildOomScore(process: java.lang.Process) {
+        try {
+            val pid = logcatChildPid(process)
+            if (pid <= 0) {
+                Log.d("LOGCAT_TEE", "Patch106 logcat child oom_score_adj NOT set (child pid unknown)")
+                return
+            }
+            try {
+                File("/proc/" + pid + "/oom_score_adj").writeText("0", Charsets.UTF_8)
+                Log.d("LOGCAT_TEE", "Patch106 logcat child oom_score_adj set to 0 (pid=" + pid + ")")
+            } catch (e: Throwable) {
+                Log.d("LOGCAT_TEE", "Patch106 logcat child oom_score_adj NOT set (pid=" + pid + ": " + (e.message ?: e.javaClass.simpleName) + ")")
+            }
+        } catch (ignored: Throwable) {
+        }
+    }
+
+    /**
+     * Patch 106 (P106-2c): "pid=... state=X oom_score=N" for a
+     * logcat child, or why it could not be read. /proc/pid/stat is
+     * "pid (comm) state ..." — comm may contain spaces/parens, so
+     * the state char is parsed from the LAST ')'. State meanings:
+     * T = stopped/frozen (vivo fast_freezer uses SIGSTOP), R/S =
+     * running/sleeping, Z = zombie. Never throws.
+     */
+    private fun describeLogcatChild(process: java.lang.Process): String {
+        val pid = logcatChildPid(process)
+        if (pid <= 0) return "pid=unknown (pid() and reflection both failed)"
+        val stat = try {
+            File("/proc/" + pid + "/stat").readText(Charsets.UTF_8)
+        } catch (e: Throwable) {
+            ""
+        }
+        val state = if (stat.isEmpty()) {
+            "?"
+        } else {
+            val closeParen = stat.lastIndexOf(')')
+            if (closeParen >= 0 && closeParen + 2 < stat.length) stat.substring(closeParen + 2, closeParen + 3) else "?"
+        }
+        val oomScore = try {
+            File("/proc/" + pid + "/oom_score").readText(Charsets.UTF_8).trim()
+        } catch (e: Throwable) {
+            "?"
+        }
+        return "pid=" + pid + " state=" + state + " oom_score=" + oomScore
+    }
+
+    /**
      * Patch 105 (P105-3): the liveness watchdog. Runs on its own
      * daemon thread, concurrently with the tee — this is the whole
      * point: the P104-4 exit-watchdog lives inside runTee(), which
@@ -567,6 +656,18 @@ object LogcatTee {
                     }
                     AppLogger.warning("LOGCAT_TEE", "Patch105 Diary tee restarted (stuck: no heartbeat seen for "
                             + waitedSec + " s; destroying logcat child to force a restart)")
+                    // Patch 106 (P106-2c): BEFORE destroying, capture
+                    // the stuck child's state — the next audit must be
+                    // able to PROVE or REFUTE the freeze hypothesis
+                    // (#31: tee stalled within seconds of every start
+                    // while main kept writing heartbeats). state=T
+                    // means frozen (SIGSTOP), R/S running/sleeping,
+                    // Z zombie; oom_score shows how deep in the kill
+                    // queue the child already was.
+                    val child = currentLogcatProcess
+                    if (child != null) {
+                        AppLogger.warning("LOGCAT_TEE", "Patch106 logcat child state at destroy: " + describeLogcatChild(child))
+                    }
                     try {
                         currentLogcatProcess?.destroy()
                     } catch (ignored: Throwable) {
@@ -589,7 +690,7 @@ object LogcatTee {
      */
     fun exportText(context: Context): String {
         val out = StringBuilder()
-        out.append("Continuous filtered logcat, from app open — every line below was written to this file the moment it appeared, flushed per line, so a crash loses nothing already written. Own UID only (Android does not let an app read other apps' logs). The Pine File.exists/isDirectory storm is excluded by design; kept: crashes, FATAL, process deaths this UID can see, Chromium (cr_*) + WebView + ChildProcessService lines, loadUrl, MakoGate, the LibraryProcessType collision, Patch 100: cr_JniAndroid + \"Crashing due to uncaught Java exception\" + \"Service not registered\". System-server lines (am_proc_died, am_kill, PEM force-stop) are NOT visible to any app and can only come from a full logcat capture (adb / mylog). Cap: 4 MB per file, current + previous = 8 MB max; the file is never wiped on launch. Patch 105: BActivityThread \"Unable to instantiate service\" / ClassNotFoundException / SandboxedProcessService lines are kept too, and the watchdog heartbeat (LogcatTeeHeartbeat, one line per 10 s) proves the tee was alive — a heartbeat older than 120 s with \"running: yes\" means the stream is stuck, and the watchdog destroys the logcat child and restarts (see the \"Patch105 Diary tee restarted\" line).\n")
+        out.append("Continuous filtered logcat, from app open — every line below was written to this file the moment it appeared, flushed per line, so a crash loses nothing already written. Own UID only (Android does not let an app read other apps' logs). The Pine File.exists/isDirectory storm is excluded by design; kept: crashes, FATAL, process deaths this UID can see, Chromium (cr_*) + WebView + ChildProcessService lines, loadUrl, MakoGate, the LibraryProcessType collision, Patch 100: cr_JniAndroid + \"Crashing due to uncaught Java exception\" + \"Service not registered\". System-server lines (am_proc_died, am_kill, PEM force-stop) are NOT visible to any app and can only come from a full logcat capture (adb / mylog). Cap: 4 MB per file, current + previous = 8 MB max; the file is never wiped on launch. Patch 105: BActivityThread \"Unable to instantiate service\" / ClassNotFoundException / SandboxedProcessService lines are kept too, and the watchdog heartbeat (LogcatTeeHeartbeat, one line per 10 s) proves the tee was alive — a heartbeat older than 30 s with \"running: yes\" means the stream is stuck, and the watchdog destroys the logcat child and restarts (see the \"Patch105 Diary tee restarted\" line). Patch 106: the stuck threshold is 30 s (was 120 s), and the watchdog logs the logcat child's /proc state (state char + oom_score) at destroy time, so the next audit can tell whether the stall was a freeze.\n")
         out.append("Tee running now: ").append(if (running) "yes" else "no")
         // Patch 105 (P105-3): "running: yes" alone lied in #28/#29
         // (stuck thread, running=true, zero lines) — so the header

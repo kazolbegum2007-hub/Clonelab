@@ -1,3 +1,44 @@
+# Patch 106 — main process keep-alive + tee hardening (2026-12-10)
+
+Diagnostics #31-তে main process ৩ বার মারা গেছে ("previous session ended WITHOUT clean shutdown", main 8369 → 12272 → 14621, ~২.৫ মিনিট পরপর) — কোনো Java crash ছাড়া (FATAL real = 0)। সিস্টেম kill, কোড crash নয়। কারণের শ্রেণি প্রমাণিত: ভয়াবহ memory pressure (CloneLab TOTAL 903.6 MB; ৭টার বেশি অন্য অ্যাপ LMK-kill; :black pruner-এ ৬ বার, oom_adj 200-তেও) + guest (Mako) foreground থাকলে main background/cached হয় (mylog L5100 `am_app_frozen [0,10843,com.clonelab.app,from fast_freezer]`) — freeze → kill → অ্যাপ উধাও → ইউজার আবার খোলে → নতুন session। খুনির নাম (pruner না LMK না PEM) এই লগে নেই — কিন্তু ফিক্সটা নামের ওপর নির্ভর করে না: তিনজনই cached/background process আগে মারে।
+
+## Verify-first gate — build-এর আগে যাচাই (পাস করেছে)
+
+কোড বানানোর আগে tree থেকে যাচাই করা হয়েছে — main-এর সত্যিই কোনো foreground সুরক্ষা ছিল না, তাই mechanism refuted হয়নি:
+- **DaemonService চলে :black-এ:** `Bcore/src/main/AndroidManifest.xml:361-363` (`android:process="@string/black_box_service_name"`, strings.xml:3 `":black"`) — আর `BlackBoxCore.java:146-156`-এ শুধু `isServerProcess()` হলে start হয়। ওর foreground service শুধু :black-কে বাঁচায়।
+- **Main process-এ কোনো foreground service চলে না:** সব `startForeground()` কল — DaemonService.java:72 (:black) আর ProxyService.java:96 (:pN stub); সব `startForegroundService()` কল — BlackBoxCore.java:151 (DaemonService) আর BlackWatchdog.kt:206 (DaemonService restart)। App manifest-এ service declaration ০টা। একমাত্র main-process service ProxyVpnService (কোনো android:process নেই) — কিন্তু ওটা শুধু per-clone proxy VPN চালু হলে চলে; #31-তে Proxy: (none), তাই চলছিল না।
+
+## 106-1 — main-process keep-alive (core)
+
+- **নতুন সার্ভিস `MainKeepAliveService.java`** (Bcore, DaemonService-এর আয়না): একই `.blackbox_core` চ্যানেল (BlackBoxCore.initNotificationManager আগেই বানায়), একই launcher icon, title + text, ongoing, START_STICKY। Notification id **0xDAE002** — DaemonService-র 0xDAE001 আর ProxyService-র host-pkg hashCode থেকে ইচ্ছাকৃতভাবে আলাদা, যাতে কেউ কারো notification cancel/replace করতে না পারে। Text-এ "(main process)" লেখা, যাতে ইউজার দুটো notification আলাদা করতে পারে।
+- **Manifest-এ declare** (Bcore AndroidManifest.xml, DaemonService-র পাশে) — ইচ্ছাকৃতভাবে **কোনো `android:process` নেই**: default process-ই main process, সেটাই পুরো point।
+- **Start `MainKeepAlive.start(this)`** — App.onCreate-এ, MemorySampler/LogcatTee/BlackWatchdog-র পাশে। Helper `MainKeepAlive.kt` (app util): main-process-only gate (প্রথমে `BlackBoxCore.get().isMainProcess()` — doAttachBaseContext-এ /proc দিয়ে হিসাব করা, ActivityManager race নেই; fallback LogcatTee-র ActivityManager চেক), idempotent, কখনো throw করে না। সফল start-এ একটা AppLogger INFO লাইন (`KEEP_ALIVE`, "Patch106 main-process keep-alive service started via ...")। ব্যর্থ start-এ (vivo Android 16-এ ForegroundServiceStartNotAllowedException আসতে পারে — নামটা এখানে লেখা যায় না, compileSdk 29, ক্লাসটা API 31) একটা জোরালো AppLogger FAILURE লাইন, startup ভাঙে না — অ্যাপ চলে, শুধু main আগের মতোই killable থাকে।
+- **ফল:** main perceptible adj (~200)-এ থাকে, cached (~900)-এ নয় — pruner/LMK cached process আগে মারে। **সৎ সীমা:** foreground service গ্যারান্টি নয়, সম্ভাবনা বাড়ায় — :black-কে pruner adj 200-তেও #31-তে ৬ বার মেরেছে। PEM force-stop বা user swipe-away-এর বিরুদ্ধে কিছু করে না।
+- **UX খরচ (জেনে রাখা):** এখন CloneLab-র দুটো persistent notification থাকবে (daemon + main keep-alive) — text আলাদা বলে চেনা যায়।
+
+## 106-2 — tee hardening (LogcatTee.kt, একই root-cause family)
+
+- **(a) logcat child-এর oom_score_adj "0" লেখা হয়** exec-এর পরপরই (best-effort, কখনো throw করে না): child component-less process, system ওকে cached adj-এ ঠেলে দেয়; #31-তে tee প্রতিটা start-এর কয়েক সেকেন্ডের মধ্যেই stall করেছে, অথচ main heartbeat লিখেই যাচ্ছিল। "0" হলো unprivileged process-এর লেখা সর্বনিম্ন (negative-এ CAP_SYS_RESOURCE লাগে)। প্রতি attempt-এ একটা Log.d লাইন (সফল/ব্যর্থ — mylog/system logcat-এ দেখা যাবে; diary-তে নয়, কারণ KEEP substring মেলে না — tee নিজের লাইন নিজে খেতে পারে না)।
+- **(b) stuck threshold 120 s → 30 s** (heartbeat ১০ সেকেন্ডই আছে — ৩টা missed heartbeat): P105-3 watchdog এখন ৩০ সেকেন্ডে fire করবে। STUCK_DESTROY_QUIET_MS ৬০ সেকেন্ড অপরিবর্তিত (destroy spam ঠেকায়)। P105 NOT_DONE-র judgment-call আইটেম বদলে গেছে: ৩০ সেকেন্ডে buffer-dump backlog-এ spurious restart বেশি হতে পারে — harmless (নতুন attempt আবার buffer dump করে, কিছু হারায় না)।
+- **(c) watchdog destroy-এর আগে child-এর /proc state লগ হয়:** `Patch106 logcat child state at destroy: pid=... state=T oom_score=...` (AppLogger WARNING, diary-তে) — state char `/proc/<pid>/stat` field 3 থেকে (শেষ `)`-এর পর — comm-এ space/paren থাকতে পারে), oom_score `/proc/<pid>/oom_score` থেকে। T = stopped/frozen (vivo fast_freezer SIGSTOP ব্যবহার করে), R/S = running/sleeping, Z = zombie। পরের audit-এ এই লাইন freeze hypothesis প্রমাণ বা refute করবে।
+
+## যাচাই (এই VM-এ যা করা হয়েছে — কম্পাইল নয়)
+- Pristine fix1 tree নতুন করে বানানো হয়েছে (base + patch 96–105-fix1) আর P106 tree-র সঙ্গে `diff -rq` করা হয়েছে: **ঠিক ৫টা ফাইলই বদলেছে, আর কিছু নয়** — ২টা নতুন (MainKeepAliveService.java, MainKeepAlive.kt) + ৩টা edited (AndroidManifest.xml, App.kt, LogcatTee.kt)। ০ .apk, ০ vcam ফাইল।
+- Gate যাচাই: উপরে (manifest process + সব startForeground/startForegroundService call site)।
+- Brace/paren/bracket ব্যালান্স (string/comment বাদ দিয়ে গোনা) — ৪/৪ কোড ফাইল ঠিক। Manifest XML parse OK।
+- Kotlin ≤1.4 স্ক্যান: নতুন/বদলানো Kotlin কোডে post-1.4 API ০টা (`.lowercase()` ০টা)। কোনো strings.xml ছোঁয়া হয়নি (apostrophe স্ক্যান লাগেনি)।
+- Import/call-site হাতে যাচাই: নতুন Java ফাইলের ৭টা import-ই ব্যবহৃত (DaemonService-র মতোই); Kotlin helper-এর ৭টা import-ই ব্যবহৃত; `startForegroundService`/`startService` (Context, 1-arg Intent), `AppLogger.info/failure`, `BlackBoxCore.get().isMainProcess()` (public, 0-arg), `java.lang.Process.pid()` (API 26+, compileSdk 29), `File.writeText/readText` (kotlin.io, default import) — সব signature মিলেছে। `R.drawable.ic_launcher` Bcore res-এ আছে (drawable/ic_launcher.png)। `FOREGROUND_SERVICE` permission আগেই declared (Bcore manifest:314)।
+- **Parse/balance যাচাই compile যাচাই নয়** — এই VM-এ JDK/SDK/NDK নেই, তাই কম্পাইল করা হয়নি। আসল প্রমাণ GitHub Actions-এর সবুজ বিল্ড + ফোনের instrumented run।
+
+## ফাইল তালিকা (Patch 106, cumulative — Patch 105-fix1 tree-র ওপর)
+- `Bcore/src/main/java/top/niunaijun/blackbox/core/system/MainKeepAliveService.java` (নতুন, ১০২ লাইন, 106-1)
+- `Bcore/src/main/AndroidManifest.xml` (2197 → 2207 লাইন, service declare)
+- `app/src/main/java/com/clonelab/app/util/MainKeepAlive.kt` (নতুন, ১০৩ লাইন, 106-1 starter)
+- `app/src/main/java/com/clonelab/app/app/App.kt` (79 → 92 লাইন, start call)
+- `app/src/main/java/com/clonelab/app/util/LogcatTee.kt` (643 → 744 লাইন, 106-2a/b/c)
+- `CHANGES_BN.md` (4440 → 4481 লাইন), `NOT_DONE.md` (1102 → 1114 লাইন), `REGRESSION.md` (199 → 210 লাইন) (এই ডকগুলো)
+- ০ .apk, ০ vcam ফাইল।
+
 # Patch 105-fix1 — P105-র ৭টা minor/nit ঠিক করা (2026-12-09)
 
 P105 audit-এ ৭টা minor/nit ইচ্ছাকৃতভাবে ঠিক করা হয়নি; ইউজার "কেন ঠিক করোনি" জিজ্ঞেস করে সবগুলো ঠিক করতে বলেছেন। এই fix1 শুধু ওই ৭টাই ঠিক করে — P105-1/2/3-র আচরণ (nit 5–6 ছাড়া) ছোঁয়া হয়নি।

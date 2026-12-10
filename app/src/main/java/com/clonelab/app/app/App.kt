@@ -6,6 +6,7 @@ import android.content.Context
 import com.clonelab.app.util.AppLogger
 import com.clonelab.app.util.BlackWatchdog
 import com.clonelab.app.util.LogcatTee
+import com.clonelab.app.util.MainKeepAlive
 import com.clonelab.app.util.MemorySampler
 
 /**
@@ -75,5 +76,17 @@ class App : Application() {
         // MainActivity-bound poller would sleep while a clone is in
         // the foreground). Same main-process-only, never-throws rules.
         BlackWatchdog.start(this)
+        // Patch 106 (P106-1): main-process keep-alive foreground
+        // service. Same main-process-only, never-throws rules as the
+        // sampler/tee/watchdog above: only the main process starts
+        // it, :black / :pN return immediately. Diagnostics #31: main
+        // died 3 times (system kills under memory pressure) while a
+        // guest was foreground — main was background/cached with NO
+        // foreground service at all (DaemonService protects only
+        // :black). The service keeps main at perceptible adj
+        // instead of cached, so the pruner / LMK kill cached
+        // processes first. Probabilistic protection, not a
+        // guarantee — see NOT_DONE.md.
+        MainKeepAlive.start(this)
     }
 }
