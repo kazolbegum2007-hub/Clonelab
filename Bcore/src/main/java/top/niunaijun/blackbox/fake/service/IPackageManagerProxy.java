@@ -245,9 +245,39 @@ public class IPackageManagerProxy extends BinderInvocationStub {
             // caller still gets null. The fall-through below consults
             // the virtual PM, whose host branch returns the REAL host
             // record (BPackageManagerService.getPackageInfo).
+            // Patch 109 (OnePlus Nord CE 2 Lite, Android 14): the deny
+            // now applies only AFTER the clone bind completes
+            // (isInit). Before that, the only caller asking about the
+            // host package is the FRAMEWORK itself during stub-process
+            // bind — ActivityThread.handleBindApplication's preload-
+            // fonts step queries getApplicationInfo(hostPkg,
+            // GET_META_DATA) through this proxy and dereferences
+            // info.metaData with NO null check, so the R25 null was a
+            // guaranteed FATAL on OxygenOS Android 14 (every clone
+            // launch died in :p0 bind, App info/Close dialog, clone
+            // never started). Pre-bind there is no clone app to hide
+            // the host from, so the query is answered directly from
+            // the real PM (same method.invoke pattern as the Patch 90
+            // WebView exemption below — no binder round-trip to the
+            // :black server during framework bind). Once bind
+            // completes (mBoundApplication set, before clone
+            // providers/Application run) the deny is exactly as
+            // before — clone-runtime hiding unchanged on every
+            // Android version.
             if (BlackBoxCore.getHostPkg().equals(packageName) && !isChromiumInitCaller()) {
-                Slog.d(TAG, "R25 deny getPackageInfo (host package): " + packageName);
-                return null;
+                if (!BActivityThread.currentActivityThread().isInit()) {
+                    try {
+                        Object real = method.invoke(who, args);
+                        if (real != null) {
+                            return real;
+                        }
+                    } catch (Throwable ignored) {
+                        // Fall through to the normal chain below.
+                    }
+                } else {
+                    Slog.d(TAG, "R25 deny getPackageInfo (host package): " + packageName);
+                    return null;
+                }
             }
             // Patch 90 (PRIMARY FIX — Diagnostics #25): WebView provider
             // packages NEVER get a virtual or fake record. Patch 89
@@ -556,9 +586,28 @@ public class IPackageManagerProxy extends BinderInvocationStub {
             // as GetPackageInfo; Chromium's AwContents init queries
             // the embedding package, and a null ApplicationInfo
             // there breaks WebView init the same way.
+            // Patch 109 (OnePlus Nord CE 2 Lite, Android 14): same
+            // isInit gate as GetPackageInfo above — THIS is the query
+            // that crashed: framework preload-fonts in
+            // handleBindApplication calls getApplicationInfo(hostPkg,
+            // GET_META_DATA) before the clone bind, and reads
+            // info.metaData without a null check. Pre-bind the query
+            // is answered directly from the real PM; after bind the
+            // deny stands exactly as before.
             if (BlackBoxCore.getHostPkg().equals(packageName) && !isChromiumInitCaller()) {
-                Slog.d(TAG, "R25 deny getApplicationInfo (host package): " + packageName);
-                return null;
+                if (!BActivityThread.currentActivityThread().isInit()) {
+                    try {
+                        Object real = method.invoke(who, args);
+                        if (real != null) {
+                            return real;
+                        }
+                    } catch (Throwable ignored) {
+                        // Fall through to the normal chain below.
+                    }
+                } else {
+                    Slog.d(TAG, "R25 deny getApplicationInfo (host package): " + packageName);
+                    return null;
+                }
             }
             ApplicationInfo applicationInfo = BlackBoxCore.getBPackageManager().getApplicationInfo(packageName, flags, BActivityThread.getUserId());
             if (applicationInfo != null) {
