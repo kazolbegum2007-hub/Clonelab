@@ -253,7 +253,7 @@ object MemorySampler {
             out.append("Diagnostics OFF (Settings toggle) — memory sampling is not running. The samples below, if any, are stale (from when Diagnostics was on); no new samples are being recorded. Turn Diagnostics on in Settings to resume sampling.\n")
         }
         if (text.isBlank()) {
-            out.append("No memory samples yet — no clone has run since this build was installed, or sampling stopped (3 consecutive failures stop it silently).\n")
+            out.append("No memory samples recorded — sampling only writes every 60 s while a clone runs in the BACKGROUND (never while a clone is in the foreground, Patch 107), so a foreground-only session, a background window under 60 s, Diagnostics being off, or 3 consecutive sampler failures all leave this empty. This does NOT prove no clone ran — see Hook audit/LiveTrace above.\n")
         } else {
             out.append(text)
         }

@@ -151,7 +151,7 @@
     <string name="user_profile_phone_number_hint">會顯示給詢問電話號碼的應用。留空則表示沒有號碼。</string>
     <string name="user_profile_phone_number_hint_short">例如 +8801712345678</string>
     <string name="user_profile_wifi_ssid">Wi-Fi 網路名稱（SSID）</string>
-    <string name="user_profile_wifi_ssid_hint">留空則為 BlackBox_Wifi。</string>
+    <string name="user_profile_wifi_ssid_hint">留空則使用派生的 BD-Home-xxxx 名稱。</string>
     <string name="user_profile_wifi_ssid_hint_short">例如 MyWifi</string>
     <string name="user_profile_invalid_meid">MEID 必須是 14 位十六進位字元（0-9，a-f）。</string>
     <string name="user_profile_invalid_imsi">IMSI 必須是 15 位數字。</string>

@@ -97,10 +97,7 @@ public final class Patch111NetworkCallbackHook {
         hookWifiGetter("getSSID", new WifiValue() {
             @Override
             public Object get() {
-                String ssid = VirtualUserSettings.getSsid();
-                if (ssid == null || ssid.isEmpty()) {
-                    ssid = "BlackBox_Wifi";
-                }
+                String ssid = VirtualUserSettings.fakeSavedSsid(); // Patch 112: no BlackBox_Wifi tell
                 // WifiInfo.getSSID() returns the quoted form.
                 return "\"" + ssid + "\"";
             }

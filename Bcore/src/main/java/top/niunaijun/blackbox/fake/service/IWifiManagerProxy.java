@@ -138,10 +138,7 @@ public class IWifiManagerProxy extends BinderInvocationStub {
             BRWifiInfo.get(wifiInfo)._set_mMacAddress(mac);
             // Per-user network name from the profile when set, otherwise
             // the long-standing fake name.
-            String ssid = VirtualUserSettings.getSsid();
-            if (ssid == null || ssid.isEmpty()) {
-                ssid = "BlackBox_Wifi";
-            }
+            String ssid = VirtualUserSettings.fakeSavedSsid(); // Patch 112: no BlackBox_Wifi tell
             BRWifiInfo.get(wifiInfo)._set_mWifiSsid(BRWifiSsid.get().createFromAsciiEncoded(ssid));
             // Patch 111 item 2: deterministic per-profile signal
             // values (the real link speed / frequency / RSSI are

@@ -223,7 +223,7 @@
     <string name="user_profile_phone_number_hint">Shown to apps that ask for the phone number. Empty means no number.</string>
     <string name="user_profile_phone_number_hint_short">e.g. +8801712345678</string>
     <string name="user_profile_wifi_ssid">Wi-Fi network name (SSID)</string>
-    <string name="user_profile_wifi_ssid_hint">Empty means BlackBox_Wifi.</string>
+    <string name="user_profile_wifi_ssid_hint">Empty means a derived BD-Home-xxxx style name.</string>
     <string name="user_profile_wifi_ssid_hint_short">e.g. MyWifi</string>
     <string name="user_profile_invalid_meid">MEID must be 14 hex characters (0-9, a-f).</string>
     <string name="user_profile_invalid_imsi">IMSI must be 15 digits.</string>

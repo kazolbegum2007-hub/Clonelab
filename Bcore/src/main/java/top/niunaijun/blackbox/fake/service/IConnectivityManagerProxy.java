@@ -664,10 +664,7 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
         }
         try {
             WifiInfo wifiInfo = (WifiInfo) transport;
-            String ssid = VirtualUserSettings.getSsid();
-            if (ssid == null || ssid.isEmpty()) {
-                ssid = "BlackBox_Wifi";
-            }
+            String ssid = VirtualUserSettings.fakeSavedSsid(); // Patch 112: no BlackBox_Wifi tell
             BRWifiInfo.get(wifiInfo)._set_mBSSID(
                     VirtualUserSettings.fakeScanBssid(0));
             BRWifiInfo.get(wifiInfo)._set_mMacAddress(

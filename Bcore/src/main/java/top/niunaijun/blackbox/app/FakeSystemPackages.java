@@ -21,7 +21,7 @@ import java.util.Locale;
  *   different answer from the installer name;
  * - com.facebook.katana read EMPTY (correct — see below).
  *
- * What is faked (only these three — never the calling app's own
+ * What is faked (these four since Patch 112 added Chrome — never the calling app's own
  * package, which is never one of these names):
  * - com.google.android.webview — always. VersionName is the
  *   Chrome version parsed out of the profile's own WebView user
@@ -61,6 +61,7 @@ public final class FakeSystemPackages {
     public static final String WEBVIEW_PACKAGE = "com.google.android.webview";
     public static final String VENDING_PACKAGE = "com.android.vending";
     public static final String GMS_PACKAGE = "com.google.android.gms";
+    public static final String CHROME_PACKAGE = "com.android.chrome";
 
     /** Fallback WebView version when the UA cannot be parsed (a real WebView release). */
     private static final String FALLBACK_WEBVIEW_VERSION = "124.0.6562.72";
@@ -95,6 +96,20 @@ public final class FakeSystemPackages {
                         : webViewVersionCode(parts[2], parts[3]);
                 return build(packageName, version, versionCode,
                         "/system/app/WebViewGoogle/WebViewGoogle.apk",
+                        ApplicationInfo.FLAG_SYSTEM);
+            }
+            if (CHROME_PACKAGE.equals(packageName)) {
+                // Patch 112: Chrome version follows the UA Chrome
+                // token (same machinery as WebView) instead of the
+                // generic hash fake (1.2.89-style), which disagreed
+                // with the profile user agent.
+                String version = webViewVersion();
+                int[] parts = parseChromeVersion(version);
+                int versionCode = parts == null
+                        ? webViewVersionCode(6562, 72)
+                        : webViewVersionCode(parts[2], parts[3]);
+                return build(packageName, version, versionCode,
+                        "/product/app/Chrome/Chrome.apk",
                         ApplicationInfo.FLAG_SYSTEM);
             }
             if (VENDING_PACKAGE.equals(packageName)) {

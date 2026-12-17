@@ -171,7 +171,7 @@
     <string name="user_profile_phone_number_hint">会显示给询问电话号码的应用。留空则表示没有号码。</string>
     <string name="user_profile_phone_number_hint_short">例如 +8801712345678</string>
     <string name="user_profile_wifi_ssid">Wi-Fi 网络名称（SSID）</string>
-    <string name="user_profile_wifi_ssid_hint">留空则为 BlackBox_Wifi。</string>
+    <string name="user_profile_wifi_ssid_hint">留空则使用派生的 BD-Home-xxxx 名称。</string>
     <string name="user_profile_wifi_ssid_hint_short">例如 MyWifi</string>
     <string name="user_profile_invalid_meid">MEID 必须是 14 位十六进制字符（0-9，a-f）。</string>
     <string name="user_profile_invalid_imsi">IMSI 必须是 15 位数字。</string>

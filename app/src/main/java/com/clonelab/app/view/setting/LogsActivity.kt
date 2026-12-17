@@ -24,6 +24,7 @@ import top.niunaijun.blackbox.app.LiveTrace
 import top.niunaijun.blackbox.app.PersonaConsistency
 import top.niunaijun.blackbox.app.ProfileFakeCheck
 import top.niunaijun.blackbox.app.VirtualUserSettings
+import top.niunaijun.blackbox.fake.frameworks.BLocationManager
 
 class LogsActivity : AppCompatActivity() {
     private lateinit var logText: TextView
@@ -508,7 +509,7 @@ class LogsActivity : AppCompatActivity() {
         out.append("=== CLONELAB IDENTITY — what clones see ===\n")
         out.append("Values the hooks report for each virtual user, computed with the same rules the engine uses.\n")
         out.append("Device identity: per-user fakes from Patch 24 — the lines below are what the ro.* property hook, the serial proxy and the /proc + /sys file redirects report (model, brand, device, manufacturer, product, build id, fingerprint, serial). Direct Build.* field reads now see the profile values inside each clone process (Patch 34 reflection write — BuildFields.apply() at clone start); this Diagnostics screen runs in the host process, so IT still sees the real phone's Build fields (see the \"Build fields\" line per user).\n")
-        out.append("Also NOT faked: public IP. Firebase ID (Patch 72/73) and advertising ID (Patch 71/85) ARE faked per user inside clones (stored profile value or derived); this host Diagnostics process cannot read the clone-side values back, so they are not measured here. Native ro.* property reads ARE faked (Patch 26 native hook + Pine hook). Camera characteristics are faked per profile model (Patch 32); sensor inventory and values are faked per profile model (Patch 35 — native sensor reads and calibration fingerprints are not); camera/mic content is no longer faked (removed in Patch 44). Tap \"Persona check\" to cross-check every channel against the one persona — MATCH proves the channels agree, not that a server accepts them.\n\n")
+        out.append("Also NOT faked: public IP. Firebase ID (Patch 72/73) and advertising ID (Patch 71/85) ARE faked per user inside clones (stored profile value or derived); this host process cannot read them back directly, but clone-side recording is first-serve only, not every serve: Patch71.Gaid served / Patch72.Firebase served LiveTrace lines are written on the first serve of each distinct value and only while LiveTrace tracing was on (the HookHealth fake.GaidId / fake.FirebaseId rows likewise record first serve / value change), Pine.FirebaseMessaging.getToken / Pine.FirebaseAnalytics.getAppInstanceId Hook-audit lines are first-seen/source-change (LiveTrace repeats only while tracing is on), and the legacy FirebaseInstanceId.getToken path serves the same fake token with no recording at all; absence of such a line does NOT prove the app never asked or does not bundle the class. Native ro.* property reads ARE faked (Patch 26 native hook + Pine hook). Camera characteristics are faked per profile model (Patch 32); sensor inventory and values are faked per profile model (Patch 35 — native sensor reads and calibration fingerprints are not); camera/mic content is no longer faked (removed in Patch 44). Tap \"Persona check\" to cross-check every channel against the one persona — MATCH proves the channels agree, not that a server accepts them.\n\n")
         val userIds = try {
             BlackBoxCore.get().getUsers().map { it.id }.sorted()
         } catch (e: Throwable) {
@@ -606,7 +607,7 @@ class LogsActivity : AppCompatActivity() {
             val phoneNumber = VirtualUserSettings.effectiveLine1Number()
             out.append("Phone number: ").append(if (phoneNumber.isNullOrEmpty()) "(none)" else phoneNumber)
                 .append(if (s.phoneNumber != null) " (from profile)" else " (auto per-user)").append("\n")
-            out.append("Wi-Fi SSID: ").append(s.wifiSsid ?: "BlackBox_Wifi").append("\n")
+            out.append("Wi-Fi SSID: ").append(s.wifiSsid ?: VirtualUserSettings.fakeSavedSsid()).append("\n")
             val operator = VirtualUserSettings.effectiveOperatorCode(s.countryCode, s.imsi, s.configured)
             // Operator name: the stored override when set, else the
             // name for the selected country from the operator table.
@@ -790,6 +791,98 @@ class LogsActivity : AppCompatActivity() {
                 .append(if (s.timezoneId != null && s.countryCode != null) (if (tzMatches) " (matches country)" else " (DIFFERS from country)") else "")
                 .append(" | operator ").append(s.countryCode ?: "(none)")
                 .append(" → ").append(gpsVerdict).append("\n")
+            // Patch 113: per-app fake-location state. The lines
+            // above show only the stored profile point, but what a
+            // clone actually gets is decided per app
+            // (BLocationManager pattern + stored point, the same
+            // state the Fake Location screen edits): CLOSE_MODE
+            // means the clone gets REAL GPS while the display
+            // above still shows the profile point, and a stale
+            // OWN/GLOBAL point delivers a different point than
+            // the one shown. Read-only; built in a temp builder
+            // so a read failure leaves the old display intact
+            // (plus the unavailable note) instead of half a list.
+            try {
+                val perApp = StringBuilder()
+                val installedApps = BlackBoxCore.get().getInstalledApplications(0, userId)
+                if (installedApps.isEmpty()) {
+                    perApp.append("Per-app fake location: (no clone apps installed for this user)\n")
+                } else {
+                    var ownCount = 0
+                    var globalCount = 0
+                    var offCount = 0
+                    var otherCount = 0
+                    val detail = StringBuilder()
+                    for (app in installedApps) {
+                        val pkg = app.packageName
+                        val pattern = BLocationManager.get().getPattern(userId, pkg)
+                        if (pattern == BLocationManager.CLOSE_MODE) {
+                            offCount++
+                            detail.append("WARNING per-app fake location OFF for ").append(pkg)
+                                .append(" (CLOSE_MODE) -> clone gets REAL GPS; the profile point above is NOT delivered to this app\n")
+                        } else if (pattern == BLocationManager.OWN_MODE) {
+                            ownCount++
+                            val own = BLocationManager.get().getLocation(userId, pkg)
+                            detail.append("Per-app fake location: ").append(pkg).append(" OWN_MODE")
+                            if (own == null) {
+                                detail.append(" but no point stored -> no fake location delivered (last-known null, no updates; real GPS is not used while fake location is on)\n")
+                            } else {
+                                detail.append(" point ").append(own.latitude)
+                                    .append(", ").append(own.longitude)
+                                if (effLat != null && effLon != null) {
+                                    if (own.latitude != effLat || own.longitude != effLon) {
+                                        detail.append(" (DIFFERS from profile point ")
+                                            .append(effLat).append(", ").append(effLon)
+                                            .append(" above — this per-app point is what the clone gets)")
+                                    } else {
+                                        detail.append(" (matches profile point above)")
+                                    }
+                                } else {
+                                    detail.append(" (profile has no point — this per-app point is what the clone gets)")
+                                }
+                                detail.append("\n")
+                            }
+                        } else if (pattern == BLocationManager.GLOBAL_MODE) {
+                            globalCount++
+                            val global = BLocationManager.get().getGlobalLocation()
+                            detail.append("Per-app fake location: ").append(pkg).append(" GLOBAL_MODE")
+                            if (global == null) {
+                                detail.append(" but no global point stored -> no fake location delivered (last-known null, no updates; real GPS is not used while fake location is on)\n")
+                            } else {
+                                detail.append(" global point ").append(global.latitude)
+                                    .append(", ").append(global.longitude)
+                                if (effLat != null && effLon != null) {
+                                    if (global.latitude != effLat || global.longitude != effLon) {
+                                        detail.append(" (DIFFERS from profile point ")
+                                            .append(effLat).append(", ").append(effLon)
+                                            .append(" above — this global point is what the clone gets)")
+                                    } else {
+                                        detail.append(" (matches profile point above)")
+                                    }
+                                } else {
+                                    detail.append(" (profile has no point — this global point is what the clone gets)")
+                                }
+                                detail.append("\n")
+                            }
+                        } else {
+                            otherCount++
+                            detail.append("Per-app fake location: ").append(pkg)
+                                .append(" unknown pattern ").append(pattern)
+                                .append(" -> fake location counts as ON but no point is delivered (last-known null, no updates)\n")
+                        }
+                    }
+                    perApp.append("Per-app fake location: ").append(installedApps.size)
+                        .append(" clone app(s): ").append(ownCount).append(" OWN, ")
+                        .append(globalCount).append(" GLOBAL, ").append(offCount).append(" OFF")
+                    if (otherCount > 0) {
+                        perApp.append(", ").append(otherCount).append(" unknown-pattern")
+                    }
+                    perApp.append("\n").append(detail)
+                }
+                out.append(perApp)
+            } catch (e: Throwable) {
+                out.append("Per-app fake location: (unavailable — per-app state could not be read; the profile point above may not be what every clone gets)\n")
+            }
             // Patch 28: per-user accounts (accounts-<userId>.conf) — names
             // never shown, only count + types.
             try {
@@ -963,8 +1056,11 @@ class LogsActivity : AppCompatActivity() {
         }
         // Cross-user block: any value shared by two users is a MISMATCH
         // — android_id, local IP, MAC and Widevine device ID must all
-        // differ per user. Firebase/GAID/public IP are not checked
-        // here: Diagnostics cannot measure them (NOT_DONE.md).
+        // differ per user. Firebase/GAID are recorded clone-side
+        // only on first serve / first-seen (see the identity header
+        // above; legacy getToken is not recorded at all) and are
+        // not cross-compared here; public IP cannot be measured
+        // from Diagnostics.
         out.append("--- Cross-user check ---\n")
         val crossChecks = listOf(
             "android_id" to seenAndroidIds,

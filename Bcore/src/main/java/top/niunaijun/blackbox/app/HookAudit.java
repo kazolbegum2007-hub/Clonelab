@@ -25,7 +25,6 @@ import top.niunaijun.blackbox.BlackBoxCore;
 import top.niunaijun.blackbox.core.GmsCore;
 import top.niunaijun.blackbox.core.env.AppSystemEnv;
 import top.niunaijun.blackbox.fake.frameworks.BLocationManager;
-import top.niunaijun.blackbox.utils.Md5Utils;
 import top.niunaijun.blackbox.utils.compat.ParceledListSliceCompat;
 
 /**
@@ -201,6 +200,13 @@ public class HookAudit {
         add("getBondedDevices");
         add("getAddress");
         add("getName");
+        // Patch 113: bonded-device name delivery —
+        // BluetoothDevice.getName()/getAlias() delegate to these
+        // IBluetooth methods, which IBluetoothProxy now answers
+        // with the fake bonded name for the fake bonded address.
+        add("getRemoteName");
+        add("getRemoteAlias");
+        add("getRemoteAliasWithAttribution");
 
         // Location — ILocationManagerProxy. getLastKnownLocation has no such
         // method on the modern ILocationManager AIDL (Audit 7: DEAD) but is
@@ -528,20 +534,15 @@ public class HookAudit {
                 || "Android".equals(s)) {
             return true;
         }
-        // The shared md5(hostPkg) fallback the telephony hooks return
-        // for IMEI/MEID/IMSI when no profile value is set: a fixed
-        // fake, not the real identifier.
-        try {
-            String hostPkg = BlackBoxCore.getHostPkg();
-            if (hostPkg != null) {
-                String fallback = Md5Utils.md5(hostPkg);
-                if (fallback != null && fallback.equalsIgnoreCase(s)) {
-                    return true;
-                }
-            }
-        } catch (Throwable ignored) {
-            // Fall through to false.
-        }
+        // Patch 113: the shared md5(hostPkg) value is deliberately
+        // NOT recognised as a fixed fake any more. It was the old
+        // IPhoneSubInfoProxy fallback for unset IMEI/MEID/IMSI —
+        // identical for every user and different from the per-user
+        // derived values Diagnostics displays. Those hooks now use
+        // effectiveImei()/effectiveMeid()/effectiveImsi(), so if
+        // the shared MD5 ever appears again it is a regression and
+        // must classify REAL (matchesProfile above already failed),
+        // not hide as FAKE.
         return false;
     }
 
@@ -570,11 +571,8 @@ public class HookAudit {
                 if (s == null) {
                     return false;
                 }
-                String ssid = VirtualUserSettings.getSsid();
+                String ssid = VirtualUserSettings.fakeSavedSsid();
                 if (ssid != null && !ssid.isEmpty() && s.contains(ssid)) {
-                    return true;
-                }
-                if (s.contains("BlackBox_Wifi")) {
                     return true;
                 }
                 String mac = VirtualUserSettings.effectiveMacAddress();
@@ -618,7 +616,7 @@ public class HookAudit {
                     || "getLine1NumberForSubscriber".equals(method)
                     || "getLine1Number".equals(method)
                     || "getMsisdnForSubscriber".equals(method)) {
-                return equalsAny(s, VirtualUserSettings.getPhoneNumber());
+                return equalsAny(s, VirtualUserSettings.effectiveLine1Number()); // Patch 112: migrated/derived value
             }
             // SIM serial (ICCID) — derived from the profile IMSI.
             if ("getSimSerialNumber".equals(method)
@@ -894,6 +892,20 @@ public class HookAudit {
                     }
                 }
                 return false;
+            }
+            // Patch 113 — bonded Bluetooth name delivery: the
+            // getRemoteName/getRemoteAlias hooks return
+            // fakeBondedBtName() for the fake bonded address (null
+            // for any other address, already classified EMPTY
+            // before matchesProfile). The adapter getName case
+            // above compares against the profile device name; a
+            // bonded name there, or a device name here, is a
+            // mismatch and must read REAL.
+            if ("getRemoteName".equals(method)
+                    || "getRemoteAlias".equals(method)
+                    || "getRemoteAliasWithAttribution".equals(method)) {
+                String expected = VirtualUserSettings.fakeBondedBtName();
+                return expected != null && expected.equals(s);
             }
             // Patch 22 — bonded Bluetooth devices: the set's toString
             // carries the device addresses. Match the fake bonded

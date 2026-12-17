@@ -65,13 +65,15 @@ import top.niunaijun.blackbox.entity.pm.InstalledPackage;
  * proven only by the Hook audit lines at clone runtime — those
  * channels are marked UNVERIFIED here, never MATCH.</li>
  * <li>Build.* static fields are written per clone process by
- * BuildFields (Patch 34) and are measured field by field below
+ * BuildFields (Patch 34) and are compared field by field below
  * against the same effective* getters BuildFields writes — but
  * only in a process where BuildFields.apply() has run. Diagnostics
  * runs in the host process, where apply() never runs, so the block
  * reports NOT APPLIED there (expected, not a failure). The Firebase
- * Installation ID, the GAID and the public IP are still REAL. They
- * are reported as REAL with reasons, never as passes.</li>
+ * Installation ID and the GAID are faked per user inside clones
+ * (Patch 71/72/73/85) but cannot be read back from this host
+ * process, so they are UNVERIFIED here, never passes; the public
+ * IP is still REAL and is reported as REAL with its reason.</li>
  * </ul>
  *
  * No hidden framework APIs: only public SDK (android.os.Build fields,
@@ -1027,36 +1029,49 @@ public final class PersonaConsistency {
         }
         totalCount++;
 
-        // ---- /proc/version: recomputed, NOT read back. The host's
-        // real /proc/version is read (Java IO sees the real file
-        // only because no rule matching /proc/version exists yet at
-        // this point — OsStub sends Java IO through the same rule
-        // table as native), the kernel token is taken, and the
-        // rebuilt with the same rule redirectProcVersion uses
-        // ("Linux version " + kernel + " (builder@buildhost) #1 SMP
-        // PREEMPT"). The kernel token stays REAL by design (same for
-        // every phone of the same model/build; native code checks it
-        // for feature support) — that is never a MISMATCH. Whether
-        // the redirect is installed in a clone process is UNVERIFIED
-        // here (Hook audit IOCore.addRedirect line only).
-        // Unreadable/unparseable host file → UNVERIFIED, never MATCH.
+        // ---- /proc/version: recomputed, NOT read back (Patch 113:
+        // UNVERIFIED, never MATCH, in BOTH branches). Diagnostics
+        // only recomputes the expected fake string — from the host
+        // kernel token when the host file is readable (Java IO sees
+        // the real file only because no rule matching /proc/version
+        // exists yet at this point — OsStub sends Java IO through
+        // the same rule table as native), or from the table kernel
+        // redirectProcVersion serves when it is not (Patch 112
+        // fallback). A recomputed expectation is not a read-back:
+        // whether the redirect is installed in a clone process and
+        // what a clone actually reads is proven only at clone
+        // runtime (Hook audit IOCore.addRedirect line /
+        // ProfileFakeCheck / NATIVE-REDIRECTED LiveTrace reads).
+        // Counting this as MATCH inflated the N/M tally with a
+        // channel that was never verified, so it follows the other
+        // UNVERIFIED channels: listed in the summary, counted in
+        // neither matchCount nor totalCount. The expected string is
+        // still shown for information. The kernel token stays REAL
+        // by design (same for every phone of the same model/build;
+        // native code checks it for feature support) — that is
+        // never a MISMATCH either.
         String realVersion = readFirstLine(new File("/proc/version"));
         String versionKernel = realVersion == null
                 ? null : procVersionKernel(realVersion);
         out.append("/proc/version: ");
         if (versionKernel == null) {
-            out.append("UNVERIFIED — host /proc/version unreadable or unparseable (expected fake string cannot be recomputed)");
-            appendName(unverifiedNames, "/proc/version");
+            String tableKernel = VirtualUserSettings.effectiveKernelVersion();
+            if (tableKernel != null && !tableKernel.isEmpty()) {
+                out.append("UNVERIFIED — expected fake=\"Linux version ")
+                        .append(tableKernel)
+                        .append(" (builder@buildhost) #1 SMP PREEMPT\" (table fallback; host /proc/version unreadable; recomputed expectation only, not read back from a clone; redirect install proof in Hook audit/ProfileFakeCheck)");
+            } else {
+                out.append("UNVERIFIED — host /proc/version unreadable and no table kernel for this model");
+            }
         } else {
             String expectedVersion = "Linux version " + versionKernel
                     + " (builder@buildhost) #1 SMP PREEMPT";
-            out.append("MATCH — expected fake=\"").append(expectedVersion)
+            out.append("UNVERIFIED — expected fake=\"").append(expectedVersion)
                     .append("\" (recomputed from host kernel token \"")
                     .append(versionKernel)
-                    .append("\"; kernel token stays real by design, never a mismatch; redirect install UNVERIFIED)");
-            matchCount++;
-            totalCount++;
+                    .append("\"; kernel token stays real by design, never a mismatch; recomputed expectation only, not read back from a clone; redirect install UNVERIFIED)");
         }
+        appendName(unverifiedNames, "/proc/version");
         out.append("\n");
 
         // ---- Android version: profile RELEASE (Build.VERSION.RELEASE —
@@ -1507,9 +1522,20 @@ public final class PersonaConsistency {
 
         // ---- Bluetooth: bonded name non-empty, bonded address a valid
         // MAC distinct from the Wi-Fi MAC and every scan BSSID (the
-        // getter itself avoids those clashes). The adapter address the
-        // hook returns is the Android placeholder 02:00:00:00:00:00 —
-        // asserted here as a constant, never MATCH. ----
+        // getter itself avoids those clashes). Patch 113: the name is
+        // now also DELIVERED clone-side — IBluetoothProxy answers
+        // getRemoteName/getRemoteAlias for the fake bonded address
+        // with fakeBondedBtName() (BluetoothDevice.getName()/
+        // getAlias() delegate to those service methods; the device
+        // object itself carries only its address), plus a
+        // best-effort reflection write of any OEM name field on the
+        // fabricated device. This block still only recomputes the
+        // getter values in Diagnostics; it does not read the name
+        // back from a clone (proof is the Hook audit
+        // getRemoteName PROFILE line at clone runtime). The adapter
+        // address the hook returns is the Android placeholder
+        // 02:00:00:00:00:00 — asserted here as a constant, never
+        // MATCH. ----
         String btName = VirtualUserSettings.fakeBondedBtName();
         String btAddress = VirtualUserSettings.fakeBondedBtAddress();
         boolean btAddrOk = isMac(btAddress) && !eqIgnoreCase(btAddress, actualMac);
@@ -1527,7 +1553,7 @@ public final class PersonaConsistency {
                 .append(" (").append(btAddress == null ? "(null)" : btAddress).append(")")
                 .append(" (valid MAC, distinct from Wi-Fi MAC and scan BSSIDs: ")
                 .append(btAddrOk ? "yes" : "NO")
-                .append(") | adapter address 02:00:00:00:00:00 (placeholder constant, assert-only — not a pass)")
+                .append(") (name delivered clone-side via getRemoteName/getRemoteAlias hooks, not read back here) | adapter address 02:00:00:00:00:00 (placeholder constant, assert-only — not a pass)")
                 .append("\n");
         if (btMatch) {
             matchCount++;
@@ -1794,7 +1820,7 @@ public final class PersonaConsistency {
         // / GetInstallSourceInfo); there is no clean read-back from
         // Diagnostics — the host PMS would return the real installer.
         // Proven only by the Hook audit / clone runtime. ----
-        out.append("UNVERIFIED — Installer: expected com.android.vending (clone PMS proxy constant; no clean Diagnostics read-back — proven only by Hook audit / clone runtime).\n");
+        out.append("UNVERIFIED — Installer: expected com.android.vending (clone PMS proxy constant; host check cannot read it back — clone-side evidence is the getInstallerPackageName PROFILE line in this export's Hook audit (first-seen/source-change; LiveTrace repeats only while tracing was on); absence of that line does not prove the app never asked).\n");
         appendName(unverifiedNames, "Installer");
 
         // ---- Build.* static fields (Patch 34): MEASURED, field by
@@ -1820,7 +1846,7 @@ public final class PersonaConsistency {
             out.append("NOT APPLIED — Build.* static fields: BuildFields.apply() has not run in this process. Diagnostics runs in the host process; apply() runs only in clone processes (after applyUserProfile, before makeApplication), so the live MODEL shown here is the REAL phone's, for reference only — not a pass, not a failure of the patch (live MODEL=")
                     .append(Build.MODEL).append(" vs profile ").append(model)
                     .append("; the profile values a clone would get are on the Identity lines). Proof needs a clone-side read: Hook audit Build.* PROFILE/REAL lines, or an app inside a clone reading Build.MODEL directly.\n");
-            appendName(realNames, "Build.* fields");
+            appendName(realNames, "Build.* fields (host process only)");
         } else {
             LinkedHashMap<String, String> expected = expectedBuildFields();
             Map<String, String> results = buildFieldsResults(buildFields);
@@ -1917,9 +1943,9 @@ public final class PersonaConsistency {
         // the HookHealth fake.FirebaseHook / GAID rows plus the
         // Hook audit lines at clone runtime. Public IP stays
         // REAL (no hook changes the egress IP). ----
-        out.append("UNVERIFIED — Firebase Installation ID: per-user hook exists (Patch 72/73, stored profile value or derived); not measurable from this host Diagnostics process — proof is the clone-side HookHealth/Hook audit rows.\n");
+        out.append("UNVERIFIED — Firebase Installation ID: per-user hook exists (Patch 72/73, stored profile value or derived); host check cannot recompute it — clone-side evidence is first-serve only: the Patch72.Firebase served LiveTrace line is written on the first serve of each distinct value and only while LiveTrace tracing was on, and the HookHealth fake.FirebaseId row records first serve / value change (per-process, last writer wins). Absence of a served line does NOT prove the app never asked or does not bundle the class.\n");
         appendName(unverifiedNames, "Firebase ID");
-        out.append("UNVERIFIED — Advertising ID (GAID): per-user hook exists (Patch 71/85, stored profile value or derived); not measurable from this host Diagnostics process — proof is the clone-side HookHealth/Hook audit rows.\n");
+        out.append("UNVERIFIED — Advertising ID (GAID): per-user hook exists (Patch 71/85, stored profile value or derived); host check cannot recompute it — clone-side evidence is first-serve only: the Patch71.Gaid served LiveTrace line is written on the first serve of each distinct value and only while LiveTrace tracing was on, and the HookHealth fake.GaidId row records first serve / value change. Absence of a served line does NOT prove the app never asked or does not bundle the class. FCM token / Analytics app-instance ID (Patch 110) likewise first-seen only: Pine.FirebaseMessaging.getToken / Pine.FirebaseAnalytics.getAppInstanceId Hook-audit lines are first-seen/source-change (LiveTrace repeats only while tracing is on), and the legacy FirebaseInstanceId.getToken path serves the same fake token with NO recording at all.\n");
         appendName(unverifiedNames, "GAID");
         out.append("REAL — Public IP: no hook changes the egress IP; real when no proxy/VPN is set (see NOT_DONE). Not measured in Diagnostics — Diagnostics cannot see the server-side IP.\n");
         appendName(realNames, "Public IP");
@@ -1929,7 +1955,7 @@ public final class PersonaConsistency {
         appendName(unverifiedNames, "WebView proxy rule order");
         out.append("UNVERIFIED — Client Hints applied to a real WebView: the metadata values above are derived from the same getters, but whether a real WebView carries them is proven only by the Hook audit WebView.UserAgentMetadata PROFILE line at clone runtime.\n");
         appendName(unverifiedNames, "Client Hints application");
-        out.append("UNVERIFIED — /proc + /sys redirect install: the fake contents above are what clone start WRITES; whether the redirect is installed in a clone process is proven only by the Hook audit IOCore.addRedirect PROFILE lines.\n");
+        out.append("UNVERIFIED — /proc + /sys redirect install: the fake contents above are what clone start WRITES; install proof is in this same export — Hook audit IOCore.addRedirect PROFILE lines, ProfileFakeCheck PROFILE rows and NATIVE-REDIRECTED LiveTrace reads (early Chromium reads before install can still show NATIVE-REAL).\n");
         appendName(unverifiedNames, "/proc+sys redirect install");
 
         // ---- Per-user summary. ----

@@ -741,7 +741,7 @@ public class BActivityThread extends IBActivityThread.Stub {
         try {
             fakeSystemProperties();
             HookHealth.recordOk("fake.fakeSystemProperties",
-                    "returned (covers the SystemProperties.get Pine hooks; inner failure, if any, is a HookAudit ERROR line)");
+                    "returned (covers the SystemProperties.get/getInt/getLong/getBoolean Pine hooks; inner failure, if any, is a HookAudit ERROR line)");
         } catch (Throwable e) {
             HookHealth.recordFailed("fake.fakeSystemProperties", e);
         }
@@ -4250,9 +4250,13 @@ public class BActivityThread extends IBActivityThread.Stub {
      * locale/timezone through the Java APIs), persist.sys.usb.config
      * and persist.service.adb.enable are debug state, not identity,
      * and no standard persist.* key carries a per-device identifier.
-     * SystemProperties.getInt/getLong/getBoolean overloads are not
-     * hooked either — the identity keys are strings, and only the
-     * two get() overloads can return them.
+     * Patch 113: SystemProperties.getInt/getLong/getBoolean are
+     * hooked too (typedSystemPropertyHook below), answering the
+     * SAME covered keys by parsing the same profile string value
+     * get() returns — before this, a typed read of a covered key
+     * (e.g. getInt("ro.build.version.sdk", ...)) returned the
+     * real phone value while get() returned the profile value.
+     * No new keys are covered.
      */
     private void fakeSystemProperties() {
         try {
@@ -4316,10 +4320,158 @@ public class BActivityThread extends IBActivityThread.Stub {
                 Slog.e(TAG, "fake system properties failed (get with default)", e);
                 HookAudit.recordPine("Pine.SystemProperties.get-with-default", "ERROR", "install failed: " + e);
             }
+            // Patch 113: typed overloads, each installed in its
+            // own try so one missing/failing method cannot take
+            // the others (or the get() hooks above) down with it.
+            // Hidden API reached the same way as get() above:
+            // Class.forName + getMethod on the public static
+            // methods of android.os.SystemProperties.
+            try {
+                Pine.hook(systemProperties.getMethod(
+                        "getInt", String.class, int.class),
+                        typedSystemPropertyHook(0));
+            } catch (Throwable e) {
+                Slog.e(TAG, "fake system properties failed (getInt)", e);
+                HookAudit.recordPine("Pine.SystemProperties.getInt", "ERROR", "install failed: " + e);
+            }
+            try {
+                Pine.hook(systemProperties.getMethod(
+                        "getLong", String.class, long.class),
+                        typedSystemPropertyHook(1));
+            } catch (Throwable e) {
+                Slog.e(TAG, "fake system properties failed (getLong)", e);
+                HookAudit.recordPine("Pine.SystemProperties.getLong", "ERROR", "install failed: " + e);
+            }
+            try {
+                Pine.hook(systemProperties.getMethod(
+                        "getBoolean", String.class, boolean.class),
+                        typedSystemPropertyHook(2));
+            } catch (Throwable e) {
+                Slog.e(TAG, "fake system properties failed (getBoolean)", e);
+                HookAudit.recordPine("Pine.SystemProperties.getBoolean", "ERROR", "install failed: " + e);
+            }
         } catch (Throwable e) {
             Slog.e(TAG, "fake system properties failed", e);
             HookAudit.recordPine("Pine.SystemProperties", "ERROR", "install failed: " + e);
         }
+    }
+
+    /**
+     * Patch 113: one typed SystemProperties hook (kind 0 = getInt,
+     * 1 = getLong, 2 = getBoolean). Consults the SAME covered-key
+     * table as the get() hook — fakeSystemProperty(), i.e.
+     * fakeOperatorProperty + fakeIdentityProperty, no new keys —
+     * and parses the profile string value with the same rules
+     * AOSP SystemProperties uses (Integer.parseInt /
+     * Long.parseLong; boolean true for 1/y/yes/on/true, false for
+     * 0/n/no/off/false).
+     *
+     * Key not covered (resolver returns null): beforeCall returns
+     * without setResult, so Pine runs the original method once
+     * with the caller's own default — fail-open, and no recursion
+     * (this hook never calls SystemProperties itself; the
+     * resolver reads VirtualUserSettings directly).
+     *
+     * Covered key whose profile value does not parse (including
+     * the "" the get() hook answers when a covered getter has no
+     * value): the caller's default is returned via setResult
+     * instead of running the original. Running the original here
+     * would hand back the REAL phone value whenever the real
+     * value parses but the profile value does not (e.g. SDK int
+     * for a model with no table row), contradicting get() and
+     * the Patch 22 never-real rule; the default is also exactly
+     * what AOSP getInt/getLong/getBoolean return for an
+     * unparseable property value. Any other failure follows the
+     * get() hook's rule: covered key -> caller's default, every
+     * other key -> original.
+     */
+    private static MethodHook typedSystemPropertyHook(final int kind) {
+        return new MethodHook() {
+            @Override
+            public void beforeCall(Pine.CallFrame callFrame) {
+                try {
+                    Object[] args = callFrame.args;
+                    if (args == null || args.length < 2
+                            || !(args[0] instanceof String)) {
+                        return;
+                    }
+                    String key = (String) args[0];
+                    String fake = fakeSystemProperty(key);
+                    if (fake == null) {
+                        // Not a covered key: original runs with
+                        // the caller's default. No recording
+                        // (hot path), same as the get() hook.
+                        return;
+                    }
+                    String api;
+                    if (kind == 0) {
+                        api = "SystemProperties.getInt(gsm.*/ro.*)";
+                        int def = args[1] instanceof Number
+                                ? ((Number) args[1]).intValue() : 0;
+                        try {
+                            callFrame.setResult(Integer.valueOf(
+                                    Integer.parseInt(fake)));
+                        } catch (NumberFormatException e) {
+                            callFrame.setResult(Integer.valueOf(def));
+                        }
+                    } else if (kind == 1) {
+                        api = "SystemProperties.getLong(gsm.*/ro.*)";
+                        long def = args[1] instanceof Number
+                                ? ((Number) args[1]).longValue() : 0L;
+                        try {
+                            callFrame.setResult(Long.valueOf(
+                                    Long.parseLong(fake)));
+                        } catch (NumberFormatException e) {
+                            callFrame.setResult(Long.valueOf(def));
+                        }
+                    } else {
+                        api = "SystemProperties.getBoolean(gsm.*/ro.*)";
+                        boolean def = args[1] instanceof Boolean
+                                && ((Boolean) args[1]).booleanValue();
+                        if ("1".equals(fake) || "y".equals(fake)
+                                || "yes".equals(fake) || "on".equals(fake)
+                                || "true".equals(fake)) {
+                            callFrame.setResult(Boolean.TRUE);
+                        } else if ("0".equals(fake) || "n".equals(fake)
+                                || "no".equals(fake) || "off".equals(fake)
+                                || "false".equals(fake)) {
+                            callFrame.setResult(Boolean.FALSE);
+                        } else {
+                            callFrame.setResult(Boolean.valueOf(def));
+                        }
+                    }
+                    HookAudit.recordPine(api, "PROFILE",
+                            fake.length() > 48 ? fake.substring(0, 48) : fake);
+                } catch (Throwable e) {
+                    // Hot path — never break a property read, and
+                    // never hand back a real covered value either:
+                    // a covered key gets the caller's default,
+                    // every other key falls through to the
+                    // original (no setResult).
+                    try {
+                        Object[] args = callFrame.args;
+                        if (args != null && args.length >= 2
+                                && args[0] instanceof String
+                                && isFakedPropertyKey((String) args[0])) {
+                            if (kind == 0) {
+                                callFrame.setResult(Integer.valueOf(
+                                        args[1] instanceof Number
+                                                ? ((Number) args[1]).intValue() : 0));
+                            } else if (kind == 1) {
+                                callFrame.setResult(Long.valueOf(
+                                        args[1] instanceof Number
+                                                ? ((Number) args[1]).longValue() : 0L));
+                            } else {
+                                callFrame.setResult(Boolean.valueOf(
+                                        args[1] instanceof Boolean
+                                                && ((Boolean) args[1]).booleanValue()));
+                            }
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+        };
     }
 
     /**
@@ -5274,6 +5426,44 @@ public class BActivityThread extends IBActivityThread.Stub {
                 } catch (Throwable ignored) {
                     skipped++;
                 }
+            }
+        }
+        // Patch 112: global topology files (present/possible/
+        // kernel_max) read NATIVE-REAL in audit #14. Same pass-1
+        // rules: exists-check + write + verify, no addRedirect yet.
+        // Content follows the persona CPU count (Pixel 7a: 0-7/0-7/7).
+        String cpuRange = count == 1 ? "0" : "0-" + (count - 1);
+        String[][] globalFiles = {
+            {"present", cpuRange + "\n"},
+            {"possible", cpuRange + "\n"},
+            {"kernel_max", String.valueOf(count - 1) + "\n"},
+        };
+        for (int i = 0; i < globalFiles.length; i++) {
+            String realPath = "/sys/devices/system/cpu/" + globalFiles[i][0];
+            try {
+                if (!new File(realPath).exists()) {
+                    skipped++;
+                    continue;
+                }
+                File fakeFile = new File(BEnvironment.getUserDir(userId),
+                        "fake_sys_cpu_" + globalFiles[i][0]);
+                writeFakeFile(fakeFile, globalFiles[i][1]);
+                if (!fakeFileOnDisk(fakeFile)) {
+                    try {
+                        writeFakeFile(fakeFile, globalFiles[i][1]);
+                    } catch (Throwable ignored) {
+                        // Falls through to the failed branch below.
+                    }
+                }
+                if (fakeFileOnDisk(fakeFile)) {
+                    pending.add(new String[]{realPath, fakeFile.getAbsolutePath()});
+                } else {
+                    failed++;
+                    HookAudit.recordPine("IOCore.addRedirect(" + realPath + ")", "ERROR",
+                            "fake file missing after write+retry: " + fakeFile.getAbsolutePath());
+                }
+            } catch (Throwable ignored) {
+                skipped++;
             }
         }
         // Patch 59: pass 2 — install every redirect pass 1 proved

@@ -376,7 +376,10 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
         List<Account> accounts = new ArrayList<>();
         synchronized (userAccounts.lock) {
             for (BAccount account : userAccounts.accounts) {
-                if (account.account.type.equals(type)) {
+                // Patch 113: null type = any type (Android
+                // semantics); the visibility filter still applies.
+                if (account.account != null
+                        && (type == null || type.equals(account.account.type))) {
                     Integer visibility = account.visibility.get(packageName);
                     if (visibility != null && visibility == AccountManager.VISIBILITY_VISIBLE) {
                         accounts.add(account.account);
@@ -389,16 +392,29 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
 
     @Override
     public Account[] getAccountsAsUser(String accountType, int userId) throws RemoteException {
-        BUserAccounts userAccounts = getUserAccounts(userId);
-        List<Account> accounts = new ArrayList<>();
-        synchronized (userAccounts.lock) {
-            for (BAccount account : userAccounts.accounts) {
-                if (account.account.type.equals(accountType)) {
-                    accounts.add(account.account);
-                }
-            }
+        // Patch 113: null type = any type. This is the clone
+        // getAccounts() path (framework getAccounts() ->
+        // getAccountsByType(null) -> getAccountsAsUser(null)); the
+        // literal comparison always returned 0 accounts once
+        // accounts existed. Route through getAccountsFromCache so
+        // the per-package visibility filter applies exactly as on
+        // the typed paths (AOSP getAccountsAsUser filters by the
+        // calling package's visibility) — without it, the null-type
+        // fix would expose every account, including ones marked
+        // not-visible for the caller, to any clone app.
+        // Fail-open to EMPTY: any failure (e.g. no ProcessRecord
+        // for the calling pid, so no calling package) returns an
+        // empty array, never unfiltered accounts.
+        try {
+            BUserAccounts userAccounts = getUserAccounts(userId);
+            String callingPackage = getCallingPackageName();
+            Account[] accounts = getAccountsFromCache(
+                    userAccounts, accountType, callingPackage, false);
+            return accounts != null ? accounts : EMPTY_ACCOUNT_ARRAY;
+        } catch (Throwable t) {
+            Slog.w(TAG, "getAccountsAsUser failed; returning empty", t);
+            return EMPTY_ACCOUNT_ARRAY;
         }
-        return accounts.toArray(new Account[]{});
     }
 
     @Override
@@ -1071,7 +1087,14 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
 
     public Account[] getAccounts(int userId, String opPackageName) {
         BUserAccounts userAccounts = getUserAccounts(userId);
-        return userAccounts.accounts.toArray(new Account[]{});
+        // Patch 113: accounts is a List<BAccount> and BAccount is
+        // not an Account, so toArray(new Account[]{}) threw
+        // ArrayStoreException whenever any account existed (the
+        // Diagnostics/Persona account count read "(unavailable)").
+        // toAccounts() unwraps each BAccount.account.
+        synchronized (userAccounts.lock) {
+            return userAccounts.toAccounts();
+        }
     }
 
     @Override
@@ -1129,7 +1152,11 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
         BUserAccounts userAccounts = getUserAccounts(userId);
         synchronized (userAccounts.lock) {
             for (BAccount account : userAccounts.accounts) {
-                if (account.account.type.equals(accountType)) {
+                // Patch 113: null type = any type (the framework
+                // contract for this method; see BAccountManager).
+                if (account.account != null
+                        && (accountType == null
+                        || accountType.equals(account.account.type))) {
                     Integer integer = userAccounts.getVisibility(account.account).get(packageName);
                     if (integer != null)
                         hashMap.put(account.account, integer);
@@ -1204,24 +1231,25 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
                 return filterAccounts(userAccounts, Arrays.copyOf(accounts, accounts.length), callingPackage, includeManagedNotVisible);
             }
         } else {
-            int totalLength = 0;
+            // Patch 113: null type = any type, but ONLY this
+            // user's accounts. This branch used to aggregate
+            // toAccounts() across every entry in mUserAccountsMap
+            // (all virtual users); it was unreachable with null
+            // while every caller passed a non-null type, but
+            // getAccountsAsUser(null) now routes here, so the
+            // cross-user aggregation would leak other users'
+            // accounts (visibility is also resolved against this
+            // user's records in filterAccounts, so foreign
+            // accounts would mostly filter out — but same
+            // name+type accounts could pass). Take only
+            // userAccounts' own accounts, then visibility-filter
+            // as on the typed path.
             Account[] accountsArray;
-            synchronized (mUserAccountsMap) {
-                for (BUserAccounts bUserAccounts : mUserAccountsMap.values()) {
-                    totalLength += bUserAccounts.toAccounts().length;
-                }
-
-                if (totalLength == 0) {
-                    return EMPTY_ACCOUNT_ARRAY;
-                }
-                accountsArray = new Account[totalLength];
-                totalLength = 0;
-                for (BUserAccounts bUserAccounts : mUserAccountsMap.values()) {
-                    Account[] accountsOfType = bUserAccounts.toAccounts();
-                    System.arraycopy(accountsOfType, 0, accountsArray, totalLength,
-                            accountsOfType.length);
-                    totalLength += accountsOfType.length;
-                }
+            synchronized (userAccounts.lock) {
+                accountsArray = userAccounts.toAccounts();
+            }
+            if (accountsArray == null || accountsArray.length == 0) {
+                return EMPTY_ACCOUNT_ARRAY;
             }
             return filterAccounts(userAccounts, accountsArray, callingPackage,
                     includeManagedNotVisible);

@@ -3,13 +3,11 @@ package top.niunaijun.blackbox.fake.service;
 import java.lang.reflect.Method;
 
 import black.android.telephony.BRTelephonyManager;
-import top.niunaijun.blackbox.BlackBoxCore;
 import top.niunaijun.blackbox.app.VirtualUserSettings;
 import top.niunaijun.blackbox.fake.hook.ClassInvocationStub;
 import top.niunaijun.blackbox.fake.hook.MethodHook;
 import top.niunaijun.blackbox.fake.hook.ProxyMethod;
 import top.niunaijun.blackbox.utils.MethodParameterUtils;
-import top.niunaijun.blackbox.utils.Md5Utils;
 import top.niunaijun.blackbox.utils.Slog;
 
 /**
@@ -49,45 +47,56 @@ public class IPhoneSubInfoProxy extends ClassInvocationStub {
     }
 
     /**
-     * The IMSI this clone reports: the virtual user's custom IMSI from
-     * its profile when one is set, otherwise the same fixed fake value
-     * (MD5 of the host package) the ITelephonyManagerProxy
-     * getSubscriberId hook uses — never the real IMSI.
+     * The IMSI this clone reports (Patch 113): the SAME
+     * VirtualUserSettings.effectiveImsi() rule Diagnostics displays
+     * and the ITelephonyManagerProxy getSubscriberId hook uses —
+     * the profile IMSI when one is set, otherwise the per-user
+     * derived 15-digit IMSI (profile-country MCC + per-user digits
+     * + valid Luhn). Before Patch 113 this returned the shared
+     * 32-hex MD5 of the host package when no profile value was set:
+     * identical for every virtual user, format-invalid as an IMSI,
+     * and different from the value Diagnostics showed. Never the
+     * real IMSI. Identity getter only — no telephony call path
+     * reads this. If effectiveImsi() ever throws, the hook callers
+     * below catch it and return "" (never the real value).
      */
     private static String subscriberId() {
-        String imsi = VirtualUserSettings.getImsi();
-        if (imsi != null && !imsi.isEmpty()) {
-            return imsi;
-        }
-        return Md5Utils.md5(BlackBoxCore.getHostPkg());
+        return VirtualUserSettings.effectiveImsi();
     }
 
     /**
-     * The IMEI this clone reports: the virtual user's custom IMEI from
-     * its profile when one is set, otherwise the same fixed fake value
-     * (MD5 of the host package) the ITelephonyManagerProxy
-     * getDeviceId hook uses — never the real IMEI.
+     * The IMEI this clone reports (Patch 113): the SAME
+     * VirtualUserSettings.effectiveImei() rule Diagnostics displays
+     * and the ITelephonyManagerProxy getDeviceId/getImeiForSlot
+     * hooks use — the profile IMEI when one is set, otherwise the
+     * per-user derived 15-digit IMEI (valid Luhn). Before Patch 113
+     * this returned the shared 32-hex MD5 of the host package when
+     * no profile value was set: identical for every virtual user,
+     * format-invalid as an IMEI, and different from the value
+     * Diagnostics showed. Never the real IMEI. Identity getter
+     * only — no telephony call path reads this. If
+     * effectiveImei() ever throws, the hook callers below catch it
+     * and return "" (never the real value).
      */
     private static String deviceId() {
-        String imei = VirtualUserSettings.getImei();
-        if (imei != null && !imei.isEmpty()) {
-            return imei;
-        }
-        return Md5Utils.md5(BlackBoxCore.getHostPkg());
+        return VirtualUserSettings.effectiveImei();
     }
 
     /**
-     * The MEID this clone reports: the virtual user's custom MEID from
-     * its profile when one is set, otherwise the same fixed fake value
-     * (MD5 of the host package) the ITelephonyManagerProxy
-     * getMeidForSlot hook uses — never the real MEID.
+     * The MEID this clone reports (Patch 113): the SAME
+     * VirtualUserSettings.effectiveMeid() rule Diagnostics displays
+     * and the ITelephonyManagerProxy getMeidForSlot hook uses — the
+     * profile MEID when one is set, otherwise the per-user derived
+     * 14-hex MEID. Before Patch 113 this returned the shared 32-hex
+     * MD5 of the host package when no profile value was set:
+     * identical for every virtual user, format-invalid as a MEID,
+     * and different from the value Diagnostics showed. Never the
+     * real MEID. Identity getter only — no telephony call path
+     * reads this. If effectiveMeid() ever throws, the hook callers
+     * below catch it and return "" (never the real value).
      */
     private static String meid() {
-        String meid = VirtualUserSettings.getMeid();
-        if (meid != null && !meid.isEmpty()) {
-            return meid;
-        }
-        return Md5Utils.md5(BlackBoxCore.getHostPkg());
+        return VirtualUserSettings.effectiveMeid();
     }
 
     /**

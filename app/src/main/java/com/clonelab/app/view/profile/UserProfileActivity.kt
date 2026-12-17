@@ -1064,6 +1064,11 @@ class UserProfileActivity : LoadingActivity() {
             val digits = IntArray(10) { if (it == 0) 1 + random.nextInt(9) else random.nextInt(10) }
             return digits.joinToString("")
         }
+        // Patch 112: BD operator is Grameenphone (013/017 prefixes).
+        if (countryCode?.equals("BD", ignoreCase = true) == true) {
+            val restBd = IntArray(8) { random.nextInt(10) }
+            return "+8801" + (if (random.nextBoolean()) "3" else "7") + restBd.joinToString("")
+        }
         val first = defaults.firstDigitMin + random.nextInt(defaults.firstDigitMax - defaults.firstDigitMin + 1)
         val rest = IntArray(defaults.subscriberDigits - 1) { random.nextInt(10) }
         return "+" + defaults.dialCode + first + rest.joinToString("")

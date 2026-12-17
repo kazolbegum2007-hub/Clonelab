@@ -3,6 +3,10 @@ plugins {
     id 'kotlin-android'
 }
 
+// Fixed debug keystore committed at the repo root (see signingConfigs.debug
+// below). Standard public debug credentials only -- NOT a release/Play key.
+def debugKeystoreFile = rootProject.file("clonelab-debug.keystore")
+
 // release 签名参数放在根目录 keystore.properties（已 gitignore，不入库）
 def keystorePropertiesFile = rootProject.file("keystore.properties")
 def keystoreProperties = new Properties()
@@ -67,6 +71,25 @@ android {
     }
 
     signingConfigs {
+        // Fixed debug signing key, committed at the repo root, so every
+        // CI/local debug build has the SAME signature and installs as an
+        // update over the previous build (no uninstall / data loss).
+        // Credentials are the standard public Android debug ones
+        // (android/androiddebugkey) -- this is NOT a release/Play key and
+        // must never be used to sign a release build.
+        // Conditional like release below: if the file is missing from a
+        // checkout, the AGP default debug config is left untouched, so
+        // the build still falls back to the auto-generated debug key
+        // instead of failing.
+        debug {
+            if (debugKeystoreFile.exists()) {
+                storeFile debugKeystoreFile
+                storePassword 'android'
+                keyAlias 'androiddebugkey'
+                keyPassword 'android'
+            }
+        }
+
         release {
             if (keystorePropertiesFile.exists()) {
                 // storeFile 相对路径按 app 模块目录解析（../zitan.jks 即项目根目录）
@@ -84,6 +107,9 @@ android {
             jniDebuggable true
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            if (debugKeystoreFile.exists()) {
+                signingConfig signingConfigs.debug
+            }
         }
 
         release {

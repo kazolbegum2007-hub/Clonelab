@@ -1360,9 +1360,47 @@ public class VirtualUserSettings {
      */
     public static String effectiveLine1Number() {
         if (sPhoneNumber != null && !sPhoneNumber.isEmpty()) {
-            return sPhoneNumber;
+            // Patch 112 belt: a stored BD number whose prefix is
+            // not Grameenphone (013/017) is reported as its
+            // deterministic replacement even if the persisted
+            // migration in VirtualProfileStore has not run yet.
+            String migrated = migratedBdPhoneNumber(sUserId,
+                    sCountryCode, sOperatorName, sPhoneNumber);
+            return migrated != null ? migrated : sPhoneNumber;
         }
         return derivedLine1Number(sUserId, sCountryCode);
+    }
+
+    /**
+     * Patch 112 (user-approved auto-regenerate): replacement for
+     * a stored BD number whose prefix is not Grameenphone
+     * (013/017), or null = keep the stored value. Only the
+     * auto-generated shape +8801xxxxxxxxx is touched; a stored
+     * operator-name override for another carrier is respected.
+     * Deterministic per user, fail-open on any error.
+     */
+    public static String migratedBdPhoneNumber(int userId,
+            String countryCode, String operatorName, String stored) {
+        try {
+            if (countryCode == null
+                    || !"BD".equalsIgnoreCase(countryCode.trim())) {
+                return null;
+            }
+            if (operatorName != null && !operatorName.trim().isEmpty()
+                    && !"Grameenphone".equalsIgnoreCase(operatorName.trim())) {
+                return null;
+            }
+            if (stored == null || !stored.matches("\\+8801[0-9]{9}")) {
+                return null;
+            }
+            char second = stored.charAt(5);
+            if (second == '3' || second == '7') {
+                return null;
+            }
+            return derivedLine1Number(userId, "BD");
+        } catch (Throwable ignored) {
+            return null;
+        }
     }
 
     private static String derivedLine1Number(int userId, String countryCode) {
@@ -1425,6 +1463,18 @@ public class VirtualUserSettings {
             sb.append('+').append(dial);
         }
         sb.append((char) ('0' + firstDigit));
+        // Patch 112: BD operator is Grameenphone (47001), whose
+        // prefixes are 013/017 — force the second subscriber
+        // digit to 3 or 7 instead of a random 0-9 (014 etc.).
+        boolean bd = countryCode != null
+                && "BD".equalsIgnoreCase(countryCode.trim());
+        if (bd && digits > 1) {
+            sb.append((seedDigits.charAt(1) - '0') % 2 == 0 ? '3' : '7');
+            for (int i = 2; i < digits; i++) {
+                sb.append(seedDigits.charAt(i));
+            }
+            return sb.toString();
+        }
         for (int i = 1; i < digits; i++) {
             sb.append(seedDigits.charAt(i));
         }
@@ -3092,23 +3142,31 @@ public class VirtualUserSettings {
 
     /**
      * The build number a clone reports (Build.VERSION.INCREMENTAL):
-     * the DEVICE_TABLE build number (column 7) for the effective
-     * model, else the incremental parsed from the effective
-     * fingerprint ("…/buildId/buildNumber:type/…" → buildNumber).
-     * Null only when neither yields one.
+     * Patch 112 fingerprint-first — the incremental parsed from
+     * the effective fingerprint ("…/buildId/buildNumber:type/…"
+     * → buildNumber), else the DEVICE_TABLE build number
+     * (column 7). Null only when neither yields one.
      */
     public static String effectiveIncremental() {
-        String[] row = deviceRowForModel(effectiveModel());
-        if (row != null && row.length > 7 && row[7] != null && !row[7].isEmpty()) {
-            return row[7];
-        }
+        // Patch 112: fingerprint-first. fingerprintForEntry swaps
+        // the last 4 chars of the table build number for a per-user
+        // suffix, so the table value (TQ3A.230901.001) disagreed
+        // with the fingerprint segment (TQ3A.23090162EB). The
+        // fingerprint itself is unchanged (server-seen value);
+        // INCREMENTAL/DISPLAY/ro.* now follow it. Table is only a
+        // fallback for an unparseable fingerprint.
         String[] parts = fingerprintParts(effectiveFingerprint());
         if (parts != null && parts.length > 4) {
             int colon = parts[4].indexOf(':');
-            if (colon > 0) {
-                return parts[4].substring(0, colon);
+            String incremental = colon >= 0
+                    ? parts[4].substring(0, colon) : parts[4];
+            if (!incremental.isEmpty()) {
+                return incremental;
             }
-            return parts[4];
+        }
+        String[] row = deviceRowForModel(effectiveModel());
+        if (row != null && row.length > 7 && row[7] != null && !row[7].isEmpty()) {
+            return row[7];
         }
         return null;
     }
@@ -4586,7 +4644,22 @@ public class VirtualUserSettings {
     /** Build.BOOTLOADER for the effective model, or null (unknown model: skip, never invent). */
     public static String effectiveBootloader() {
         String[] row = buildExtraRowP110();
-        return row == null ? null : row[1];
+        if (row == null) {
+            return null;
+        }
+        // Patch 112: Samsung bootloader == incremental; since
+        // effectiveIncremental() now follows the fingerprint
+        // suffix, derive it there too instead of the raw table
+        // value, or the two disagree again.
+        String[] deviceRow = deviceRowForModel(effectiveModel());
+        if (deviceRow != null && deviceRow.length > 7
+                && row[1] != null && row[1].equals(deviceRow[7])) {
+            String incremental = effectiveIncremental();
+            if (incremental != null && !incremental.isEmpty()) {
+                return incremental;
+            }
+        }
+        return row[1];
     }
 
     /**

@@ -21,7 +21,10 @@ public class BUserAccounts implements Parcelable {
     public Account[] toAccounts() {
         List<Account> local = new ArrayList<>();
         for (BAccount account : accounts) {
-            local.add(account.account);
+            // Patch 113: never hand callers a null Account entry.
+            if (account.account != null) {
+                local.add(account.account);
+            }
         }
         return local.toArray(new Account[]{});
     }
@@ -71,7 +74,13 @@ public class BUserAccounts implements Parcelable {
     public Account[] getAccountsByType(String type) {
         List<Account> local = new ArrayList<>();
         for (BAccount account : accounts) {
-            if (account.account.type.equals(type)) {
+            // Patch 113: Android semantics — a null type means
+            // "accounts of any type" (AccountManager.getAccounts()
+            // is getAccountsByType(null)), not "type equals null".
+            // The literal comparison returned 0 accounts whenever
+            // accounts existed.
+            if (account.account != null
+                    && (type == null || type.equals(account.account.type))) {
                 local.add(account.account);
             }
         }

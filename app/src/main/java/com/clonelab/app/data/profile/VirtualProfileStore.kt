@@ -147,8 +147,10 @@ object VirtualProfileStore {
         val micLoop: Boolean? = null
     )
 
-    /** Read-only: never creates a profile and never writes. Safe to call
-     * from a virtual-app process (same UID, same prefs file). */
+    /** Read-only: never creates a profile and never writes, except the
+     * Patch 112 one-time BD phone-prefix migration below (user-approved
+     * auto-regenerate; self-terminating once the prefix matches). Safe
+     * to call from a virtual-app process (same UID, same prefs file). */
     @Synchronized
     fun getSettings(context: Context, userId: Int): Settings {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -163,6 +165,25 @@ object VirtualProfileStore {
         val hasLocation = latitude != null && longitude != null &&
             !latitude.isNaN() && !latitude.isInfinite() &&
             !longitude.isNaN() && !longitude.isInfinite()
+        // Patch 112: existing BD profile whose stored number prefix
+        // is not Grameenphone (013/017) is regenerated once to the
+        // deterministic replacement and persisted. Fail-open: on a
+        // write failure the same value is still returned and the
+        // next load retries.
+        val storedPhone = prefs.getString("${key}_phone", null)?.takeIf { it.isNotBlank() }
+        val migratedPhone = VirtualUserSettings.migratedBdPhoneNumber(
+            userId,
+            prefs.getString("${key}_country", null)?.takeIf { it.isNotBlank() },
+            prefs.getString("${key}_operator_name", null)?.takeIf { it.isNotBlank() },
+            storedPhone
+        )
+        if (migratedPhone != null) {
+            try {
+                prefs.edit().putString("${key}_phone", migratedPhone).commit()
+            } catch (t: Throwable) {
+                // Fail-open, see above.
+            }
+        }
         return Settings(
             userId = userId,
             languageTag = prefs.getString("${key}_language", null)?.takeIf { it.isNotBlank() },
@@ -179,7 +200,7 @@ object VirtualProfileStore {
             imei = prefs.getString("${key}_imei", null)?.takeIf { it.isNotBlank() },
             meid = prefs.getString("${key}_meid", null)?.takeIf { it.isNotBlank() },
             imsi = prefs.getString("${key}_imsi", null)?.takeIf { it.isNotBlank() },
-            phoneNumber = prefs.getString("${key}_phone", null)?.takeIf { it.isNotBlank() },
+            phoneNumber = migratedPhone ?: storedPhone,
             wifiSsid = prefs.getString("${key}_wifi_ssid", null)?.takeIf { it.isNotBlank() },
             widevineId = prefs.getString("${key}_widevine_id", null)?.takeIf { it.isNotBlank() },
             deviceName = prefs.getString("${key}_device_name", null)?.takeIf { it.isNotBlank() },

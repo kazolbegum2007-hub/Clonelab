@@ -73,6 +73,10 @@ public final class ProfileFakeCheck {
         // proven here too (expected content: "0" for cpu0).
         "/sys/devices/system/cpu/cpu0/topology/core_siblings_list",
         "/sys/devices/system/cpu/cpu0/topology/physical_package_id",
+        // Patch 112: global topology files read REAL in audit #14.
+        "/sys/devices/system/cpu/present",
+        "/sys/devices/system/cpu/possible",
+        "/sys/devices/system/cpu/kernel_max",
     };
 
     /** Packages to query (own package is checked separately, flags 0 and 64). */
