@@ -92,9 +92,13 @@ public class IDisplayManagerProxy extends ClassInvocationStub {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             Object info = method.invoke(who, args);
-            Integer width = VirtualUserSettings.getScreenWidth();
-            Integer height = VirtualUserSettings.getScreenHeight();
-            Integer dpi = VirtualUserSettings.getScreenDensityDpi();
+            // Patch 110 item 1: model-corrected effective screen —
+            // the same getters Resources/Display/WindowMetrics use,
+            // so every read path agrees and a preset can never
+            // contradict the profile model's panel.
+            Integer width = VirtualUserSettings.effectiveScreenWidth();
+            Integer height = VirtualUserSettings.effectiveScreenHeight();
+            Integer dpi = VirtualUserSettings.effectiveScreenDensityDpi();
             if (info != null
                     && "android.view.DisplayInfo".equals(info.getClass().getName())) {
                 if (args != null && args.length > 0 && args[0] instanceof Integer

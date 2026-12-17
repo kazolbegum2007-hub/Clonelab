@@ -525,7 +525,9 @@ static jboolean setBuildFieldImpl(JNIEnv *env, const char *name,
     if (strcmp(name, "RELEASE") == 0
             || strcmp(name, "INCREMENTAL") == 0
             || strcmp(name, "SDK_INT") == 0
-            || strcmp(name, "CODENAME") == 0) {
+            || strcmp(name, "CODENAME") == 0
+            || strcmp(name, "SECURITY_PATCH") == 0
+            || strcmp(name, "BASE_OS") == 0) {
         ownerClass = "android/os/Build$VERSION";
     }
     jclass build = env->FindClass(ownerClass);
@@ -573,6 +575,52 @@ jboolean setBuildIntField(JNIEnv *env, jclass clazz, jstring field, jint value) 
     const char *name = env->GetStringUTFChars(field, nullptr);
     if (name == nullptr) return JNI_FALSE;
     jboolean ok = setBuildFieldImpl(env, name, nullptr, value, true);
+    env->ReleaseStringUTFChars(field, name);
+    return ok;
+}
+
+
+// Patch 110: JNI fallbacks for Build.TIME (long) and the String[]
+// SUPPORTED_ABIS family. Same fail-open contract as setBuildField:
+// any lookup failure returns JNI_FALSE, never throws into Java.
+jboolean setBuildLongField(JNIEnv *env, jclass clazz, jstring field, jlong value) {
+    (void) clazz;
+    if (field == nullptr) return JNI_FALSE;
+    const char *name = env->GetStringUTFChars(field, nullptr);
+    if (name == nullptr) return JNI_FALSE;
+    jboolean ok = JNI_FALSE;
+    jclass build = env->FindClass("android/os/Build");
+    if (build != nullptr) {
+        jfieldID fid = env->GetStaticFieldID(build, name, "J");
+        if (fid != nullptr) {
+            env->SetStaticLongField(build, fid, value);
+            ok = env->ExceptionCheck() ? JNI_FALSE : JNI_TRUE;
+        }
+        env->DeleteLocalRef(build);
+    }
+    if (env->ExceptionCheck()) env->ExceptionClear();
+    env->ReleaseStringUTFChars(field, name);
+    return ok;
+}
+
+jboolean setBuildStringArrayField(JNIEnv *env, jclass clazz, jstring field,
+                                  jobjectArray value) {
+    (void) clazz;
+    if (field == nullptr || value == nullptr) return JNI_FALSE;
+    const char *name = env->GetStringUTFChars(field, nullptr);
+    if (name == nullptr) return JNI_FALSE;
+    jboolean ok = JNI_FALSE;
+    jclass build = env->FindClass("android/os/Build");
+    if (build != nullptr) {
+        jfieldID fid = env->GetStaticFieldID(build, name,
+                                             "[Ljava/lang/String;");
+        if (fid != nullptr) {
+            env->SetStaticObjectField(build, fid, value);
+            ok = env->ExceptionCheck() ? JNI_FALSE : JNI_TRUE;
+        }
+        env->DeleteLocalRef(build);
+    }
+    if (env->ExceptionCheck()) env->ExceptionClear();
     env->ReleaseStringUTFChars(field, name);
     return ok;
 }
@@ -649,6 +697,8 @@ static JNINativeMethod gMethods[] = {
         {"getNativeIOHookCoverageStatus", "(Ljava/lang/String;)Ljava/lang/String;", (void *) getNativeIOHookCoverageStatus},
         {"setBuildField", "(Ljava/lang/String;Ljava/lang/String;)Z", (void *) setBuildField},
         {"setBuildIntField", "(Ljava/lang/String;I)Z",            (void *) setBuildIntField},
+        {"setBuildLongField", "(Ljava/lang/String;J)Z",           (void *) setBuildLongField},
+        {"setBuildStringArrayField", "(Ljava/lang/String;[Ljava/lang/String;)Z", (void *) setBuildStringArrayField},
         {"init",       "(I)V",                                    (void *) init},
 };
 

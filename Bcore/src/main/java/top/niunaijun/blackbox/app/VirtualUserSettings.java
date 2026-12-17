@@ -4462,4 +4462,398 @@ public class VirtualUserSettings {
         return sProxyHost.trim() + ":" + effectiveProxyPort()
                 + " (" + effectiveProxyType() + ")";
     }
+    // ------------------------------------------------------------------
+    // Patch 110: safe fingerprint consistency tables + getters.
+    //
+    // One row per DEVICE_TABLE model, keyed by model name (column 0).
+    // Values labelled VERIFIED are published panel/camera specs;
+    // density buckets, bootloader strings and security-patch dates
+    // are PLAUSIBLE constants (not read from a real device of the
+    // model) — a wrong constant is itself a tell, so they are kept
+    // internally consistent with the build id / incremental the
+    // clone already reports instead of inventing a second story.
+    // Unknown (hand-typed) model: every getter below returns its
+    // fail-open value (null / 0) and callers pass the real value
+    // through — inventing data for an unknown model would be a
+    // third-model mismatch, worse than the honest pass-through.
+    // ------------------------------------------------------------------
+
+    // Screen table columns: 0 model, 1 panel width px, 2 panel
+    // height px, 3 densityDpi bucket. Panel sizes VERIFIED
+    // (A54/S23 1080x2340, Pixel 7a/Redmi Note 12 1080x2400,
+    // Y17s 720x1612, OnePlus 11R 1240x2772); density buckets
+    // PLAUSIBLE (the standard bucket nearest the panel ppi).
+    private static final String[][] SCREEN_TABLE_P110 = {
+        {"SM-A546B", "1080", "2340", "420"},
+        {"Pixel 7a", "1080", "2400", "420"},
+        {"Redmi Note 12", "1080", "2400", "440"},
+        {"SM-S911B", "1080", "2340", "420"},
+        {"V2310", "720", "1612", "320"},
+        {"CPH2487", "1240", "2772", "480"}
+    };
+
+    private static String[] screenRowP110() {
+        String model = effectiveModel();
+        if (model == null) {
+            return null;
+        }
+        String trimmed = model.trim();
+        for (int i = 0; i < SCREEN_TABLE_P110.length; i++) {
+            if (trimmed.equals(SCREEN_TABLE_P110[i][0])) {
+                return SCREEN_TABLE_P110[i];
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Patch 110 item 1: the screen a clone reports, model-corrected.
+     * Rule: no preset set (System default) -> nulls, the real screen
+     * stands (the user's opt-out is preserved). A preset set AND the
+     * effective model has a panel row -> the MODEL panel values win
+     * over the preset, so a 1440x3200 preset can never contradict a
+     * Pixel 7a (1080x2400) identity. A preset set with an unknown
+     * model -> the preset fields as stored (previous behaviour).
+     * Every read path (IDisplayManagerProxy, Resources, Display,
+     * Configuration, WindowMetrics) must use these three getters,
+     * never the raw getScreen* holders, so all paths agree.
+     */
+    public static Integer effectiveScreenWidth() {
+        if (sScreenWidth == null && sScreenHeight == null
+                && sScreenDensityDpi == null) {
+            return null;
+        }
+        String[] row = screenRowP110();
+        if (row != null) {
+            return Integer.valueOf(row[1]);
+        }
+        return sScreenWidth;
+    }
+
+    public static Integer effectiveScreenHeight() {
+        if (sScreenWidth == null && sScreenHeight == null
+                && sScreenDensityDpi == null) {
+            return null;
+        }
+        String[] row = screenRowP110();
+        if (row != null) {
+            return Integer.valueOf(row[2]);
+        }
+        return sScreenHeight;
+    }
+
+    public static Integer effectiveScreenDensityDpi() {
+        if (sScreenWidth == null && sScreenHeight == null
+                && sScreenDensityDpi == null) {
+            return null;
+        }
+        String[] row = screenRowP110();
+        if (row != null) {
+            return Integer.valueOf(row[3]);
+        }
+        return sScreenDensityDpi;
+    }
+
+    // Build-extra table columns: 0 model, 1 BOOTLOADER,
+    // 2 SECURITY_PATCH (yyyy-MM-dd). PLAUSIBLE constants kept
+    // consistent with the DEVICE_TABLE build id/incremental
+    // (Samsung bootloader == incremental; Xiaomi/vivo/OnePlus
+    // report "unknown" on retail builds; Pixel carries the
+    // lynx-<ver>-<build> shape). Not verified on real devices.
+    private static final String[][] BUILD_EXTRA_TABLE_P110 = {
+        {"SM-A546B", "A546BXXU8DXA1", "2024-01-01"},
+        {"Pixel 7a", "lynx-14.5-11246673", "2023-09-05"},
+        {"Redmi Note 12", "unknown", "2023-01-01"},
+        {"SM-S911B", "S911BXXU3BWKC", "2023-11-01"},
+        {"V2310", "unknown", "2023-08-01"},
+        {"CPH2487", "unknown", "2023-01-05"}
+    };
+
+    private static String[] buildExtraRowP110() {
+        String model = effectiveModel();
+        if (model == null) {
+            return null;
+        }
+        String trimmed = model.trim();
+        for (int i = 0; i < BUILD_EXTRA_TABLE_P110.length; i++) {
+            if (trimmed.equals(BUILD_EXTRA_TABLE_P110[i][0])) {
+                return BUILD_EXTRA_TABLE_P110[i];
+            }
+        }
+        return null;
+    }
+
+    /** Build.BOOTLOADER for the effective model, or null (unknown model: skip, never invent). */
+    public static String effectiveBootloader() {
+        String[] row = buildExtraRowP110();
+        return row == null ? null : row[1];
+    }
+
+    /**
+     * Build.VERSION.SECURITY_PATCH: table value for a known model;
+     * for an unknown model, derived from the build id date token
+     * (e.g. UP1A.231005.007 -> 2023-10-05) when one parses, else
+     * null (field skipped, real value stands).
+     */
+    public static String effectiveSecurityPatch() {
+        String[] row = buildExtraRowP110();
+        if (row != null) {
+            return row[2];
+        }
+        try {
+            String buildId = effectiveBuildId();
+            if (buildId == null) {
+                return null;
+            }
+            String[] parts = buildId.split("\\.");
+            for (int i = 0; i < parts.length; i++) {
+                String token = parts[i];
+                if (token.length() == 6 && isAllDigitsP110(token)) {
+                    int yy = Integer.parseInt(token.substring(0, 2));
+                    int mm = Integer.parseInt(token.substring(2, 4));
+                    int dd = Integer.parseInt(token.substring(4, 6));
+                    if (yy >= 20 && yy <= 30 && mm >= 1 && mm <= 12
+                            && dd >= 1 && dd <= 28) {
+                        return "20" + token.substring(0, 2) + "-"
+                                + token.substring(2, 4) + "-"
+                                + token.substring(4, 6);
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    private static boolean isAllDigitsP110(String s) {
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c < '0' || c > '9') {
+                return false;
+            }
+        }
+        return s.length() > 0;
+    }
+
+    /** Build.VERSION.BASE_OS: empty on every retail build in the table. */
+    public static String effectiveBaseOs() {
+        return "";
+    }
+
+    /**
+     * Build.TIME (epoch millis): derived from the security-patch
+     * date at 00:00 UTC, so TIME / SECURITY_PATCH / build id can
+     * never contradict each other. Null when no patch date derives
+     * (field skipped).
+     */
+    public static Long effectiveBuildTime() {
+        String patch = effectiveSecurityPatch();
+        if (patch == null || patch.length() != 10) {
+            return null;
+        }
+        try {
+            int year = Integer.parseInt(patch.substring(0, 4));
+            int month = Integer.parseInt(patch.substring(5, 7));
+            int day = Integer.parseInt(patch.substring(8, 10));
+            java.util.Calendar cal = java.util.Calendar.getInstance(
+                    java.util.TimeZone.getTimeZone("UTC"));
+            cal.clear();
+            cal.set(year, month - 1, day, 0, 0, 0);
+            return Long.valueOf(cal.getTimeInMillis());
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    /** Build.SUPPORTED_ABIS: every table model is arm64 with 32-bit compat. */
+    public static String[] effectiveSupportedAbis() {
+        return new String[]{"arm64-v8a", "armeabi-v7a", "armeabi"};
+    }
+
+    public static String[] effectiveSupported32BitAbis() {
+        return new String[]{"armeabi-v7a", "armeabi"};
+    }
+
+    public static String[] effectiveSupported64BitAbis() {
+        return new String[]{"arm64-v8a"};
+    }
+
+    // Camera-count table: 0 model, 1 total cameras the model
+    // reports via getCameraIdList (rear + front, VERIFIED spec
+    // counts: A54 3+1, Pixel 7a 1+1, Redmi Note 12 3+1,
+    // S23 3+1, Y17s 2+1, OnePlus 11R 3+1). The hook caps this
+    // at the real camera count and only ever returns REAL ids,
+    // so opening a returned id always works (see
+    // CameraCharacteristicsHook Patch 110 note).
+    private static final String[][] CAMERA_COUNT_TABLE_P110 = {
+        {"SM-A546B", "4"},
+        {"Pixel 7a", "2"},
+        {"Redmi Note 12", "4"},
+        {"SM-S911B", "4"},
+        {"V2310", "3"},
+        {"CPH2487", "4"}
+    };
+
+    /** Profile camera count, or 0 for an unknown model (pass real list through). */
+    public static int effectiveCameraCount() {
+        String model = effectiveModel();
+        if (model == null) {
+            return 0;
+        }
+        String trimmed = model.trim();
+        for (int i = 0; i < CAMERA_COUNT_TABLE_P110.length; i++) {
+            if (trimmed.equals(CAMERA_COUNT_TABLE_P110[i][0])) {
+                try {
+                    return Integer.parseInt(CAMERA_COUNT_TABLE_P110[i][1]);
+                } catch (Throwable ignored) {
+                    return 0;
+                }
+            }
+        }
+        return 0;
+    }
+
+    // System-feature table: only MODEL-DISCRIMINATING features are
+    // overridden; every other feature passes through real (faking
+    // the full list would need a verified per-model dump). Row =
+    // model + comma-separated PRESENT features from the
+    // discriminating set below; a set member not in the row is
+    // reported ABSENT for that model. PLAUSIBLE from spec sheets
+    // (NFC: all but Y17s and the Redmi Note 12 4G global variant;
+    // IR blaster: Redmi only; barometer: Pixel 7a + S23, matching
+    // the sensor roster; CDMA telephony: Pixel + S23; Camera2
+    // FULL level: Pixel/S23/A54/11R, LIMITED on Redmi/Y17s;
+    // fingerprint: all six).
+    private static final String[] DISCRIMINATING_FEATURES_P110 = {
+        "android.hardware.nfc",
+        "android.hardware.nfc.hce",
+        "android.hardware.consumerir",
+        "android.hardware.sensor.barometer",
+        "android.hardware.telephony.cdma",
+        "android.hardware.camera.level.full",
+        "android.hardware.fingerprint"
+    };
+
+    private static final String[][] FEATURE_TABLE_P110 = {
+        {"SM-A546B", "android.hardware.nfc,android.hardware.nfc.hce,android.hardware.camera.level.full,android.hardware.fingerprint"},
+        {"Pixel 7a", "android.hardware.nfc,android.hardware.nfc.hce,android.hardware.sensor.barometer,android.hardware.telephony.cdma,android.hardware.camera.level.full,android.hardware.fingerprint"},
+        {"Redmi Note 12", "android.hardware.consumerir,android.hardware.fingerprint"},
+        {"SM-S911B", "android.hardware.nfc,android.hardware.nfc.hce,android.hardware.sensor.barometer,android.hardware.telephony.cdma,android.hardware.camera.level.full,android.hardware.fingerprint"},
+        {"V2310", "android.hardware.fingerprint"},
+        {"CPH2487", "android.hardware.nfc,android.hardware.nfc.hce,android.hardware.camera.level.full,android.hardware.fingerprint"}
+    };
+
+    /**
+     * Patch 110 item 4: profile answer for one system feature —
+     * Boolean.TRUE/FALSE for a discriminating feature on a known
+     * model, null = no opinion (caller passes the real answer
+     * through). Unknown model always null.
+     */
+    public static Boolean systemFeatureOverride(String feature) {
+        if (feature == null) {
+            return null;
+        }
+        boolean discriminating = false;
+        for (int i = 0; i < DISCRIMINATING_FEATURES_P110.length; i++) {
+            if (feature.equals(DISCRIMINATING_FEATURES_P110[i])) {
+                discriminating = true;
+                break;
+            }
+        }
+        if (!discriminating) {
+            return null;
+        }
+        String model = effectiveModel();
+        if (model == null) {
+            return null;
+        }
+        String trimmed = model.trim();
+        for (int i = 0; i < FEATURE_TABLE_P110.length; i++) {
+            if (trimmed.equals(FEATURE_TABLE_P110[i][0])) {
+                String present = "," + FEATURE_TABLE_P110[i][1] + ",";
+                return Boolean.valueOf(present.contains("," + feature + ","));
+            }
+        }
+        return null;
+    }
+
+    /** Discriminating feature names (copy) for the feature-list rebuild. */
+    public static String[] discriminatingFeatures() {
+        return DISCRIMINATING_FEATURES_P110.clone();
+    }
+
+    // ------------------------------------------------------------------
+    // Patch 110 item 3: App Set ID / FCM token / Analytics
+    // app_instance_id derivations. Same pattern as GAID (P71) and
+    // FID (P72): deterministic function of the profile Android ID
+    // (+ effective model, so a profile/model change re-rolls the
+    // value while the same profile is stable across restarts).
+    // Format-valid shapes only; no server ever issued these, so
+    // they identify the persona consistently but cannot receive
+    // real FCM pushes (see delivery note NOT_DONE/risk).
+    // ------------------------------------------------------------------
+
+    private static String identitySeedP110(String namespace) {
+        String androidId = effectiveAndroidId();
+        if (androidId == null || androidId.isEmpty()) {
+            androidId = "0000000000000000";
+        }
+        String model = effectiveModel();
+        return namespace + ":" + androidId + ":"
+                + (model == null ? "" : model);
+    }
+
+    /** App Set ID: a UUID string (the real format). */
+    public static String effectiveAppSetId() {
+        UUID uuid = UUID.nameUUIDFromBytes(identitySeedP110("appset")
+                .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        return uuid.toString();
+    }
+
+    /** Analytics app_instance_id: 32 lowercase hex chars (the real shape). */
+    public static String effectiveAnalyticsAppInstanceId() {
+        String md5 = Md5Utils.md5(identitySeedP110("analytics-instance"));
+        if (md5 == null || md5.length() < 32) {
+            return "00000000000000000000000000000000";
+        }
+        return md5.substring(0, 32).toLowerCase(Locale.US);
+    }
+
+    /**
+     * FCM registration token shape: 22 base64url chars, ":APA91b",
+     * then 134 base64url chars (total 163, inside the real
+     * 152-163 range). Deterministic per profile.
+     */
+    public static String effectiveFcmToken() {
+        String head = base64UrlP110(identitySeedP110("fcm-head"), 22);
+        StringBuilder tail = new StringBuilder();
+        int round = 0;
+        while (tail.length() < 134) {
+            tail.append(base64UrlP110(
+                    identitySeedP110("fcm-tail-" + round), 64));
+            round++;
+        }
+        return head + ":APA91b" + tail.substring(0, 134);
+    }
+
+    /** Deterministic base64url string of exactly {@code length} chars from a seed. */
+    private static String base64UrlP110(String seed, int length) {
+        final String alphabet =
+                "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+        StringBuilder out = new StringBuilder();
+        int round = 0;
+        while (out.length() < length) {
+            String md5 = Md5Utils.md5(seed + ":" + round);
+            if (md5 == null) {
+                md5 = "00000000000000000000000000000000";
+            }
+            for (int i = 0; i + 1 < md5.length() && out.length() < length; i += 2) {
+                int v = Integer.parseInt(md5.substring(i, i + 2), 16);
+                out.append(alphabet.charAt(v % 64));
+            }
+            round++;
+        }
+        return out.toString();
+    }
+
 }

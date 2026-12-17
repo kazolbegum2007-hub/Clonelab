@@ -105,6 +105,7 @@ import top.niunaijun.blackbox.fake.hook.CameraCharacteristicsHook;
 import top.niunaijun.blackbox.fake.hook.MicrophoneCharacteristicsHook;
 import top.niunaijun.blackbox.fake.hook.SensorHook;
 import top.niunaijun.blackbox.fake.hook.WebViewUserAgentHook;
+import top.niunaijun.blackbox.fake.hook.Patch110IdentityHook;
 import top.niunaijun.blackbox.fake.service.HCallbackProxy;
 import top.niunaijun.blackbox.hotfix.HotfixManager;
 import top.niunaijun.blackbox.xposed.LibXposedLoader;
@@ -792,6 +793,17 @@ public class BActivityThread extends IBActivityThread.Stub {
                     "install() returned");
         } catch (Throwable e) {
             HookHealth.recordFailed("pine.SensorHook.install", e);
+        }
+        // Patch 110 (safe fingerprint hooks): screen-metrics
+        // consistency, system-feature list, App Set ID / FCM token /
+        // Analytics app_instance_id. Hooks only; values resolve at
+        // call time from the loaded profile. The guest loader is
+        // needed for the GMS/Firebase classes in the app dex (same
+        // as P71/P72). install() records its own HookHealth lines.
+        try {
+            Patch110IdentityHook.install(packageContext.getClassLoader());
+        } catch (Throwable e) {
+            HookHealth.recordFailed("fake.Patch110IdentityHook.install", e);
         }
 
         AppBindData bindData = new AppBindData();
@@ -4325,7 +4337,73 @@ public class BActivityThread extends IBActivityThread.Stub {
                 || "ro.build.tags".equals(key)
                 || "ro.build.type".equals(key)
                 || "ro.hardware".equals(key)
-                || "ro.boot.serialno".equals(key);
+                || "ro.boot.serialno".equals(key)
+                || isPatch110PropertyKey(key);
+    }
+
+    /**
+     * Patch 110 item 6: partition / SoC / board / bootloader /
+     * security-patch property keys. Pure string classification
+     * (hot-path safe, no getter calls); fakeIdentityProperty
+     * answers exactly this set plus the fifteen keys above.
+     * Deliberately NOT included: ro.product.first_api_level
+     * (framework compat decisions read it), ro.secure,
+     * ro.debuggable, persist.* (unchanged rule).
+     */
+    private static boolean isPatch110PropertyKey(String key) {
+        if (key == null) {
+            return false;
+        }
+        // Partition product identity:
+        // ro.product.<partition>.model|brand|device|manufacturer|name
+        // and ro.<partition>.product.model|... (both shapes exist
+        // across vendors/Android versions).
+        String[] partitions = {"vendor", "odm", "system", "product",
+                "system_ext"};
+        String[] fields = {"model", "brand", "device", "manufacturer",
+                "name"};
+        for (int i = 0; i < partitions.length; i++) {
+            for (int j = 0; j < fields.length; j++) {
+                if (key.equals("ro.product." + partitions[i] + "."
+                        + fields[j])
+                        || key.equals("ro." + partitions[i]
+                                + ".product." + fields[j])) {
+                    return true;
+                }
+            }
+            if (key.equals("ro." + partitions[i] + ".build.fingerprint")
+                    || key.equals("ro." + partitions[i]
+                            + ".build.version.release")
+                    || key.equals("ro." + partitions[i]
+                            + ".build.version.sdk")
+                    || key.equals("ro." + partitions[i]
+                            + ".build.version.incremental")
+                    || key.equals("ro." + partitions[i]
+                            + ".build.security_patch")
+                    || key.equals("ro." + partitions[i] + ".build.id")
+                    || key.equals("ro." + partitions[i] + ".build.tags")
+                    || key.equals("ro." + partitions[i] + ".build.type")) {
+                return true;
+            }
+        }
+        return "ro.soc.model".equals(key)
+                || "ro.soc.manufacturer".equals(key)
+                || "ro.board.platform".equals(key)
+                || "ro.product.board".equals(key)
+                || "ro.bootloader".equals(key)
+                || "ro.boot.hardware".equals(key)
+                || "ro.build.version.security_patch".equals(key)
+                || "ro.build.version.base_os".equals(key)
+                || "ro.build.version.codename".equals(key)
+                || "ro.build.version.all_codenames".equals(key)
+                || "ro.build.display.id".equals(key)
+                || "ro.build.description".equals(key)
+                || "ro.build.flavor".equals(key)
+                || "ro.build.date.utc".equals(key)
+                || "ro.product.cpu.abi".equals(key)
+                || "ro.product.cpu.abilist".equals(key)
+                || "ro.product.cpu.abilist32".equals(key)
+                || "ro.product.cpu.abilist64".equals(key);
     }
 
     /** True for any key this hook fakes (gsm.* operator keys or ro.* identity keys). */
@@ -4414,10 +4492,126 @@ public class BActivityThread extends IBActivityThread.Stub {
         } else if ("ro.boot.serialno".equals(key)) {
             // Patch 60: the same fake serial as ro.serialno.
             fake = VirtualUserSettings.effectiveSerial();
+        } else if (isPatch110PropertyKey(key)) {
+            // Patch 110 item 6: partition/SoC/board/bootloader/
+            // security-patch keys, all from the same effective*
+            // sources as Build.* so no channel can contradict
+            // another. Null (unknown model) becomes "" below,
+            // never the real value.
+            fake = patch110PropertyValue(key);
         } else {
             return null;
         }
         return fake == null ? "" : fake;
+    }
+
+    /** Value for one Patch 110 property key (see isPatch110PropertyKey). */
+    private static String patch110PropertyValue(String key) {
+        // Exact keys whose suffix would misroute below
+        // (ro.soc.model ends with ".model" but is the SoC, not the
+        // phone model; ro.soc.manufacturer likewise).
+        if ("ro.soc.model".equals(key)) {
+            return VirtualUserSettings.effectiveSocModel();
+        }
+        if ("ro.soc.manufacturer".equals(key)) {
+            return VirtualUserSettings.effectiveSocManufacturer();
+        }
+        // Partition product identity by field suffix.
+        if (key.endsWith(".model")) {
+            return VirtualUserSettings.effectiveModel();
+        }
+        if (key.endsWith(".brand")) {
+            return VirtualUserSettings.effectiveBrand();
+        }
+        if (key.endsWith(".device")) {
+            return VirtualUserSettings.effectiveDevice();
+        }
+        if (key.endsWith(".manufacturer")) {
+            return VirtualUserSettings.effectiveManufacturer();
+        }
+        if (key.endsWith(".name")) {
+            return VirtualUserSettings.effectiveProductName();
+        }
+        if (key.endsWith(".build.fingerprint")) {
+            return VirtualUserSettings.effectiveFingerprint();
+        }
+        if (key.endsWith(".build.version.release")) {
+            return VirtualUserSettings.effectiveAndroidVersion();
+        }
+        if (key.endsWith(".build.version.sdk")) {
+            Integer sdk = VirtualUserSettings.effectiveSdkInt();
+            return sdk == null ? null : String.valueOf(sdk.intValue());
+        }
+        if (key.endsWith(".build.version.incremental")) {
+            return VirtualUserSettings.effectiveIncremental();
+        }
+        if (key.endsWith(".build.security_patch")
+                || "ro.build.version.security_patch".equals(key)) {
+            return VirtualUserSettings.effectiveSecurityPatch();
+        }
+        if (key.endsWith(".build.id")) {
+            return VirtualUserSettings.effectiveBuildId();
+        }
+        if (key.endsWith(".build.tags")) {
+            return VirtualUserSettings.effectiveBuildTags();
+        }
+        if (key.endsWith(".build.type")) {
+            return VirtualUserSettings.effectiveBuildType();
+        }
+        if ("ro.board.platform".equals(key)
+                || "ro.product.board".equals(key)) {
+            return VirtualUserSettings.effectiveBoard();
+        }
+        if ("ro.bootloader".equals(key)) {
+            return VirtualUserSettings.effectiveBootloader();
+        }
+        if ("ro.boot.hardware".equals(key)) {
+            return VirtualUserSettings.effectiveHardware();
+        }
+        if ("ro.build.version.base_os".equals(key)) {
+            return VirtualUserSettings.effectiveBaseOs();
+        }
+        if ("ro.build.version.codename".equals(key)
+                || "ro.build.version.all_codenames".equals(key)) {
+            return "REL";
+        }
+        if ("ro.build.display.id".equals(key)) {
+            return VirtualUserSettings.effectiveDisplay();
+        }
+        if ("ro.build.description".equals(key)) {
+            // "<product>-user <release> <buildId> <incremental> release-keys"
+            String product = VirtualUserSettings.effectiveProductName();
+            String release = VirtualUserSettings.effectiveAndroidVersion();
+            String incremental = VirtualUserSettings.effectiveIncremental();
+            if (product == null || release == null || incremental == null) {
+                return null;
+            }
+            return product + "-user " + release + " "
+                    + VirtualUserSettings.effectiveBuildId() + " "
+                    + incremental + " release-keys";
+        }
+        if ("ro.build.flavor".equals(key)) {
+            String product = VirtualUserSettings.effectiveProductName();
+            return product == null ? null : product + "-user";
+        }
+        if ("ro.build.date.utc".equals(key)) {
+            Long time = VirtualUserSettings.effectiveBuildTime();
+            return time == null ? null
+                    : String.valueOf(time.longValue() / 1000L);
+        }
+        if ("ro.product.cpu.abi".equals(key)) {
+            return "arm64-v8a";
+        }
+        if ("ro.product.cpu.abilist".equals(key)) {
+            return "arm64-v8a,armeabi-v7a,armeabi";
+        }
+        if ("ro.product.cpu.abilist32".equals(key)) {
+            return "armeabi-v7a,armeabi";
+        }
+        if ("ro.product.cpu.abilist64".equals(key)) {
+            return "arm64-v8a";
+        }
+        return null;
     }
 
     /**

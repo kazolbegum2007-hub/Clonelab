@@ -72,6 +72,21 @@ public class NativeCore {
     public static native boolean setBuildIntField(String field, int value);
 
     /**
+     * Patch 110: JNI fallback for Build.TIME (the one long Build
+     * field) — SetStaticLongField. Same contract as
+     * {@link #setBuildField(String, String)}.
+     */
+    public static native boolean setBuildLongField(String field, long value);
+
+    /**
+     * Patch 110: JNI fallback for the String[] Build fields
+     * (SUPPORTED_ABIS family) — SetStaticObjectField with a
+     * [Ljava/lang/String; field signature. Same contract as
+     * {@link #setBuildField(String, String)}.
+     */
+    public static native boolean setBuildStringArrayField(String field, String[] value);
+
+    /**
      * 对容器内解压的 libunity.so 打“安装位置校验”补丁（见 UnityCompatPatch）。
      * 纯文件改写，不注入也不 hook，所以不受 libc hook 开关影响。
      * 返回 true 表示本次真的改写了文件。

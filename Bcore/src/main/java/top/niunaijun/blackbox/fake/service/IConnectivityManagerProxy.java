@@ -4,6 +4,8 @@ import android.content.Context;
 import android.net.IpPrefix;
 import android.net.LinkAddress;
 import android.net.LinkProperties;
+import android.net.NetworkCapabilities;
+import android.net.wifi.WifiInfo;
 import android.net.RouteInfo;
 import android.util.Log;
 
@@ -17,6 +19,8 @@ import java.util.Collection;
 import java.util.List;
 
 import black.android.net.BRIConnectivityManagerStub;
+import black.android.net.wifi.BRWifiInfo;
+import black.android.net.wifi.BRWifiSsid;
 import black.android.os.BRServiceManager;
 import top.niunaijun.blackbox.app.HookAudit;
 import top.niunaijun.blackbox.app.VirtualUserSettings;
@@ -619,10 +623,92 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
     }
 
     /**
+     * Patch 110 item 5: scrub the WifiInfo inside
+     * NetworkCapabilities.getTransportInfo() (API 31+). The binder
+     * result is a fresh parcel copy, so mutating it cannot affect
+     * the system or routing — SSID/BSSID/MAC/IP here are
+     * informational only (actual traffic uses the kernel route,
+     * never these fields; LinkProperties routes already carry the
+     * profile gateway). Values match IWifiManagerProxy exactly:
+     * profile SSID, fake AP BSSID, profile MAC, profile IP.
+     * Fail-open with an ERROR audit line; if the scrub itself
+     * fails, transport info is nulled (reflection) so the real
+     * SSID/BSSID still do not leak. DNS servers are deliberately
+     * NOT scrubbed: Patch 94 proved Chromium's resolver reads DNS
+     * from LinkProperties and a fake gateway DNS broke WebView
+     * (Diagnostics #30) — real DNS stays, documented NOT_DONE.
+     * NetworkCallback deliveries (onCapabilitiesChanged) bypass
+     * this proxy return path and are not scrubbed (NOT_DONE).
+     */
+    private static Object scrubNetworkCapabilities(Object result) {
+        if (!(result instanceof NetworkCapabilities)) {
+            return result;
+        }
+        NetworkCapabilities caps = (NetworkCapabilities) result;
+        Object transport = null;
+        try {
+            Method getTransportInfo = NetworkCapabilities.class
+                    .getMethod("getTransportInfo");
+            transport = getTransportInfo.invoke(caps);
+        } catch (Throwable ignored) {
+            // API < 31: no transport info to scrub.
+            return result;
+        }
+        if (!(transport instanceof WifiInfo)) {
+            return result;
+        }
+        try {
+            WifiInfo wifiInfo = (WifiInfo) transport;
+            String ssid = VirtualUserSettings.getSsid();
+            if (ssid == null || ssid.isEmpty()) {
+                ssid = "BlackBox_Wifi";
+            }
+            BRWifiInfo.get(wifiInfo)._set_mBSSID(
+                    VirtualUserSettings.fakeScanBssid(0));
+            BRWifiInfo.get(wifiInfo)._set_mMacAddress(
+                    VirtualUserSettings.effectiveMacAddress());
+            BRWifiInfo.get(wifiInfo)._set_mWifiSsid(
+                    BRWifiSsid.get().createFromAsciiEncoded(ssid));
+            try {
+                String[] parts = VirtualUserSettings
+                        .effectiveLocalIp(VirtualUserSettings.getLocalIp())
+                        .split("\\.");
+                byte[] addr = new byte[4];
+                for (int i = 0; i < 4; i++) {
+                    addr[i] = (byte) Integer.parseInt(parts[i]);
+                }
+                java.lang.reflect.Field ipField =
+                        WifiInfo.class.getDeclaredField("mIpAddress");
+                ipField.setAccessible(true);
+                ipField.set(wifiInfo, InetAddress.getByAddress(addr));
+            } catch (Throwable ignored) {
+                // SSID/BSSID/MAC scrub above still holds.
+            }
+            HookAudit.recordPine(
+                    "IConnectivityManagerProxy.getNetworkCapabilities",
+                    "PROFILE", "transport WifiInfo scrubbed ssid=" + ssid);
+        } catch (Throwable t) {
+            Log.w(TAG, "Failed to scrub transport WifiInfo", t);
+            try {
+                Method setTransportInfo = NetworkCapabilities.class
+                        .getDeclaredMethod("setTransportInfo", Object.class);
+                setTransportInfo.setAccessible(true);
+                setTransportInfo.invoke(caps, new Object[]{null});
+            } catch (Throwable ignored) {
+            }
+            HookAudit.recordPine(
+                    "IConnectivityManagerProxy.getNetworkCapabilities",
+                    "ERROR", "transport WifiInfo scrub failed: " + t);
+        }
+        return result;
+    }
+
+    /**
      * 现代系统服务会校验 attribution 包名是否属于调用 uid，虚拟包名 + 宿主 uid
      * 的组合抛 SecurityException（"Package xxx does not belong to xxx"）。
      * 调用真实服务前把参数中的 AttributionSource 改写为宿主身份。
      */
+
     @ProxyMethods({
             "getNetworkCapabilities",
             "getLinkProperties",
@@ -655,6 +741,11 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
             // vs "fakeFailed synthetic" vs plain "iface=..." (the
             // reflection fake worked). A synthetic that itself fails
             // still returns null — the old behaviour, never a crash.
+            if ("getNetworkCapabilities".equals(method.getName())) {
+                // Patch 110 item 5: scrub SSID/BSSID in the
+                // transport WifiInfo (see scrubNetworkCapabilities).
+                return scrubNetworkCapabilities(result);
+            }
             if ("getLinkProperties".equals(method.getName())) {
                 String net = args != null && args.length > 0 ? String.valueOf(args[0]) : "?";
                 if (!(result instanceof LinkProperties)) {

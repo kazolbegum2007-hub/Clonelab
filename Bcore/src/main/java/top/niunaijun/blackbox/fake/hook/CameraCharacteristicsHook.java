@@ -137,11 +137,174 @@ public final class CameraCharacteristicsHook {
             return;
         }
         sInstalled = true;
+        hookGetCameraIdList();
+        hookCamera1NumberOfCameras();
         hookGetCameraCharacteristics();
         hookCharacteristicsGet();
         hookCamera1Open();
         hookCamera1GetParameters();
         hookCamera1ParametersGetters();
+    }
+
+
+    // ------------------------------------------------------------------
+    // Patch 110 item 4: camera ID list per profile.
+    //
+    // Safety rule (vcam hooks Camera2 in the same process; breaking
+    // camera open would break video injection): the returned list
+    // is ALWAYS a subset of the REAL ids, so every returned id
+    // opens and reports characteristics exactly as before. Only
+    // the COUNT is profile-shaped: a Pixel 7a profile on a
+    // 3-camera phone reports 2 ids (main rear + main front); a
+    // profile wanting MORE cameras than the phone has is capped
+    // at the real count — inventing an id would make openCamera
+    // fail, so that direction is NOT faked (delivery-note
+    // NOT_DONE). Selection: first rear, first front, then the
+    // remaining real ids in real order. Facing is read from the
+    // real characteristics (guarded, cached per id), never assumed
+    // from the id string.
+    // ------------------------------------------------------------------
+
+    private static final java.util.HashMap<String, Integer> sFacingByCameraId =
+            new java.util.HashMap<String, Integer>();
+    private static volatile boolean sCameraIdListAudited;
+
+    private static void hookGetCameraIdList() {
+        try {
+            Method method = CameraManager.class.getMethod("getCameraIdList");
+            Pine.hook(method, new MethodHook() {
+                @Override
+                public void afterCall(Pine.CallFrame callFrame) {
+                    try {
+                        Object result = callFrame.getResult();
+                        if (!(result instanceof String[])) {
+                            return;
+                        }
+                        String[] real = (String[]) result;
+                        int desired = VirtualUserSettings.effectiveCameraCount();
+                        if (desired <= 0 || desired >= real.length) {
+                            return; // unknown model, or cap: real stands
+                        }
+                        Object target = callFrame.thisObject;
+                        if (!(target instanceof CameraManager)) {
+                            return;
+                        }
+                        String[] selected = selectCameraIds(
+                                (CameraManager) target, real, desired);
+                        if (selected != null && selected.length == desired) {
+                            callFrame.setResult(selected);
+                            if (!sCameraIdListAudited) {
+                                sCameraIdListAudited = true;
+                                HookAudit.recordPine(
+                                        "Pine.CameraManager.getCameraIdList",
+                                        "PROFILE",
+                                        desired + " of " + real.length
+                                                + " real ids (subset, all openable)");
+                            }
+                        }
+                    } catch (Throwable ignored) {
+                        // Fail-open: real list stands, camera untouched.
+                    }
+                }
+            });
+        } catch (Throwable e) {
+            Slog.e(TAG, "hook CameraManager.getCameraIdList failed", e);
+            HookAudit.recordPine("Pine.CameraManager.getCameraIdList",
+                    "ERROR", "install failed: " + e);
+        }
+    }
+
+    private static String[] selectCameraIds(CameraManager manager,
+            String[] real, int desired) {
+        List<String> rear = new ArrayList<String>();
+        List<String> front = new ArrayList<String>();
+        List<String> other = new ArrayList<String>();
+        for (int i = 0; i < real.length; i++) {
+            int facing = facingForCameraId(manager, real[i]);
+            if (facing == CameraMetadata.LENS_FACING_BACK) {
+                rear.add(real[i]);
+            } else if (facing == CameraMetadata.LENS_FACING_FRONT) {
+                front.add(real[i]);
+            } else {
+                other.add(real[i]);
+            }
+        }
+        List<String> selected = new ArrayList<String>();
+        if (!rear.isEmpty()) {
+            selected.add(rear.remove(0));
+        }
+        if (!front.isEmpty() && selected.size() < desired) {
+            selected.add(front.remove(0));
+        }
+        // Remaining slots: extra rear, then extra front, then other,
+        // each in real order.
+        List<List<String>> pools = new ArrayList<List<String>>();
+        pools.add(rear);
+        pools.add(front);
+        pools.add(other);
+        for (int p = 0; p < pools.size() && selected.size() < desired; p++) {
+            List<String> pool = pools.get(p);
+            while (!pool.isEmpty() && selected.size() < desired) {
+                selected.add(pool.remove(0));
+            }
+        }
+        if (selected.size() != desired) {
+            return null;
+        }
+        return selected.toArray(new String[selected.size()]);
+    }
+
+    /** Real facing for one camera id, cached; -1 when unreadable. */
+    private static int facingForCameraId(CameraManager manager, String id) {
+        synchronized (sFacingByCameraId) {
+            Integer cached = sFacingByCameraId.get(id);
+            if (cached != null) {
+                return cached.intValue();
+            }
+        }
+        int facing = -1;
+        try {
+            CameraCharacteristics characteristics =
+                    manager.getCameraCharacteristics(id);
+            sReadingRealFacing.set(Boolean.TRUE);
+            try {
+                Object real = characteristics.get(
+                        CameraCharacteristics.LENS_FACING);
+                if (real instanceof Integer) {
+                    facing = ((Integer) real).intValue();
+                }
+            } finally {
+                sReadingRealFacing.remove();
+            }
+        } catch (Throwable ignored) {
+        }
+        synchronized (sFacingByCameraId) {
+            sFacingByCameraId.put(id, Integer.valueOf(facing));
+        }
+        return facing;
+    }
+
+    /** Camera1 count, capped the same way as the Camera2 list. */
+    private static void hookCamera1NumberOfCameras() {
+        try {
+            Method method = Camera.class.getMethod("getNumberOfCameras");
+            Pine.hook(method, new MethodHook() {
+                @Override
+                public void afterCall(Pine.CallFrame callFrame) {
+                    try {
+                        Object result = callFrame.getResult();
+                        int desired = VirtualUserSettings.effectiveCameraCount();
+                        if (desired > 0 && result instanceof Integer
+                                && desired < ((Integer) result).intValue()) {
+                            callFrame.setResult(Integer.valueOf(desired));
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
+            });
+        } catch (Throwable e) {
+            Slog.e(TAG, "hook Camera.getNumberOfCameras failed", e);
+        }
     }
 
     // ------------------------------------------------------------------

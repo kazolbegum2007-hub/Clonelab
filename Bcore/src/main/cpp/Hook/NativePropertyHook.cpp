@@ -18,7 +18,7 @@
 
 namespace {
 
-// True once all four property functions are hooked.
+// True once the mandatory property functions are hooked.
 bool s_installed = false;
 
 // Re-entrancy guard: the fake-value lookup calls back into Java. The Java
@@ -42,16 +42,23 @@ bool isAllowlisted(const char *key) {
     if (strncmp(key, "gsm.", 4) == 0) {
         return true;
     }
-    if (strcmp(key, "ro.build.id") == 0
-            || strcmp(key, "ro.build.fingerprint") == 0
-            || strcmp(key, "ro.build.version.release") == 0
-            || strcmp(key, "ro.build.version.sdk") == 0
-            || strcmp(key, "ro.build.version.incremental") == 0
-            || strcmp(key, "ro.build.tags") == 0
-            || strcmp(key, "ro.build.type") == 0
-            || strcmp(key, "ro.hardware") == 0
+    // Patch 110 item 6: partition prefixes. The allowlist is a
+    // ceiling only — the Java resolver answers a bounded key set
+    // (isPatch110PropertyKey) and every other key under these
+    // prefixes passes through with its real value.
+    if (strncmp(key, "ro.vendor.", 10) == 0
+            || strncmp(key, "ro.odm.", 7) == 0
+            || strncmp(key, "ro.system.", 10) == 0
+            || strncmp(key, "ro.system_ext.", 14) == 0
+            || strncmp(key, "ro.build.", 9) == 0) {
+        return true;
+    }
+    if (strcmp(key, "ro.hardware") == 0
             || strcmp(key, "ro.serialno") == 0
-            || strcmp(key, "ro.boot.serialno") == 0) {
+            || strcmp(key, "ro.boot.serialno") == 0
+            || strcmp(key, "ro.boot.hardware") == 0
+            || strcmp(key, "ro.board.platform") == 0
+            || strcmp(key, "ro.bootloader") == 0) {
         return true;
     }
     return false;
@@ -155,6 +162,62 @@ int prop_read_proxy(const prop_info *pi, char *name, char *value) {
     return len;
 }
 
+
+// Patch 110 item 6: __system_property_read_callback (API 26+) —
+// the path modern libbase (android::base::GetProperty /
+// CachedProperty on newer Android) uses instead of
+// __system_property_read. Without this hook those readers got
+// the real value even when get/read were faked. The proxy wraps
+// the caller's callback+cookie in a stack struct and hands libc
+// a trampoline; the trampoline substitutes the fake value for
+// allowlisted keys (same Java resolver, same fail-open rule:
+// unknown key or any failure = real name/value/serial untouched).
+// The real function invokes the callback synchronously before
+// returning, so the stack struct outlives every trampoline call.
+struct ReadCallbackWrap {
+    void (*callback)(void *cookie, const char *name,
+                     const char *value, uint32_t serial);
+    void *cookie;
+};
+
+void prop_read_callback_trampoline(void *cookie, const char *name,
+                                   const char *value, uint32_t serial) {
+    ReadCallbackWrap *wrap = static_cast<ReadCallbackWrap *>(cookie);
+    if (wrap == nullptr || wrap->callback == nullptr) {
+        return;
+    }
+    if (name != nullptr && isAllowlisted(name)) {
+        try {
+            std::string fake;
+            if (lookupFake(name, &fake)) {
+                wrap->callback(wrap->cookie, name, fake.c_str(), serial);
+                return;
+            }
+        } catch (...) {
+            // Fall through to the real value below.
+        }
+    }
+    wrap->callback(wrap->cookie, name, value, serial);
+}
+
+void prop_read_callback_proxy(
+        const prop_info *pi,
+        void (*callback)(void *cookie, const char *name,
+                         const char *value, uint32_t serial),
+        void *cookie) {
+    BYTEHOOK_STACK_SCOPE();
+    if (callback == nullptr) {
+        BYTEHOOK_CALL_PREV(prop_read_callback_proxy, pi, callback, cookie);
+        return;
+    }
+    ReadCallbackWrap wrap;
+    wrap.callback = callback;
+    wrap.cookie = cookie;
+    BYTEHOOK_CALL_PREV(prop_read_callback_proxy, pi,
+                       prop_read_callback_trampoline,
+                       static_cast<void *>(&wrap));
+}
+
 int prop_foreach_proxy(void (*propfn)(const prop_info *pi, void *cookie),
                        void *cookie) {
     BYTEHOOK_STACK_SCOPE();
@@ -240,18 +303,20 @@ int prop_foreach_proxy(void (*propfn)(const prop_info *pi, void *cookie),
 static bool s_attempted = false;
 static int s_shadowhookErr = -1;  // -1 = not attempted yet
 static int s_bytehookErr = -1;    // -1 = not attempted yet
-static const char *kHookSyms[4] = {
+static const char *kHookSyms[5] = {
     "__system_property_get",
     "__system_property_find",
     "__system_property_read",
     "__system_property_foreach",
+    "__system_property_read_callback",
 };
-static int s_hookStatus[4] = {
+static int s_hookStatus[5] = {
     BYTEHOOK_STATUS_CODE_MAX, BYTEHOOK_STATUS_CODE_MAX,
     BYTEHOOK_STATUS_CODE_MAX, BYTEHOOK_STATUS_CODE_MAX,
+    BYTEHOOK_STATUS_CODE_MAX,
 };
-static int s_hookOkCallers[4] = {0, 0, 0, 0};
-static bool s_hookStubNull[4] = {false, false, false, false};
+static int s_hookOkCallers[5] = {0, 0, 0, 0, 0};
+static bool s_hookStubNull[5] = {false, false, false, false, false};
 
 // ---- Patch 46: failure detail + read-only probes -----------------------
 // Captured in install() so the detail string (which travels to Java and
@@ -370,7 +435,7 @@ static void onHooked(bytehook_stub_t /*stub*/, int status_code,
                      const char * /*sym_name*/, void * /*new_func*/,
                      void * /*prev_func*/, void *arg) {
     int idx = static_cast<int>(reinterpret_cast<intptr_t>(arg));
-    if (idx < 0 || idx > 3) {
+    if (idx < 0 || idx > 4) {
         return;
     }
     if (status_code == BYTEHOOK_STATUS_CODE_OK) {
@@ -398,7 +463,7 @@ static std::string buildStatusDetail() {
                         s_hookStatus[2] == BYTEHOOK_STATUS_CODE_OK);
     char buf[1024];
     int n = snprintf(buf, sizeof(buf),
-            "shadowhook_init=%d sh_msg=\"%s\" sh_init_errno=%d sh_errno=%d errno=%d bytehook_init=%d bh_msg=\"%s\" fail_step=%s api=%d linker_syms=ctors:%d/dtors:%d nothing_so=%d hook_all:%s=%d %s=%d %s=%d %s=%d installed=%d mandatory_ok=%d",
+            "shadowhook_init=%d sh_msg=\"%s\" sh_init_errno=%d sh_errno=%d errno=%d bytehook_init=%d bh_msg=\"%s\" fail_step=%s api=%d linker_syms=ctors:%d/dtors:%d nothing_so=%d hook_all:%s=%d %s=%d %s=%d %s=%d %s=%d installed=%d mandatory_ok=%d",
             s_shadowhookErr, shadowhook_to_errmsg(s_shadowhookErr),
             s_shInitErrno, s_shErrno, s_errno,
             s_bytehookErr, bytehookCodeName(s_bytehookErr),
@@ -408,6 +473,7 @@ static std::string buildStatusDetail() {
             kHookSyms[1], s_hookStubNull[1] ? -1 : s_hookStatus[1],
             kHookSyms[2], s_hookStubNull[2] ? -1 : s_hookStatus[2],
             kHookSyms[3], s_hookStubNull[3] ? -1 : s_hookStatus[3],
+            kHookSyms[4], s_hookStubNull[4] ? -1 : s_hookStatus[4],
             s_installed ? 1 : 0,
             mandatoryOk ? 1 : 0);
     if (n < 0) {
@@ -493,7 +559,7 @@ void NativePropertyHook::install() {
         }
         // hook_all is never reached, so all four stubs are NULL by
         // contract (bytehook_hook_all returns NULL while uninitialised).
-        for (int i = 0; i < 4; i++) {
+        for (int i = 0; i < 5; i++) {
             s_hookStubNull[i] = true;
         }
         collectProbes();
@@ -504,14 +570,15 @@ void NativePropertyHook::install() {
 
     // Per-symbol hooked callback (was NULL: per-caller failures were
     // invisible). The symbol index travels as hooked_arg.
-    void *kProxies[4] = {
+    void *kProxies[5] = {
         (void *)prop_get_proxy,
         (void *)prop_find_proxy,
         (void *)prop_read_proxy,
         (void *)prop_foreach_proxy,
+        (void *)prop_read_callback_proxy,
     };
-    bytehook_stub_t stubs[4];
-    for (int i = 0; i < 4; i++) {
+    bytehook_stub_t stubs[5];
+    for (int i = 0; i < 5; i++) {
         stubs[i] = bytehook_hook_all(
                 "libc.so", kHookSyms[i], kProxies[i], onHooked,
                 reinterpret_cast<void *>(static_cast<intptr_t>(i)));
@@ -533,6 +600,12 @@ void NativePropertyHook::install() {
         ALOGD("NativePropertyHook: __system_property_foreach hook skipped "
               "(absent below API 26 or NOSYM)");
     }
+    // Patch 110: __system_property_read_callback also exists only
+    // on API 26+ — same best-effort rule as foreach, never fatal.
+    if (stubs[4] == NULL) {
+        ALOGD("NativePropertyHook: __system_property_read_callback hook "
+              "skipped (absent below API 26 or NOSYM)");
+    }
 
     if (stubs[0] == NULL || stubs[1] == NULL || stubs[2] == NULL) {
         noteFailStep("hook_all");
@@ -543,7 +616,8 @@ void NativePropertyHook::install() {
     }
     s_installed = true;
     collectProbes();
-    ALOGD("NativePropertyHook: installed (get/find/read/foreach, foreach=%s) %s",
+    ALOGD("NativePropertyHook: installed (get/find/read/foreach/read_callback, foreach=%s, read_callback=%s) %s",
           stubs[3] != NULL ? "yes" : "skipped",
+          stubs[4] != NULL ? "yes" : "skipped",
           NativePropertyHookStatusDetail().c_str());
 }

@@ -90,7 +90,12 @@ public class IWifiManagerProxy extends BinderInvocationStub {
             // shared constant, and never the real MAC. This agrees
             // with the Pine NetworkInterface hook and the /sys file.
             String mac = VirtualUserSettings.effectiveMacAddress();
-            BRWifiInfo.get(wifiInfo)._set_mBSSID(mac);
+            // Patch 110 item 5: BSSID is the ACCESS POINT, not this
+            // device — report the same fake AP BSSID the scan list
+            // and saved network use (fakeScanBssid(0)), so every
+            // Wi-Fi path agrees. The device MAC stays in mMacAddress.
+            BRWifiInfo.get(wifiInfo)._set_mBSSID(
+                    VirtualUserSettings.fakeScanBssid(0));
             BRWifiInfo.get(wifiInfo)._set_mMacAddress(mac);
             // Per-user network name from the profile when set, otherwise
             // the long-standing fake name.

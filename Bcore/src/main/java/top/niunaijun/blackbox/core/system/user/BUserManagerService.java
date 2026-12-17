@@ -87,6 +87,30 @@ public class BUserManagerService extends IBUserManagerService.Stub implements IS
             } catch (Throwable t) {
                 Slog.e("BUserManagerService", "P90 pre-install for new user " + userId + " failed", t);
             }
+            // Patch 110 (item 7): repair the WebView renderer pool
+            // now that the pre-install above may have created the
+            // WebView record. On a fresh CloneLab install startup()
+            // runs with no users (its ensureWebViewRendererServices()
+            // no-ops: no WebView record yet), then user 0 is created
+            // here and WebView is pre-installed with only
+            // SandboxedProcessService0/1 in the resolver (2/40,
+            // missing 2..39) — nothing re-ran the repair, so H5
+            // pages (Mako Task/Credit) could never bind a renderer
+            // (Service12/13) and spun forever. Existing users are
+            // already covered by BlackBoxSystem.startup(), so this
+            // call lives only on the createUser path rather than in
+            // installPreInstallPackagesForUser(), where it would
+            // re-run per user during startup for no new coverage.
+            // Idempotent; fail-open: ensureWebViewRendererServices()
+            // already guards itself, and this try/catch keeps even a
+            // failure there from breaking user creation. Separate
+            // try so it still runs if the pre-install threw after
+            // creating the record.
+            try {
+                BPackageManagerService.get().ensureWebViewRendererServices();
+            } catch (Throwable t) {
+                Slog.e("BUserManagerService", "P110 webview renderer ensure for new user " + userId + " failed", t);
+            }
         }
         return created;
     }

@@ -340,12 +340,22 @@ class UserProfileActivity : LoadingActivity() {
     // real screen); the rest are common Android resolutions with
     // their usual density. A faked size can make an app lay out
     // slightly differently, so System default stays the safe choice.
+    // Patch 110: the presets include every profile model's panel
+    // (1080x2400 Pixel 7a, 1080x2340 A54/S23, 720x1612 Y17s,
+    // 1240x2772 OnePlus 11R, 1080x2400@440 Redmi Note 12). A preset
+    // that does not match the profile model is corrected to the
+    // model panel at clone start (VirtualUserSettings
+    // effectiveScreen*), so the screen can never contradict the
+    // reported model; System default still means the real screen.
     private val screenOptions = listOf(
         null to "System default",
         Triple(1080, 2400, 420) to "1080 × 2400 · 420 dpi",
+        Triple(1080, 2400, 440) to "1080 × 2400 · 440 dpi",
+        Triple(1080, 2340, 420) to "1080 × 2340 · 420 dpi",
+        Triple(1240, 2772, 480) to "1240 × 2772 · 480 dpi",
+        Triple(720, 1612, 320) to "720 × 1612 · 320 dpi",
         Triple(720, 1600, 320) to "720 × 1600 · 320 dpi",
         Triple(1440, 3200, 560) to "1440 × 3200 · 560 dpi",
-        Triple(1080, 2340, 420) to "1080 × 2340 · 420 dpi",
         Triple(720, 1520, 320) to "720 × 1520 · 320 dpi"
     )
 

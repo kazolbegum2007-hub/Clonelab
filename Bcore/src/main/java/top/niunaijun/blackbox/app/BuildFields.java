@@ -74,18 +74,22 @@ public final class BuildFields {
     private BuildFields() {
     }
 
-    /** One field to write: name, owner class, string value or int value. */
+    /** One field to write: name, owner class, and its value. */
     private static final class Spec {
         final String name;
         final Class<?> owner;
         final String stringValue;
         final Integer intValue;
+        // Patch 110: non-String/non-int values (Long TIME,
+        // String[] SUPPORTED_ABIS family). Null for the older kinds.
+        final Object objectValue;
 
         Spec(String name, Class<?> owner, String stringValue) {
             this.name = name;
             this.owner = owner;
             this.stringValue = stringValue;
             this.intValue = null;
+            this.objectValue = null;
         }
 
         Spec(String name, Class<?> owner, int intValue) {
@@ -93,14 +97,45 @@ public final class BuildFields {
             this.owner = owner;
             this.stringValue = null;
             this.intValue = Integer.valueOf(intValue);
+            this.objectValue = null;
+        }
+
+        Spec(String name, Class<?> owner, Object objectValue) {
+            this.name = name;
+            this.owner = owner;
+            this.stringValue = null;
+            this.intValue = null;
+            this.objectValue = objectValue;
         }
 
         boolean isInt() {
             return intValue != null;
         }
 
+        boolean hasValue() {
+            return stringValue != null || intValue != null
+                    || objectValue != null;
+        }
+
         String displayValue() {
-            return isInt() ? String.valueOf(intValue.intValue()) : stringValue;
+            if (isInt()) {
+                return String.valueOf(intValue.intValue());
+            }
+            if (objectValue instanceof String[]) {
+                StringBuilder sb = new StringBuilder();
+                String[] arr = (String[]) objectValue;
+                for (int i = 0; i < arr.length; i++) {
+                    if (i > 0) {
+                        sb.append(',');
+                    }
+                    sb.append(arr[i]);
+                }
+                return sb.toString();
+            }
+            if (objectValue != null) {
+                return String.valueOf(objectValue);
+            }
+            return stringValue;
         }
     }
 
@@ -115,7 +150,7 @@ public final class BuildFields {
         LinkedHashMap<String, String> results = new LinkedHashMap<String, String>();
         try {
             for (Spec spec : specs()) {
-                if (spec.stringValue == null && spec.intValue == null) {
+                if (!spec.hasValue()) {
                     // No value for this field (e.g. BOARD for a
                     // hand-typed model outside the table): leave the
                     // real value, never invent one.
@@ -185,7 +220,23 @@ public final class BuildFields {
             new Spec("CODENAME", version, "REL"),
             // Android 12+ only — string literal, reflection by name.
             new Spec("SOC_MODEL", build, VirtualUserSettings.effectiveSocModel()),
-            new Spec("SOC_MANUFACTURER", build, VirtualUserSettings.effectiveSocManufacturer())
+            new Spec("SOC_MANUFACTURER", build, VirtualUserSettings.effectiveSocManufacturer()),
+            // Patch 110 item 2: the remaining identity fields.
+            // BOOTLOADER/SECURITY_PATCH come from the profile table
+            // (null for an unknown model -> field skipped, REAL);
+            // BASE_OS is "" on retail builds; TIME derives from the
+            // security-patch date; the ABI family is arm64 for every
+            // table model. CPU_ABI/CPU_ABI2 ride along so the ABI
+            // story can never contradict SUPPORTED_ABIS.
+            new Spec("BOOTLOADER", build, VirtualUserSettings.effectiveBootloader()),
+            new Spec("CPU_ABI", build, "arm64-v8a"),
+            new Spec("CPU_ABI2", build, "armeabi-v7a"),
+            new Spec("SECURITY_PATCH", version, VirtualUserSettings.effectiveSecurityPatch()),
+            new Spec("BASE_OS", version, VirtualUserSettings.effectiveBaseOs()),
+            new Spec("TIME", build, (Object) VirtualUserSettings.effectiveBuildTime()),
+            new Spec("SUPPORTED_ABIS", build, (Object) VirtualUserSettings.effectiveSupportedAbis()),
+            new Spec("SUPPORTED_32_BIT_ABIS", build, (Object) VirtualUserSettings.effectiveSupported32BitAbis()),
+            new Spec("SUPPORTED_64_BIT_ABIS", build, (Object) VirtualUserSettings.effectiveSupported64BitAbis())
         };
     }
 
@@ -215,6 +266,10 @@ public final class BuildFields {
             field.setAccessible(true);
             if (spec.isInt()) {
                 field.setInt(null, spec.intValue.intValue());
+            } else if (spec.objectValue != null) {
+                // Long (TIME) unwraps to the long field; String[]
+                // (SUPPORTED_ABIS family) is set as-is.
+                field.set(null, spec.objectValue);
             } else {
                 field.set(null, spec.stringValue);
             }
@@ -228,6 +283,12 @@ public final class BuildFields {
             boolean written;
             if (spec.isInt()) {
                 written = NativeCore.setBuildIntField(spec.name, spec.intValue.intValue());
+            } else if (spec.objectValue instanceof Long) {
+                written = NativeCore.setBuildLongField(spec.name,
+                        ((Long) spec.objectValue).longValue());
+            } else if (spec.objectValue instanceof String[]) {
+                written = NativeCore.setBuildStringArrayField(spec.name,
+                        (String[]) spec.objectValue);
             } else {
                 written = NativeCore.setBuildField(spec.name, spec.stringValue);
             }
@@ -247,6 +308,17 @@ public final class BuildFields {
             Field field = spec.owner.getDeclaredField(spec.name);
             field.setAccessible(true);
             Object current = field.get(null);
+            if (current instanceof String[]) {
+                StringBuilder sb = new StringBuilder();
+                String[] arr = (String[]) current;
+                for (int i = 0; i < arr.length; i++) {
+                    if (i > 0) {
+                        sb.append(',');
+                    }
+                    sb.append(arr[i]);
+                }
+                return sb.toString();
+            }
             return current == null ? "null" : String.valueOf(current);
         } catch (Throwable ignored) {
             return "?";
