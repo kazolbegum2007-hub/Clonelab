@@ -4,6 +4,8 @@ import android.content.Context;
 import android.os.Build;
 import android.os.IBinder;
 import android.telephony.CellInfo;
+import android.telephony.ServiceState;
+import android.telephony.SignalStrength;
 import android.telephony.gsm.GsmCellLocation;
 import android.util.Log;
 
@@ -502,12 +504,281 @@ public class ITelephonyManagerProxy extends BinderInvocationStub {
     public static class GetNetworkTypeForSubscriber extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            // Patch 111 item 3: was a real passthrough — the real
+            // radio type contradicted the one fake SIM. Same
+            // getter as every other network-type path below.
+            return VirtualUserSettings.effectiveDataNetworkType();
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Patch 111 item 3: telephony scalars consistent with ONE fake
+    // SIM. Before this, phoneCount/activeModemCount reported the
+    // real dual-SIM hardware, dataNetworkType/roaming/service
+    // state/signal reported the real radio — all contradicting
+    // the single fake subscription ISubProxy serves. Binder
+    // method names follow ITelephony; a name absent on a version
+    // simply never matches (same caveat as the hooks above).
+    // Every hook is fail-closed to a plausible fake value, never
+    // to the real radio state.
+    // ------------------------------------------------------------------
+
+    @ProxyMethod("getPhoneCount")
+    public static class GetPhoneCount extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            return 1;
+        }
+    }
+
+    @ProxyMethod("getActiveModemCount")
+    public static class GetActiveModemCount extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            return 1;
+        }
+    }
+
+    @ProxyMethod("getSimCount")
+    public static class GetSimCount extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            return 1;
+        }
+    }
+
+    @ProxyMethod("getDataNetworkType")
+    public static class GetDataNetworkType extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            return VirtualUserSettings.effectiveDataNetworkType();
+        }
+    }
+
+    @ProxyMethod("getDataNetworkTypeForSubscriber")
+    public static class GetDataNetworkTypeForSubscriber extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            return VirtualUserSettings.effectiveDataNetworkType();
+        }
+    }
+
+    @ProxyMethod("getVoiceNetworkTypeForSubscriber")
+    public static class GetVoiceNetworkTypeForSubscriber extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            return VirtualUserSettings.effectiveDataNetworkType();
+        }
+    }
+
+    @ProxyMethod("getNetworkType")
+    public static class GetNetworkType extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            return VirtualUserSettings.effectiveDataNetworkType();
+        }
+    }
+
+    @ProxyMethod("isNetworkRoaming")
+    public static class IsNetworkRoaming extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            return false;
+        }
+    }
+
+    @ProxyMethod("isNetworkRoamingForSubscriber")
+    public static class IsNetworkRoamingForSubscriber extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            return false;
+        }
+    }
+
+    @ProxyMethod("getDataState")
+    public static class GetDataState extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            // TelephonyManager.DATA_CONNECTED: the fake SIM is
+            // READY with an LTE/NR data type, so data reads
+            // connected. Informational only; real traffic routing
+            // never consults this value.
+            return 2;
+        }
+    }
+
+    /**
+     * Service state for the one fake SIM: in service, not roaming,
+     * profile operator. The binder result is a fresh parcel copy,
+     * so mutating it cannot affect the system. Fields are set by
+     * reflection (setters are hidden and field layout changed
+     * across versions); each set is independent and fail-open.
+     * If the real call fails, a fresh ServiceState is scrubbed the
+     * same way — never the real radio state.
+     */
+    private static ServiceState fakeServiceState(Object who,
+            Method method, Object[] args) {
+        ServiceState state = null;
+        try {
+            Object real = method.invoke(who, args);
+            if (real instanceof ServiceState) {
+                state = (ServiceState) real;
+            }
+        } catch (Throwable ignored) {
+            // Fresh state below.
+        }
+        if (state == null) {
             try {
-                return method.invoke(who, args);
-            } catch (Throwable e) {
-                return 0;
+                state = new ServiceState();
+            } catch (Throwable t) {
+                return null;
             }
         }
+        String operatorName = VirtualUserSettings.operatorAlphaName();
+        String operatorCode = operatorCode();
+        // Registration state: 0 = STATE_IN_SERVICE.
+        setIntField(state, "mVoiceRegState", 0);
+        setIntField(state, "mDataRegState", 0);
+        setIntField(state, "mRegState", 0);
+        setBooleanField(state, "mVoiceRoaming", false);
+        setBooleanField(state, "mDataRoaming", false);
+        setBooleanField(state, "mIsManualSelection", false);
+        if (operatorName != null && !operatorName.isEmpty()) {
+            setStringField(state, "mOperatorAlphaLong", operatorName);
+            setStringField(state, "mOperatorAlphaShort", operatorName);
+        }
+        if (operatorCode != null && !operatorCode.isEmpty()) {
+            setStringField(state, "mOperatorNumeric", operatorCode);
+        }
+        // Radio technology matches the data network type getter.
+        int networkType = VirtualUserSettings.effectiveDataNetworkType();
+        setIntField(state, "mRilVoiceRadioTechnology", networkType);
+        setIntField(state, "mRilDataRadioTechnology", networkType);
+        return state;
+    }
+
+    @ProxyMethod("getServiceStateForSubscriber")
+    public static class GetServiceStateForSubscriber extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            return fakeServiceState(who, method, args);
+        }
+    }
+
+    @ProxyMethod("getServiceState")
+    public static class GetServiceState extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            return fakeServiceState(who, method, args);
+        }
+    }
+
+    /**
+     * Signal strength for the one fake SIM: a good LTE/NR signal
+     * (level 3 of 4). Built fresh by reflection where the runtime
+     * allows (CellSignalStrengthLte + SignalStrength(List));
+     * otherwise the real parcel copy's legacy fields are set.
+     * Fail-open to the real copy only if both paths fail.
+     */
+    private static SignalStrength fakeSignalStrength(Object who,
+            Method method, Object[] args) {
+        try {
+            Class<?> lteClass = Class.forName(
+                    "android.telephony.CellSignalStrengthLte");
+            Constructor<?> lteCtor = lteClass.getDeclaredConstructor(
+                    int.class, int.class, int.class, int.class,
+                    int.class, int.class);
+            lteCtor.setAccessible(true);
+            // rssi -71, rsrp -95, rsrq -9, rssnr 12, cqi 10, ta 2:
+            // a plausible good-signal LTE reading (level 3).
+            Object lte = lteCtor.newInstance(-71, -95, -9, 12, 10, 2);
+            List<Object> cells = new ArrayList<Object>();
+            cells.add(lte);
+            Constructor<SignalStrength> ctor = SignalStrength.class
+                    .getDeclaredConstructor(List.class);
+            ctor.setAccessible(true);
+            return ctor.newInstance(cells);
+        } catch (Throwable ignored) {
+            // Fall through to mutating the real copy.
+        }
+        try {
+            Object real = method.invoke(who, args);
+            if (real instanceof SignalStrength) {
+                SignalStrength strength = (SignalStrength) real;
+                setIntField(strength, "mGsmSignalStrength", 18);
+                setIntField(strength, "mGsmBitErrorRate", 0);
+                setIntField(strength, "mLevel", 3);
+                return strength;
+            }
+        } catch (Throwable ignored) {
+            // Null below: no signal object is a normal answer.
+        }
+        return null;
+    }
+
+    @ProxyMethod("getSignalStrengthForSubscriber")
+    public static class GetSignalStrengthForSubscriber extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            return fakeSignalStrength(who, method, args);
+        }
+    }
+
+    @ProxyMethod("getSignalStrength")
+    public static class GetSignalStrength extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            return fakeSignalStrength(who, method, args);
+        }
+    }
+
+    // Reflection field setters: walk the class hierarchy, each
+    // failure independent (field absent on this version = skip).
+    private static void setIntField(Object target, String name, int value) {
+        try {
+            Field field = findField(target.getClass(), name);
+            if (field != null) {
+                field.setAccessible(true);
+                field.setInt(target, value);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void setBooleanField(Object target, String name,
+            boolean value) {
+        try {
+            Field field = findField(target.getClass(), name);
+            if (field != null) {
+                field.setAccessible(true);
+                field.setBoolean(target, value);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void setStringField(Object target, String name,
+            String value) {
+        try {
+            Field field = findField(target.getClass(), name);
+            if (field != null) {
+                field.setAccessible(true);
+                field.set(target, value);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static Field findField(Class<?> clazz, String name) {
+        Class<?> current = clazz;
+        while (current != null) {
+            try {
+                return current.getDeclaredField(name);
+            } catch (NoSuchFieldException e) {
+                current = current.getSuperclass();
+            }
+        }
+        return null;
     }
 
     @ProxyMethod("getNeighboringCellInfo")

@@ -223,6 +223,21 @@ public class NativeCore {
     public static native void setStatvfsProfile(long totalBlocks, long baseFreeBlocks);
 
     /**
+     * Patch 111 item 1: push the per-profile MAC bytes to the
+     * native MAC rewrite (ioctl SIOCGIFHWADDR, getifaddrs
+     * AF_PACKET, netlink RTM_NEWLINK) — wlan0/wlan1, p2p0 and
+     * eth0 values from
+     * VirtualUserSettings.effectiveMacAddressBytesForInterface,
+     * the same bytes the Java NetworkInterface hook serves, so
+     * native and Java agree. A null array leaves that interface
+     * unrewritten. IP addresses are never rewritten (call setup
+     * depends on the real local IP). Registered in BoxCore.cpp
+     * gMethods. Never throws into Java.
+     */
+    public static native void setNativeMacProfile(byte[] wlanMac,
+            byte[] p2pMac, byte[] ethMac);
+
+    /**
      * Patch 61: starts the Mako login-gate watcher (MakoGateHook.cpp).
      * Mako-only — the Java side gates on the package name before
      * calling; the native side polls for libapp.so, verifies the

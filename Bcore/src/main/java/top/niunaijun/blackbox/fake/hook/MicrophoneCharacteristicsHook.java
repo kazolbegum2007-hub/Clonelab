@@ -48,15 +48,21 @@ import top.niunaijun.blackbox.utils.Slog;
  * wrong one. The real type is read under a re-entrancy guard
  * (same shape as Camera2's {@code sReadingRealFacing}); a
  * failed read fails open to the real value.</li>
+ * <li>Patch 111 item 6: {@code getSensitivity()},
+ * {@code getMaxSpl()} / {@code getMinSpl()},
+ * {@code getDirectionality()} and {@code getPosition()} now
+ * answer GENERIC builtin-mic values (the same on every profile,
+ * like description/address above — no per-model claim): the
+ * real measured values are a per-device fingerprint, and a
+ * generic plausible value cannot contradict the profile model.
+ * Recording is untouched: these are identity getters only,
+ * AudioRecord/MediaRecorder never consult them.</li>
  * <li>NOT faked, deliberately (NOT_DONE.md): {@code
  * getFrequencyResponse()} — frequency-response synthesis has
  * NO open-source Android implementation (research Group 10);
  * returning an invented response curve would be a fabricated
- * measurement, not a fake. {@code getSensitivity()},
- * {@code getMaxSpl()} / {@code getMinSpl()},
- * {@code getPosition()} / {@code getOrientation()} and
- * {@code getDirectionality()} are per-device measured values
- * with no published per-model source — also left real.
+ * measurement, not a fake. {@code getOrientation()} stays real
+ * for the same reason (no generic value is honest there).
  * {@code getId()} / {@code getGroup()} / {@code
  * getIndexInTheGroup()} are small per-boot indices, not stable
  * cross-install identifiers — left real. {@code
@@ -121,6 +127,16 @@ public final class MicrophoneCharacteristicsHook {
                 Integer.valueOf(AudioDeviceInfo.TYPE_BUILTIN_MIC));
         hookMicrophoneGetter("getLocation",
                 Integer.valueOf(MicrophoneInfo.LOCATION_MAINBODY));
+        // Patch 111 item 6: generic builtin-mic identity values.
+        // Sensitivity -37 dBFS, max SPL 130 dB, min SPL 30 dB are
+        // the common MEMS-mic datasheet class values; directionality
+        // 1 = DIRECTIONALITY_OMNI (literal: the constant is not in
+        // the SDK 28 stubs this module compiles against).
+        hookMicrophoneGetter("getSensitivity", Float.valueOf(-37.0f));
+        hookMicrophoneGetter("getMaxSpl", Float.valueOf(130.0f));
+        hookMicrophoneGetter("getMinSpl", Float.valueOf(30.0f));
+        hookMicrophoneGetter("getDirectionality", Integer.valueOf(1));
+        hookMicrophonePosition();
         hookAudioManagerGetProperty();
     }
 
@@ -217,6 +233,58 @@ public final class MicrophoneCharacteristicsHook {
         } catch (Throwable e) {
             Slog.e(TAG, "hook MicrophoneInfo." + methodName + " failed", e);
             HookAudit.recordPine("Pine.MicrophoneInfo." + methodName,
+                    "ERROR", "install failed: " + e);
+        }
+    }
+
+    /**
+     * Patch 111 item 6: {@code getPosition()} — generic unknown
+     * position (0,0,0), built fresh per call by reflection
+     * (Coordinate3F is not referenced directly; SDK 28 stubs).
+     * Same builtin-only rule and fail-open as the other getters:
+     * a Bluetooth/USB mic keeps its real position.
+     */
+    private static void hookMicrophonePosition() {
+        try {
+            Method method = MicrophoneInfo.class.getMethod("getPosition");
+            Pine.hook(method, new MethodHook() {
+                @Override
+                public void beforeCall(Pine.CallFrame callFrame) {
+                    try {
+                        if (!(callFrame.thisObject
+                                instanceof MicrophoneInfo)
+                                || Boolean.TRUE.equals(
+                                        sReadingRealType.get())) {
+                            return;
+                        }
+                        MicrophoneInfo mic =
+                                (MicrophoneInfo) callFrame.thisObject;
+                        Integer realType = readRealType(mic);
+                        if (realType == null
+                                || realType.intValue()
+                                        != AudioDeviceInfo.TYPE_BUILTIN_MIC) {
+                            return;
+                        }
+                        Class<?> coordClass = Class.forName(
+                                "android.media.MicrophoneInfo$Coordinate3F");
+                        java.lang.reflect.Constructor<?> ctor =
+                                coordClass.getDeclaredConstructor(
+                                        float.class, float.class,
+                                        float.class);
+                        ctor.setAccessible(true);
+                        callFrame.setResult(
+                                ctor.newInstance(0.0f, 0.0f, 0.0f));
+                        HookAudit.recordPine(
+                                "Pine.MicrophoneInfo.getPosition",
+                                "PROFILE", "(0,0,0)");
+                    } catch (Throwable ignored) {
+                        // Fail-open: the real position stands.
+                    }
+                }
+            });
+        } catch (Throwable e) {
+            Slog.e(TAG, "hook MicrophoneInfo.getPosition failed", e);
+            HookAudit.recordPine("Pine.MicrophoneInfo.getPosition",
                     "ERROR", "install failed: " + e);
         }
     }

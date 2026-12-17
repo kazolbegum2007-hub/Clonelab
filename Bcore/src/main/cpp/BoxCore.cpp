@@ -683,6 +683,41 @@ void setStatvfsProfile(JNIEnv *env, jclass clazz, jlong totalBlocks, jlong baseF
     NativeIOHook::setStatvfsProfile((long long) totalBlocks, (long long) baseFreeBlocks);
 }
 
+// Patch 111 item 1: JNI for NativeCore.setNativeMacProfile(byte[],
+// byte[], byte[]). Copies 6 bytes per non-null array into the
+// native MAC rewrite (ioctl SIOCGIFHWADDR / getifaddrs AF_PACKET
+// / netlink RTM_NEWLINK). A null or short array leaves that
+// interface unrewritten. Never throws.
+void setNativeMacProfile(JNIEnv *env, jclass clazz, jbyteArray wlan,
+                         jbyteArray p2p, jbyteArray eth) {
+    (void) clazz;
+    unsigned char wlanBytes[6];
+    unsigned char p2pBytes[6];
+    unsigned char ethBytes[6];
+    const unsigned char *wlanPtr = nullptr;
+    const unsigned char *p2pPtr = nullptr;
+    const unsigned char *ethPtr = nullptr;
+    if (wlan != nullptr && env->GetArrayLength(wlan) >= 6) {
+        env->GetByteArrayRegion(wlan, 0, 6,
+                                reinterpret_cast<jbyte *>(wlanBytes));
+        if (!env->ExceptionCheck()) wlanPtr = wlanBytes;
+        env->ExceptionClear();
+    }
+    if (p2p != nullptr && env->GetArrayLength(p2p) >= 6) {
+        env->GetByteArrayRegion(p2p, 0, 6,
+                                reinterpret_cast<jbyte *>(p2pBytes));
+        if (!env->ExceptionCheck()) p2pPtr = p2pBytes;
+        env->ExceptionClear();
+    }
+    if (eth != nullptr && env->GetArrayLength(eth) >= 6) {
+        env->GetByteArrayRegion(eth, 0, 6,
+                                reinterpret_cast<jbyte *>(ethBytes));
+        if (!env->ExceptionCheck()) ethPtr = ethBytes;
+        env->ExceptionClear();
+    }
+    NativeIOHook::setNativeMacProfile(wlanPtr, p2pPtr, ethPtr);
+}
+
 static JNINativeMethod gMethods[] = {
         {"hideXposed", "()V",                                     (void *) hideXposed},
         {"addIORule",  "(Ljava/lang/String;Ljava/lang/String;)V", (void *) addIORule},
@@ -691,6 +726,7 @@ static JNINativeMethod gMethods[] = {
         {"installMakoGateHook", "()V",                             (void *) installMakoGateHook},
         {"rescanIOHook", "()V",                                   (void *) rescanIOHook},
         {"setStatvfsProfile", "(JJ)V",                             (void *) setStatvfsProfile},
+        {"setNativeMacProfile", "([B[B[B)V",                       (void *) setNativeMacProfile},
         {"patchUnityCompat", "(Ljava/lang/String;)Z",             (void *) patchUnityCompat},
         {"addXposedNativeLibs", "([Ljava/lang/String;)V",         (void *) addXposedNativeLibs},
         {"getNativePropertyHookStatus", "()Ljava/lang/String;",   (void *) getNativePropertyHookStatus},

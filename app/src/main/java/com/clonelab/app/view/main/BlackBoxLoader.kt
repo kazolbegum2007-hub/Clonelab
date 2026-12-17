@@ -15,6 +15,7 @@ import top.niunaijun.blackbox.fake.frameworks.BLocationManager
 import top.niunaijun.blackbox.entity.location.BLocation
 import top.niunaijun.blackbox.app.configuration.ClientConfiguration
 import top.niunaijun.blackbox.core.IOCore
+import top.niunaijun.blackbox.core.NativeCore
 import top.niunaijun.blackbox.core.env.BEnvironment
 import com.clonelab.app.app.App
 import com.clonelab.app.app.rocker.RockerManager
@@ -292,6 +293,21 @@ class BlackBoxLoader {
             VirtualUserSettings.setScreenWidth(settings.screenWidth)
             VirtualUserSettings.setScreenHeight(settings.screenHeight)
             VirtualUserSettings.setScreenDensityDpi(settings.screenDensityDpi)
+            // Patch 111 item 1: push the profile MAC bytes to the
+            // native rewrite (ioctl/getifaddrs/netlink), the same
+            // effectiveMacAddressBytesForInterface values the Java
+            // hook and /sys redirects serve. Fail-open: a JNI
+            // failure leaves native MAC reads real, nothing else
+            // changes. IP addresses are never rewritten.
+            try {
+                NativeCore.setNativeMacProfile(
+                    VirtualUserSettings.effectiveMacAddressBytesForInterface("wlan0"),
+                    VirtualUserSettings.effectiveMacAddressBytesForInterface("p2p0"),
+                    VirtualUserSettings.effectiveMacAddressBytesForInterface("eth0"))
+            } catch (t: Throwable) {
+                Log.w("BlackBoxLoader",
+                    "setNativeMacProfile failed; native MAC stays real", t)
+            }
             // /sys MAC (Patch 17/21) + /proc/net tables (Patch 21):
             // point the sysfs address files and the ARP/route tables
             // at fake files holding this user's values, so a direct

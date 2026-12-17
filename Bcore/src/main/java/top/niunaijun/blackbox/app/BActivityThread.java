@@ -106,6 +106,7 @@ import top.niunaijun.blackbox.fake.hook.MicrophoneCharacteristicsHook;
 import top.niunaijun.blackbox.fake.hook.SensorHook;
 import top.niunaijun.blackbox.fake.hook.WebViewUserAgentHook;
 import top.niunaijun.blackbox.fake.hook.Patch110IdentityHook;
+import top.niunaijun.blackbox.fake.hook.Patch111NetworkCallbackHook;
 import top.niunaijun.blackbox.fake.service.HCallbackProxy;
 import top.niunaijun.blackbox.hotfix.HotfixManager;
 import top.niunaijun.blackbox.xposed.LibXposedLoader;
@@ -804,6 +805,18 @@ public class BActivityThread extends IBActivityThread.Stub {
             Patch110IdentityHook.install(packageContext.getClassLoader());
         } catch (Throwable e) {
             HookHealth.recordFailed("fake.Patch110IdentityHook.install", e);
+        }
+        // Patch 111 item 2: NetworkCallback delivery scrub via
+        // WifiInfo/LinkProperties getter hooks (registration and
+        // unregistration untouched). Hooks only; values resolve
+        // at call time.
+        try {
+            Patch111NetworkCallbackHook.install();
+            HookHealth.recordOk("fake.Patch111NetworkCallbackHook.install",
+                    "install() returned");
+        } catch (Throwable e) {
+            HookHealth.recordFailed(
+                    "fake.Patch111NetworkCallbackHook.install", e);
         }
 
         AppBindData bindData = new AppBindData();
@@ -4396,6 +4409,7 @@ public class BActivityThread extends IBActivityThread.Stub {
                 || "ro.build.version.base_os".equals(key)
                 || "ro.build.version.codename".equals(key)
                 || "ro.build.version.all_codenames".equals(key)
+                || "ro.build.version.release_or_codename".equals(key)
                 || "ro.build.display.id".equals(key)
                 || "ro.build.description".equals(key)
                 || "ro.build.flavor".equals(key)
@@ -4448,6 +4462,16 @@ public class BActivityThread extends IBActivityThread.Stub {
      * fifteen keys are ever faked here.
      */
     private static String fakeIdentityProperty(String key) {
+        if ("ro.sf.lcd_density".equals(key)) {
+            // Patch 111 item 4: only when a screen preset is set
+            // (effectiveScreenDensityDpi non-null = preset set,
+            // model panel wins — Patch 110 rule), matching the
+            // density every display path reports. No preset =
+            // null = pass through to the real value (the user's
+            // System-default opt-out), never "".
+            Integer dpi = VirtualUserSettings.effectiveScreenDensityDpi();
+            return dpi == null ? null : String.valueOf(dpi.intValue());
+        }
         String fake;
         if ("ro.product.model".equals(key)) {
             fake = VirtualUserSettings.effectiveModel();
@@ -4574,6 +4598,12 @@ public class BActivityThread extends IBActivityThread.Stub {
         if ("ro.build.version.codename".equals(key)
                 || "ro.build.version.all_codenames".equals(key)) {
             return "REL";
+        }
+        if ("ro.build.version.release_or_codename".equals(key)) {
+            // Patch 111 item 4: on a REL build this equals the
+            // release (e.g. "14"), same source as
+            // ro.build.version.release.
+            return VirtualUserSettings.effectiveAndroidVersion();
         }
         if ("ro.build.display.id".equals(key)) {
             return VirtualUserSettings.effectiveDisplay();
@@ -5095,6 +5125,15 @@ public class BActivityThread extends IBActivityThread.Stub {
         appendBuildProp(out, "ro.build.version.sdk", sdk == null ? null : String.valueOf(sdk.intValue()));
         appendBuildProp(out, "ro.build.version.release", VirtualUserSettings.effectiveAndroidVersion());
         out.append("ro.build.version.codename=REL\n");
+        appendBuildProp(out, "ro.build.version.release_or_codename",
+                VirtualUserSettings.effectiveAndroidVersion());
+        // Patch 111 item 4: lcd_density only with a screen preset
+        // (same rule as the property resolver above).
+        Integer lcdDpi = VirtualUserSettings.effectiveScreenDensityDpi();
+        if (lcdDpi != null) {
+            appendBuildProp(out, "ro.sf.lcd_density",
+                    String.valueOf(lcdDpi.intValue()));
+        }
         appendBuildProp(out, "ro.build.type", VirtualUserSettings.effectiveBuildType());
         appendBuildProp(out, "ro.build.tags", VirtualUserSettings.effectiveBuildTags());
         appendBuildProp(out, "ro.build.fingerprint", VirtualUserSettings.effectiveFingerprint());

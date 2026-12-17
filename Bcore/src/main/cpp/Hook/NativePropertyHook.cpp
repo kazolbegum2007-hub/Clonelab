@@ -58,7 +58,12 @@ bool isAllowlisted(const char *key) {
             || strcmp(key, "ro.boot.serialno") == 0
             || strcmp(key, "ro.boot.hardware") == 0
             || strcmp(key, "ro.board.platform") == 0
-            || strcmp(key, "ro.bootloader") == 0) {
+            || strcmp(key, "ro.bootloader") == 0
+            // Patch 111 item 4: lcd_density (Java resolver answers
+            // only when a screen preset is set; otherwise the real
+            // value passes through). release_or_codename needs no
+            // line here: the ro.build. prefix above covers it.
+            || strcmp(key, "ro.sf.lcd_density") == 0) {
         return true;
     }
     return false;

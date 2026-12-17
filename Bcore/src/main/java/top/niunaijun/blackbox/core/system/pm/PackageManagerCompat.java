@@ -159,7 +159,25 @@ public class PackageManagerCompat {
         if (base <= 0) {
             return 0;
         }
-        long derived = base + (long) userId * INSTALL_TIME_MIGRATION_HOUR_MS;
+        // Patch 111 item 7: per-package deterministic spread for
+        // NEW legacy migrations only (stored times are never
+        // rewritten — getInstallTimes only calls this when a
+        // stored value is 0). Before this every legacy package of
+        // a user migrated to the identical second, itself a
+        // fingerprint. The offset is a stable hash of
+        // package+userId spread over the 30 days BEFORE the base
+        // (apps on a real phone were installed over past weeks;
+        // spreading backwards keeps the value <= base <= now and
+        // stable across queries even when it cannot be persisted).
+        long spreadMs = 0;
+        if (p != null && p.packageName != null) {
+            int hash = ("install-time:" + p.packageName + ":" + userId)
+                    .hashCode();
+            long windowMs = 30L * 24L * INSTALL_TIME_MIGRATION_HOUR_MS;
+            spreadMs = (hash & 0x7fffffffL) % windowMs;
+        }
+        long derived = base - spreadMs
+                + (long) userId * INSTALL_TIME_MIGRATION_HOUR_MS;
         long now = System.currentTimeMillis();
         if (derived > now) {
             derived = now;

@@ -94,6 +94,17 @@ public:
     // (atomics); callable any time after load.
     static void setStatvfsProfile(long long totalBlocks, long long baseFreeBlocks);
 
+    // Patch 111 item 1: push the per-profile MAC bytes (6 bytes
+    // each, nullptr = leave unrewritten) for wlan0/wlan1, p2p0
+    // and eth0 into the ioctl/getifaddrs/netlink MAC rewrite.
+    // Values come from VirtualUserSettings
+    // .effectiveMacAddressBytesForInterface — the same bytes the
+    // Java hooks serve. Until called, native MAC reads keep the
+    // real value (fail-open). IP addresses are never rewritten.
+    static void setNativeMacProfile(const unsigned char *wlan,
+                                    const unsigned char *p2p,
+                                    const unsigned char *eth);
+
     // libxposed 102 native 模块的 hook_func：按 func 真实地址反查导出符号名，
     // 对 /data 下所有库（含后续加载的）改写 GOT 指向 replace，backup 带回真实
     // 函数地址。arm64 + arm32 实现（依赖 GOT 补丁通路），其他架构返回 false。

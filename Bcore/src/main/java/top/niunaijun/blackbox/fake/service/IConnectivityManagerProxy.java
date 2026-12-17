@@ -26,6 +26,7 @@ import top.niunaijun.blackbox.app.HookAudit;
 import top.niunaijun.blackbox.app.VirtualUserSettings;
 import top.niunaijun.blackbox.fake.hook.BinderInvocationStub;
 import top.niunaijun.blackbox.fake.hook.MethodHook;
+import top.niunaijun.blackbox.fake.hook.Patch111NetworkCallbackHook;
 import top.niunaijun.blackbox.fake.hook.ProxyMethod;
 import top.niunaijun.blackbox.fake.hook.ProxyMethods;
 import top.niunaijun.blackbox.fake.hook.ScanClass;
@@ -637,8 +638,12 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
      * NOT scrubbed: Patch 94 proved Chromium's resolver reads DNS
      * from LinkProperties and a fake gateway DNS broke WebView
      * (Diagnostics #30) — real DNS stays, documented NOT_DONE.
-     * NetworkCallback deliveries (onCapabilitiesChanged) bypass
-     * this proxy return path and are not scrubbed (NOT_DONE).
+     * NetworkCallback deliveries (onCapabilitiesChanged /
+     * onLinkPropertiesChanged) bypass this proxy return path;
+     * Patch 111 scrubs those delivered copies at read time in
+     * Patch111NetworkCallbackHook (WifiInfo/LinkProperties
+     * getter hooks — registration and unregistration are never
+     * touched, so callback matching cannot break).
      */
     private static Object scrubNetworkCapabilities(Object result) {
         if (!(result instanceof NetworkCapabilities)) {
@@ -684,6 +689,10 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
             } catch (Throwable ignored) {
                 // SSID/BSSID/MAC scrub above still holds.
             }
+            // Patch 111 item 2: same deterministic signal values
+            // getConnectionInfo reports (link speed / frequency /
+            // RSSI), so transport info cannot contradict it.
+            IWifiManagerProxy.applyWifiSignalValues(wifiInfo);
             HookAudit.recordPine(
                     "IConnectivityManagerProxy.getNetworkCapabilities",
                     "PROFILE", "transport WifiInfo scrubbed ssid=" + ssid);
@@ -746,6 +755,22 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
                 // transport WifiInfo (see scrubNetworkCapabilities).
                 return scrubNetworkCapabilities(result);
             }
+            // Patch 111: the fake/synthetic builders below read the
+            // REAL LinkProperties getters; the Patch 111 getter
+            // hooks must pass through for those reads or the fake
+            // would be built from already-faked lists.
+            Patch111NetworkCallbackHook.enterGuard();
+            try {
+                return fakeLinkPropertiesGuarded(method, args, result);
+            } finally {
+                Patch111NetworkCallbackHook.exitGuard();
+            }
+        }
+
+        private Object fakeLinkPropertiesGuarded(Method method,
+                Object[] args, Object result) {
+            // Body moved verbatim from hook() above (Patch 111
+            // guard wrapper); behaviour unchanged.
             if ("getLinkProperties".equals(method.getName())) {
                 String net = args != null && args.length > 0 ? String.valueOf(args[0]) : "?";
                 if (!(result instanceof LinkProperties)) {

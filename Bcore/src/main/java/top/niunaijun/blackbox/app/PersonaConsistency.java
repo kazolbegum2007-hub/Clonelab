@@ -635,6 +635,51 @@ public final class PersonaConsistency {
         }
     }
 
+    /** Patch 111: comma-joined ABI list, or null for a null array. */
+    private static String joinAbis(String[] abis) {
+        if (abis == null) {
+            return null;
+        }
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < abis.length; i++) {
+            if (i > 0) {
+                sb.append(',');
+            }
+            sb.append(abis[i]);
+        }
+        return sb.toString();
+    }
+
+    private static String readVersionStringFieldByName(String name) {
+        try {
+            java.lang.reflect.Field field =
+                    Build.VERSION.class.getField(name);
+            Object value = field.get(null);
+            return value instanceof String ? (String) value : null;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static Long readBuildLongFieldByName(String name) {
+        try {
+            java.lang.reflect.Field field = Build.class.getField(name);
+            return Long.valueOf(field.getLong(null));
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static String[] readBuildStringArrayFieldByName(String name) {
+        try {
+            java.lang.reflect.Field field = Build.class.getField(name);
+            Object value = field.get(null);
+            return value instanceof String[] ? (String[]) value : null;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
     /**
      * The profile value BuildFields writes for every Build.* field it
      * covers, in BuildFields.specs() order — the SAME effective*
@@ -670,6 +715,24 @@ public final class PersonaConsistency {
         expected.put("CODENAME", "REL");
         expected.put("SOC_MODEL", VirtualUserSettings.effectiveSocModel());
         expected.put("SOC_MANUFACTURER", VirtualUserSettings.effectiveSocManufacturer());
+        // Patch 111 item 7: Patch 110 Build fields were missing
+        // from the expected set, so the persona check never
+        // compared them. Same sources BuildFields writes.
+        expected.put("BOOTLOADER", VirtualUserSettings.effectiveBootloader());
+        expected.put("CPU_ABI", "arm64-v8a");
+        expected.put("CPU_ABI2", "armeabi-v7a");
+        expected.put("SECURITY_PATCH",
+                VirtualUserSettings.effectiveSecurityPatch());
+        expected.put("BASE_OS", VirtualUserSettings.effectiveBaseOs());
+        Long buildTime = VirtualUserSettings.effectiveBuildTime();
+        expected.put("TIME", buildTime == null ? null
+                : String.valueOf(buildTime.longValue()));
+        expected.put("SUPPORTED_ABIS",
+                joinAbis(VirtualUserSettings.effectiveSupportedAbis()));
+        expected.put("SUPPORTED_32_BIT_ABIS",
+                joinAbis(VirtualUserSettings.effectiveSupported32BitAbis()));
+        expected.put("SUPPORTED_64_BIT_ABIS",
+                joinAbis(VirtualUserSettings.effectiveSupported64BitAbis()));
         return expected;
     }
 
@@ -739,6 +802,31 @@ public final class PersonaConsistency {
         if ("SOC_MODEL".equals(name) || "SOC_MANUFACTURER".equals(name)) {
             String value = readBuildStringFieldByName(name);
             return value == null ? "(unreadable on this runtime)" : value;
+        }
+        // Patch 111 item 7: Patch 110 fields, read by reflection
+        // (SECURITY_PATCH/BASE_OS live on Build.VERSION, TIME is a
+        // long, SUPPORTED_* are String[] — joined the same way
+        // joinAbis joins the expected value).
+        if ("BOOTLOADER".equals(name) || "CPU_ABI".equals(name)
+                || "CPU_ABI2".equals(name)) {
+            String value = readBuildStringFieldByName(name);
+            return value == null ? "(unreadable on this runtime)" : value;
+        }
+        if ("SECURITY_PATCH".equals(name) || "BASE_OS".equals(name)) {
+            String value = readVersionStringFieldByName(name);
+            return value == null ? "(unreadable on this runtime)" : value;
+        }
+        if ("TIME".equals(name)) {
+            Long value = readBuildLongFieldByName(name);
+            return value == null ? "(unreadable on this runtime)"
+                    : String.valueOf(value.longValue());
+        }
+        if ("SUPPORTED_ABIS".equals(name)
+                || "SUPPORTED_32_BIT_ABIS".equals(name)
+                || "SUPPORTED_64_BIT_ABIS".equals(name)) {
+            String[] value = readBuildStringArrayFieldByName(name);
+            return value == null ? "(unreadable on this runtime)"
+                    : joinAbis(value);
         }
         return "(unknown field)";
     }
@@ -1510,7 +1598,7 @@ public final class PersonaConsistency {
         }
         out.append("\n");
         // Paths the Patch 32 hook never fakes — always the real phone's.
-        out.append("REAL — Microphone unfaked paths: getMicrophones() list stays real (no public MicrophoneInfo constructor), frequency response / sensitivity / SPL / position / orientation / directionality, getId()/getGroup()/index, non-builtin (Bluetooth/USB) mics pass through real. Never MATCH.\n");
+        out.append("REAL — Microphone unfaked paths: getMicrophones() list stays real (no public MicrophoneInfo constructor), frequency response / orientation, getId()/getGroup()/index, non-builtin (Bluetooth/USB) mics pass through real. Sensitivity / SPL / directionality / position answer generic builtin values since Patch 111. Never MATCH.\n");
         appendName(realNames, "Microphone unfaked paths");
 
         // ---- Sensors: roster rules vs the profile model (Patch 35
@@ -1820,14 +1908,19 @@ public final class PersonaConsistency {
                 appendName(realNames, "Build.* fields");
             }
         }
-        // ---- Still REAL (never passes). Firebase ID, GAID and the
-        // public IP cannot be measured from Diagnostics — no hook
-        // exists for them — so they are reported as REAL with the
-        // reason, not as measured values. ----
-        out.append("REAL — Firebase Installation ID: no hook exists; every user reports the same host value (see NOT_DONE). Not measured in Diagnostics.\n");
-        appendName(realNames, "Firebase ID");
-        out.append("REAL — Advertising ID (GAID): no hook exists; every user reports the same host value (see NOT_DONE). Not measured in Diagnostics.\n");
-        appendName(realNames, "GAID");
+        // ---- Firebase ID / GAID (Patch 111 item 7 text fix):
+        // hooks DO exist (FID Patch 72/73, GAID Patch 71/85 —
+        // per-user stored or derived values inside clones), but
+        // Diagnostics runs in the host process and cannot read
+        // the clone-side values back, so they are UNVERIFIED
+        // here, never MATCH and no longer falsely REAL. Proof is
+        // the HookHealth fake.FirebaseHook / GAID rows plus the
+        // Hook audit lines at clone runtime. Public IP stays
+        // REAL (no hook changes the egress IP). ----
+        out.append("UNVERIFIED — Firebase Installation ID: per-user hook exists (Patch 72/73, stored profile value or derived); not measurable from this host Diagnostics process — proof is the clone-side HookHealth/Hook audit rows.\n");
+        appendName(unverifiedNames, "Firebase ID");
+        out.append("UNVERIFIED — Advertising ID (GAID): per-user hook exists (Patch 71/85, stored profile value or derived); not measurable from this host Diagnostics process — proof is the clone-side HookHealth/Hook audit rows.\n");
+        appendName(unverifiedNames, "GAID");
         out.append("REAL — Public IP: no hook changes the egress IP; real when no proxy/VPN is set (see NOT_DONE). Not measured in Diagnostics — Diagnostics cannot see the server-side IP.\n");
         appendName(realNames, "Public IP");
 

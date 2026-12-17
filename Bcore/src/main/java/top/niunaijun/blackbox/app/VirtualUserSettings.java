@@ -4856,4 +4856,86 @@ public class VirtualUserSettings {
         return out.toString();
     }
 
+    // ------------------------------------------------------------------
+    // Patch 111 item 2: Wi-Fi signal values (link speed / frequency /
+    // RSSI) for WifiInfo. Deterministic per profile (same seed style
+    // as Patch 110 item 3): the same profile always reports the same
+    // connected-AP values, a profile/model change re-rolls them.
+    // The connected frequency/RSSI are also what scan result [0]
+    // reports (IWifiManagerProxy), so getConnectionInfo, transport
+    // WifiInfo and the scan list can never contradict each other.
+    // Values are plausible consumer-router numbers only; nothing
+    // here touches routing, DNS or the real radio.
+    // ------------------------------------------------------------------
+
+    private static int wifiSignalByteP111(int index) {
+        String md5 = Md5Utils.md5(identitySeedP110("wifi-signal"));
+        if (md5 == null || md5.length() < 8) {
+            return 0;
+        }
+        int off = (index % 4) * 2;
+        try {
+            return Integer.parseInt(md5.substring(off, off + 2), 16);
+        } catch (Throwable ignored) {
+            return 0;
+        }
+    }
+
+    /** Connected AP frequency in MHz (2.4 GHz or 5 GHz channel). */
+    public static int effectiveWifiFrequencyMhz() {
+        int[] channels = {2412, 2437, 2462, 5180, 5200, 5220, 5240,
+                5745, 5765, 5785};
+        return channels[wifiSignalByteP111(0) % channels.length];
+    }
+
+    /** Connected AP RSSI in dBm, -45..-65 (strong indoor signal). */
+    public static int effectiveWifiRssiDbm() {
+        return -45 - (wifiSignalByteP111(1) % 21);
+    }
+
+    /** Link speed in Mbps, plausible for the reported band. */
+    public static int effectiveWifiLinkSpeedMbps() {
+        if (effectiveWifiFrequencyMhz() > 3000) {
+            int[] speeds = {433, 780, 866, 1200};
+            return speeds[wifiSignalByteP111(2) % speeds.length];
+        }
+        int[] speeds = {72, 144, 150, 300};
+        return speeds[wifiSignalByteP111(2) % speeds.length];
+    }
+
+    /** TX link speed: the link speed, or one step below it. */
+    public static int effectiveWifiTxLinkSpeedMbps() {
+        int speed = effectiveWifiLinkSpeedMbps();
+        return wifiSignalByteP111(3) % 2 == 0 ? speed
+                : Math.max(54, speed * 3 / 4);
+    }
+
+    /** RX link speed: the link speed itself. */
+    public static int effectiveWifiRxLinkSpeedMbps() {
+        return effectiveWifiLinkSpeedMbps();
+    }
+
+    // ------------------------------------------------------------------
+    // Patch 111 item 3: cellular data network type for the one fake
+    // SIM. 5G-capable table models report NR (20), the rest LTE
+    // (13) — TelephonyManager.NETWORK_TYPE_NR / _LTE values, spelled
+    // as literals so no API-level constant is needed. Every
+    // telephony scalar path (ITelephonyManagerProxy) reads this one
+    // getter, so data/voice/service-state can never disagree.
+    // ------------------------------------------------------------------
+
+    public static int effectiveDataNetworkType() {
+        String model = effectiveModel();
+        if (model != null) {
+            String trimmed = model.trim();
+            if ("Pixel 7a".equals(trimmed)
+                    || "SM-S911B".equals(trimmed)
+                    || "SM-A546B".equals(trimmed)
+                    || "CPH2487".equals(trimmed)) {
+                return 20; // NETWORK_TYPE_NR
+            }
+        }
+        return 13; // NETWORK_TYPE_LTE
+    }
+
 }

@@ -580,6 +580,10 @@ ssize_t (*real_sendmsg)(int, const struct msghdr *, int);
 ssize_t (*real_sendto)(int, const void *, size_t, int, const struct sockaddr *, socklen_t);
 ssize_t (*real_recvmsg)(int, struct msghdr *, int);
 ssize_t (*real_recv)(int, void *, size_t, int);
+// Patch 111 item 1: recvfrom is the other netlink-reply alternate
+// (RTM_NEWLINK replies carrying the real MAC can arrive here).
+ssize_t (*real_recvfrom)(int, void *, size_t, int, struct sockaddr *,
+                         socklen_t *);
 // Patch 52: connect() — TCP/UDP destination IP:port. Same GOT patcher,
 // log-only like the rest: the destination is the socket's immediate
 // target (through the profile proxy that is the proxy's IP, not the
@@ -1312,6 +1316,79 @@ char *my_getcwd(char *buf, size_t size) {
 }
 
 // ---------------------------------------------------------------------------
+// Patch 111 item 1: native MAC profile values, pushed from Java
+// (NativeCore.setNativeMacProfile, called by BlackBoxLoader after
+// applyUserProfile with VirtualUserSettings
+// .effectiveMacAddressBytesForInterface values — the SAME bytes
+// the Java NetworkInterface hook and /sys redirects serve, so
+// native and Java can never disagree). Packed into one atomic
+// u64 per interface kind (6 MAC bytes + valid flag in bit 48);
+// until pushed, no rewrite happens (real values flow, fail-open).
+//
+// Slot investigation (why Diagnostics #13 showed ioctl=0):
+// that export's HookHealth header is pkg=com.google.android
+// .webview:sandboxed_process16, NOT Mako, and the counts are an
+// early snapshot (installs=4, libs scanned=24) taken before
+// Mako's own libs were loaded. Exports from a mature Mako
+// process show the slots DO land (installs=21, scanned=209,
+// ioctl=3 getifaddrs=2 netlink=6). "libs newly patched" counts
+// every newly processed lib, not slot-bearing libs, which made
+// "patched=16, slots=0" look like a patcher failure. It is a
+// snapshot/process artifact: GOT slots exist only in libs that
+// import the symbol, and rescans patch each lib as it loads.
+// Patch 111 adds per-lib patchlib lines for the MAC-path
+// symbols so the next export proves which lib each slot is in.
+//
+// Rewrite scope: MAC bytes ONLY, on wlan0/wlan1 (profile MAC),
+// p2p0 and eth0 (per-interface derived, same as Java). IP
+// addresses are NEVER rewritten (Agora/WebRTC ICE uses the
+// local IP for call setup). lo/rmnet/tun and every other
+// interface pass through untouched.
+// ---------------------------------------------------------------------------
+
+static std::atomic<unsigned long long> s_macWlan{0};
+static std::atomic<unsigned long long> s_macP2p{0};
+static std::atomic<unsigned long long> s_macEth{0};
+static const unsigned long long kMacValidBit = 1ULL << 48;
+
+static unsigned long long packMac(const unsigned char *bytes) {
+    unsigned long long packed = kMacValidBit;
+    for (int i = 0; i < 6; ++i) {
+        packed |= (unsigned long long) bytes[i] << (8 * i);
+    }
+    return packed;
+}
+
+// Profile MAC for one interface name, or false = do not fake it
+// (unknown interface, or Java has not pushed a profile yet).
+static bool profileMacForInterface(const char *ifname,
+                                   unsigned char out[6]) {
+    if (ifname == nullptr || out == nullptr) return false;
+    unsigned long long packed = 0;
+    if (strcmp(ifname, "wlan0") == 0 || strcmp(ifname, "wlan1") == 0) {
+        packed = s_macWlan.load(std::memory_order_relaxed);
+    } else if (strcmp(ifname, "p2p0") == 0) {
+        packed = s_macP2p.load(std::memory_order_relaxed);
+    } else if (strcmp(ifname, "eth0") == 0) {
+        packed = s_macEth.load(std::memory_order_relaxed);
+    } else {
+        return false;
+    }
+    if ((packed & kMacValidBit) == 0) return false;
+    for (int i = 0; i < 6; ++i) {
+        out[i] = (unsigned char) ((packed >> (8 * i)) & 0xFF);
+    }
+    return true;
+}
+
+static std::string macToString(const unsigned char mac[6]) {
+    char buf[18];
+    snprintf(buf, sizeof(buf), "%02x:%02x:%02x:%02x:%02x:%02x",
+             mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+    return std::string(buf);
+}
+
+// ---------------------------------------------------------------------------
 // Patch 49: ioctl + getifaddrs — same GOT patcher, same fail-open rules.
 // The prime suspect is SIOCGIFHWADDR (0x8927): the real Wi-Fi MAC, read
 // natively — no Java hook can see it, and no Java fake covers it.
@@ -1363,6 +1440,27 @@ int my_ioctl(int fd, unsigned long request, ...) {
     }
     int r = real_ioctl(fd, request, arg);
     int savedErrno = errno;  // Patch 49: logging below may clobber errno
+    // Patch 111 item 1: SIOCGIFHWADDR returns the real MAC in
+    // ifr_hwaddr.sa_data — overwrite it with the profile MAC for
+    // wlan0/wlan1/p2p0/eth0 (same bytes Java serves). Only on
+    // success, only for an Ethernet-family reply (sa_family
+    // ARPHRD_ETHER=1; the kernel fills it for these interfaces).
+    // IP ioctls (SIOCGIFADDR etc.) are never rewritten.
+    bool macRewritten = false;
+    unsigned char profileMac[6];
+    std::string rewrittenIface;
+    if (r == 0 && request == SIOCGIFHWADDR && arg != nullptr) {
+        struct ifreq *ifr = static_cast<struct ifreq *>(arg);
+        char name[IFNAMSIZ + 1];
+        memcpy(name, ifr->ifr_name, IFNAMSIZ);
+        name[IFNAMSIZ] = '\0';
+        if (ifr->ifr_hwaddr.sa_family == 1 &&
+            profileMacForInterface(name, profileMac)) {
+            memcpy(ifr->ifr_hwaddr.sa_data, profileMac, 6);
+            macRewritten = true;
+            rewrittenIface = name;
+        }
+    }
     if (isNetworkIoctl(request)) {
         // fd -> target via the saved real readlink (never the wrapper:
         // resolveAtPath already relies on real_readlink for the same
@@ -1409,7 +1507,12 @@ int my_ioctl(int fd, unsigned long request, ...) {
             }
         }
         std::string key = std::string("NativeIO.ioctl|") + ifname + "|" + reqName;
-        emitNativeTrace("NativeIO.ioctl", r == 0 ? "NATIVE-REAL" : "NATIVE-ERROR",
+        if (macRewritten) {
+            value += " mac=" + macToString(profileMac) + " (profile)";
+        }
+        emitNativeTrace("NativeIO.ioctl",
+                        macRewritten ? "NATIVE-FAKE"
+                                     : (r == 0 ? "NATIVE-REAL" : "NATIVE-ERROR"),
                         value, r == 0, "ok", key);
     }
     errno = savedErrno;
@@ -1429,6 +1532,38 @@ int my_getifaddrs(struct ifaddrs **ifap) {
     }
     int r = real_getifaddrs(ifap);
     int savedErrno = errno;  // Patch 49: logging below may clobber errno
+    // Patch 111 item 1: AF_PACKET entries carry the real MAC in
+    // sockaddr_ll.sll_addr — overwrite with the profile MAC for
+    // wlan0/wlan1/p2p0/eth0. AF_INET/AF_INET6 entries (the IP
+    // addresses Agora/WebRTC ICE depends on) are NEVER touched.
+    // The caller still owns the list (freeifaddrs unchanged).
+    if (r == 0 && ifap != nullptr && *ifap != nullptr) {
+        for (struct ifaddrs *ifa = *ifap; ifa != nullptr;
+             ifa = ifa->ifa_next) {
+            if (ifa->ifa_addr == nullptr ||
+                ifa->ifa_addr->sa_family != AF_PACKET ||
+                ifa->ifa_name == nullptr) {
+                continue;
+            }
+            unsigned char profileMac[6];
+            if (!profileMacForInterface(ifa->ifa_name, profileMac)) {
+                continue;
+            }
+            unsigned char *ll =
+                    reinterpret_cast<unsigned char *>(ifa->ifa_addr);
+            // sll_halen at offset 11; only rewrite a full 6-byte
+            // Ethernet address (halen >= 6).
+            if (ll[11] < 6) continue;
+            memcpy(ll + 12, profileMac, 6);
+            std::string value = std::string(ifa->ifa_name) +
+                    " AF_PACKET mac=" + macToString(profileMac) +
+                    " (profile)";
+            std::string key = std::string("NativeIO.getifaddrs|") +
+                    ifa->ifa_name + "|AF_PACKET";
+            emitNativeTrace("NativeIO.getifaddrs", "NATIVE-FAKE",
+                            value, true, "ok", key);
+        }
+    }
     if (r == 0 && ifap != nullptr && *ifap != nullptr) {
         for (struct ifaddrs *ifa = *ifap; ifa != nullptr; ifa = ifa->ifa_next) {
             if (ifa->ifa_addr == nullptr) continue;
@@ -1709,6 +1844,76 @@ static void traceNetlink(const char *api, int fd, const void *buf, size_t len,
                     value, succeeded, "ok", key);
 }
 
+// Patch 111 item 1: rewrite the MAC in RTM_NEWLINK replies.
+// Walks the multipart nlmsghdr chain inside one received buffer;
+// for each NEWLINK message, scans its rtattrs for IFLA_IFNAME (3)
+// and IFLA_ADDRESS (1) and overwrites a 6-byte address with the
+// profile MAC for wlan0/wlan1/p2p0/eth0. Every length is
+// bounds-checked against the received byte count; any malformed
+// structure stops the walk and leaves the remaining bytes
+// exactly as received (fail-open). IP attributes (RTM_NEWADDR)
+// are never touched. Only ever called on a verified
+// NETLINK_ROUTE fd (isNetlinkRouteSocket), after the real recv.
+static void rewriteNetlinkMacs(int fd, void *buf, size_t len) {
+    if (buf == nullptr || len < 16) return;
+    if (!isNetlinkRouteSocket(fd)) return;
+    unsigned char *p = static_cast<unsigned char *>(buf);
+    size_t offset = 0;
+    while (offset + 16 <= len) {
+        unsigned int msgLen = 0;
+        unsigned short msgType = 0;
+        memcpy(&msgLen, p + offset, sizeof(msgLen));
+        memcpy(&msgType, p + offset + 4, sizeof(msgType));
+        if (msgLen < 16 || offset + msgLen > len) return;
+        if (msgType == RTM_NEWLINK && msgLen >= 16 + 16) {
+            // ifinfomsg is 16 bytes after the nlmsghdr; rtattrs
+            // follow, each rta_len u16 + rta_type u16 + payload,
+            // padded to 4 bytes.
+            size_t attrOff = offset + 16 + 16;
+            size_t msgEnd = offset + msgLen;
+            char ifname[IFNAMSIZ];
+            ifname[0] = '\0';
+            size_t addrOff = 0;
+            unsigned short addrLen = 0;
+            while (attrOff + 4 <= msgEnd) {
+                unsigned short rtaLen = 0;
+                unsigned short rtaType = 0;
+                memcpy(&rtaLen, p + attrOff, sizeof(rtaLen));
+                memcpy(&rtaType, p + attrOff + 2, sizeof(rtaType));
+                if (rtaLen < 4 || attrOff + rtaLen > msgEnd) break;
+                if (rtaType == 3 && rtaLen > 4) {
+                    // IFLA_IFNAME: NUL-terminated string.
+                    size_t nameLen = rtaLen - 4;
+                    if (nameLen >= sizeof(ifname)) {
+                        nameLen = sizeof(ifname) - 1;
+                    }
+                    memcpy(ifname, p + attrOff + 4, nameLen);
+                    ifname[nameLen] = '\0';
+                } else if (rtaType == 1) {
+                    // IFLA_ADDRESS.
+                    addrOff = attrOff + 4;
+                    addrLen = rtaLen - 4;
+                }
+                attrOff += (rtaLen + 3) & ~3u;
+            }
+            unsigned char profileMac[6];
+            if (ifname[0] != '\0' && addrLen >= 6 &&
+                profileMacForInterface(ifname, profileMac)) {
+                memcpy(p + addrOff, profileMac, 6);
+                std::string value = std::string("RTM_NEWLINK ") +
+                        ifname + " mac=" + macToString(profileMac) +
+                        " (profile)";
+                emitNativeTrace("NativeIO.netlink-mac", "NATIVE-FAKE",
+                                value, true, "ok",
+                                std::string("NativeIO.netlink-mac|") +
+                                        ifname);
+            }
+        }
+        // NLMSG_ALIGN: next message at 4-byte boundary.
+        offset += (msgLen + 3) & ~3u;
+    }
+}
+
 int my_socket(int domain, int type, int protocol) {
     if (real_socket == nullptr) {
         errno = ENOSYS;
@@ -1756,6 +1961,13 @@ ssize_t my_recvmsg(int fd, struct msghdr *msg, int flags) {
     }
     ssize_t r = real_recvmsg(fd, msg, flags);
     int savedErrno = errno;  // Patch 51: logging below may clobber errno
+    // Patch 111 item 1: MAC rewrite on single-iov netlink replies
+    // (multi-iov scatter is left untouched, fail-open).
+    if (r > 0 && msg != nullptr && msg->msg_iov != nullptr &&
+        msg->msg_iovlen == 1) {
+        rewriteNetlinkMacs(fd, msg->msg_iov[0].iov_base,
+                           static_cast<size_t>(r));
+    }
     if (r > 0 && msg != nullptr && msg->msg_iov != nullptr && msg->msg_iovlen > 0) {
         // Only the first iov is decoded (multipart replies start
         // with the first message; later messages in the same buffer
@@ -1775,8 +1987,29 @@ ssize_t my_recv(int fd, void *buf, size_t len, int flags) {
     ssize_t r = real_recv(fd, buf, len, flags);
     int savedErrno = errno;  // Patch 51: logging below may clobber errno
     if (r > 0) {
+        // Patch 111 item 1: profile MAC in RTM_NEWLINK replies.
+        rewriteNetlinkMacs(fd, buf, static_cast<size_t>(r));
         traceNetlink("NativeIO.recv", fd, buf, static_cast<size_t>(r),
                      r >= 0, savedErrno, false);
+    }
+    errno = savedErrno;
+    return r;
+}
+
+// Patch 111 item 1: recvfrom — same netlink reply handling as
+// recv (trace + MAC rewrite), source address untouched.
+ssize_t my_recvfrom(int fd, void *buf, size_t len, int flags,
+                    struct sockaddr *srcAddr, socklen_t *addrlen) {
+    if (real_recvfrom == nullptr) {
+        errno = ENOSYS;
+        return -1;
+    }
+    ssize_t r = real_recvfrom(fd, buf, len, flags, srcAddr, addrlen);
+    int savedErrno = errno;
+    if (r > 0) {
+        rewriteNetlinkMacs(fd, buf, static_cast<size_t>(r));
+        traceNetlink("NativeIO.recvfrom", fd, buf,
+                     static_cast<size_t>(r), r >= 0, savedErrno, false);
     }
     errno = savedErrno;
     return r;
@@ -2421,6 +2654,7 @@ HookEntry g_entries[] = {
         {"sendto",           (void *) my_sendto,             (void **) &real_sendto},
         {"recvmsg",          (void *) my_recvmsg,            (void **) &real_recvmsg},
         {"recv",             (void *) my_recv,               (void **) &real_recv},
+        {"recvfrom",         (void *) my_recvfrom,           (void **) &real_recvfrom},
         // Patch 52: connect() — TCP/UDP destination IP:port, log-only.
         // Same GOT patcher; coverage line carries conn=N.
         {"connect",          (void *) my_connect,            (void **) &real_connect},
@@ -2464,7 +2698,7 @@ static std::atomic<int> g_entryPatchCounts[sizeof(g_entries) / sizeof(g_entries[
 // outside the scan.
 static std::vector<std::string> g_patchLibLog;
 static size_t s_patchLibFlushed = 0;
-static const size_t kPatchLibLogMax = 128;
+static const size_t kPatchLibLogMax = 256;  // Patch 111: MAC-path symbols added
 
 // Patch 77: record one (lib, symbol) patch event. Only the four
 // symbols above; anything else returns before allocating. The lib
@@ -2473,7 +2707,16 @@ static const size_t kPatchLibLogMax = 128;
 static void recordPatchLib(const char *path, const char *symbol) {
     if (path == nullptr || symbol == nullptr) return;
     if (strcmp(symbol, "mkdir") != 0 && strcmp(symbol, "mkdirat") != 0 &&
-        strcmp(symbol, "lstat64") != 0 && strcmp(symbol, "fstatat64") != 0) {
+        strcmp(symbol, "lstat64") != 0 && strcmp(symbol, "fstatat64") != 0 &&
+        // Patch 111 item 1: the MAC-path symbols — per-lib proof
+        // for the slot investigation (aggregate counts alone
+        // cannot say whether the slot landed in libflutter.so /
+        // the Agora lib or only in a small helper lib).
+        strcmp(symbol, "ioctl") != 0 &&
+        strcmp(symbol, "getifaddrs") != 0 &&
+        strcmp(symbol, "sendmsg") != 0 &&
+        strcmp(symbol, "recvmsg") != 0 &&
+        strcmp(symbol, "recvfrom") != 0) {
         return;
     }
     const char *base = strrchr(path, '/');
@@ -3123,7 +3366,8 @@ static void emitCoverageIfChanged(bool firstInstall) {
     // netlink symbols must still emit a line — hence its own
     // last-value below.
     int netlinkN = countFor("sendmsg") + countFor("sendto") +
-                   countFor("recvmsg") + countFor("recv");
+                   countFor("recvmsg") + countFor("recv") +
+                   countFor("recvfrom");
     // Patch 52: connect slots — same rule: a rescan that only
     // patches connect must still emit a line.
     int connectN = countFor("connect");
@@ -3261,6 +3505,25 @@ void NativeIOHook::setStatvfsProfile(long long totalBlocks, long long baseFreeBl
 void NativeIOHook::install() {
     std::lock_guard<std::mutex> lock(g_installMutex);
     doInstallLocked();
+}
+
+// Patch 111 item 1: JNI-pushed profile MACs (see
+// NativeCore.setNativeMacProfile). Each argument is 6 bytes or
+// nullptr (leave that interface unrewritten). Thread-safe
+// (atomics); callable any time after load, including before
+// install() — the wrappers read the atomics at call time.
+void NativeIOHook::setNativeMacProfile(const unsigned char *wlan,
+                                       const unsigned char *p2p,
+                                       const unsigned char *eth) {
+    if (wlan != nullptr) {
+        s_macWlan.store(packMac(wlan), std::memory_order_relaxed);
+    }
+    if (p2p != nullptr) {
+        s_macP2p.store(packMac(p2p), std::memory_order_relaxed);
+    }
+    if (eth != nullptr) {
+        s_macEth.store(packMac(eth), std::memory_order_relaxed);
+    }
 }
 
 // Patch 49: native Live Trace setup. Resolves the diagnostics dir once
@@ -3407,7 +3670,8 @@ std::string NativeIOHook::coverageStatus(const char *symbol) {
                 patchedCount("open"), patchedCount("openat"), patchedCount("fopen"),
                 patchedCount("ioctl"), patchedCount("getifaddrs"),
                 patchedCount("sendmsg") + patchedCount("sendto") +
-                patchedCount("recvmsg") + patchedCount("recv"),
+                patchedCount("recvmsg") + patchedCount("recv") +
+                patchedCount("recvfrom"),
                 patchedCount("connect"), patchedCount("getaddrinfo"),
                 patchedCount("statvfs") + patchedCount("statvfs64"),
                 patchedCount("mkdir") + patchedCount("mkdirat"),
@@ -3519,6 +3783,12 @@ bool NativeIOHook::isRealResolved(const char *) {
 // Patch 50: no GOT patch on this arch, so install() never ran.
 std::string NativeIOHook::coverageStatus(const char *) {
     return "NOT_ATTEMPTED";
+}
+
+// Patch 111 item 1: no GOT patch on this arch, MACs never rewrite.
+void NativeIOHook::setNativeMacProfile(const unsigned char *,
+                                       const unsigned char *,
+                                       const unsigned char *) {
 }
 
 #endif // __aarch64__ || __arm__

@@ -508,7 +508,7 @@ class LogsActivity : AppCompatActivity() {
         out.append("=== CLONELAB IDENTITY — what clones see ===\n")
         out.append("Values the hooks report for each virtual user, computed with the same rules the engine uses.\n")
         out.append("Device identity: per-user fakes from Patch 24 — the lines below are what the ro.* property hook, the serial proxy and the /proc + /sys file redirects report (model, brand, device, manufacturer, product, build id, fingerprint, serial). Direct Build.* field reads now see the profile values inside each clone process (Patch 34 reflection write — BuildFields.apply() at clone start); this Diagnostics screen runs in the host process, so IT still sees the real phone's Build fields (see the \"Build fields\" line per user).\n")
-        out.append("Also NOT faked: public IP, Firebase ID / advertising ID. Native ro.* property reads ARE faked (Patch 26 native hook + Pine hook). Camera characteristics are faked per profile model (Patch 32); sensor inventory and values are faked per profile model (Patch 35 — native sensor reads and calibration fingerprints are not); camera/mic content is no longer faked (removed in Patch 44). Tap \"Persona check\" to cross-check every channel against the one persona — MATCH proves the channels agree, not that a server accepts them.\n\n")
+        out.append("Also NOT faked: public IP. Firebase ID (Patch 72/73) and advertising ID (Patch 71/85) ARE faked per user inside clones (stored profile value or derived); this host Diagnostics process cannot read the clone-side values back, so they are not measured here. Native ro.* property reads ARE faked (Patch 26 native hook + Pine hook). Camera characteristics are faked per profile model (Patch 32); sensor inventory and values are faked per profile model (Patch 35 — native sensor reads and calibration fingerprints are not); camera/mic content is no longer faked (removed in Patch 44). Tap \"Persona check\" to cross-check every channel against the one persona — MATCH proves the channels agree, not that a server accepts them.\n\n")
         val userIds = try {
             BlackBoxCore.get().getUsers().map { it.id }.sorted()
         } catch (e: Throwable) {
@@ -667,8 +667,18 @@ class LogsActivity : AppCompatActivity() {
             // NOT APPLIED in this host process (see buildFieldsLine).
             out.append(buildFieldsLine()).append("\n")
             out.append("User agent: ").append(VirtualUserSettings.effectiveUserAgent()).append("\n")
-            val screen = if (s.screenWidth != null && s.screenHeight != null && s.screenDensityDpi != null) {
-                "${s.screenWidth} x ${s.screenHeight} @ ${s.screenDensityDpi} dpi"
+            // Patch 111 item 7: show the EFFECTIVE screen (Patch
+            // 110 rule: a preset set + known model = the model
+            // panel wins), not the raw preset — the raw line
+            // claimed 1240x2772 for a Pixel 7a profile while every
+            // clone path reported 1080x2400. The holder is seeded
+            // above (model + screen), so the effective getters
+            // read this user's values.
+            val effW = VirtualUserSettings.effectiveScreenWidth()
+            val effH = VirtualUserSettings.effectiveScreenHeight()
+            val effDpi = VirtualUserSettings.effectiveScreenDensityDpi()
+            val screen = if (effW != null && effH != null && effDpi != null) {
+                "$effW x $effH @ $effDpi dpi"
             } else {
                 "system default (real screen)"
             }

@@ -1,0 +1,377 @@
+package top.niunaijun.blackbox.fake.hook;
+
+import android.net.IpPrefix;
+import android.net.LinkAddress;
+import android.net.LinkProperties;
+import android.net.RouteInfo;
+import android.net.wifi.WifiInfo;
+
+import java.lang.reflect.Constructor;
+import java.lang.reflect.Method;
+import java.net.Inet4Address;
+import java.net.InetAddress;
+import java.util.ArrayList;
+import java.util.List;
+
+import top.canyie.pine.Pine;
+import top.canyie.pine.callback.MethodHook;
+import top.niunaijun.blackbox.app.HookAudit;
+import top.niunaijun.blackbox.app.VirtualUserSettings;
+import top.niunaijun.blackbox.utils.Slog;
+
+/**
+ * Patch 111 item 2 (second half): NetworkCallback delivery scrub.
+ *
+ * <p>Why getters, not the callback binder: deliveries
+ * (onCapabilitiesChanged / onLinkPropertiesChanged) arrive as
+ * parcel copies through the app's INetworkCallback stub, bypassing
+ * IConnectivityManagerProxy's return path (Patch 110 NOT_DONE).
+ * Wrapping that binder would break unregisterNetworkCallback
+ * matching (the system identifies a callback by its binder), and
+ * re-marshalling the delivery parcel guesses at AIDL parcel
+ * layout (presence flags differ by compiler version) — both can
+ * break connectivity callbacks, which call setup depends on.
+ *
+ * <p>Instead the delivered objects are scrubbed at READ time:
+ * Pine hooks on the WifiInfo and LinkProperties getters return
+ * the same profile values every other path reports (profile
+ * SSID/BSSID/MAC/IP + Patch 111 signal values; profile link
+ * address, Patch 94 DNS order — real servers first, gateway
+ * appended, real DNS never removed — and profile-gateway
+ * routes). Registration, unregistration and delivery itself are
+ * never touched; no object is mutated. Honest limit: an app
+ * reading the delivered objects' private fields by reflection
+ * still sees the real values (NOT_DONE).
+ *
+ * <p>Re-entrancy guard: our own fake-building code
+ * (IConnectivityManagerProxy.fakeLinkProperties and friends)
+ * reads the REAL getters to build its fake; it sets the guard
+ * around those reads so the hooks pass through there. Without
+ * the guard the fake would be built from already-faked lists
+ * and route removal would silently fail.
+ *
+ * <p>Every hook is fail-open: any failure leaves the real getter
+ * result in place. Install records its own HookHealth line via
+ * the caller; values resolve at call time from the loaded
+ * profile (hooks install before the profile loads).
+ */
+public final class Patch111NetworkCallbackHook {
+    private static final String TAG = "Patch111NetworkCallbackHook";
+
+    private static volatile boolean sInstalled;
+
+    private static final ThreadLocal<Boolean> sGuard =
+            new ThreadLocal<Boolean>();
+
+    private Patch111NetworkCallbackHook() {
+    }
+
+    /** Our own fake-building reads must see the real getters. */
+    public static void enterGuard() {
+        sGuard.set(Boolean.TRUE);
+    }
+
+    public static void exitGuard() {
+        sGuard.remove();
+    }
+
+    private static boolean guarded() {
+        return Boolean.TRUE.equals(sGuard.get());
+    }
+
+    public static synchronized void install() {
+        if (sInstalled) {
+            return;
+        }
+        sInstalled = true;
+        hookWifiInfoGetters();
+        hookLinkPropertiesGetters();
+    }
+
+    // ------------------------------------------------------------------
+    // WifiInfo getters — profile values, identical to
+    // IWifiManagerProxy.getConnectionInfo + transport scrub.
+    // ------------------------------------------------------------------
+
+    private static void hookWifiInfoGetters() {
+        hookWifiGetter("getSSID", new WifiValue() {
+            @Override
+            public Object get() {
+                String ssid = VirtualUserSettings.getSsid();
+                if (ssid == null || ssid.isEmpty()) {
+                    ssid = "BlackBox_Wifi";
+                }
+                // WifiInfo.getSSID() returns the quoted form.
+                return "\"" + ssid + "\"";
+            }
+        });
+        hookWifiGetter("getBSSID", new WifiValue() {
+            @Override
+            public Object get() {
+                return VirtualUserSettings.fakeScanBssid(0);
+            }
+        });
+        hookWifiGetter("getMacAddress", new WifiValue() {
+            @Override
+            public Object get() {
+                return VirtualUserSettings.effectiveMacAddress();
+            }
+        });
+        hookWifiGetter("getIpAddress", new WifiValue() {
+            @Override
+            public Object get() {
+                return Integer.valueOf(ipToInt(VirtualUserSettings
+                        .effectiveLocalIp(VirtualUserSettings.getLocalIp())));
+            }
+        });
+        hookWifiGetter("getLinkSpeed", new WifiValue() {
+            @Override
+            public Object get() {
+                return Integer.valueOf(
+                        VirtualUserSettings.effectiveWifiLinkSpeedMbps());
+            }
+        });
+        hookWifiGetter("getTxLinkSpeedMbps", new WifiValue() {
+            @Override
+            public Object get() {
+                return Integer.valueOf(
+                        VirtualUserSettings.effectiveWifiTxLinkSpeedMbps());
+            }
+        });
+        hookWifiGetter("getRxLinkSpeedMbps", new WifiValue() {
+            @Override
+            public Object get() {
+                return Integer.valueOf(
+                        VirtualUserSettings.effectiveWifiRxLinkSpeedMbps());
+            }
+        });
+        hookWifiGetter("getFrequency", new WifiValue() {
+            @Override
+            public Object get() {
+                return Integer.valueOf(
+                        VirtualUserSettings.effectiveWifiFrequencyMhz());
+            }
+        });
+        hookWifiGetter("getRssi", new WifiValue() {
+            @Override
+            public Object get() {
+                return Integer.valueOf(
+                        VirtualUserSettings.effectiveWifiRssiDbm());
+            }
+        });
+    }
+
+    private interface WifiValue {
+        Object get();
+    }
+
+    private static void hookWifiGetter(final String methodName,
+            final WifiValue value) {
+        try {
+            Method method = WifiInfo.class.getMethod(methodName);
+            Pine.hook(method, new MethodHook() {
+                @Override
+                public void beforeCall(Pine.CallFrame callFrame) {
+                    try {
+                        if (guarded()
+                                || !(callFrame.thisObject instanceof WifiInfo)) {
+                            return;
+                        }
+                        Object fake = value.get();
+                        if (fake != null) {
+                            callFrame.setResult(fake);
+                            HookAudit.recordPine(
+                                    "Pine.WifiInfo." + methodName,
+                                    "PROFILE", String.valueOf(fake));
+                        }
+                    } catch (Throwable ignored) {
+                        // Fail-open: the real getter runs.
+                    }
+                }
+            });
+        } catch (Throwable e) {
+            // Absent on this Android version (e.g. TX/RX speed
+            // before API 29): skipped, never fatal.
+            Slog.w(TAG, "hook WifiInfo." + methodName + " skipped: " + e);
+        }
+    }
+
+    /** Little-endian int form WifiInfo.getIpAddress() reports. */
+    private static int ipToInt(String ip) {
+        String[] parts = ip.split("\\.");
+        int result = 0;
+        for (int i = 0; i < parts.length && i < 4; i++) {
+            result |= (Integer.parseInt(parts[i]) & 0xFF) << (8 * i);
+        }
+        return result;
+    }
+
+    // ------------------------------------------------------------------
+    // LinkProperties getters — afterCall rebuilds from the real
+    // result (DNS keeps the real servers; see class doc).
+    // ------------------------------------------------------------------
+
+    private static void hookLinkPropertiesGetters() {
+        hookLinkGetter("getLinkAddresses", new LinkValue() {
+            @Override
+            @SuppressWarnings("unchecked")
+            public Object get(Object realResult) throws Throwable {
+                String ip = VirtualUserSettings.effectiveLocalIp(
+                        VirtualUserSettings.getLocalIp());
+                int prefix = 24;
+                if (realResult instanceof List) {
+                    for (Object item : (List<Object>) realResult) {
+                        if (item instanceof LinkAddress
+                                && ((LinkAddress) item).getAddress()
+                                        instanceof Inet4Address) {
+                            prefix = ((LinkAddress) item).getPrefixLength();
+                            if (prefix < 0) {
+                                prefix = 0;
+                            } else if (prefix > 32) {
+                                prefix = 32;
+                            }
+                            break;
+                        }
+                    }
+                }
+                List<LinkAddress> addresses = new ArrayList<LinkAddress>();
+                addresses.add(newLinkAddress(parseIp(ip), prefix));
+                return addresses;
+            }
+        });
+        hookLinkGetter("getDnsServers", new LinkValue() {
+            @Override
+            @SuppressWarnings("unchecked")
+            public Object get(Object realResult) throws Throwable {
+                // Patch 94 rule, identical to LinkProperties fake:
+                // real servers first, profile gateway appended.
+                String ip = VirtualUserSettings.effectiveLocalIp(
+                        VirtualUserSettings.getLocalIp());
+                InetAddress gateway = parseIp(gatewayOf(ip));
+                List<InetAddress> dns = new ArrayList<InetAddress>();
+                if (realResult instanceof List) {
+                    for (Object item : (List<Object>) realResult) {
+                        if (item instanceof InetAddress
+                                && !dns.contains(item)) {
+                            dns.add((InetAddress) item);
+                        }
+                    }
+                }
+                if (!dns.contains(gateway)) {
+                    dns.add(gateway);
+                }
+                return dns;
+            }
+        });
+        hookLinkGetter("getRoutes", new LinkValue() {
+            @Override
+            @SuppressWarnings("unchecked")
+            public Object get(Object realResult) throws Throwable {
+                if (!(realResult instanceof List)) {
+                    return null;
+                }
+                String ip = VirtualUserSettings.effectiveLocalIp(
+                        VirtualUserSettings.getLocalIp());
+                InetAddress gateway = parseIp(gatewayOf(ip));
+                List<RouteInfo> routes = new ArrayList<RouteInfo>();
+                for (Object item : (List<Object>) realResult) {
+                    if (!(item instanceof RouteInfo)) {
+                        continue;
+                    }
+                    RouteInfo route = (RouteInfo) item;
+                    if (route.getGateway() != null
+                            && route.getDestination() != null) {
+                        if (sameFamily(route.getDestination(), gateway)) {
+                            routes.add(newRouteInfo(route.getDestination(),
+                                    gateway, route.getInterface()));
+                        }
+                        // Family mismatch: skipped, never the
+                        // whole list (Patch 48 rule).
+                    } else {
+                        routes.add(route);
+                    }
+                }
+                return routes.isEmpty() ? null : routes;
+            }
+        });
+    }
+
+    private interface LinkValue {
+        /** Null = keep the real result (fail-open). */
+        Object get(Object realResult) throws Throwable;
+    }
+
+    private static void hookLinkGetter(final String methodName,
+            final LinkValue value) {
+        try {
+            Method method = LinkProperties.class.getMethod(methodName);
+            Pine.hook(method, new MethodHook() {
+                @Override
+                public void afterCall(Pine.CallFrame callFrame) {
+                    try {
+                        if (guarded()
+                                || !(callFrame.thisObject
+                                        instanceof LinkProperties)) {
+                            return;
+                        }
+                        Object fake = value.get(callFrame.getResult());
+                        if (fake != null) {
+                            callFrame.setResult(fake);
+                            HookAudit.recordPine(
+                                    "Pine.LinkProperties." + methodName,
+                                    "PROFILE", String.valueOf(fake));
+                        }
+                    } catch (Throwable ignored) {
+                        // Fail-open: the real result stands.
+                    }
+                }
+            });
+        } catch (Throwable e) {
+            Slog.w(TAG, "hook LinkProperties." + methodName
+                    + " skipped: " + e);
+        }
+    }
+
+    private static String gatewayOf(String ip) {
+        int lastDot = ip.lastIndexOf('.');
+        return lastDot < 0 ? ip : ip.substring(0, lastDot + 1) + "1";
+    }
+
+    private static InetAddress parseIp(String ip) throws Throwable {
+        String[] parts = ip.split("\\.");
+        byte[] addr = new byte[4];
+        for (int i = 0; i < 4; i++) {
+            addr[i] = (byte) Integer.parseInt(parts[i]);
+        }
+        return InetAddress.getByAddress(addr);
+    }
+
+    private static boolean sameFamily(IpPrefix destination,
+            InetAddress gateway) {
+        if (destination == null || destination.getAddress() == null
+                || gateway == null) {
+            return false;
+        }
+        return (destination.getAddress() instanceof Inet4Address)
+                == (gateway instanceof Inet4Address);
+    }
+
+    // Hidden constructors, reflection only (SDK 28 stubs hide them;
+    // same pattern as IConnectivityManagerProxy).
+    private static LinkAddress newLinkAddress(InetAddress address,
+            int prefixLength) throws Throwable {
+        Constructor<LinkAddress> ctor = LinkAddress.class
+                .getDeclaredConstructor(InetAddress.class, int.class);
+        ctor.setAccessible(true);
+        return ctor.newInstance(address, prefixLength);
+    }
+
+    private static RouteInfo newRouteInfo(IpPrefix destination,
+            InetAddress gateway, String iface) throws Throwable {
+        Constructor<RouteInfo> ctor = RouteInfo.class
+                .getDeclaredConstructor(IpPrefix.class,
+                        InetAddress.class, String.class);
+        ctor.setAccessible(true);
+        return ctor.newInstance(destination, gateway, iface);
+    }
+}

@@ -62,6 +62,45 @@ public class IWifiManagerProxy extends BinderInvocationStub {
      * the /sys + /proc files use — computed from
      * VirtualUserSettings.effectiveLocalIp, never a second scheme.
      */
+    /**
+     * Patch 111 item 2: per-profile deterministic signal values on a
+     * WifiInfo copy (link speed / TX / RX / frequency / RSSI).
+     * WifiInfo's fields are hidden from the SDK 28 stubs, so each is
+     * set by reflection and each failure is independent (fail-open:
+     * a field that moved keeps its real value, the rest still land).
+     * Shared by getConnectionInfo below and by
+     * IConnectivityManagerProxy's transport-WifiInfo scrub, so both
+     * paths report identical values. Informational only — routing
+     * and the radio never read these fields back.
+     */
+    public static void applyWifiSignalValues(WifiInfo wifiInfo) {
+        if (wifiInfo == null) {
+            return;
+        }
+        setWifiIntField(wifiInfo, "mLinkSpeed",
+                VirtualUserSettings.effectiveWifiLinkSpeedMbps());
+        setWifiIntField(wifiInfo, "mTxLinkSpeedMbps",
+                VirtualUserSettings.effectiveWifiTxLinkSpeedMbps());
+        setWifiIntField(wifiInfo, "mRxLinkSpeedMbps",
+                VirtualUserSettings.effectiveWifiRxLinkSpeedMbps());
+        setWifiIntField(wifiInfo, "mFrequency",
+                VirtualUserSettings.effectiveWifiFrequencyMhz());
+        setWifiIntField(wifiInfo, "mRssi",
+                VirtualUserSettings.effectiveWifiRssiDbm());
+    }
+
+    private static void setWifiIntField(WifiInfo wifiInfo, String name,
+            int value) {
+        try {
+            java.lang.reflect.Field field =
+                    WifiInfo.class.getDeclaredField(name);
+            field.setAccessible(true);
+            field.setInt(wifiInfo, value);
+        } catch (Throwable ignored) {
+            // Fail-open per field (see applyWifiSignalValues).
+        }
+    }
+
     private static String gatewayOf(String ip) {
         int lastDot = ip.lastIndexOf('.');
         if (lastDot < 0) {
@@ -104,6 +143,10 @@ public class IWifiManagerProxy extends BinderInvocationStub {
                 ssid = "BlackBox_Wifi";
             }
             BRWifiInfo.get(wifiInfo)._set_mWifiSsid(BRWifiSsid.get().createFromAsciiEncoded(ssid));
+            // Patch 111 item 2: deterministic per-profile signal
+            // values (the real link speed / frequency / RSSI are
+            // per-router fingerprints that contradict the fake AP).
+            applyWifiSignalValues(wifiInfo);
             // The local IP is not faked by the reflection mirror, so
             // set the field directly. The per-user IP from the profile
             // when set (a random private address), otherwise the fixed
@@ -184,8 +227,18 @@ public class IWifiManagerProxy extends BinderInvocationStub {
             if (ssids == null || ssids.isEmpty()) {
                 return ParceledListSliceCompat.create(new ArrayList<>());
             }
-            int[] levels = new int[]{-50, -62, -71};
-            int[] frequencies = new int[]{2412, 2437, 2462};
+            // Patch 111 item 2: scan[0] is the connected AP
+            // (fakeScanBssid(0)), so its level/frequency are the
+            // same deterministic values getConnectionInfo reports;
+            // the other two stay weaker 2.4 GHz neighbours.
+            int connectedRssi = VirtualUserSettings.effectiveWifiRssiDbm();
+            int connectedFreq = VirtualUserSettings.effectiveWifiFrequencyMhz();
+            int[] levels = new int[]{connectedRssi,
+                    Math.max(-85, connectedRssi - 12),
+                    Math.max(-90, connectedRssi - 21)};
+            int[] frequencies = new int[]{connectedFreq,
+                    connectedFreq == 2437 ? 2412 : 2437,
+                    connectedFreq == 2462 ? 2412 : 2462};
             long timestamp = SystemClock.elapsedRealtimeNanos();
             List<ScanResult> results = new ArrayList<>();
             int count = Math.min(ssids.size(), 3);
@@ -380,16 +433,23 @@ public class IWifiManagerProxy extends BinderInvocationStub {
                 dhcp.ipAddress = GetConnectionInfo.ip2Int(ip);
                 dhcp.gateway = gatewayInt;
                 dhcp.netmask = GetConnectionInfo.ip2Int("255.255.255.0");
-                dhcp.dns1 = gatewayInt;
-                dhcp.dns2 = gatewayInt;
-                // Patch 94: keep the gateway as dns1 (unchanged) and
-                // serve the real primary DNS as dns2 when it exists and
-                // differs — so an app that reads DNS from DhcpInfo gets
-                // a working server, not only the gateway.
-                if (realDns1 != 0 && realDns1 != gatewayInt) {
-                    dhcp.dns2 = realDns1;
-                } else if (realDns2 != 0 && realDns2 != gatewayInt) {
-                    dhcp.dns2 = realDns2;
+                // Patch 111 item 5: DNS order aligned with
+                // LinkProperties (Patch 94 rule): the REAL DNS
+                // servers first (they are the ones proven to work —
+                // a fake gateway DNS broke Chromium/WebView,
+                // Diagnostics #30), the profile gateway appended
+                // after them. DhcpInfo has only two slots, so:
+                // dns1 = real primary (else real secondary, else
+                // gateway), dns2 = gateway when a real server took
+                // dns1, else gateway again. Real DNS is NEVER
+                // removed when it exists.
+                int realPrimary = realDns1 != 0 ? realDns1 : realDns2;
+                if (realPrimary != 0 && realPrimary != gatewayInt) {
+                    dhcp.dns1 = realPrimary;
+                    dhcp.dns2 = gatewayInt;
+                } else {
+                    dhcp.dns1 = gatewayInt;
+                    dhcp.dns2 = gatewayInt;
                 }
                 dhcp.serverAddress = gatewayInt;
                 dhcp.leaseDuration = 86400;
