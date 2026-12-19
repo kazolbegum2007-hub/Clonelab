@@ -11,6 +11,7 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import com.clonelab.app.R
+import com.clonelab.app.data.Patch119AutoClean
 import com.clonelab.app.data.profile.VirtualProfileStore
 import com.clonelab.app.util.AppLogger
 import com.clonelab.app.util.LogcatReader
@@ -1239,6 +1240,15 @@ class LogsActivity : AppCompatActivity() {
             // written directly by the clone process, independent of
             // the logcat tee pause.
             val patch117 = buildPatch117Text()
+            // Patch 119: per-profile data inventory (subdir sizes,
+            // file counts, WorkDB row counts) — read-only.
+            val patch119Inventory = try {
+                val userIds = BlackBoxCore.get().getUsers().map { it.id }.sorted()
+                    .takeIf { it.isNotEmpty() } ?: listOf(0)
+                Patch119AutoClean.inventoryText(userIds)
+            } catch (e: Throwable) {
+                "(inventory failed: " + (e.message ?: "?") + ")"
+            }
             val appLog = AppLogger.exportText(this@LogsActivity)
             // Patch 103 (P103-3b): the :black renderer-state file —
             // read on the export thread, no getString() calls.
@@ -1254,7 +1264,7 @@ class LogsActivity : AppCompatActivity() {
             } else {
                 systemResult.text
             }
-            val text = "$identity\n=== PERSONA CHECK ===\n$persona\n\n=== HOOK HEALTH ===\n$hookHealth\n=== HOOK AUDIT ===\n$hookAudit\n\n=== PROFILE FAKE CHECK ===\n$profileFakeCheck\n=== LIVE TRACE ===\n$liveTrace\n\n=== MEMORY ===\n$memory\n\n=== PATCH118 ANR WATCHDOG (extends PATCH117: all-thread stall dumps, waitKind/candidates, cold stages, PSS samples; file patch117-anr.log) ===\n$patch117\n\n=== WEBVIEW RENDERER STATE ===\n$webviewRendererState\n\n=== CLONELAB APP LOG ===\n$appLog\n\n=== LOGCAT DIARY (continuous, from app open — survives crashes) ===\n$logcatDiary\n\n=== SYSTEM LOGCAT (this app's UID only — recent ring-buffer tail) ===\n$systemLog\n"
+            val text = "$identity\n=== PERSONA CHECK ===\n$persona\n\n=== HOOK HEALTH ===\n$hookHealth\n=== HOOK AUDIT ===\n$hookAudit\n\n=== PROFILE FAKE CHECK ===\n$profileFakeCheck\n=== LIVE TRACE ===\n$liveTrace\n\n=== MEMORY ===\n$memory\n\n=== PATCH118 ANR WATCHDOG (extends PATCH117: all-thread stall dumps, waitKind/candidates, cold stages, PSS samples; file patch117-anr.log) ===\n$patch117\n\n=== WEBVIEW RENDERER STATE ===\n$webviewRendererState\n\n=== PATCH119 DATA INVENTORY / AUTO-CLEAN ===\n$patch119Inventory\n\n=== CLONELAB APP LOG ===\n$appLog\n\n=== LOGCAT DIARY (continuous, from app open — survives crashes) ===\n$logcatDiary\n\n=== SYSTEM LOGCAT (this app's UID only — recent ring-buffer tail) ===\n$systemLog\n"
             runOnUiThread {
                 pendingExportText = text
                 val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {

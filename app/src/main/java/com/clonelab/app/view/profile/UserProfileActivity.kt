@@ -841,11 +841,30 @@ class UserProfileActivity : LoadingActivity() {
             regenerateStaleSubscriptionFields(oldCountry, countryCode)
             regenerateStaleDeviceFields()
         }
-        if (viewBinding.languageSpinner.selectedItemPosition == 0) {
+        // Patch 119: country change must not strand the OLD
+        // country's auto language/timezone/UA (Diagnostics #22
+        // user 1: IN pick then BD left Asia/Kolkata + a Redmi
+        // hi-IN UA beside an SM-A546B/BD profile). Only values
+        // still equal to the old country's table default (or an
+        // auto-shape UA) follow the new country; hand-set values
+        // differ and are kept.
+        val oldDefaults = if (oldCountry != null && oldCountry != countryCode) {
+            countryDefaults[oldCountry]
+        } else null
+        if (viewBinding.languageSpinner.selectedItemPosition == 0 ||
+            (oldDefaults != null && selectedLanguage() == oldDefaults.languageTag)
+        ) {
             viewBinding.languageSpinner.setSelection(indexOf(languageOptions, defaults.languageTag))
         }
-        if (viewBinding.timezoneSpinner.selectedItemPosition == 0) {
+        if (viewBinding.timezoneSpinner.selectedItemPosition == 0 ||
+            (oldDefaults != null && selectedTimezone() == oldDefaults.timezoneId)
+        ) {
             viewBinding.timezoneSpinner.setSelection(indexOf(timezoneOptions, defaults.timezoneId))
+        }
+        if (oldDefaults != null &&
+            (userAgentEdit.text.isNullOrBlank() || looksLikeAutoUserAgent(userAgentEdit.text.toString()))
+        ) {
+            userAgentEdit.setText(generateUserAgent())
         }
         if (viewBinding.phoneNumberEdit.text.isNullOrBlank()) {
             viewBinding.phoneNumberEdit.setText(generatePhoneNumber(countryCode))

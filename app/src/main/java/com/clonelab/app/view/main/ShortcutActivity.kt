@@ -6,6 +6,7 @@ import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.launch
 import top.niunaijun.blackbox.BlackBoxCore
 import com.clonelab.app.R
+import com.clonelab.app.data.Patch119AutoClean
 import com.clonelab.app.util.toast
 
 /**
@@ -34,6 +35,7 @@ class ShortcutActivity:AppCompatActivity() {
         }
 
         lifecycleScope.launch {
+            Patch119AutoClean.runBeforeLaunch(pkg, userID)
             val launched = BlackBoxCore.get().launchApk(pkg, userID)
             if (!launched) {
                 toast(R.string.start_fail)

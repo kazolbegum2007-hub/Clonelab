@@ -2393,7 +2393,160 @@ public class VirtualUserSettings {
         if (trimmed.contains("CPH2487 Build/TP1A.220905.001;")) {
             return true;
         }
-        return isStaleVersionAutoUserAgent(trimmed);
+        return isStaleVersionAutoUserAgent(trimmed)
+                || isStaleDivergentAutoUserAgent(trimmed);
+    }
+
+    /**
+     * Patch 119: auto-skeleton UA from a DIFFERENT persona than
+     * the effective profile — UA model is a device-table model
+     * other than the effective model, or UA build id is a table
+     * build id other than the effective build id, or the UA
+     * language-country token names a country other than the
+     * profile country. Diagnostics #22 user 1: stored Redmi
+     * Note 12 / TKQ1 / hi-IN UA beside SM-A546B / UP1A / BD —
+     * the country-change path re-rolled the device block but
+     * never the UA, and the old stale check required model AND
+     * build id to already match, so the most divergent UA was
+     * the least detected. Free-text / non-table hand UAs are
+     * kept; an auto-shape hand UA naming another table device
+     * is indistinguishable from a generated one (known limit).
+     * User 0 (Pixel 7a / UP1A / en-BD) matches on every token
+     * and is untouched.
+     */
+    public static boolean isStaleDivergentAutoUserAgent(String value) {
+        if (value == null) {
+            return false;
+        }
+        String trimmed = value.trim();
+        if (!trimmed.startsWith("Mozilla/5.0 (Linux; Android ")
+                || !trimmed.contains(" AppleWebKit/537.36")) {
+            return false;
+        }
+        int versionEnd = trimmed.indexOf(';',
+                "Mozilla/5.0 (Linux; Android ".length());
+        int buildMarker = versionEnd < 0 ? -1
+                : trimmed.indexOf(" Build/", versionEnd);
+        if (buildMarker < 0) {
+            return false;
+        }
+        String uaModel = trimmed.substring(versionEnd + 1, buildMarker).trim();
+        int buildEnd = trimmed.indexOf(';', buildMarker);
+        if (buildEnd <= buildMarker) {
+            return false;
+        }
+        String uaBuildId = trimmed.substring(
+                buildMarker + " Build/".length(), buildEnd).trim();
+        for (int i = 0; i < DEVICE_TABLE.length; i++) {
+            if (uaModel.equals(DEVICE_TABLE[i][0])
+                    && !uaModel.equals(effectiveModel())) {
+                return true;
+            }
+            if (uaBuildId.equals(DEVICE_TABLE[i][6])
+                    && !uaBuildId.equals(effectiveBuildId())) {
+                return true;
+            }
+        }
+        // "; <lang>-<CC>)" token after the build id.
+        String country = sCountryCode;
+        if (country != null && !country.isEmpty()) {
+            int langEnd = trimmed.indexOf(')', buildEnd);
+            if (langEnd > buildEnd) {
+                String lang = trimmed.substring(buildEnd + 1, langEnd).trim();
+                int dash = lang.lastIndexOf('-');
+                if (dash > 0 && dash + 1 < lang.length()) {
+                    String uaCountry = lang.substring(dash + 1).trim();
+                    if (uaCountry.length() == 2
+                            && !uaCountry.equalsIgnoreCase(country)) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Patch 119 cluster auto-repair gate (existing broken
+     * profiles): returns the timezone the profile country
+     * should have ONLY when the whole stale cluster is present
+     * — profile country C set, stored timezone is exactly the
+     * table timezone of a DIFFERENT country O, and the stored
+     * auto-skeleton UA carries O as its language-country while
+     * its model differs from the stored profile model. That
+     * cluster proves an earlier country pick was stranded by a
+     * country change; a lone timezone difference (deliberate
+     * travel persona) returns null and is never touched.
+     * Caller rewrites the timezone and removes the stored UA
+     * (derived UA is coherent). Language is never touched.
+     */
+    public static String patch119ClusterRepairedTimezone(
+            String country, String timezone, String userAgent,
+            String storedModel) {
+        if (country == null || country.isEmpty()
+                || timezone == null || timezone.isEmpty()
+                || userAgent == null
+                || storedModel == null || storedModel.isEmpty()) {
+            return null;
+        }
+        // Timezone already matches own country: never repair,
+        // even if another country shares the same zone.
+        if (timezone.equals(timezoneForCountry(country))) {
+            return null;
+        }
+        String ua = userAgent.trim();
+        if (!ua.startsWith("Mozilla/5.0 (Linux; Android ")
+                || !ua.contains(" AppleWebKit/537.36")) {
+            return null;
+        }
+        int versionEnd = ua.indexOf(';',
+                "Mozilla/5.0 (Linux; Android ".length());
+        int buildMarker = versionEnd < 0 ? -1
+                : ua.indexOf(" Build/", versionEnd);
+        if (buildMarker < 0) {
+            return null;
+        }
+        String uaModel = ua.substring(versionEnd + 1, buildMarker).trim();
+        // Proven model mismatch required, and the UA model must
+        // be a device-table model (generated shape), not any
+        // hand-typed name.
+        if (uaModel.equals(storedModel)) {
+            return null;
+        }
+        boolean uaModelInTable = false;
+        for (int i = 0; i < DEVICE_TABLE.length; i++) {
+            if (uaModel.equals(DEVICE_TABLE[i][0])) {
+                uaModelInTable = true;
+                break;
+            }
+        }
+        if (!uaModelInTable) {
+            return null;
+        }
+        int buildEnd = ua.indexOf(';', buildMarker);
+        int langEnd = buildEnd < 0 ? -1 : ua.indexOf(')', buildEnd);
+        if (langEnd <= buildEnd) {
+            return null;
+        }
+        String lang = ua.substring(buildEnd + 1, langEnd).trim();
+        int dash = lang.lastIndexOf('-');
+        if (dash <= 0 || dash + 1 >= lang.length()) {
+            return null;
+        }
+        String uaCountry = lang.substring(dash + 1).trim();
+        if (uaCountry.equalsIgnoreCase(country)) {
+            return null;
+        }
+        // The other country must be BOTH the UA language-country
+        // AND a country whose table timezone is the stored one
+        // (shared zones: check every candidate, not first match).
+        for (int i = 0; i < CAPITAL_TABLE.length; i++) {
+            if (uaCountry.equalsIgnoreCase(CAPITAL_TABLE[i][0])
+                    && timezone.equals(CAPITAL_TABLE[i][3])) {
+                return timezoneForCountry(country);
+            }
+        }
+        return null;
     }
 
     /**

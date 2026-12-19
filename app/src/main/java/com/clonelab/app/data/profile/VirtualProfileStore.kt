@@ -184,10 +184,39 @@ object VirtualProfileStore {
                 // Fail-open, see above.
             }
         }
+        // Patch 119: cluster-gated persona auto-repair (see
+        // VirtualUserSettings.patch119ClusterRepairedTimezone).
+        // Only the full stale cluster (timezone + auto UA both
+        // pointing at the same other country while the profile
+        // country/model disagree) rewrites anything: timezone
+        // follows the profile country and the stored UA is
+        // removed so the coherent derived UA serves. Language,
+        // build id and every other field are untouched; user 0
+        // (timezone matches own country) cannot trigger.
+        // Self-terminating, fail-open like the Patch 112
+        // migration above.
+        val storedTimezone = prefs.getString("${key}_timezone", null)?.takeIf { it.isNotBlank() }
+        val storedUserAgent = prefs.getString("${key}_device_user_agent", null)?.takeIf { it.isNotBlank() }
+        val repairedTimezone = VirtualUserSettings.patch119ClusterRepairedTimezone(
+            prefs.getString("${key}_country", null)?.takeIf { it.isNotBlank() },
+            storedTimezone,
+            storedUserAgent,
+            prefs.getString("${key}_device_model", null)?.takeIf { it.isNotBlank() }
+        )
+        if (repairedTimezone != null) {
+            try {
+                prefs.edit()
+                    .putString("${key}_timezone", repairedTimezone)
+                    .remove("${key}_device_user_agent")
+                    .commit()
+            } catch (t: Throwable) {
+                // Fail-open: repaired values still returned below.
+            }
+        }
         return Settings(
             userId = userId,
             languageTag = prefs.getString("${key}_language", null)?.takeIf { it.isNotBlank() },
-            timezoneId = prefs.getString("${key}_timezone", null)?.takeIf { it.isNotBlank() },
+            timezoneId = repairedTimezone ?: storedTimezone,
             countryCode = prefs.getString("${key}_country", null)?.takeIf { it.isNotBlank() },
             locationLatitude = if (hasLocation) latitude else null,
             locationLongitude = if (hasLocation) longitude else null,
@@ -226,7 +255,7 @@ object VirtualProfileStore {
             buildId = prefs.getString("${key}_device_build_id", null)?.takeIf { it.isNotBlank() },
             fingerprint = prefs.getString("${key}_device_fingerprint", null)?.takeIf { it.isNotBlank() },
             serial = prefs.getString("${key}_device_serial", null)?.takeIf { it.isNotBlank() },
-            userAgent = prefs.getString("${key}_device_user_agent", null)?.takeIf { it.isNotBlank() },
+            userAgent = if (repairedTimezone != null) null else storedUserAgent,
             systemId = prefs.getString("${key}_widevine_system_id", null)?.takeIf { it.isNotBlank() },
             provisioningId = prefs.getString("${key}_widevine_provisioning_id", null)?.takeIf { it.isNotBlank() },
             serviceCertificate = prefs.getString("${key}_widevine_service_cert", null)?.takeIf { it.isNotBlank() },
