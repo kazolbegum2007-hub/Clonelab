@@ -89,7 +89,7 @@
     <string name="diagnostics_enabled_title">Diagnostics (logcat diary + memory sampler)</string>
     <string name="diagnostics_enabled_summary">Records CloneLab diagnostics in the background while the app runs. Keep it off normally and turn it on only when debugging — mylog still has every log line. When off, the logcat diary and memory sampler do not run; the Diagnostics export still shows hook health, gate and WebView state. Takes effect right away, no restart needed. Default off.</string>
     <string name="patch119_autoclean_title">Auto-clean: আসল clean (ON) / শুধু নাম বদল (OFF)</string>
-    <string name="patch119_autoclean_summary">OFF (default): clone খোলার আগে জমা download হিসাব শুধু নাম বদলে .bak করে রাখে, কিছু মোছে না — ফেরত আনা যায়। ON: আসল clean হয় — ৭+ দিন পুরনো শেষ download record আর পুরনো cache মোছে। Login/chat কখনো মোছে না।</string>
+    <string name="patch119_autoclean_summary">OFF (default): clone খোলার আগে জমা download হিসাব শুধু নাম বদলে .bak করে রাখে, কিছু মোছে না — ফেরত আনা যায়। ON: আসল clean হয় — শেষ-হওয়া সব download record (বয়স যাই হোক) আর ১ ঘণ্টার পুরনো cache মোছে। Login/chat কখনো মোছে না।</string>
     <string name="tee_disable_during_clone_title">Pause logcat diary while a clone runs</string>
     <string name="tee_disable_during_clone_summary">Stops the continuous logcat recorder while a cloned app is in the foreground, so the host stays quiet and vivo PEM is less likely to stop CloneLab. Your mylog capture still has every log line and more, but start mylog before CloneLab and keep it running. The Diagnostics export still shows hook health, gate and WebView state. Only applies while Diagnostics is on. Default on.</string>
     <string name="daemon_enable">Daemon</string>

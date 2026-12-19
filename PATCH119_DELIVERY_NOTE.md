@@ -8,7 +8,7 @@ Context: Patch 118 watchdog proved main thread parks on WorkManager init future 
 ## Switch (user design, one patch, both modes)
 Settings → Diagnostics category: "Auto-clean: আসল clean (ON) / শুধু নাম বদল (OFF)", default OFF, persists, no restart.
 - OFF (rename-only): before launch, only when clone proven stopped, first run with a large WorkDB (≥256 KB or ≥100 WorkSpec rows) renames androidx.work.workdb* to .patch119.bak (recoverable A/B) + marker file. Small WorkDB: marker only. Later launches: log only, delete NOTHING.
-- ON (real clean): before launch, only when clone proven stopped, prune ONLY terminal (SUCCEEDED/FAILED/CANCELLED) WorkSpec rows with last_enqueue_time >7 days old + their tag/name/progress/dependency/system-id rows, and internal cache/ cap (files >7d, then oldest-first to 50 MB, never <24h). Every action logged PATCH119 with mode.
+- ON (real clean): before launch, only when clone proven stopped, prune ALL terminal (SUCCEEDED/FAILED/CANCELLED) WorkSpec rows regardless of age (revised 2026-12-20 02:43: accumulation within 1 day, 7-day threshold useless) + their tag/name/progress/dependency/system-id rows, and internal cache/ (files >1h deleted, then oldest-first to 20 MB cap, never <10min). Every action logged PATCH119 with mode.
 - Restore quarantine: stop clone, delete fresh androidx.work.workdb*, rename .patch119.bak files back, KEEP patch119-autoclean.marker in databases/ (state=quarantined prevents re-quarantine; delete it only if you deliberately want quarantine to run again).
 - NEVER touched: shared_prefs (login/token), files/, no_backup, app_webview cookies, code_cache, external cache, any DB except androidx.work.workdb, ENQUEUED/RUNNING/BLOCKED work. Fail-open: running-or-unknown clone = skip; any clean failure logs and launch proceeds.
 
@@ -19,11 +19,11 @@ Root cause proven: country change IN→BD re-rolled device block/subscription bu
 3. Existing-profile cluster auto-repair (VirtualProfileStore.getSettings, Patch 112 precedent): only full cluster (profile country C, stored timezone = table TZ of other country O, auto UA lang-country O + model mismatch) rewrites timezone to C and removes stored UA. Language/build id untouched. Lone timezone difference never touched.
 
 ## Diagnostics inventory
-Export gains "PATCH119 DATA INVENTORY / AUTO-CLEAN": per user/package subdir file counts+bytes, WorkDB bytes/rows/terminal7d, quarantine .bak presence, marker line. Read-only, sizes/counts only, bounded scan, no contents.
+Export gains "PATCH119 DATA INVENTORY / AUTO-CLEAN": per user/package subdir file counts+bytes, WorkDB bytes/rows/terminal, quarantine .bak presence, marker line. Read-only, sizes/counts only, bounded scan, no contents.
 
 ## Dropped / narrowed at safety gate
 - Deleting WorkDB outright: DROPPED — rename quarantine instead (recoverable).
-- Pruning ENQUEUED/RUNNING/BLOCKED or recent terminal rows: DROPPED — terminal+7d only.
+- Pruning ENQUEUED/RUNNING/BLOCKED: DROPPED — never touched. Recent terminal rows: originally kept (7d), revised 2026-12-20 to prune all terminal regardless of age per user (1-day accumulation); finished-work history only, active work untouched.
 - Cache external/code_cache, files/, shared_prefs, NIM DB: never touched.
 - Single-field persona auto-repair (timezone alone): DROPPED — cluster-gated only.
 - vcam change: none proven needed.

@@ -27,7 +27,8 @@ import top.niunaijun.blackbox.fake.frameworks.BActivityManager
  *   app_webview (cookies), or any database other than the
  *   WorkManager DB (androidx.work.workdb) in databases/.
  * - Prune deletes ONLY terminal WorkSpec rows (state SUCCEEDED=2,
- *   FAILED=3, CANCELLED=5) whose last_enqueue_time is >7 days old,
+ *   FAILED=3, CANCELLED=5) regardless of age (revised 2026-12-20:
+ *   accumulation happens within 1 day, so no age threshold),
  *   plus their tag/name/progress/dependency/system-id rows.
  *   ENQUEUED (0), RUNNING (1) and BLOCKED (4) are never deleted.
  * - First run per (package,user) with a large WorkDB quarantines it
@@ -36,23 +37,23 @@ import top.niunaijun.blackbox.fake.frameworks.BActivityManager
  *   the clone, delete the fresh androidx.work.workdb* files, rename
  *   the .patch119.bak files back, KEEP the marker (prevents re-quarantine).
  * - Cache: internal cache/ only (never code_cache, never external),
- *   files older than 7 days, then oldest-first down to a 50 MB cap
- *   (files younger than 24 h are never deleted). Symlinked dirs are
+ *   files older than 1 h deleted, then oldest-first down to a 20 MB
+ *   cap (files younger than 10 min are never deleted). Symlinked dirs are
  *   never descended into.
  */
 object Patch119AutoClean {
     private const val TAG = "PATCH119"
     // User design 2026-12-20: Settings switch, default OFF.
     // OFF = rename-only (first-run quarantine .bak, recoverable,
-    // no record/cache deletion). ON = actual clean (terminal+7d
+    // no record/cache deletion). ON = actual clean (ALL terminal
     // WorkDB prune + cache cap) before launch. User flips it
     // after log review; both modes ship in this one patch.
     const val REAL_CLEAN_KEY = "patch119_autoclean_real_clean"
     private const val WORKDB = "androidx.work.workdb"
     private const val MARKER = "patch119-autoclean.marker"
-    private const val SEVEN_DAYS_MS = 7L * 24 * 60 * 60 * 1000
-    private const val ONE_DAY_MS = 24L * 60 * 60 * 1000
-    private const val CACHE_CAP_BYTES = 50L * 1024 * 1024
+    private const val ONE_HOUR_MS = 60L * 60 * 1000
+    private const val TEN_MIN_MS = 10L * 60 * 1000
+    private const val CACHE_CAP_BYTES = 20L * 1024 * 1024
     private const val QUARANTINE_MIN_BYTES = 256L * 1024
     private const val QUARANTINE_MIN_ROWS = 100
     private const val MAX_SCAN_FILES = 20000
@@ -200,17 +201,17 @@ object Patch119AutoClean {
         writeMarker(
             marker,
             "state=quarantined renamed=${renamed.size} size=$sizeBefore rows=${counts?.first ?: -1} " +
-                "terminalOld=${counts?.second ?: -1} restore=stop clone, delete fresh $WORKDB* , " +
+                "terminal=${counts?.second ?: -1} restore=stop clone, delete fresh $WORKDB* , " +
                 "rename $WORKDB*.patch119.bak back, KEEP this marker (prevents re-quarantine)"
         )
         AppLogger.info(
             TAG,
             "quarantine pkg=$packageName user=$userId renamed=${renamed.size} rows=${counts?.first ?: -1} " +
-                "terminalOld=${counts?.second ?: -1} (WorkDB renamed .patch119.bak, recoverable)"
+                "terminal=${counts?.second ?: -1} (WorkDB renamed .patch119.bak, recoverable)"
         )
     }
 
-    /** (total WorkSpec rows, terminal+7d rows) read-only, or null if unreadable/not a WorkDB. */
+    /** (total WorkSpec rows, terminal rows) read-only, or null if unreadable/not a WorkDB. */
     private fun workDbCounts(dbFile: File): Pair<Int, Int>? {
         var db: SQLiteDatabase? = null
         return try {
@@ -218,16 +219,11 @@ object Patch119AutoClean {
                 dbFile.absolutePath, null, SQLiteDatabase.OPEN_READONLY
             )
             if (!hasTable(db, "WorkSpec")) return null
-            val cutoff = System.currentTimeMillis() - SEVEN_DAYS_MS
             val total = queryInt(db, "SELECT COUNT(*) FROM WorkSpec")
-            val terminalOld = if (hasColumn(db, "WorkSpec", "last_enqueue_time")) {
-                queryInt(
-                    db,
-                    "SELECT COUNT(*) FROM WorkSpec WHERE state IN (2,3,5) " +
-                        "AND last_enqueue_time > 0 AND last_enqueue_time < $cutoff"
-                )
-            } else 0
-            Pair(total, terminalOld)
+            val terminal = queryInt(
+                db, "SELECT COUNT(*) FROM WorkSpec WHERE state IN (2,3,5)"
+            )
+            Pair(total, terminal)
         } catch (e: Throwable) {
             null
         } finally {
@@ -241,12 +237,14 @@ object Patch119AutoClean {
             db = SQLiteDatabase.openDatabase(
                 dbFile.absolutePath, null, SQLiteDatabase.OPEN_READWRITE
             )
-            if (!hasTable(db, "WorkSpec") || !hasColumn(db, "WorkSpec", "last_enqueue_time")) {
+            if (!hasTable(db, "WorkSpec") || !hasColumn(db, "WorkSpec", "state")) {
                 AppLogger.info(TAG, "prune skip pkg=$packageName user=$userId reason=not-workdb-schema")
                 return false
             }
-            val cutoff = System.currentTimeMillis() - SEVEN_DAYS_MS
-            val where = "state IN (2,3,5) AND last_enqueue_time > 0 AND last_enqueue_time < $cutoff"
+            // Revised 2026-12-20: ALL terminal rows every launch,
+            // no age threshold (accumulation within 1 day).
+            // ENQUEUED(0)/RUNNING(1)/BLOCKED(4) never match.
+            val where = "state IN (2,3,5)"
             val doomed = queryInt(db, "SELECT COUNT(*) FROM WorkSpec WHERE $where")
             if (doomed <= 0) {
                 AppLogger.info(TAG, "prune pkg=$packageName user=$userId deleted=0")
@@ -274,7 +272,7 @@ object Patch119AutoClean {
             } finally {
                 db.endTransaction()
             }
-            AppLogger.info(TAG, "prune pkg=$packageName user=$userId deleted=$doomed terminal7d")
+            AppLogger.info(TAG, "prune pkg=$packageName user=$userId deleted=$doomed terminal-all-ages")
             return true
         } catch (e: Throwable) {
             AppLogger.info(TAG, "prune failed pkg=$packageName user=$userId err=${e.message}")
@@ -300,7 +298,7 @@ object Patch119AutoClean {
         collectFiles(cacheDir, files)
         var total = 0L
         for (f in files) total += f.length()
-        if (total <= CACHE_CAP_BYTES && files.none { now - it.lastModified() > SEVEN_DAYS_MS }) return
+        if (total <= CACHE_CAP_BYTES && files.none { now - it.lastModified() > ONE_HOUR_MS }) return
         if (!isProvenStopped(packageName, userId)) {
             AppLogger.info(TAG, "cache skip pkg=$packageName user=$userId reason=clone-live-recheck")
             return
@@ -310,8 +308,8 @@ object Patch119AutoClean {
         var freed = 0L
         for (f in sorted) {
             val age = now - f.lastModified()
-            val tooOld = age > SEVEN_DAYS_MS
-            val overCap = total - freed > CACHE_CAP_BYTES && age > ONE_DAY_MS
+            val tooOld = age > ONE_HOUR_MS
+            val overCap = total - freed > CACHE_CAP_BYTES && age > TEN_MIN_MS
             if (!tooOld && !overCap) continue
             val len = f.length()
             if (f.delete()) {
@@ -401,7 +399,7 @@ object Patch119AutoClean {
     fun inventoryText(userIds: List<Int>): String {
         val out = StringBuilder()
         out.append("Patch 119 data inventory (sizes/counts only, no contents). ")
-        out.append("WorkDB rows = total WorkSpec / terminal+7d (prune candidates). ")
+        out.append("WorkDB rows = total WorkSpec / terminal (prune candidates, all ages). ")
         out.append("Quarantine .patch119.bak present = first-run A/B rename happened; ")
         out.append("restore = stop clone, delete fresh $WORKDB*, rename .bak back, KEEP marker.\n")
         for (userId in userIds) {
@@ -434,7 +432,7 @@ object Patch119AutoClean {
                         val counts = workDbCounts(dbFile)
                         out.append("  WorkDB bytes=").append(dbFile.length())
                             .append(" rows=").append(counts?.first ?: -1)
-                            .append(" terminal7d=").append(counts?.second ?: -1).append("\n")
+                            .append(" terminal=").append(counts?.second ?: -1).append("\n")
                     }
                     val bak = File(File(pkgDir, "databases"), "$WORKDB.patch119.bak")
                     if (bak.isFile) {
