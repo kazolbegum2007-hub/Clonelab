@@ -77,7 +77,12 @@ public final class Pine {
      */
     private static final ConcurrentHashMap<Member, long[]> sHandleCallLogCounts = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<String, long[]> sPineLogCounts = new ConcurrentHashMap<>();
-    private static final int PINE_LOG_SUMMARY_EVERY = 1000;
+    // Patch 117: 1000 -> 10000. With Diagnostics/LiveTrace ON the
+    // throttled summary lines were still one logd write + tee scan
+    // per 1000 hooked calls per method during guest file scans.
+    // First-occurrence lines (the install proof) are unchanged;
+    // only the repeat summaries get 10x rarer. Logging only.
+    private static final int PINE_LOG_SUMMARY_EVERY = 10000;
 
     /** Internal API, used by enhances library. DO NOT USE THEM. */
     public static long openElf, findElfSymbol, closeElf, getMethodDeclaringClass, syncMethodEntry,

@@ -62,6 +62,9 @@ class SettingFragment : PreferenceFragmentCompat() {
         diagnosticsToggle.setOnPreferenceChangeListener { _, newValue ->
             val appContext: Context = requireContext().applicationContext
             Handler(Looper.getMainLooper()).post {
+                // Patch 117: keep the clone-side watchdog flag in
+                // step with the toggle (posted, after persist).
+                LogcatTee.syncPatch117Flag(appContext)
                 if (newValue == true) {
                     LogcatTee.start(appContext)
                     MemorySampler.start(appContext)

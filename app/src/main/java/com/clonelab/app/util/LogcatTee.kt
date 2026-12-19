@@ -204,7 +204,7 @@ object LogcatTee {
     @Volatile private var teeGeneration = 0
     /** Patch 107: true while the tee is paused by the Settings toggle (clone in foreground). */
     @Volatile private var teePaused = false
-    /** Patch 114 (item 6): the pause-suppression line was already logged for this clone session. */
+    /** Patch 114/117: the tee-pause line was already logged for this clone session. */
     @Volatile private var pauseSuppressedLogged = false
     /** Patch 107: set by the watchdog before destroying a child for a pause; the attempt then reports reason "paused". */
     @Volatile private var pausedDestroyIssued = false
@@ -307,7 +307,13 @@ object LogcatTee {
         "SandboxedProcessService",
         // Patch 105 (P105-3): the watchdog heartbeat — kept so each
         // heartbeat lands in the diary as proof the tee was alive.
-        "LogcatTeeHeartbeat"
+        "LogcatTeeHeartbeat",
+        // Patch 117: ANR watchdog / cold-stage markers. The tee
+        // pauses during clone foreground even with Diagnostics ON
+        // (below), so these lines reach the diary only outside the
+        // pause window; the watchdog's own patch117-anr.log file
+        // is the complete record either way.
+        "Patch117"
     )
 
     /** Fatal-level logcat lines (threadtime format: "... PID TID F TAG: msg"). */
@@ -420,6 +426,33 @@ object LogcatTee {
                     .getBoolean(DIAGNOSTICS_ENABLED_KEY, false)
         } catch (e: Throwable) {
             false
+        }
+    }
+
+    /**
+     * Patch 117: mirror the Diagnostics toggle into
+     * filesDir/diagnostics/patch117.enabled ("1"/"0") for the
+     * clone-side ANR watchdog (Bcore cannot safely read the app
+     * SharedPreferences from a guest process; the flag file is the
+     * same cross-process pattern LiveTrace uses). Main process
+     * only — a clone process must never write the host flag.
+     * Called from App.onCreate and from the Settings toggle, so
+     * the file always matches the switch from the first main
+     * start after Patch 117. Absent file (clone launched before
+     * any main start) means watchdog ON, fail-open. Never throws.
+     */
+    fun syncPatch117Flag(context: Context) {
+        try {
+            val appContext = context.applicationContext
+            if (!isMainProcess(appContext, appContext.packageName)) return
+            val dir = diagnosticsDir(appContext)
+            if (!dir.exists()) dir.mkdirs()
+            File(dir, "patch117.enabled").writeText(
+                    if (isDiagnosticsEnabled(appContext)) "1" else "0",
+                    Charsets.UTF_8)
+        } catch (e: Throwable) {
+            // A failed sync leaves the previous flag (or absent =
+            // ON); instrumentation gating must never break startup.
         }
     }
 
@@ -1169,23 +1202,25 @@ object LogcatTee {
                 pauseSuppressedLogged = false
                 return false
             }
-            // Patch 114 (item 6): Diagnostics ON means the user is
-            // actively debugging — pausing the diary exactly
-            // while a clone is in the foreground then deletes the
-            // very crash window the diary exists to capture (the
-            // tee only runs at all when Diagnostics is ON, so the
-            // Patch 107 pause made a Diagnostics session record
-            // everything EXCEPT the clone session). While
-            // Diagnostics is ON the pause is not effective; the
-            // toggle still governs if the tee ever runs with
-            // Diagnostics OFF. Logged once per clone session, not
-            // per 10 s watchdog poll.
-            if (isDiagnosticsEnabled(context)) {
-                if (!pauseSuppressedLogged) {
-                    pauseSuppressedLogged = true
-                    AppLogger.info("LOGCAT_TEE", "Patch114 logcat tee NOT paused during clone session: Diagnostics is ON (pause toggle overridden while debugging)")
-                }
-                return false
+            // Patch 117 (reverses Patch 114 item 6): the pause now
+            // applies even while Diagnostics is ON. Rationale: the
+            // tee scans every logcat line of this UID (Mako/Agora
+            // alone emit thousands) on a Helio G85 while the clone
+            // is foreground/in call — that scan is own-code load
+            // exactly when ANR freezes happen. Patch 114 kept the
+            // tee running so the diary would capture the crash
+            // window; Patch 117 captures that window differently:
+            // the clone-side ANR watchdog writes its stack, cold
+            // stages and PSS samples directly to patch117-anr.log
+            // (exported as its own Diagnostics section), and mylog
+            // still holds the full system logcat. What the diary
+            // loses is only the clone-foreground window lines; the
+            // pause toggle (default ON) can still be turned off in
+            // Settings when a full diary is wanted. Logged once
+            // per clone session, not per 10 s watchdog poll.
+            if (!pauseSuppressedLogged) {
+                pauseSuppressedLogged = true
+                AppLogger.info("LOGCAT_TEE", "Patch117 logcat tee paused during clone session (also with Diagnostics ON; ANR stack goes to patch117-anr.log, full log in mylog)")
             }
             true
         } catch (e: Throwable) {

@@ -29,6 +29,7 @@ import black.android.app.servertransaction.LaunchActivityItemContext;
 import black.android.os.BRHandler;
 import top.niunaijun.blackbox.BlackBoxCore;
 import top.niunaijun.blackbox.app.BActivityThread;
+import top.niunaijun.blackbox.app.Patch117Watchdog;
 import top.niunaijun.blackbox.fake.hook.IInjectHook;
 import top.niunaijun.blackbox.proxy.ProxyManifest;
 import top.niunaijun.blackbox.proxy.record.ProxyActivityRecord;
@@ -155,6 +156,16 @@ public class HCallbackProxy implements IInjectHook, Handler.Callback {
                 BlackBoxCore.getBActivityManager().restartProcess(activityInfo.packageName, activityInfo.processName, stubRecord.mUserId);
 
                 Intent launchIntentForPackage = BlackBoxCore.getBPackageManager().getLaunchIntentForPackage(activityInfo.packageName, stubRecord.mUserId);
+                if (launchIntentForPackage == null) {
+                    // Patch 117: never stash a null target (see
+                    // ProxyActivityRecord). A bare component Intent
+                    // for the named activity beats a framework NPE.
+                    launchIntentForPackage = new Intent();
+                    launchIntentForPackage.setComponent(new ComponentName(
+                            activityInfo.packageName, activityInfo.name));
+                    Slog.w(TAG, "Patch117 launch intent was null; synthesized for "
+                            + activityInfo.packageName + "/" + activityInfo.name);
+                }
                 intent.setExtrasClassLoader(this.getClass().getClassLoader());
                 ProxyActivityRecord.saveStub(intent, launchIntentForPackage, stubRecord.mActivityInfo, stubRecord.mActivityRecord, stubRecord.mUserId);
                 if (BuildCompat.isPie()) {
@@ -175,6 +186,19 @@ public class HCallbackProxy implements IInjectHook, Handler.Callback {
                 return true;
             }
 
+            // Patch 117: last-resort null guard. ProxyActivityRecord
+            // already synthesizes on stash-miss, so mTarget null
+            // here means even that was impossible. Writing null
+            // into the launch item is the proven FATAL NPE; leaving
+            // the original proxy intent in place lets the framework
+            // launch the proxy activity (which finishes) instead of
+            // killing the clone process. Degraded, never fatal.
+            if (stubRecord.mTarget == null) {
+                Slog.w(TAG, "Patch117 mTarget null; leaving proxy intent"
+                        + " untouched for " + activityInfo.packageName
+                        + "/" + activityInfo.name);
+                return false;
+            }
             int taskId = BRIActivityManager.get(BRActivityManagerNative.get().getDefault()).getTaskForActivity(token, false);
             BlackBoxCore.getBActivityManager().onActivityCreated(taskId, token, stubRecord.mActivityRecord);
 
@@ -204,6 +228,10 @@ public class HCallbackProxy implements IInjectHook, Handler.Callback {
                 clientRecordContext._set_intent(stubRecord.mTarget);
                 clientRecordContext._set_activityInfo(activityInfo);
             }
+            // Patch 117 cold-start stage: target intent swapped in;
+            // the framework instantiates the activity next. The gap
+            // from here to the system Displayed line is guest-side.
+            Patch117Watchdog.mark("launch-swap:" + activityInfo.name);
         }
         return false;
     }

@@ -285,6 +285,12 @@ public class BActivityThread extends IBActivityThread.Stub {
             // once per process, so the phone export proves the cache
             // was set.
             sFakeUid = appConfig.buid;
+            // Patch 117: arm the ANR watchdog at the earliest
+            // identity point, before bindApplication, so a stall
+            // during bind/hook-install is captured too. Idempotent,
+            // fail-open, Diagnostics-gated (see Patch117Watchdog).
+            Patch117Watchdog.start(appConfig.packageName, appConfig.processName);
+            Patch117Watchdog.mark("initProcess");
             try {
                 HookAudit.recordPine("BActivityThread.initProcess", "FAKE",
                         "fakeUid=" + sFakeUid);
@@ -321,6 +327,17 @@ public class BActivityThread extends IBActivityThread.Stub {
     }
 
     public Service createService(ServiceInfo serviceInfo, IBinder token) {
+        // Patch 117: WebView renderer bind stage mark (service
+        // creation is rare; the name check is two contains()).
+        try {
+            if (serviceInfo != null && serviceInfo.name != null
+                    && (serviceInfo.name.contains("SandboxedProcessService")
+                    || serviceInfo.name.contains("WebView"))) {
+                Patch117Watchdog.mark("renderer-service:" + serviceInfo.name);
+            }
+        } catch (Throwable ignored) {
+            // Instrumentation only.
+        }
         if (!BActivityThread.currentActivityThread().isInit()) {
             BActivityThread.currentActivityThread().bindApplication(serviceInfo.packageName, serviceInfo.processName);
         }
@@ -500,6 +517,11 @@ public class BActivityThread extends IBActivityThread.Stub {
         // (including a process reuse) can never survive. begin() never
         // throws. Argument order is (userId, packageName).
         HookHealth.begin(getUserId(), packageName);
+        // Patch 117 cold-start stage marks (Diagnostics-gated,
+        // fail-open): bind-start -> hooks-installed -> providers
+        // -> app-onCreate-done brackets where cold time goes.
+        Patch117Watchdog.start(packageName, processName);
+        Patch117Watchdog.mark("bind-start");
         try {
             CrashHandler.create();
         } catch (Throwable ignored) {
@@ -830,6 +852,7 @@ public class BActivityThread extends IBActivityThread.Stub {
                     "fake.Patch111NetworkCallbackHook.install", e);
         }
 
+        Patch117Watchdog.mark("hooks-installed");
         AppBindData bindData = new AppBindData();
         bindData.appInfo = applicationInfo;
         bindData.processName = processName;
@@ -964,18 +987,21 @@ public class BActivityThread extends IBActivityThread.Stub {
                 // এখানেই ধরা পড়া দরকার।
                 Slog.w(TAG, "handleBindApplication: waitForNativeLibs failed for " + packageName, ignored);
             }
+            Patch117Watchdog.mark("makeApplication-start");
             application = BRLoadedApk.get(loadedApk).makeApplication(false, null);
             mInitialApplication = application;
             BRActivityThread.get(BlackBoxCore.mainThread())._set_mInitialApplication(mInitialApplication);
             ContextCompat.fix((Context) BRActivityThread.get(BlackBoxCore.mainThread()).getSystemContext());
             ContextCompat.fix(mInitialApplication);
             installProviders(mInitialApplication, bindData.processName, bindData.providers);
+            Patch117Watchdog.mark("providers-installed");
 
             onBeforeApplicationOnCreate(packageName, processName, application);
             AppInstrumentation.get().callApplicationOnCreate(application);
             onAfterApplicationOnCreate(packageName, processName, application);
 
             HookManager.get().checkEnv(HCallbackProxy.class);
+            Patch117Watchdog.mark("app-onCreate-done");
         } catch (Exception e) {
             e.printStackTrace();
             throw new RuntimeException("Unable to makeApplication", e);

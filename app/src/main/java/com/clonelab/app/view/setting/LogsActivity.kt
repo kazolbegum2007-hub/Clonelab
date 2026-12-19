@@ -1183,6 +1183,40 @@ class LogsActivity : AppCompatActivity() {
         refreshLogs()
     }
 
+    /**
+     * Patch 117: read filesDir/diagnostics/patch117-anr.log (+ .1
+     * rotation, oldest first). Written by the clone-side watchdog
+     * only while Diagnostics is ON (flag file synced from the
+     * Settings toggle); absent file says so plainly instead of
+     * looking like a dead watchdog. No getString(): export thread.
+     */
+    private fun buildPatch117Text(): String {
+        val out = StringBuilder()
+        out.append("Clone main-thread heartbeat watchdog: stall over 2 s and 4 s dumps the main stack (same stack twice = blocked, changing = CPU-busy), recovery line gives total stall. COLD lines are cold-start stage timestamps (deltaFromFirstMs). SAMPLE lines are own-process PSS/heap/threads/CPU ticks every 60 s. Written directly by the clone process, so the tee pause during clone foreground does not lose it.\n")
+        val dir = File(filesDir, "diagnostics")
+        var any = false
+        for (name in listOf("patch117-anr.log.1", "patch117-anr.log")) {
+            try {
+                val f = File(dir, name)
+                if (f.exists()) {
+                    val text = f.readText(Charsets.UTF_8)
+                    if (text.isNotBlank()) {
+                        out.append(text)
+                        if (!text.endsWith("\n")) out.append("\n")
+                        any = true
+                    }
+                }
+            } catch (e: Exception) {
+                out.append("(patch117 file could not be read: ")
+                        .append(e.message ?: "?").append(")\n")
+            }
+        }
+        if (!any) {
+            out.append("No Patch117 watchdog record yet — turn Diagnostics ON in Settings, open a cloned app, reproduce the freeze, then export again. (Diagnostics OFF disarms the watchdog.)\n")
+        }
+        return out.toString()
+    }
+
     private fun exportLogs() {
         // Read on the UI thread: the export thread must not call getString.
         val hookAuditEmpty = getString(R.string.diagnostics_hook_audit_empty)
@@ -1198,6 +1232,10 @@ class LogsActivity : AppCompatActivity() {
             // Patch 95: 5 s PSS samples of the host processes, only
             // while a clone runs (MemorySampler, diagnostic only).
             val memory = MemorySampler.exportText(this@LogsActivity)
+            // Patch 117: clone-side ANR watchdog file (stack dumps,
+            // cold stages, PSS samples) — written directly by the
+            // clone process, independent of the logcat tee pause.
+            val patch117 = buildPatch117Text()
             val appLog = AppLogger.exportText(this@LogsActivity)
             // Patch 103 (P103-3b): the :black renderer-state file —
             // read on the export thread, no getString() calls.
@@ -1213,7 +1251,7 @@ class LogsActivity : AppCompatActivity() {
             } else {
                 systemResult.text
             }
-            val text = "$identity\n=== PERSONA CHECK ===\n$persona\n\n=== HOOK HEALTH ===\n$hookHealth\n=== HOOK AUDIT ===\n$hookAudit\n\n=== PROFILE FAKE CHECK ===\n$profileFakeCheck\n=== LIVE TRACE ===\n$liveTrace\n\n=== MEMORY ===\n$memory\n\n=== WEBVIEW RENDERER STATE ===\n$webviewRendererState\n\n=== CLONELAB APP LOG ===\n$appLog\n\n=== LOGCAT DIARY (continuous, from app open — survives crashes) ===\n$logcatDiary\n\n=== SYSTEM LOGCAT (this app's UID only — recent ring-buffer tail) ===\n$systemLog\n"
+            val text = "$identity\n=== PERSONA CHECK ===\n$persona\n\n=== HOOK HEALTH ===\n$hookHealth\n=== HOOK AUDIT ===\n$hookAudit\n\n=== PROFILE FAKE CHECK ===\n$profileFakeCheck\n=== LIVE TRACE ===\n$liveTrace\n\n=== MEMORY ===\n$memory\n\n=== PATCH117 ANR WATCHDOG (clone main-thread stalls, cold stages, PSS samples) ===\n$patch117\n\n=== WEBVIEW RENDERER STATE ===\n$webviewRendererState\n\n=== CLONELAB APP LOG ===\n$appLog\n\n=== LOGCAT DIARY (continuous, from app open — survives crashes) ===\n$logcatDiary\n\n=== SYSTEM LOGCAT (this app's UID only — recent ring-buffer tail) ===\n$systemLog\n"
             runOnUiThread {
                 pendingExportText = text
                 val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {

@@ -32,8 +32,17 @@ import top.niunaijun.blackbox.utils.Slog;
 public final class PendingTargetIntents {
     private static final String TAG = "PendingTargetIntents";
 
-    /** 暂存条目存活时间。正常链路在毫秒级内就会被取走，这里只做兜底清理。 */
-    private static final long TTL_MS = 60_000L;
+    /** 暂存条目存活时间。正常链路在毫秒级内就会被取走，这里只做兜底清理。
+     * Patch 117: 60 s -> 10 min. Proven bug (2026-12-19 23:48, vcam
+     * FATAL): under cold-start/ANR pressure the launch transaction
+     * reached HCallbackProxy more than 60 s after the stash, getLocal
+     * returned null for the expired entry, the null was written into
+     * LaunchActivityItem.mIntent and the framework NPEd in
+     * LaunchActivityItem.hashCode. Entries are capped at MAX_ENTRIES
+     * and each holds one Intent, so 10 min costs nothing; and
+     * getLocal now returns a stale entry instead of null (below), so
+     * TTL is only a memory cleanup bound, never a correctness bound. */
+    private static final long TTL_MS = 600_000L;
     private static final int MAX_ENTRIES = 64;
 
     private static final Map<String, Entry> sPending = new HashMap<>();
@@ -74,9 +83,16 @@ public final class PendingTargetIntents {
             if (entry == null) {
                 return null;
             }
-            if (System.currentTimeMillis() - entry.time > TTL_MS) {
-                sPending.remove(token);
-                return null;
+            long ageMs = System.currentTimeMillis() - entry.time;
+            if (ageMs > TTL_MS) {
+                // Patch 117 stale fallback: an expired-but-present
+                // entry is still the exact Intent this token was
+                // minted for (UUID token, never reused). Returning
+                // it launches the right activity with its extras;
+                // returning null is what crashed the framework.
+                // The entry stays until trimLocked reaps it.
+                Slog.w(TAG, "Patch117 stale pending target intent served"
+                        + " ageMs=" + ageMs);
             }
             // 非破坏性读取：同一次启动可能被多处置询（HCallback / ProxyActivity）
             return entry.intent;

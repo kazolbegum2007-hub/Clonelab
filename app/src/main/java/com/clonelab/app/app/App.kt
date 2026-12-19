@@ -151,6 +151,10 @@ class App : Application() {
         // Patch 95: 5 s memory sampler (diagnostic only). start() runs
         // only in the main process — :black / :pN return immediately —
         // and never throws, so it cannot break startup.
+        // Patch 117: mirror the Diagnostics toggle to the flag
+        // file the clone-side ANR watchdog reads (main only,
+        // never throws). Before the tee/sampler starts below.
+        LogcatTee.syncPatch117Flag(this)
         MemorySampler.start(this)
         // Patch 99 (d): continuous filtered logcat tee (diagnostic
         // only). Same main-process-only, never-throws rules as the

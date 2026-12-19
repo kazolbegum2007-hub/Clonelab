@@ -1,5 +1,6 @@
 package top.niunaijun.blackbox.proxy.record;
 
+import android.content.ComponentName;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.os.IBinder;
@@ -62,6 +63,24 @@ public class ProxyActivityRecord {
         boolean stashHit = target != null;
         if (target == null) {
             target = intent.getParcelableExtra(KEY_TARGET);
+        }
+        if (target == null && activityInfo != null
+                && activityInfo.packageName != null && activityInfo.name != null) {
+            // Patch 117: stash-miss must never yield a null target.
+            // A null mTarget written into LaunchActivityItem.mIntent
+            // is the proven framework NPE (LaunchActivityItem
+            // .hashCode, 2026-12-19 23:48). Synthesize a bare
+            // component Intent for the exact activity the stub
+            // record names: extras/action/data of the original are
+            // lost, but the activity launches instead of the clone
+            // process dying. Logged at WARN (never gated) so the
+            // next log proves whether this path ever fires.
+            target = new Intent();
+            target.setComponent(new ComponentName(
+                    activityInfo.packageName, activityInfo.name));
+            Slog.w("ProxyActivityRecord", "Patch117 stash-miss: synthesized"
+                    + " launch intent for " + activityInfo.packageName
+                    + "/" + activityInfo.name);
         }
         Slog.d("ProxyActivityRecord", "create: token=" + token + " stashHit=" + stashHit
                 + " target=" + (target == null ? null : target.getComponent()));
