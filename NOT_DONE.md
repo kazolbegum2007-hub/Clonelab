@@ -1141,3 +1141,11 @@ Hook audit-এ ইচ্ছা করে নেওয়া হয়নি:
 - **vcam provider UID-চেক ফিক্স এখনো নেই।** Patch 64-র scope নয়; আলাদা প্যাচের প্রার্থী (ব্যবহারকারীর সিদ্ধান্ত অনুযায়ী)।
 - **xCam / C Lab — HALTED, কখনো নয়।**
 - **ফোন-টেস্টে যাচাই বাকি** — বিল্ড সবুজ; toast-এর পরপরই নেওয়া এক্সপোর্টে Live Trace-এ `[MAKO-GATE] DIO-ERROR` লাইন (type + underlying error) PROCEED-COLLAPSE-র কাছে, collapse-র ঠিক আগের `DIO-CTOR` লাইন, Hook Health-এ `mako.Gate.hooks` OK ("8/8 intercepts installed")।
+
+## Patch 116-এ নেই (2026-12-19)
+- **এখানে কম্পাইল করা হয়নি; প্রমাণ শুধু পরের সবুজ GitHub Actions বিল্ড।** ফোন-টেস্টও হয়নি।
+- **HookAudit writeLine এখনো synchronous।** deduped (first-seen/source-change only) বলে কম-ঘন; proof লাইন queue-overload-এ droppable করা হয়নি। LiveTrace-ই async হয়েছে।
+- **Diagnostics ON + LiveTrace OFF থাকলে diary-তে Slog v/d লাইন থাকবে না** (Patch 116 item 3, ইচ্ছাকৃত)। v/d ফেরত পেতে LiveTrace ON করতে হবে। INFO/WARN/ERROR সবসময় ছাপে।
+- **Session-age আসল process start time নয়** — এই স্ক্রিন প্রথম running দেখার সময় থেকে lower bound; CloneLab UI process recreate হলে বয়স কম দেখাবে। Warning শুধু Apps স্ক্রিনের bar-এ, background alert/auto-kill নেই।
+- **Cross-process LiveTrace flush নেই।** Clone থামিয়ে একই সেকেন্ডে export করলে শেষ queued লাইন বাদ পড়তে পারে; stop/start toggle-এর মাঝে clone queue-তে থাকা লাইন নতুন trace ফাইলে আসতে পারে।
+- **ANR-র মূল কারণ (Mako/Flutter/Agora RAM+CPU) fix হয়নি** — নিজের কোডের বোঝা কমানো হয়েছে মাত্র, freeze বন্ধের গ্যারান্টি নেই। vcam বোঝা Fix 22-র scope, আলাদা zip।

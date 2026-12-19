@@ -24,25 +24,61 @@ import android.util.Log;
 public final class Slog {
     /** @hide */ public static final int LOG_ID_SYSTEM = 3;
 
+    /**
+     * Patch 116: VERBOSE/DEBUG chatter gate. Several v/d call
+     * sites fire per binder/proxy call (getService, account
+     * proxy "call ...", activity-manager "Hook in: ..."), and
+     * every line also costs a logd write plus a scan by the
+     * diagnostics logcat tee. v/d now print only while live
+     * tracing is ON; LiveTrace pushes its flag state here
+     * (setDebugEnabled) whenever it refreshes, so this class
+     * needs no dependency on LiveTrace/BlackBoxCore and the
+     * check is one volatile read. INFO/WARN/ERROR are never
+     * gated — crash- and failure-critical lines (CrashHandler
+     * logs at ERROR) always print. Callers ignore the return
+     * value (checked: no assignment/return of Slog results),
+     * so a gated call returns 0. Note the caller's message
+     * string is still built before the call; what is saved is
+     * the logd write and the tee scan, not the concat.
+     */
+    private static volatile boolean sDebugEnabled = false;
+
+    /** Patch 116: called by LiveTrace when its ON/OFF state refreshes. */
+    public static void setDebugEnabled(boolean enabled) {
+        sDebugEnabled = enabled;
+    }
+
     private Slog() {
     }
 
     public static int v(String tag, String msg) {
+        if (!sDebugEnabled) {
+            return 0;
+        }
         return Log.println(Log.VERBOSE, tag, msg);
     }
 
     public static int v(String tag, String msg, Throwable tr) {
+        if (!sDebugEnabled) {
+            return 0;
+        }
         return Log.println(Log.VERBOSE, tag,
                 msg + '\n' + Log.getStackTraceString(tr));
     }
 
-    
+
     public static int d(String tag, String msg) {
+        if (!sDebugEnabled) {
+            return 0;
+        }
         return Log.println(Log.DEBUG, tag, msg);
     }
 
-    
+
     public static int d(String tag, String msg, Throwable tr) {
+        if (!sDebugEnabled) {
+            return 0;
+        }
         return Log.println(Log.DEBUG, tag,
                 msg + '\n' + Log.getStackTraceString(tr));
     }

@@ -2,6 +2,7 @@ package com.clonelab.app.view.apps
 
 import android.graphics.Point
 import android.os.Bundle
+import android.os.SystemClock
 import android.text.TextUtils
 import android.view.LayoutInflater
 import android.view.MotionEvent
@@ -69,6 +70,20 @@ class AppsFragment : Fragment() {
     // disabled, so call mode can never stop the clone the user
     // is about to call in by guessing.
     private var lastLaunchedPackage: String? = null
+
+    // Patch 116 (item 4): session-age warning. First-seen-running
+    // stamp (elapsedRealtime) per package, maintained only at the
+    // existing one-shot refresh points — no polling, no handler,
+    // no timer thread, no auto-kill. The stamp is when THIS screen
+    // first saw the clone running, so the age is a lower bound on
+    // the true session age (launching from here stamps within
+    // seconds of launch; if the CloneLab UI process was recreated
+    // while a clone ran, the age understates and the warning
+    // simply comes later — never a false early warning). At
+    // 20+ minutes the call-mode bar gains a Stop-and-reopen
+    // warning: the 2026-12-19 ANR freezes came in long Mako
+    // sessions, and a fresh Stop-reset is the known relief.
+    private val runningSinceMs = HashMap<String, Long>()
 
     private val patchPicker =
         registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -363,6 +378,7 @@ class AppsFragment : Fragment() {
         // killPackageAsUser removes the process record synchronously
         // in :black, so hiding the button now is truthful; the
         // refresh below re-checks against the server snapshot.
+        runningSinceMs.remove(info.packageName)
         if (runningPackages.remove(info.packageName) && this::mAdapter.isInitialized) {
             mAdapter.notifyDataSetChanged()
         }
@@ -407,6 +423,27 @@ class AppsFragment : Fragment() {
                     viewBinding.callModeButton.isEnabled = false
                 }
             }
+            // Patch 116 (item 4): oldest running clone at 20+
+            // minutes gains the Stop-and-reopen warning. Pure
+            // arithmetic on existing stamps — zero extra cost
+            // beyond this already-running UI update.
+            val now = SystemClock.elapsedRealtime()
+            var oldestPkg: String? = null
+            var oldestAgeMin = 0L
+            for (pkg in runningPackages) {
+                val since = runningSinceMs[pkg] ?: continue
+                val ageMin = (now - since) / 60000L
+                if (ageMin > oldestAgeMin) {
+                    oldestAgeMin = ageMin
+                    oldestPkg = pkg
+                }
+            }
+            if (oldestPkg != null && oldestAgeMin >= 20L) {
+                viewBinding.callModeText.text =
+                    viewBinding.callModeText.text.toString() + " " + getString(
+                        R.string.session_age_warning,
+                        appNameFor(oldestPkg), oldestAgeMin)
+            }
         } catch (e: Throwable) {
             e.printStackTrace()
         }
@@ -444,6 +481,7 @@ class AppsFragment : Fragment() {
                     BlackBoxCore.get().stopPackage(pkg, userID)
                     stopped++
                     runningPackages.remove(pkg)
+                    runningSinceMs.remove(pkg)
                 } catch (e: Throwable) {
                     e.printStackTrace()
                 }
@@ -514,6 +552,23 @@ class AppsFragment : Fragment() {
                             runningPackages.addAll(nowRunning)
                             if (this::mAdapter.isInitialized) {
                                 mAdapter.notifyDataSetChanged()
+                            }
+                        }
+                        // Patch 116 (item 4): session-age stamps
+                        // follow the same snapshot. Newly seen
+                        // running = stamp now; no longer running
+                        // = stamp cleared, so the next launch
+                        // starts a fresh age.
+                        val stampNow = SystemClock.elapsedRealtime()
+                        for (pkg in nowRunning) {
+                            if (!runningSinceMs.containsKey(pkg)) {
+                                runningSinceMs[pkg] = stampNow
+                            }
+                        }
+                        val stamped = ArrayList(runningSinceMs.keys)
+                        for (pkg in stamped) {
+                            if (!nowRunning.contains(pkg)) {
+                                runningSinceMs.remove(pkg)
                             }
                         }
                         // Patch 115 (item 5): bar follows the same

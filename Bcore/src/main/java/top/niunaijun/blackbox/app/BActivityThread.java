@@ -57,6 +57,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.HashSet;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Random;
@@ -129,6 +130,16 @@ import top.niunaijun.blackbox.utils.compat.StrictModeCompat;
  */
 public class BActivityThread extends IBActivityThread.Stub {
     public static final String TAG = "BActivityThread";
+
+    /**
+     * Patch 116: Patch 110 property key set, built once at class
+     * load (buildPatch110PropertyKeys). Declared first so it is
+     * initialized before any other static state in this class;
+     * isPatch110PropertyKey is then a plain set lookup on the
+     * SystemProperties hot path, with no per-call allocation.
+     */
+    private static final HashSet<String> PATCH110_PROPERTY_KEYS =
+            buildPatch110PropertyKeys();
 
     private static BActivityThread sBActivityThread;
     /**
@@ -4538,9 +4549,22 @@ public class BActivityThread extends IBActivityThread.Stub {
      * ro.debuggable, persist.* (unchanged rule).
      */
     private static boolean isPatch110PropertyKey(String key) {
-        if (key == null) {
-            return false;
-        }
+        // Patch 116: membership in a set built ONCE at class load
+        // (buildPatch110PropertyKeys below, same generation loops
+        // and same exact-key list this method used to rebuild on
+        // every call). Before this, every SystemProperties read
+        // that reached here allocated two arrays and built and
+        // compared ~90 concatenated strings — on the hot path of
+        // every framework/Agora property read. The set contains
+        // exactly the keys the old loops matched, so the result
+        // for every key (including null) is unchanged; only the
+        // per-call allocation is gone.
+        return key != null && PATCH110_PROPERTY_KEYS.contains(key);
+    }
+
+    /** Patch 116: builds PATCH110_PROPERTY_KEYS (declared at the top of this class). */
+    private static HashSet<String> buildPatch110PropertyKeys() {
+        HashSet<String> keys = new HashSet<String>();
         // Partition product identity:
         // ro.product.<partition>.model|brand|device|manufacturer|name
         // and ro.<partition>.product.model|... (both shapes exist
@@ -4551,47 +4575,44 @@ public class BActivityThread extends IBActivityThread.Stub {
                 "name"};
         for (int i = 0; i < partitions.length; i++) {
             for (int j = 0; j < fields.length; j++) {
-                if (key.equals("ro.product." + partitions[i] + "."
-                        + fields[j])
-                        || key.equals("ro." + partitions[i]
-                                + ".product." + fields[j])) {
-                    return true;
-                }
+                keys.add("ro.product." + partitions[i] + "."
+                        + fields[j]);
+                keys.add("ro." + partitions[i]
+                        + ".product." + fields[j]);
             }
-            if (key.equals("ro." + partitions[i] + ".build.fingerprint")
-                    || key.equals("ro." + partitions[i]
-                            + ".build.version.release")
-                    || key.equals("ro." + partitions[i]
-                            + ".build.version.sdk")
-                    || key.equals("ro." + partitions[i]
-                            + ".build.version.incremental")
-                    || key.equals("ro." + partitions[i]
-                            + ".build.security_patch")
-                    || key.equals("ro." + partitions[i] + ".build.id")
-                    || key.equals("ro." + partitions[i] + ".build.tags")
-                    || key.equals("ro." + partitions[i] + ".build.type")) {
-                return true;
-            }
+            keys.add("ro." + partitions[i] + ".build.fingerprint");
+            keys.add("ro." + partitions[i]
+                    + ".build.version.release");
+            keys.add("ro." + partitions[i]
+                    + ".build.version.sdk");
+            keys.add("ro." + partitions[i]
+                    + ".build.version.incremental");
+            keys.add("ro." + partitions[i]
+                    + ".build.security_patch");
+            keys.add("ro." + partitions[i] + ".build.id");
+            keys.add("ro." + partitions[i] + ".build.tags");
+            keys.add("ro." + partitions[i] + ".build.type");
         }
-        return "ro.soc.model".equals(key)
-                || "ro.soc.manufacturer".equals(key)
-                || "ro.board.platform".equals(key)
-                || "ro.product.board".equals(key)
-                || "ro.bootloader".equals(key)
-                || "ro.boot.hardware".equals(key)
-                || "ro.build.version.security_patch".equals(key)
-                || "ro.build.version.base_os".equals(key)
-                || "ro.build.version.codename".equals(key)
-                || "ro.build.version.all_codenames".equals(key)
-                || "ro.build.version.release_or_codename".equals(key)
-                || "ro.build.display.id".equals(key)
-                || "ro.build.description".equals(key)
-                || "ro.build.flavor".equals(key)
-                || "ro.build.date.utc".equals(key)
-                || "ro.product.cpu.abi".equals(key)
-                || "ro.product.cpu.abilist".equals(key)
-                || "ro.product.cpu.abilist32".equals(key)
-                || "ro.product.cpu.abilist64".equals(key);
+        keys.add("ro.soc.model");
+        keys.add("ro.soc.manufacturer");
+        keys.add("ro.board.platform");
+        keys.add("ro.product.board");
+        keys.add("ro.bootloader");
+        keys.add("ro.boot.hardware");
+        keys.add("ro.build.version.security_patch");
+        keys.add("ro.build.version.base_os");
+        keys.add("ro.build.version.codename");
+        keys.add("ro.build.version.all_codenames");
+        keys.add("ro.build.version.release_or_codename");
+        keys.add("ro.build.display.id");
+        keys.add("ro.build.description");
+        keys.add("ro.build.flavor");
+        keys.add("ro.build.date.utc");
+        keys.add("ro.product.cpu.abi");
+        keys.add("ro.product.cpu.abilist");
+        keys.add("ro.product.cpu.abilist32");
+        keys.add("ro.product.cpu.abilist64");
+        return keys;
     }
 
     /** True for any key this hook fakes (gsm.* operator keys or ro.* identity keys). */
@@ -4636,6 +4657,16 @@ public class BActivityThread extends IBActivityThread.Stub {
      * fifteen keys are ever faked here.
      */
     private static String fakeIdentityProperty(String key) {
+        // Patch 116: cheap prefix gate. Every key answered below
+        // starts with "ro." (lcd_density, the fifteen identity
+        // keys, and every Patch 110 key), so any other key —
+        // persist.*, debug.*, vendor.* etc., the bulk of
+        // framework reads — returns null here exactly as the
+        // equals chain below returned null for it, without
+        // walking the chain. Null key: same null as before.
+        if (key == null || !key.startsWith("ro.")) {
+            return null;
+        }
         if ("ro.sf.lcd_density".equals(key)) {
             // Patch 111 item 4: only when a screen preset is set
             // (effectiveScreenDensityDpi non-null = preset set,
@@ -4848,6 +4879,12 @@ public class BActivityThread extends IBActivityThread.Stub {
      * (the caller passes those through untouched).
      */
     private static String fakeOperatorProperty(String key) {
+        // Patch 116: cheap prefix gate, same rule as
+        // fakeIdentityProperty — all six operator keys start
+        // with "gsm.", every other key returned null below.
+        if (key == null || !key.startsWith("gsm.")) {
+            return null;
+        }
         boolean numeric = "gsm.operator.numeric".equals(key)
                 || "gsm.sim.operator.numeric".equals(key);
         boolean alpha = "gsm.operator.alpha".equals(key)

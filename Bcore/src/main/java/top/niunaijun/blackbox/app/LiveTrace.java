@@ -12,9 +12,14 @@ import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 
 import top.niunaijun.blackbox.BlackBoxCore;
+import top.niunaijun.blackbox.utils.Slog;
 
 /**
  * Live Trace for CloneLab Patch 46 — the continuous, no-dedup
@@ -49,6 +54,22 @@ import top.niunaijun.blackbox.BlackBoxCore;
  * window only bumps a counter; the next written line carries
  * "x&lt;N&gt; calls" for the calls folded into it, with the LAST value.
  * Everything else is recorded on every call.
+ *
+ * Patch 116 — async writer: record() no longer opens/writes/
+ * closes the file on the caller's thread (which can be the
+ * clone's main thread — a synchronous file write there is an
+ * ANR ingredient while tracing is ON). Lines go to a bounded
+ * queue (2048) drained by one daemon writer thread per
+ * process, in enqueue order, opening the file once per batch.
+ * The caller never blocks: a full queue drops the line and
+ * counts it, and the next batch writes a "# Patch116 async
+ * writer dropped N lines" marker so the loss is visible, not
+ * silent. The writer thread starts on the first recorded line,
+ * so tracing OFF costs no thread. flush() lets the export
+ * path wait (bounded) for this process's queue; clone
+ * processes drain their own queues within milliseconds, but
+ * no cross-process flush exists — export immediately after
+ * stopping a clone can still miss its last queued lines.
  *
  * Memory is bounded: the in-memory ring holds the last 5000 lines
  * only; the file rotates at 2 MB like hook-audit.log. Values are
@@ -144,6 +165,14 @@ public final class LiveTrace {
     private static volatile boolean sFlagCached = false;
     private static volatile long sFlagCacheMs = 0L;
 
+    /** Patch 116: bounded async-writer queue (String lines + flush latches). */
+    private static final int QUEUE_CAPACITY = 2048;
+    private static final ArrayBlockingQueue<Object> sQueue =
+            new ArrayBlockingQueue<Object>(QUEUE_CAPACITY);
+    private static final Object sWriterLock = new Object();
+    private static boolean sWriterStarted = false;
+    private static final AtomicLong sDroppedLines = new AtomicLong(0L);
+
     private LiveTrace() {
     }
 
@@ -167,7 +196,11 @@ public final class LiveTrace {
             if (ctx == null) {
                 return false;
             }
-            return flagFile(ctx).exists();
+            boolean on = flagFile(ctx).exists();
+            // Patch 116: keep the Slog VERBOSE/DEBUG gate in step
+            // with the trace flag in this process.
+            Slog.setDebugEnabled(on);
+            return on;
         } catch (Throwable ignored) {
             return false;
         }
@@ -192,6 +225,9 @@ public final class LiveTrace {
                 // Fall through to false.
             }
             sFlagCached = ctx != null && flagFile(ctx).exists();
+            // Patch 116: Slog v/d chatter follows the trace flag
+            // (refreshed at most once per second, here).
+            Slog.setDebugEnabled(sFlagCached);
             return sFlagCached;
         } catch (Throwable ignored) {
             return false;
@@ -231,15 +267,27 @@ public final class LiveTrace {
                 }
                 sFlagCached = true;
                 sFlagCacheMs = System.currentTimeMillis();
+                Slog.setDebugEnabled(true);
                 synchronized (sRing) {
                     sRing.clear();
                 }
+                // Patch 116: drop this process's still-queued lines
+                // from the previous session so they cannot land in
+                // the fresh trace file just deleted above. (Clone
+                // processes drain their own queues in milliseconds;
+                // a line queued there across a stop/start toggle
+                // can still appear in the new file — known limit.)
+                sQueue.clear();
             } else {
                 if (flag.exists()) {
                     flag.delete();
                 }
                 sFlagCached = false;
                 sFlagCacheMs = System.currentTimeMillis();
+                Slog.setDebugEnabled(false);
+                // Queued lines recorded while ON still drain to the
+                // file by the writer thread — disabling stops new
+                // recording, it does not discard recorded lines.
             }
         } catch (Throwable ignored) {
             // Never throw out of the toggle path.
@@ -335,7 +383,7 @@ public final class LiveTrace {
                     sRing.pollFirst();
                 }
             }
-            appendToFile(line);
+            enqueueLine(line);
         } catch (Throwable ignored) {
             // Never throw out of the trace path.
         }
@@ -462,17 +510,124 @@ public final class LiveTrace {
         return s.replace('\n', ' ').replace('\r', ' ');
     }
 
-    private static void appendToFile(String line) {
-        Context ctx = null;
+    /**
+     * Patch 116: hand one formatted line to the async writer.
+     * Never blocks the caller: offer() on a full queue drops the
+     * line and counts it (the writer reports the count in the
+     * file). Fail-open like every other trace entry point.
+     */
+    private static void enqueueLine(String line) {
         try {
-            ctx = BlackBoxCore.getContext();
+            ensureWriter();
+            if (!sQueue.offer(line)) {
+                sDroppedLines.incrementAndGet();
+            }
         } catch (Throwable ignored) {
-            return;
+            // Never throw out of the trace path.
         }
-        if (ctx == null) {
-            return;
+    }
+
+    /** Patch 116: start the single daemon writer thread, once, on first use. */
+    private static void ensureWriter() {
+        synchronized (sWriterLock) {
+            if (sWriterStarted) {
+                return;
+            }
+            sWriterStarted = true;
+            Thread writer = new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    writerLoop();
+                }
+            }, "CloneLab-LiveTraceWriter");
+            writer.setDaemon(true);
+            writer.start();
+        }
+    }
+
+    /**
+     * Patch 116: writer loop. Takes one item, drains whatever
+     * else is already queued (batch cap 256), writes the batch
+     * with one file open, then releases any flush latches in it.
+     * A batch failure is swallowed and the loop continues — the
+     * writer must never die silently with lines still queued,
+     * and flush() is bounded by its timeout regardless.
+     */
+    private static void writerLoop() {
+        ArrayList<Object> batch = new ArrayList<Object>(256);
+        while (true) {
+            try {
+                batch.clear();
+                batch.add(sQueue.take());
+                sQueue.drainTo(batch, 255);
+                writeBatch(batch);
+            } catch (Throwable ignored) {
+                // Keep draining; a lost batch is a diagnostics
+                // loss only, never a clone failure.
+                try {
+                    Thread.sleep(50L);
+                } catch (Throwable ignoredSleep) {
+                    // Ignore.
+                }
+            }
+        }
+    }
+
+    /**
+     * Patch 116: wait (bounded) until every line queued so far
+     * in THIS process has been written. Called by the export /
+     * refresh path before reading the trace file. Returns true
+     * when the queue is drained, false on timeout or a full
+     * queue. Never throws. Clone processes have their own
+     * queues; this cannot flush those (see class doc).
+     */
+    public static boolean flush(long timeoutMs) {
+        try {
+            if (sQueue.isEmpty()) {
+                return true;
+            }
+            ensureWriter();
+            CountDownLatch latch = new CountDownLatch(1);
+            if (!sQueue.offer(latch)) {
+                return false;
+            }
+            return latch.await(timeoutMs, TimeUnit.MILLISECONDS);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    /**
+     * Patch 116: write one drained batch (writer thread only —
+     * the single writer also removes the old multi-thread
+     * append/rotation race). Same file, same 2 MB rotation and
+     * header-on-new-file rule as the old per-line append; the
+     * rotation check runs once per batch instead of per line,
+     * so the file can overshoot the cap by one batch.
+     */
+    private static void writeBatch(List<Object> batch) {
+        // Collect flush latches FIRST so every waiter is released
+        // in the finally below even if the file write fails.
+        ArrayList<CountDownLatch> latches = null;
+        for (int i = 0; i < batch.size(); i++) {
+            Object item = batch.get(i);
+            if (item instanceof CountDownLatch) {
+                if (latches == null) {
+                    latches = new ArrayList<CountDownLatch>();
+                }
+                latches.add((CountDownLatch) item);
+            }
         }
         try {
+            Context ctx = null;
+            try {
+                ctx = BlackBoxCore.getContext();
+            } catch (Throwable ignored) {
+                // No context: lines are dropped, latches released.
+            }
+            if (ctx == null) {
+                return;
+            }
             File dir = new File(ctx.getFilesDir(), "diagnostics");
             if (!dir.exists()) {
                 dir.mkdirs();
@@ -494,8 +649,19 @@ public final class LiveTrace {
                     writer.write(HEADER);
                     writer.newLine();
                 }
-                writer.write(line);
-                writer.newLine();
+                long dropped = sDroppedLines.getAndSet(0L);
+                if (dropped > 0L) {
+                    writer.write("# Patch116 async writer dropped "
+                            + dropped + " lines (queue full)");
+                    writer.newLine();
+                }
+                for (int i = 0; i < batch.size(); i++) {
+                    Object item = batch.get(i);
+                    if (item instanceof String) {
+                        writer.write((String) item);
+                        writer.newLine();
+                    }
+                }
             } finally {
                 if (writer != null) {
                     try {
@@ -506,7 +672,14 @@ public final class LiveTrace {
                 }
             }
         } catch (Throwable ignored) {
-            // Any file failure → skip silently.
+            // Any file failure -> skip silently; flush waiters are
+            // still released below so export never hangs on us.
+        } finally {
+            if (latches != null) {
+                for (int i = 0; i < latches.size(); i++) {
+                    latches.get(i).countDown();
+                }
+            }
         }
     }
 }

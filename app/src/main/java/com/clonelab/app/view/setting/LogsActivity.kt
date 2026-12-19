@@ -280,6 +280,17 @@ class LogsActivity : AppCompatActivity() {
      * null when there is nothing to show.
      */
     private fun readLiveTraceLines(): String? {
+        // Patch 116: live-trace writes are async now; wait
+        // (bounded, usually instant) for this process queue to
+        // drain before reading. Clone processes drain their own
+        // queues within milliseconds and cannot be flushed from
+        // here, so stopping a clone and exporting in the same
+        // second can still miss its last queued lines.
+        try {
+            LiveTrace.flush(500L)
+        } catch (e: Throwable) {
+            // Fail-open: read whatever is already in the file.
+        }
         val file = File(File(filesDir, "diagnostics"), "live-trace.log")
         if (!file.exists()) return null
         val text = try {
