@@ -32,6 +32,27 @@ public class ProxyService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        // Patch 115 (item 1): a null intent is the START_STICKY
+        // restart after this stub process was killed. The
+        // dispatcher ignores it (Patch 98) and no guest service
+        // is created in this incarnation, so keeping the empty
+        // stub alive only leaves a resident :pN process that
+        // looks like the clone resurrected after an intentional
+        // Stop. Stop this startId only (a newer real start, if
+        // one was already delivered, has a higher startId and
+        // is not stopped) and do not ask for another sticky
+        // restart. Non-null starts keep START_STICKY exactly as
+        // Patch 95 set it, so an unintentional kill still
+        // restarts the stub. Fail-open: stopSelf failing leaves
+        // the Patch 114 behaviour.
+        if (intent == null) {
+            AppServiceDispatcher.get().onStartCommand(intent, flags, startId);
+            try {
+                stopSelf(startId);
+            } catch (Throwable ignored) {
+            }
+            return START_NOT_STICKY;
+        }
         AppServiceDispatcher.get().onStartCommand(intent, flags, startId);
         // Patch 95 (Phase 2 F13): START_STICKY — the system restarts
         // the :pN stub service (with a null intent) after killing it,

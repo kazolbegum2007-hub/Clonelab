@@ -1,6 +1,8 @@
 package top.niunaijun.blackbox.core.system;
 
 import android.app.ActivityManager;
+import android.content.ComponentName;
+import android.content.Intent;
 import android.content.Context;
 import android.content.pm.ApplicationInfo;
 import android.os.Binder;
@@ -48,6 +50,14 @@ public class BProcessManagerService implements ISystemService {
     private final Map<Integer, Map<String, ProcessRecord>> mProcessMap = new HashMap<>();
     private final List<ProcessRecord> mPidsSelfLocked = new ArrayList<>();
     private final Object mProcessLock = new Object();
+    // Patch 115 (item 1): last stub slot (bpid) intentionally
+    // stopped per package+user, so a second Stop can still
+    // cancel a pending sticky restart after the process record
+    // is already gone. Guarded by mProcessLock. Entries are
+    // only used while that bpid is not assigned to a live
+    // process (checked at use), so a reused slot belonging to
+    // another clone is never stopped through a stale entry.
+    private final Map<String, Integer> mIntentionalStopBpid = new HashMap<>();
 
     public static BProcessManagerService get() {
         return sBProcessManagerService;
@@ -256,13 +266,66 @@ public class BProcessManagerService implements ISystemService {
         synchronized (mProcessLock) {
             int buid = BUserHandle.getUid(userId, BPackageManagerService.get().getAppId(packageName));
             Map<String, ProcessRecord> process = mProcessMap.get(buid);
-            if (process == null)
+            if (process == null) {
+                // Patch 115 (item 1): no live record — a sticky
+                // restart of the stub may still be pending from
+                // an earlier intentional Stop. Cancel it through
+                // the remembered slot, but only while no live
+                // process owns that slot now.
+                Integer remembered = mIntentionalStopBpid.get(userId + ":" + packageName);
+                if (remembered != null && !isBpidInUseLocked(remembered.intValue())) {
+                    stopStubServiceLocked(remembered.intValue());
+                }
                 return;
+            }
             for (ProcessRecord value : process.values()) {
+                // Patch 115 (item 1): tell AMS the stub service
+                // is stopping intentionally BEFORE killing the
+                // process. killProcess alone left the
+                // START_STICKY ProxyService$PN record in AMS,
+                // which restarted the empty :pN process about a
+                // second later (Stop resurrection; a second
+                // Stop was needed). stopService removes that
+                // record synchronously in system_server, so no
+                // restart is scheduled. The bpid slot is unique
+                // to this clone process (getUsingBPidL) and
+                // mProcessLock is held, so no other clone can
+                // take the slot in between. Fail-open: any
+                // failure falls through to the Patch 114 kill.
+                stopStubServiceLocked(value.bpid);
+                mIntentionalStopBpid.put(userId + ":" + packageName,
+                        Integer.valueOf(value.bpid));
                 value.kill();
                 mPidsSelfLocked.remove(value);
             }
             mProcessMap.remove(buid);
+        }
+    }
+
+    /** Patch 115 (item 1): true while a live record owns bpid. Caller holds mProcessLock. */
+    private boolean isBpidInUseLocked(int bpid) {
+        for (ProcessRecord record : mPidsSelfLocked) {
+            if (record.bpid == bpid) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Patch 115 (item 1): stopService for one stub slot.
+     * Component-only intent: AMS matches the service record by
+     * component; a non-matching stop returns false and changes
+     * nothing. Never throws.
+     */
+    private void stopStubServiceLocked(int bpid) {
+        try {
+            Intent stub = new Intent();
+            stub.setComponent(new ComponentName(BlackBoxCore.getHostPkg(),
+                    ProxyManifest.getProxyService(bpid)));
+            BlackBoxCore.getContext().stopService(stub);
+        } catch (Throwable ignored) {
+            // Fail-open: the kill below is the Patch 114 path.
         }
     }
 

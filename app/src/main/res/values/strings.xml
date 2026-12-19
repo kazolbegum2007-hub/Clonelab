@@ -34,6 +34,11 @@
     <string name="app_stop">Stop Running</string>
     <string name="app_stop_hint">Do you want to stop %s forcibly?</string>
     <string name="is_stop">%s is Stopped</string>
+    <string name="call_mode_stop_others">Stop others</string>
+    <string name="call_mode_running_one">1 clone running in this profile and holding RAM. Stop it before a long call if the phone feels slow.</string>
+    <string name="call_mode_running_keep">%1$d clones running in this profile and holding RAM. Call mode keeps %2$s and stops the others.</string>
+    <string name="call_mode_running_open_first">%1$d clones running in this profile and holding RAM. Open the app you will call in, come back here, then use Stop others.</string>
+    <string name="call_mode_stopped">Stopped %1$d other clone(s); %2$s kept running</string>
     <string name="app_clear">Clear Data</string>
     <string name="app_clear_hint">Clear Data for %s?</string>
     <string name="app_remove">Uninstall App</string>

@@ -62,6 +62,14 @@ class AppsFragment : Fragment() {
     @Volatile
     private var runningRefreshGen = 0
 
+    // Patch 115 (item 5): package last opened from this screen.
+    // Call mode keeps this clone and stops the other running
+    // clones of this user. Null until the user opens a clone
+    // here; the bar then only warns and the button stays
+    // disabled, so call mode can never stop the clone the user
+    // is about to call in by guessing.
+    private var lastLaunchedPackage: String? = null
+
     private val patchPicker =
         registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
             val pkg = hotfixPackage
@@ -105,8 +113,21 @@ class AppsFragment : Fragment() {
         itemTouchHelper.attachToRecyclerView(viewBinding.recyclerView)
 
         mAdapter.setItemClickListener { _, data, _ ->
+            // Patch 115 (item 5): remember the call-mode keep
+            // target before launching.
+            lastLaunchedPackage = data.packageName
             showLoading()
             viewModel.launchApk(data.packageName, userID)
+        }
+
+        // Patch 115 (item 5): one-tap stop-others. Fail-open:
+        // a failure here never breaks the tile/launch path.
+        try {
+            viewBinding.callModeButton.setOnClickListener {
+                stopOthersForCallMode()
+            }
+        } catch (e: Throwable) {
+            e.printStackTrace()
         }
 
 
@@ -345,6 +366,98 @@ class AppsFragment : Fragment() {
         if (runningPackages.remove(info.packageName) && this::mAdapter.isInitialized) {
             mAdapter.notifyDataSetChanged()
         }
+        updateCallModeBar()
+        refreshRunningState()
+    }
+
+    /**
+     * Patch 115 (item 5): resident warning + call-mode bar,
+     * driven only by the Patch 114 running snapshot (one-shot
+     * refresh on resume/list/launch/stop, never polled, no RAM
+     * measurement — the count is the truthful cheap signal).
+     * Visible while at least one clone of this user runs. The
+     * button is enabled only when the last-opened clone is
+     * running and at least one other clone is running too.
+     * UI thread only; fail-open.
+     */
+    private fun updateCallModeBar() {
+        try {
+            val count = runningPackages.size
+            if (count == 0) {
+                viewBinding.callModeBar.visibility = View.GONE
+                return
+            }
+            viewBinding.callModeBar.visibility = View.VISIBLE
+            val keep = lastLaunchedPackage
+            val keepRunning = keep != null && runningPackages.contains(keep)
+            when {
+                count == 1 -> {
+                    viewBinding.callModeText.text =
+                        getString(R.string.call_mode_running_one)
+                    viewBinding.callModeButton.isEnabled = false
+                }
+                keepRunning -> {
+                    viewBinding.callModeText.text = getString(
+                        R.string.call_mode_running_keep, count, appNameFor(keep))
+                    viewBinding.callModeButton.isEnabled = true
+                }
+                else -> {
+                    viewBinding.callModeText.text = getString(
+                        R.string.call_mode_running_open_first, count)
+                    viewBinding.callModeButton.isEnabled = false
+                }
+            }
+        } catch (e: Throwable) {
+            e.printStackTrace()
+        }
+    }
+
+    /** Patch 115 (item 5): display name for a package on this screen, else the package name. */
+    private fun appNameFor(packageName: String?): String {
+        try {
+            if (packageName != null && this::mAdapter.isInitialized) {
+                for (item in mAdapter.getItems()) {
+                    if (item.packageName == packageName) return item.name
+                }
+            }
+        } catch (e: Throwable) {
+            e.printStackTrace()
+        }
+        return packageName ?: ""
+    }
+
+    /**
+     * Patch 115 (item 5): stop every running clone of this
+     * user except the last-opened one, in one tap, no
+     * confirmation (same stopPackage as the red tile button).
+     * Each stop is fail-open on its own; the snapshot and bar
+     * refresh afterwards re-check the truth from :black.
+     */
+    private fun stopOthersForCallMode() {
+        val keep = lastLaunchedPackage ?: return
+        var stopped = 0
+        try {
+            val others = ArrayList(runningPackages)
+            others.remove(keep)
+            for (pkg in others) {
+                try {
+                    BlackBoxCore.get().stopPackage(pkg, userID)
+                    stopped++
+                    runningPackages.remove(pkg)
+                } catch (e: Throwable) {
+                    e.printStackTrace()
+                }
+            }
+            if (stopped > 0) {
+                toast(getString(R.string.call_mode_stopped, stopped, appNameFor(keep)))
+                if (this::mAdapter.isInitialized) {
+                    mAdapter.notifyDataSetChanged()
+                }
+            }
+        } catch (e: Throwable) {
+            e.printStackTrace()
+        }
+        updateCallModeBar()
         refreshRunningState()
     }
 
@@ -403,6 +516,9 @@ class AppsFragment : Fragment() {
                                 mAdapter.notifyDataSetChanged()
                             }
                         }
+                        // Patch 115 (item 5): bar follows the same
+                        // snapshot; no extra query, no polling.
+                        updateCallModeBar()
                     }
                 } catch (e: Throwable) {
                     e.printStackTrace()

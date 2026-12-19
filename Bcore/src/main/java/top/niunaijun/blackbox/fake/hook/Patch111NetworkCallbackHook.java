@@ -254,7 +254,12 @@ public final class Patch111NetworkCallbackHook {
                         }
                     }
                 }
-                if (!dns.contains(gateway)) {
+                // Patch 115 (item 3): same early-DNS guard as
+                // IConnectivityManagerProxy.patch94DnsServers —
+                // no empty-holder gateway before profile load;
+                // real servers stay first (Patch 94).
+                if (VirtualUserSettings.isProfileLoaded()
+                        && !dns.contains(gateway)) {
                     dns.add(gateway);
                 }
                 return dns;

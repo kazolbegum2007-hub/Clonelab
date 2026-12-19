@@ -3146,9 +3146,31 @@ public class BActivityThread extends IBActivityThread.Stub {
                                 // resolving a relative path against the
                                 // cwd is part of the old behaviour.
                                 String abs = file.isAbsolute() ? file.getPath() : file.getAbsolutePath();
-                                String real = realPathFor(paths, abs);
-                                if (!real.equals(abs)) {
-                                    callFrame.thisObject = new File(real);
+                                // Patch 115 (item 4): fast-path,
+                                // identical result, only cheaper.
+                                // Every fake prefix realPathFor
+                                // can rewrite starts with
+                                // /data/user/ (fake data dir) or
+                                // /storage/emulated/ (fake
+                                // external/obb), so any other
+                                // absolute path is returned
+                                // unchanged by realPathFor and
+                                // needs no rewrite check at all.
+                                // No result caching: exists() /
+                                // isDirectory() answers are never
+                                // memoised, a file created
+                                // between calls is still seen.
+                                if (abs.startsWith("/data/user/")
+                                        || abs.startsWith("/storage/emulated/")) {
+                                    String real = realPathFor(paths, abs);
+                                    // realPathFor returns the input
+                                    // reference when unchanged, so
+                                    // the reference check settles
+                                    // the common case; equals keeps
+                                    // the semantics identical.
+                                    if (real != abs && !real.equals(abs)) {
+                                        callFrame.thisObject = new File(real);
+                                    }
                                 }
                             }
                         } catch (Throwable ignored) {

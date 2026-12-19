@@ -3,6 +3,7 @@ package com.clonelab.app.app
 import android.annotation.SuppressLint
 import android.app.Application
 import android.content.Context
+import android.os.SystemClock
 import com.clonelab.app.util.AppLogger
 import com.clonelab.app.util.BlackWatchdog
 import com.clonelab.app.util.CloneSessionWatchdog
@@ -42,6 +43,13 @@ class App : Application() {
         // itself (which would double-write every crash).
         @Volatile
         private var crashRecorderInstalled = false
+
+        // Patch 115 (item 6): cold-start stage timing base,
+        // elapsedRealtime at attachBaseContext entry. Diary
+        // lines already carry wall timestamps; these durations
+        // name which stage ate the time in a slow cold start.
+        @Volatile
+        private var attachStartElapsedMs = 0L
     }
 
     /**
@@ -96,6 +104,8 @@ class App : Application() {
     }
 
     override fun attachBaseContext(base: Context?) {
+        // Patch 115 (item 6): stage timer, before any work.
+        attachStartElapsedMs = SystemClock.elapsedRealtime()
         if (base == null) {
             super.attachBaseContext(null)
             return
@@ -109,10 +119,16 @@ class App : Application() {
         installCrashRecorder()
         AppLogger.info("LIFECYCLE", "attachBaseContext completed")
         AppManager.doAttachBaseContext(base)
+        // Patch 115 (item 6): attach stage duration (includes
+        // BlackBoxCore attach). One diary line per process.
+        AppLogger.info("COLD_START", "stage=attach doneMs=" +
+                (SystemClock.elapsedRealtime() - attachStartElapsedMs))
 
     }
 
     override fun onCreate() {
+        // Patch 115 (item 6): onCreate stage timer.
+        val onCreateStartMs = SystemClock.elapsedRealtime()
         super.onCreate()
         // Patch 114 (item 5): the uncaught-exception recorder
         // moved to attachBaseContext (installCrashRecorder) so
@@ -123,6 +139,11 @@ class App : Application() {
         try {
             AppManager.doOnCreate(getContext())
             AppLogger.success("STARTUP", "AppManager initialization completed")
+            // Patch 115 (item 6): AppManager stage duration.
+            AppLogger.info("COLD_START", "stage=appManager doneMs=" +
+                    (SystemClock.elapsedRealtime() - onCreateStartMs) +
+                    " sinceAttachMs=" +
+                    (SystemClock.elapsedRealtime() - attachStartElapsedMs))
         } catch (error: Throwable) {
             AppLogger.failure("STARTUP", "AppManager initialization failed", error)
             throw error
@@ -170,5 +191,12 @@ class App : Application() {
         // failure, and BlackWatchdog's tick still calls arm()
         // directly while a clone runs.
         CloneSessionWatchdog.armDeferred(this)
+        // Patch 115 (item 6): whole onCreate + attach-to-ready
+        // duration, the cold-start number to compare across
+        // launches and processes (pid is on every diary line).
+        AppLogger.info("COLD_START", "stage=onCreate doneMs=" +
+                (SystemClock.elapsedRealtime() - onCreateStartMs) +
+                " sinceAttachMs=" +
+                (SystemClock.elapsedRealtime() - attachStartElapsedMs))
     }
 }

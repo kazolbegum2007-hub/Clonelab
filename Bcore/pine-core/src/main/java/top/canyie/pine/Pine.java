@@ -736,7 +736,19 @@ public final class Pine {
         // Patch 104 (P104-5): throttled — first occurrence per method + one
         // summary line every PINE_LOG_SUMMARY_EVERY calls. The old
         // unconditional Log.d here was the ~2,500 lines/s storm.
-        if (PineConfig.debug)
+        // Patch 115 (item 4): hot-path log gating. PineConfig.debug
+        // already follows the diagnostics flag (Patch 101), but
+        // with diagnostics ON the throttled logger still did a
+        // ConcurrentHashMap lookup plus a synchronized increment
+        // on EVERY hooked call, and the java.io.File methods
+        // (exists/isDirectory/isFile, Patch 72) fire thousands of
+        // times per second during a guest file scan. Those three
+        // methods skip the per-call log bookkeeping entirely;
+        // their install is already proven by HookHealth rows.
+        // Every other hooked method keeps the Patch 104
+        // throttled logging. Logging only — hook dispatch and
+        // results are untouched.
+        if (PineConfig.debug && !isFileStormMethod(hookRecord))
             /*Log.d(TAG, "handleCall: target=" + hookRecord.target + " thisObject=" +
                     thisObject + " args=" + Arrays.toString(args));*/
             logHandleCallThrottled(hookRecord);
@@ -804,6 +816,25 @@ public final class Pine {
             throw callFrame.getThrowable();
         else
             return callFrame.getResult();
+    }
+
+    /** Patch 115 (item 4): true for the java.io.File scan-storm methods. Never throws. */
+    private static boolean isFileStormMethod(HookRecord hookRecord) {
+        try {
+            Member target = hookRecord.target;
+            if (!(target instanceof Method)) {
+                return false;
+            }
+            Method method = (Method) target;
+            if (method.getDeclaringClass() != java.io.File.class) {
+                return false;
+            }
+            String name = method.getName();
+            return "exists".equals(name) || "isDirectory".equals(name)
+                    || "isFile".equals(name);
+        } catch (Throwable ignored) {
+            return false;
+        }
     }
 
     /**

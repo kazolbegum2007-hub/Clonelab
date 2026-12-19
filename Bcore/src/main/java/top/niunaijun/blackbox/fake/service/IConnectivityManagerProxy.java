@@ -258,7 +258,19 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
         } catch (Throwable ignored) {
             // Real list unreadable — gateway-only stands below.
         }
-        if (!dns.contains(gatewayAddr)) {
+        // Patch 115 (item 3): before the profile loads, the
+        // gateway is derived from the empty holder (user 0,
+        // 192.168.173.1) and contradicts the profile gateway
+        // served moments later. Do not append it then. The
+        // real servers above stay first and untouched (Patch
+        // 94: Chromium resolves through them, WebView depends
+        // on it), so resolution behaviour does not change;
+        // only the placeholder gateway tell is dropped. When
+        // the real list is empty and the profile is not loaded
+        // yet the list stays empty instead of inventing a
+        // gateway — the same empty result a network with no
+        // DNS servers reports.
+        if (VirtualUserSettings.isProfileLoaded() && !dns.contains(gatewayAddr)) {
             dns.add(gatewayAddr);
         }
         return dns;
@@ -434,7 +446,13 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
                         Log.w(TAG, "Real DNS unreadable; continuing, gateway-only fallback stands", ignored);
                     }
                 }
-                addDnsServer(synth, gatewayAddr);
+                // Patch 115 (item 3): same early-DNS guard as
+                // patch94DnsServers — no empty-holder gateway
+                // (192.168.173.1) before the profile loads; real
+                // servers added above stay first (Patch 94).
+                if (VirtualUserSettings.isProfileLoaded()) {
+                    addDnsServer(synth, gatewayAddr);
+                }
             } catch (Throwable t) {
                 Log.w(TAG, "Failed to add synthetic DNS server; returning null", t);
                 return null;

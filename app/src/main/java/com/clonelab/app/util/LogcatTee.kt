@@ -224,6 +224,23 @@ object LogcatTee {
     @Volatile private var lastStuckDestroyMs = 0L
     /** Patch 105 (P105-3): set by the watchdog before destroying a stuck child; the attempt then reports reason "stuck" instead of "eof". */
     @Volatile private var stuckDestroyIssued = false
+    // Patch 115 (item 2): diary watermark — threadtime timestamp
+    // (first 18 chars, "MM-DD HH:MM:SS.mmm") and full text of
+    // the last kept line written. A restart re-dumps the logcat
+    // ring buffer; kept lines older than the watermark are
+    // duplicates of lines already in the diary and are skipped
+    // instead of written again. Seeded once from the diary
+    // tail so a process restart dedupes too. Null = no
+    // watermark yet (nothing written / tail unreadable): every
+    // kept line is written, exactly as before.
+    @Volatile private var watermarkTimestamp: String? = null
+    @Volatile private var watermarkLine: String? = null
+    @Volatile private var watermarkSeeded = false
+    // Patch 115 (item 2): set when a tail-start (-T) attempt
+    // ends with zero lines read — the logcat on this device
+    // may not accept -T. Later attempts then use the plain
+    // full-dump command (Patch 114 behaviour).
+    @Volatile private var tailStartFailed = false
 
     /**
      * Substrings that make a logcat line worth keeping. Matched against the whole line (tag +
@@ -600,6 +617,60 @@ object LogcatTee {
     }
 
     /**
+     * Patch 115 (item 2): threadtime timestamp prefix of a
+     * logcat line ("MM-DD HH:MM:SS.mmm", 18 chars), or null
+     * when the line does not carry one (banner lines such as
+     * "--------- beginning of main"). Lexicographic order of
+     * this prefix is chronological within a year; a year
+     * rollover makes new lines compare older for one restart
+     * window — diagnostics-only, and the watermark advances
+     * again from the first line that passes.
+     */
+    private fun lineTimestamp(line: String): String? {
+        if (line.length < 18) return null
+        // Positions: 2 and 5 are '-', 8 is ' ', 11 and 14 are
+        // ':', 17 is... "MM-DD HH:MM:SS.mmm": indexes
+        // 0-1 MM, 2 '-', 3-4 DD, 5 ' ', 6-7 HH, 8 ':',
+        // 9-10 MM, 11 ':', 12-13 SS, 14 '.', 15-17 mmm.
+        if (line[2] != '-' || line[5] != ' ' || line[8] != ':'
+                || line[11] != ':' || line[14] != '.') return null
+        return line.substring(0, 18)
+    }
+
+    /**
+     * Patch 115 (item 2): seed the watermark from the last
+     * timestamped line of the current diary file, once per
+     * process, on the tee thread. Reads only the file tail.
+     * Any failure leaves the watermark null (no dedupe, Patch
+     * 114 behaviour). Never throws.
+     */
+    private fun seedWatermark(context: Context) {
+        if (watermarkSeeded) return
+        watermarkSeeded = true
+        try {
+            val file = File(diagnosticsDir(context), FILE_NAME)
+            if (!file.exists() || file.length() <= 0) return
+            val tailBytes = 64 * 1024
+            val skip = if (file.length() > tailBytes) file.length() - tailBytes else 0L
+            val bytes = ByteArray((file.length() - skip).toInt())
+            java.io.RandomAccessFile(file, "r").use { raf ->
+                raf.seek(skip)
+                raf.readFully(bytes)
+            }
+            val lines = String(bytes, Charsets.UTF_8).split("\n")
+            for (i in lines.size - 1 downTo 0) {
+                val ts = lineTimestamp(lines[i])
+                if (ts != null) {
+                    watermarkTimestamp = ts
+                    watermarkLine = lines[i]
+                    return
+                }
+            }
+        } catch (ignored: Throwable) {
+        }
+    }
+
+    /**
      * One tee attempt: exec logcat, stream it, write kept lines. Returns a short exit reason
      * ("eof", "read-failed", "exec-failed", "exception", "stopped", "stuck") for the watchdog
      * to log. Patch 104 (P104-4): the two previously silent failure paths now log — a null readLine
@@ -611,11 +682,37 @@ object LogcatTee {
      * forced destroy is a repair, not a fresh death, and the audit must be able to tell.
      */
     private fun runTeeAttempt(context: Context, attempt: Int, generation: Int): String {
+        // Patch 115 (item 2): seed the dedupe watermark before
+        // the first line of this process is read.
+        seedWatermark(context)
+        // Patch 115 (item 2): grace stamp per attempt. The
+        // watchdog destroys the child when no heartbeat has
+        // been seen for 30 s; without a fresh stamp a restart
+        // attempt inherits the old lastSeen, so the watchdog
+        // can destroy the new child while it is still working
+        // through the buffer dump toward the first heartbeat —
+        // a restart loop. Stamping here gives every attempt
+        // the same 30 s the first attempt gets from start().
+        val attemptStartMs = System.currentTimeMillis()
+        lastLineReadMs = attemptStartMs
+        lastHeartbeatSeenMs = attemptStartMs
         // Streaming logcat (no -d): dumps the current buffer first, then follows live.
-        // No "-T" / time filter: the buffer dump is the backfill for the seconds before the
-        // tee started, and the KEEP filter drops the storm from it.
+        // Patch 115 (item 2): the FIRST attempt keeps the full
+        // dump (crash backfill, Patch 99). Restart attempts
+        // tail-start with "-T 500" (most recent 500 lines, then
+        // follow): re-dumping the whole storm-filled buffer on
+        // every restart delayed the first heartbeat and fed
+        // the stuck/restart loop, and the watermark below
+        // dedupes whatever overlap remains. If a tail attempt
+        // reads zero lines, tailStartFailed flips and later
+        // attempts use the plain command again.
+        val useTail = attempt > 0 && !tailStartFailed
         val process = try {
-            Runtime.getRuntime().exec(arrayOf("logcat", "-v", "threadtime"))
+            if (useTail) {
+                Runtime.getRuntime().exec(arrayOf("logcat", "-v", "threadtime", "-T", "500"))
+            } else {
+                Runtime.getRuntime().exec(arrayOf("logcat", "-v", "threadtime"))
+            }
         } catch (e: Exception) {
             AppLogger.failure("LOGCAT_TEE", "Could not start logcat tee", e)
             return "exec-failed"
@@ -693,6 +790,7 @@ object LogcatTee {
         // kept line, so a short attempt still lands its lines).
         var lastFlushMs = 0L
         var droppedWhileWriterNull = 0
+        var linesReadThisAttempt = 0
         var writerNullLogged = false
         var exitReason = "stopped"
         try {
@@ -742,10 +840,26 @@ object LogcatTee {
                     // now. Checked BEFORE the filter, so a heartbeat
                     // counts even if the filter list ever changes.
                     lastLineReadMs = System.currentTimeMillis()
+                    linesReadThisAttempt++
                     if (raw.contains(HEARTBEAT_TAG)) {
                         lastHeartbeatSeenMs = lastLineReadMs
                     }
                     if (!isTeeWorthy(raw)) continue
+                    // Patch 115 (item 2): watermark dedupe. A
+                    // restart re-dumps the ring buffer; kept
+                    // lines older than the last written line are
+                    // already in the diary. Same-timestamp lines
+                    // pass unless they are the exact last line,
+                    // so a burst sharing one millisecond is not
+                    // dropped. Heartbeat bookkeeping above runs
+                    // before this skip, so deduped heartbeats
+                    // still prove the stream flows.
+                    val rawTs = lineTimestamp(raw)
+                    val wmTs = watermarkTimestamp
+                    if (rawTs != null && wmTs != null
+                            && (rawTs < wmTs || (rawTs == wmTs && raw == watermarkLine))) {
+                        continue
+                    }
                     try {
                         var w = writer
                         if (w == null) {
@@ -768,6 +882,10 @@ object LogcatTee {
                         // Redact before writing, same rule as the diary and LogcatReader.
                         w.write(AppLogger.redact(raw))
                         w.write("\n")
+                        if (rawTs != null) {
+                            watermarkTimestamp = rawTs
+                            watermarkLine = raw
+                        }
                         // Patch 107 (Rank 1): batched flush — flush
                         // at most once per second, not after every
                         // line. A burst of kept lines costs one
@@ -827,6 +945,13 @@ object LogcatTee {
             try {
                 process.destroy()
             } catch (ignored: Exception) {
+            }
+            // Patch 115 (item 2): a tail-start attempt that read
+            // nothing may mean this logcat rejects -T; fall back
+            // to the plain command for later attempts.
+            if (useTail && linesReadThisAttempt == 0 && !tailStartFailed) {
+                tailStartFailed = true
+                AppLogger.warning("LOGCAT_TEE", "Logcat tee tail-start (-T 500) read no lines; falling back to full buffer dump on later attempts")
             }
         }
         return exitReason
