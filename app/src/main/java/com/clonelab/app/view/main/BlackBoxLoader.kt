@@ -382,6 +382,16 @@ class BlackBoxLoader {
             // location service at clone start (see
             // seedProfileLocation below).
             seedProfileLocation(userId)
+            // Patch 114 item 2: the holder is fully seeded only now.
+            // Until this line, IConnectivityManagerProxy nulls the
+            // transport WifiInfo instead of deriving an XX SSID
+            // from the empty/half-seeded holder. Deliberately last
+            // and inside the try: if any seeding above threw, the
+            // flag stays false (clear() reset it) and transport info
+            // stays nulled rather than half-profile. A user with no
+            // profile record still reaches here — loaded, just
+            // unconfigured — so derived fakes serve as before.
+            VirtualUserSettings.setProfileLoaded(true)
         } catch (e: Throwable) {
             Log.w(TAG, "Failed to apply user profile for user $userId", e)
         }

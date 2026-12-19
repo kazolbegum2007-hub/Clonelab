@@ -89,21 +89,72 @@ public class MainKeepAliveService extends Service {
     // onStartCommand only if it stopped; released in onDestroy.
     private MediaPlayer audioLoopPlayer;
 
+    // Patch 114 (item 3): true when startForeground() failed in
+    // onCreate. The service then stopSelf()s and must not start
+    // the audio loop or retry the notification in onStartCommand:
+    // a service started via startForegroundService() that never
+    // calls startForeground() gets the whole process killed by
+    // the system (ForegroundServiceDidNotStartInTime) once the
+    // grace window expires — stopping ourselves first is the
+    // fail-open exit. Pre-Oreo there is no foreground contract,
+    // so this stays false and the service runs as before.
+    private boolean foregroundFailed;
+
     @Override
     public IBinder onBind(Intent intent) {
         return null;
     }
 
     @Override
-    public int onStartCommand(Intent intent, int flags, int startId) {
+    public void onCreate() {
+        super.onCreate();
+        // Patch 114 (item 3): startForeground() FIRST thing in
+        // onCreate, not deferred to onStartCommand. The channel
+        // already exists (BlackBoxCore.initNotificationManager in
+        // doAttachBaseContext, before App.onCreate starts this
+        // service), so nothing this call needs is missing here.
+        // On failure stopSelf() at once (see foregroundFailed):
+        // lingering as a background service after a
+        // startForegroundService() start risks the system killing
+        // the main process for missing the foreground deadline,
+        // which is strictly worse than no keep-alive this launch.
+        // The next app launch / START_STICKY restart retries.
         if (BuildCompat.isOreo()) {
             try {
                 showNotification();
             } catch (Throwable t) {
-                // Never crash the main process over a notification:
-                // without startForeground() this is a plain background
-                // service (no keep-alive benefit), but the app lives.
-                Log.e(TAG, "MainKeepAliveService: startForeground failed", t);
+                foregroundFailed = true;
+                Log.e(TAG, "MainKeepAliveService: startForeground failed in onCreate; stopping self", t);
+                stopSelf();
+            }
+        }
+    }
+
+    @Override
+    public int onStartCommand(Intent intent, int flags, int startId) {
+        if (foregroundFailed) {
+            // Already stopping (onCreate). Do not start the audio
+            // loop — background media with no foreground service
+            // is exactly the PEM-visible activity Patch 107
+            // avoids — and do not retry the notification on a
+            // service that is on its way out. START_STICKY is
+            // preserved as the return value; the explicit
+            // stopSelf() wins over stickiness (sticky only
+            // recreates a service the SYSTEM killed).
+            stopSelf();
+            return START_STICKY;
+        }
+        if (BuildCompat.isOreo()) {
+            try {
+                // Idempotent re-assert (same NOTIFY_ID): covers a
+                // START_STICKY restart path where onStartCommand
+                // is the first callback the system delivers.
+                showNotification();
+            } catch (Throwable t) {
+                Log.e(TAG, "MainKeepAliveService: startForeground failed; stopping self", t);
+                foregroundFailed = true;
+                stopSelf();
+                return START_STICKY;
             }
         }
         // Patch 107: start (or restart) the silent audio loop

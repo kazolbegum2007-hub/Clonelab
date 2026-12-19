@@ -9,7 +9,9 @@ import android.util.ArrayMap;
 import android.util.AtomicFile;
 
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
+import java.io.IOException;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
@@ -143,10 +145,42 @@ import top.niunaijun.blackbox.utils.compat.PackageParserCompat;
         }
     }
 
+    /**
+     * Patch 114 (item 7): read a conf file through
+     * AtomicFile.openRead() — the matching read half of the
+     * AtomicFile.startWrite()/finishWrite() protocol saveUidLP()
+     * and BPackageSettings.save() already write with. The old
+     * plain FileInputStream read ignored the ".bak" file: a
+     * crash/kill mid-save leaves the base file missing or torn
+     * with the last good copy in .bak, and openRead() is the
+     * call that restores .bak over the torn base before opening
+     * it. Without it, a torn uid.conf silently reset every app
+     * id, and a torn package.conf fell into updatePackageLP's
+     * "bad package" path, which DELETES the app dir. Fail-open:
+     * any openRead failure falls back to the old plain read, so
+     * this can only recover more than before, never less.
+     */
+    private static byte[] readConfBytes(File conf) throws IOException {
+        FileInputStream in = null;
+        try {
+            in = new AtomicFile(conf).openRead();
+            return FileUtils.toByteArray(in);
+        } catch (Throwable t) {
+            return FileUtils.toByteArray(conf);
+        } finally {
+            if (in != null) {
+                try {
+                    in.close();
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+    }
+
     private void loadUidLP() {
         Parcel parcel = Parcel.obtain();
         try {
-            byte[] uidBytes = FileUtils.toByteArray(BEnvironment.getUidConf());
+            byte[] uidBytes = readConfBytes(BEnvironment.getUidConf());
             parcel.unmarshall(uidBytes, 0, uidBytes.length);
             parcel.setDataPosition(0);
 
@@ -188,7 +222,7 @@ import top.niunaijun.blackbox.utils.compat.PackageParserCompat;
         Parcel packageSettingsIn = Parcel.obtain();
         File packageConf = BEnvironment.getPackageConf(packageName);
         try {
-            byte[] bPackageSettingsBytes = FileUtils.toByteArray(packageConf);
+            byte[] bPackageSettingsBytes = readConfBytes(packageConf);
 
             packageSettingsIn.unmarshall(bPackageSettingsBytes, 0, bPackageSettingsBytes.length);
             packageSettingsIn.setDataPosition(0);

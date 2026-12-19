@@ -18,6 +18,7 @@ import cbfg.rvadapter.RVAdapter
 import com.afollestad.materialdialogs.MaterialDialog
 import top.niunaijun.blackbox.BlackBoxCore
 import top.niunaijun.blackbox.core.env.BEnvironment
+import top.niunaijun.blackbox.fake.frameworks.BActivityManager
 import com.clonelab.app.R
 import com.clonelab.app.bean.AppInfo
 import com.clonelab.app.databinding.FragmentAppsBinding
@@ -52,6 +53,15 @@ class AppsFragment : Fragment() {
 
     private var hotfixPackage: String? = null
 
+    // Patch 114 item 8: packages (this user) with a live clone process,
+    // driving the red stop button on each tile. Mutated on the UI
+    // thread only; refreshed one-shot on resume / list load / launch
+    // result / stop — never polled.
+    private val runningPackages = HashSet<String>()
+
+    @Volatile
+    private var runningRefreshGen = 0
+
     private val patchPicker =
         registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
             val pkg = hotfixPackage
@@ -79,7 +89,9 @@ class AppsFragment : Fragment() {
         viewBinding.stateView.showEmpty()
 
         mAdapter =
-            RVAdapter<AppInfo>(requireContext(), AppsAdapter()).bind(viewBinding.recyclerView)
+            RVAdapter<AppInfo>(requireContext(), AppsAdapter(runningPackages) { info ->
+                stopApkNow(info)
+            }).bind(viewBinding.recyclerView)
 
         viewBinding.recyclerView.adapter = mAdapter
         viewBinding.recyclerView.layoutManager = GridLayoutManager(requireContext(), 4)
@@ -111,6 +123,14 @@ class AppsFragment : Fragment() {
     override fun onStart() {
         super.onStart()
         viewModel.getInstalledApps(userID)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // Patch 114 item 8: covers returning from a launched clone —
+        // its tile must now show the stop button (and a clone that
+        // died while we were away must lose it).
+        refreshRunningState()
     }
 
     /**
@@ -221,6 +241,8 @@ class AppsFragment : Fragment() {
 
             if (it != null) {
                 mAdapter.setItems(it)
+                // Patch 114 item 8: fresh list, fresh running snapshot.
+                refreshRunningState()
                 if (it.isEmpty()) {
                     viewBinding.stateView.showEmpty()
                 } else {
@@ -245,6 +267,10 @@ class AppsFragment : Fragment() {
                 if (!it) {
                     toast(R.string.start_fail)
                 }
+                // Patch 114 item 8: launch settled; if we stayed on
+                // this screen the new process should show its button
+                // (returning from the clone is covered by onResume).
+                refreshRunningState()
             }
         }
 
@@ -297,6 +323,93 @@ class AppsFragment : Fragment() {
                 toast(getString(R.string.is_stop,info.name))
             }
             negativeButton(R.string.cancel)
+        }
+    }
+
+    /**
+     * Patch 114 item 8: one-tap stop from the tile's red button.
+     * Same stop as the long-press menu's stopApk dialog (stopPackage
+     * + toast) but with NO confirmation, per the approved demo.
+     * Fail-open: a stop failure never breaks the tile/launch path.
+     */
+    private fun stopApkNow(info: AppInfo) {
+        try {
+            BlackBoxCore.get().stopPackage(info.packageName, userID)
+            toast(getString(R.string.is_stop, info.name))
+        } catch (e: Throwable) {
+            e.printStackTrace()
+        }
+        // killPackageAsUser removes the process record synchronously
+        // in :black, so hiding the button now is truthful; the
+        // refresh below re-checks against the server snapshot.
+        if (runningPackages.remove(info.packageName) && this::mAdapter.isInitialized) {
+            mAdapter.notifyDataSetChanged()
+        }
+        refreshRunningState()
+    }
+
+    /**
+     * Patch 114 item 8: one-shot running-state snapshot, no polling.
+     * Source of truth: BActivityManager.getRunningAppProcesses(pkg,
+     * userID), served by the :black process from
+     * BProcessManagerService's process map joined against the system
+     * running-process list by pid — a package counts as running only
+     * if a recorded clone process is actually alive. (The map itself
+     * cannot be read here: it lives in :black, this UI process would
+     * see an empty copy.) One binder call per tile, off the UI
+     * thread; result applied on the UI thread. Fail-open: a failed
+     * query keeps that package's previous state (unknown is not
+     * "stopped"), and any failure leaves launching untouched.
+     */
+    private fun refreshRunningState() {
+        try {
+            if (!this::mAdapter.isInitialized) return
+            val packages = ArrayList<String>()
+            for (item in mAdapter.getItems()) {
+                packages.add(item.packageName)
+            }
+            if (packages.isEmpty()) return
+            val previous = HashSet(runningPackages)
+            val gen = ++runningRefreshGen
+            val uid = userID
+            val recyclerView = viewBinding.recyclerView
+            Thread {
+                val nowRunning = HashSet<String>()
+                for (pkg in packages) {
+                    try {
+                        val info = BActivityManager.get()
+                            .getRunningAppProcesses(pkg, uid)
+                        val list = info?.mAppProcessInfoList
+                        if (list != null && !list.isEmpty()) {
+                            nowRunning.add(pkg)
+                        }
+                    } catch (e: Throwable) {
+                        if (previous.contains(pkg)) {
+                            nowRunning.add(pkg)
+                        }
+                    }
+                }
+                try {
+                    recyclerView.post {
+                        // Drop stale snapshots (a newer refresh, e.g.
+                        // the one after a stop, supersedes this one).
+                        if (gen != runningRefreshGen || !isAdded) {
+                            return@post
+                        }
+                        if (runningPackages != nowRunning) {
+                            runningPackages.clear()
+                            runningPackages.addAll(nowRunning)
+                            if (this::mAdapter.isInitialized) {
+                                mAdapter.notifyDataSetChanged()
+                            }
+                        }
+                    }
+                } catch (e: Throwable) {
+                    e.printStackTrace()
+                }
+            }.start()
+        } catch (e: Throwable) {
+            e.printStackTrace()
         }
     }
 

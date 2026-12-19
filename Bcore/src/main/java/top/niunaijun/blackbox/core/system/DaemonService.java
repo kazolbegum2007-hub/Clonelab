@@ -28,6 +28,16 @@ public class DaemonService extends Service {
     // collide with it by construction of this file's id choice.
     private static final int NOTIFY_ID = 0xDAE001;
 
+    // Patch 114 (item 3): true when startForeground() failed in
+    // onCreate; the service stopSelf()s and onStartCommand must
+    // not retry the notification or start the inner service on
+    // its way out. A startForegroundService() start that never
+    // reaches startForeground() gets :black killed by the system
+    // at the foreground deadline — stopping ourselves first is
+    // the fail-open exit; BlackWatchdog / the AMS START_STICKY
+    // path retry the daemon on their own schedules.
+    private boolean foregroundFailed;
+
     @Override
     public IBinder onBind(Intent intent) {
         return null;
@@ -36,14 +46,52 @@ public class DaemonService extends Service {
     @Override
     public void onCreate() {
         super.onCreate();
+        // Patch 114 (item 3): startForeground() FIRST thing in
+        // onCreate, not deferred to onStartCommand (the old code
+        // also left showNotification() unguarded there, so a
+        // throw crashed :black). The channel already exists:
+        // BlackBoxCore.doAttachBaseContext calls
+        // initNotificationManager() before starting this service.
+        if (BuildCompat.isOreo()) {
+            try {
+                showNotification();
+            } catch (Throwable t) {
+                foregroundFailed = true;
+                Log.e(TAG, "DaemonService: startForeground failed in onCreate; stopping self", t);
+                stopSelf();
+            }
+        }
     }
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
-        Intent innerIntent = new Intent(this, DaemonInnerService.class);
-        startService(innerIntent);
+        if (foregroundFailed) {
+            // Already stopping (onCreate). START_STICKY is
+            // preserved as the return value; the explicit
+            // stopSelf() wins over stickiness (sticky only
+            // recreates a service the SYSTEM killed).
+            stopSelf();
+            return START_STICKY;
+        }
+        try {
+            Intent innerIntent = new Intent(this, DaemonInnerService.class);
+            startService(innerIntent);
+        } catch (Throwable t) {
+            // The inner service only starts and stops itself
+            // (Patch 95); its failure must not take the daemon
+            // (or its foreground notification) down with it.
+            Log.e(TAG, "DaemonService: DaemonInnerService start failed", t);
+        }
         if (BuildCompat.isOreo()) {
-            showNotification();
+            try {
+                // Idempotent re-assert (same NOTIFY_ID), as in
+                // MainKeepAliveService.
+                showNotification();
+            } catch (Throwable t) {
+                Log.e(TAG, "DaemonService: startForeground failed; stopping self", t);
+                foregroundFailed = true;
+                stopSelf();
+            }
         }
         return START_STICKY;
     }

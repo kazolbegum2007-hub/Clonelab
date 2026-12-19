@@ -34,6 +34,65 @@ class App : Application() {
         fun isAttached(): Boolean {
             return mContext != null
         }
+
+        // Patch 114 (item 5): install-once guard for the crash
+        // recorder below. attachBaseContext runs once per
+        // process, but the guard makes a hypothetical second
+        // call harmless instead of chaining the recorder to
+        // itself (which would double-write every crash).
+        @Volatile
+        private var crashRecorderInstalled = false
+    }
+
+    /**
+     * Patch 114 (item 5): crash recorder, installed from
+     * attachBaseContext (was: onCreate) so a crash inside
+     * AppManager.doAttachBaseContext / BlackBoxCore attach —
+     * before onCreate ever runs — is still recorded. Writes the
+     * stack to the diagnostics diary via AppLogger.failure
+     * (appendText open/write/close, so the line is on disk when
+     * the call returns), then ALWAYS chains to the previous
+     * handler in a finally: the crash is never swallowed, and a
+     * failure inside the recorder itself cannot suppress the
+     * system's handler. If there is no previous handler (not
+     * expected — RuntimeInit always installs one), the process
+     * is killed explicitly rather than left running after an
+     * uncaught exception. In clone processes BActivityThread
+     * later installs Bcore's CrashHandler on top of this one;
+     * its chain reaches this recorder, then the system handler.
+     * Never throws.
+     */
+    private fun installCrashRecorder() {
+        try {
+            if (crashRecorderInstalled) return
+            crashRecorderInstalled = true
+            val previousHandler = Thread.getDefaultUncaughtExceptionHandler()
+            Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+                try {
+                    AppLogger.failure("UNCAUGHT_EXCEPTION", "Uncaught exception on thread ${thread.name}", throwable)
+                } catch (ignored: Throwable) {
+                    // The recorder must never break the chain below.
+                } finally {
+                    if (previousHandler != null) {
+                        previousHandler.uncaughtException(thread, throwable)
+                    } else {
+                        // No system handler to chain to: do not
+                        // swallow — end the process the way the
+                        // default handler would have.
+                        try {
+                            throwable.printStackTrace()
+                        } catch (ignored: Throwable) {
+                        }
+                        android.os.Process.killProcess(android.os.Process.myPid())
+                        System.exit(10)
+                    }
+                }
+            }
+        } catch (ignored: Throwable) {
+            // Installing the recorder must never break startup;
+            // the system handler stays in place.
+            crashRecorderInstalled = false
+        }
     }
 
     override fun attachBaseContext(base: Context?) {
@@ -44,6 +103,10 @@ class App : Application() {
         super.attachBaseContext(base)
         mContext = base
         AppLogger.initialize(base)
+        // Patch 114 (item 5): record crashes from here on,
+        // including inside doAttachBaseContext below. After
+        // AppLogger.initialize so the diary file/context exist.
+        installCrashRecorder()
         AppLogger.info("LIFECYCLE", "attachBaseContext completed")
         AppManager.doAttachBaseContext(base)
 
@@ -51,11 +114,12 @@ class App : Application() {
 
     override fun onCreate() {
         super.onCreate()
-        val previousHandler = Thread.getDefaultUncaughtExceptionHandler()
-        Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
-            AppLogger.failure("UNCAUGHT_EXCEPTION", "Uncaught exception on thread ${thread.name}", throwable)
-            previousHandler?.uncaughtException(thread, throwable)
-        }
+        // Patch 114 (item 5): the uncaught-exception recorder
+        // moved to attachBaseContext (installCrashRecorder) so
+        // attach-time crashes are recorded too. This call is a
+        // no-op when attach already installed it; it only covers
+        // a path where attachBaseContext got a null base.
+        installCrashRecorder()
         try {
             AppManager.doOnCreate(getContext())
             AppLogger.success("STARTUP", "AppManager initialization completed")
@@ -96,6 +160,15 @@ class App : Application() {
         // It does NOT recover from a PEM force-stop (nothing can —
         // force-stop cancels alarms and jobs); see
         // CloneSessionWatchdog.kt.
-        CloneSessionWatchdog.arm(this)
+        // Patch 114 (item 4): cold-start lighten — arm after a
+        // 30 s grace instead of synchronously in onCreate. The
+        // WorkManager enqueue + exact-alarm set are not needed
+        // for the first frame (the alarm/worker only check every
+        // 15 min, and only act while a clone runs; no clone can
+        // be running seconds after a cold start of main).
+        // armDeferred falls back to immediate arm() on any
+        // failure, and BlackWatchdog's tick still calls arm()
+        // directly while a clone runs.
+        CloneSessionWatchdog.armDeferred(this)
     }
 }

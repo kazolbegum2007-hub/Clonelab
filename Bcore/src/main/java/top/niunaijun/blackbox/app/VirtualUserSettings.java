@@ -44,6 +44,18 @@ import top.niunaijun.blackbox.utils.Md5Utils;
  * record exists for that user. Until then the userId defaults to 0
  * and hasProfile() is false (meaning: no profile — hooks pass through
  * to the real value, as before).
+ *
+ * Patch 114 item 2: {@link #isProfileLoaded()} is a separate flag —
+ * false from process start and after every {@link #clear()}, set true
+ * only when applyUserProfile has FINISHED seeding the holder. It is
+ * not hasProfile(): a user with no Settings record still finishes
+ * loading (hasProfile false, profileLoaded true), so post-load hooks
+ * keep serving the per-user derived fakes exactly as before. Only a
+ * hook that runs before applyUserProfile finished sees
+ * profileLoaded false; IConnectivityManagerProxy uses it to null the
+ * transport WifiInfo instead of deriving an "XX-..." SSID from the
+ * still-empty holder (which both leaked a clone tell and disagreed
+ * with the profile SSID served moments later).
  */
 public class VirtualUserSettings {
     private static volatile String sLocaleTag;
@@ -126,6 +138,11 @@ public class VirtualUserSettings {
     private static volatile Integer sScreenDensityDpi;
     private static volatile int sUserId = 0;
     private static volatile boolean sHasProfile = false;
+    // Patch 114 item 2: true only after applyUserProfile finished
+    // seeding this holder (see the class comment). Volatile like
+    // every holder field: hooks read it on binder/app threads while
+    // applyUserProfile writes it on the startup thread.
+    private static volatile boolean sProfileLoaded = false;
 
     /**
      * The virtual user this process is running as. Called by
@@ -155,6 +172,26 @@ public class VirtualUserSettings {
 
     public static boolean hasProfile() {
         return sHasProfile;
+    }
+
+    /**
+     * Patch 114 item 2: mark that applyUserProfile finished seeding
+     * this holder for the current user. Called once, as the last
+     * step of BlackBoxLoader.applyUserProfile; clear() resets it, so
+     * a recycled process that is re-seeded for another user reports
+     * not-loaded again until that seeding finishes. If seeding throws
+     * part-way the flag stays false for the life of the process and
+     * the transport-WifiInfo scrub nulls the info instead of serving
+     * values derived from a half-seeded holder — connectivity is
+     * untouched, only the WifiInfo detail is absent.
+     */
+    public static void setProfileLoaded(boolean profileLoaded) {
+        sProfileLoaded = profileLoaded;
+    }
+
+    /** True iff applyUserProfile finished seeding this holder. */
+    public static boolean isProfileLoaded() {
+        return sProfileLoaded;
     }
 
     public static void setLocaleTag(String tag) {
@@ -1067,6 +1104,10 @@ public class VirtualUserSettings {
         sScreenDensityDpi = null;
         sUserId = 0;
         sHasProfile = false;
+        // Patch 114 item 2: a cleared holder is not loaded — a
+        // recycled process must re-finish applyUserProfile before
+        // hooks serve profile-derived transport WifiInfo again.
+        sProfileLoaded = false;
     }
 
     /**
@@ -1501,10 +1542,15 @@ public class VirtualUserSettings {
      * The country code is the profile country (upper-cased), or
      * "XX" when no country is set — so the pattern is visibly
      * country-derived — and the 4 hex chars come from
-     * MD5("scan-ssid:" + userId + ":" + index + ":" + hostPkg), so
-     * two users in the same country still get different SSIDs.
-     * Never a bare generic constant shared by all users, never a
-     * real nearby network.
+     * MD5("scan-ssid:" + userId + ":" + index + ":" + hostPkg
+     * + profileSeedSuffixP114()), so two users in the same country
+     * still get different SSIDs, and regenerating the profile
+     * Android ID (or changing the model) re-rolls the Cafe/Guest
+     * suffixes with the rest of the persona (Patch 114 item 1;
+     * before it the suffixes were keyed on userId only and survived
+     * an identity regeneration unchanged, linking the old and new
+     * personas). Never a bare generic constant shared by all users,
+     * never a real nearby network.
      */
     public static List<String> fakeScanSsids() {
         String cc = sCountryCode != null && !sCountryCode.isEmpty()
@@ -1525,9 +1571,44 @@ public class VirtualUserSettings {
         return out;
     }
 
+    /**
+     * Patch 114 item 1: per-profile entropy suffix for the scan /
+     * Bluetooth derivations below, following the identitySeedP110
+     * pattern (profile Android ID + effective model, so an identity
+     * regeneration or a model change re-rolls the value while the
+     * same profile is stable across restarts).
+     *
+     * Deliberately NOT identitySeedP110 itself: that seed uses
+     * effectiveAndroidId(), which derives an ID from userId+hostPkg
+     * when the profile Android ID is unset — appending it here would
+     * change every existing unset-profile user's BSSID / bonded-BT
+     * address / scan SSIDs for no benefit. Instead, an unset (null
+     * or empty — the same test effectiveAndroidId applies) profile
+     * Android ID returns "", so the seed string is byte-identical
+     * to the pre-Patch-114 seed and those users keep exactly the
+     * values they already report. A set Android ID returns
+     * ":<androidId>:<effectiveModel>"; callers keep their existing
+     * namespace + userId (+ index) + hostPkg seed in front of it, so
+     * users who share a hand-typed Android ID still differ by
+     * userId, and the three derivations still differ by namespace.
+     *
+     * Display = delivery: clone processes get sAndroidId/sModel from
+     * BlackBoxLoader.applyUserProfile; Diagnostics
+     * (LogsActivity.buildIdentityText / buildPersonaCheckText) seeds
+     * the same two fields before reading these getters.
+     */
+    private static String profileSeedSuffixP114() {
+        String androidId = sAndroidId;
+        if (androidId == null || androidId.isEmpty()) {
+            return "";
+        }
+        String model = effectiveModel();
+        return ":" + androidId + ":" + (model == null ? "" : model);
+    }
+
     private static String scanHex(int index) {
         String md5 = Md5Utils.md5("scan-ssid:" + sUserId + ":" + index + ":"
-                + BlackBoxCore.getHostPkg());
+                + BlackBoxCore.getHostPkg() + profileSeedSuffixP114());
         if (md5 == null || md5.length() < 4) {
             return "0000";
         }
@@ -1549,14 +1630,20 @@ public class VirtualUserSettings {
     /**
      * The fake BSSID for one fake scan result: a locally-administered
      * unicast MAC derived deterministically from userId + index
-     * (seed "scan-bssid:"), so it is stable per user, different for
-     * every user and every index, and never the Wi-Fi MAC (a
-     * different seed; equality is checked and the last byte flipped
-     * if it ever collides). Never a real router's BSSID.
+     * (seed "scan-bssid:" + userId + index + hostPkg
+     * + profileSeedSuffixP114(), Patch 114 item 1), so it is stable
+     * per user/profile, different for every user and every index,
+     * re-rolls when the profile Android ID is regenerated or the
+     * model changes, and is never the Wi-Fi MAC (a different seed;
+     * equality is checked and the last byte flipped if it ever
+     * collides). With no profile Android ID set the seed — and so
+     * the BSSID — is exactly the pre-Patch-114 value. Never a real
+     * router's BSSID.
      */
     public static String fakeScanBssid(int index) {
         byte[] bytes = derivedMacBytesForSeed("scan-bssid:" + sUserId + ":"
-                + index + ":" + BlackBoxCore.getHostPkg());
+                + index + ":" + BlackBoxCore.getHostPkg()
+                + profileSeedSuffixP114());
         String mac = macBytesToString(bytes);
         if (mac.equalsIgnoreCase(effectiveMacAddress())) {
             bytes[5] = (byte) (bytes[5] ^ 0x01);
@@ -1568,14 +1655,18 @@ public class VirtualUserSettings {
     /**
      * The fake bonded Bluetooth device address: a locally-administered
      * unicast MAC derived deterministically from the userId (seed
-     * "bonded-bt:"), stable per user and different for every user.
-     * It is never the Wi-Fi MAC and never any fake scan BSSID (the
-     * last byte is bumped until it differs from all of them).
-     * Never a real device's address.
+     * "bonded-bt:" + userId + hostPkg + profileSeedSuffixP114(),
+     * Patch 114 item 1), stable per user/profile, different for
+     * every user, and re-rolled when the profile Android ID is
+     * regenerated or the model changes. With no profile Android ID
+     * set the seed — and so the address — is exactly the
+     * pre-Patch-114 value. It is never the Wi-Fi MAC and never any
+     * fake scan BSSID (the last byte is bumped until it differs
+     * from all of them). Never a real device's address.
      */
     public static String fakeBondedBtAddress() {
         byte[] bytes = derivedMacBytesForSeed("bonded-bt:" + sUserId + ":"
-                + BlackBoxCore.getHostPkg());
+                + BlackBoxCore.getHostPkg() + profileSeedSuffixP114());
         for (int guard = 0; guard < 8; guard++) {
             String mac = macBytesToString(bytes);
             boolean clash = mac.equalsIgnoreCase(effectiveMacAddress());

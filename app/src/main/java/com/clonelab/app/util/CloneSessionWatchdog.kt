@@ -7,6 +7,8 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.Process
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.PeriodicWorkRequestBuilder
@@ -65,6 +67,47 @@ object CloneSessionWatchdog {
 
     @Volatile private var workEnqueued = false
     @Volatile private var alarmArmed = false
+    /** Patch 114 (item 4): a deferred arm is already scheduled. */
+    @Volatile private var armScheduled = false
+
+    /**
+     * Patch 114 (item 4, cold-start lighten): arm after a 30 s
+     * grace instead of synchronously during App.onCreate. The
+     * WorkManager enqueue (binder + its own init) and the
+     * exact-alarm set do no work the first frame needs: both
+     * layers check only every 15 min and act only while a clone
+     * runs, and no clone is running in the first seconds of a
+     * cold main-process start. There is no decorView here (this
+     * is armed from Application.onCreate; MainActivity has no
+     * enqueue site, and a clone-shortcut launch may never show
+     * MainActivity), so a main-looper delay is the fail-open
+     * form of "after first frame": 30 s is far past first frame
+     * and still far inside the first 15-min check window.
+     * Idempotent; any failure falls back to immediate arm().
+     * The warm path is untouched: BlackWatchdog's tick calls
+     * arm() directly while a clone runs, so restart logic and
+     * re-arming after the alarm chain ends are unchanged.
+     * Never throws.
+     */
+    fun armDeferred(context: Context) {
+        try {
+            if (workEnqueued && alarmArmed) return
+            if (armScheduled) return
+            armScheduled = true
+            val appContext = context.applicationContext
+            Handler(Looper.getMainLooper()).postDelayed({
+                armScheduled = false
+                arm(appContext)
+            }, 30000L)
+        } catch (e: Throwable) {
+            armScheduled = false
+            // Fail open: arm now rather than not at all.
+            try {
+                arm(context)
+            } catch (ignored: Throwable) {
+            }
+        }
+    }
 
     /**
      * Arms both layers. Safe to call from App.onCreate in any

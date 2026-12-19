@@ -557,6 +557,16 @@ class LogsActivity : AppCompatActivity() {
             // process.
             VirtualUserSettings.setLocationLatitude(s.locationLatitude)
             VirtualUserSettings.setLocationLongitude(s.locationLongitude)
+            // Patch 114 item 1: seed the profile Android ID too.
+            // The scan SSIDs/BSSIDs and the bonded-BT address now
+            // derive from it (profileSeedSuffixP114) when it is set,
+            // exactly as in a clone process; without this seed the
+            // lines below showed the unset-profile values while
+            // clones reported the profile-seeded ones
+            // (display != delivery). Seeded every iteration, null
+            // included, so one user's ID never leaks into the next
+            // user's lines.
+            VirtualUserSettings.setAndroidId(s.androidId)
             // Patch 33: seed the remaining holder fields BlackBoxLoader
             // also seeds per clone process (UA override, Widevine,
             // proxy host/port/type/country, device name, screen), so
@@ -930,9 +940,10 @@ class LogsActivity : AppCompatActivity() {
      * buildIdentityText: loop over users, seed the holder exactly what
      * BlackBoxLoader does per clone process, read through the same
      * effective* getters the hooks use. The holder is seeded with the
-     * FULL buildIdentityText block PLUS setAndroidId/setImei/setMeid:
+     * FULL buildIdentityText block PLUS setImei/setMeid (both blocks
+     * seed setAndroidId since Patch 114 item 1):
      * PersonaConsistency uses only no-arg getters, so without those
-     * three seeds it would read derived values instead of the stored
+     * seeds it would read derived values instead of the stored
      * profile values. Proxy credentials are deliberately NOT seeded
      * (same rule as buildIdentityText). No getString() calls in here:
      * the export thread calls this too. Cross-user values are collected
@@ -1014,12 +1025,14 @@ class LogsActivity : AppCompatActivity() {
             VirtualUserSettings.setScreenWidth(s.screenWidth)
             VirtualUserSettings.setScreenHeight(s.screenHeight)
             VirtualUserSettings.setScreenDensityDpi(s.screenDensityDpi)
-            // Patch 33: three more seeds buildIdentityText does not
+            // Patch 33: two more seeds buildIdentityText does not
             // need — it passes these stored values explicitly through
             // two-arg effective* calls, but PersonaConsistency only
             // calls the no-arg getters, so without these the check
             // would compare derived values against derived values.
-            // BlackBoxLoader seeds the same three at clone start.
+            // BlackBoxLoader seeds the same values at clone start.
+            // (setAndroidId is seeded by both blocks since Patch 114
+            // item 1 — the scan/BT derivations read it.)
             VirtualUserSettings.setAndroidId(s.androidId)
             VirtualUserSettings.setImei(s.imei)
             VirtualUserSettings.setMeid(s.meid)

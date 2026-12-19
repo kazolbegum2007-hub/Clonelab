@@ -204,6 +204,8 @@ object LogcatTee {
     @Volatile private var teeGeneration = 0
     /** Patch 107: true while the tee is paused by the Settings toggle (clone in foreground). */
     @Volatile private var teePaused = false
+    /** Patch 114 (item 6): the pause-suppression line was already logged for this clone session. */
+    @Volatile private var pauseSuppressedLogged = false
     /** Patch 107: set by the watchdog before destroying a child for a pause; the attempt then reports reason "paused". */
     @Volatile private var pausedDestroyIssued = false
     /** Patch 107: application context, kept so the watchdog thread can read the toggle and check for a foreground clone. */
@@ -1038,7 +1040,29 @@ object LogcatTee {
         return try {
             val disabled = PreferenceManager.getDefaultSharedPreferences(context)
                     .getBoolean(PREF_KEY_TEE_DISABLE_DURING_CLONE, true)
-            disabled && isCloneRunning(context)
+            if (!disabled || !isCloneRunning(context)) {
+                pauseSuppressedLogged = false
+                return false
+            }
+            // Patch 114 (item 6): Diagnostics ON means the user is
+            // actively debugging — pausing the diary exactly
+            // while a clone is in the foreground then deletes the
+            // very crash window the diary exists to capture (the
+            // tee only runs at all when Diagnostics is ON, so the
+            // Patch 107 pause made a Diagnostics session record
+            // everything EXCEPT the clone session). While
+            // Diagnostics is ON the pause is not effective; the
+            // toggle still governs if the tee ever runs with
+            // Diagnostics OFF. Logged once per clone session, not
+            // per 10 s watchdog poll.
+            if (isDiagnosticsEnabled(context)) {
+                if (!pauseSuppressedLogged) {
+                    pauseSuppressedLogged = true
+                    AppLogger.info("LOGCAT_TEE", "Patch114 logcat tee NOT paused during clone session: Diagnostics is ON (pause toggle overridden while debugging)")
+                }
+                return false
+            }
+            true
         } catch (e: Throwable) {
             false
         }

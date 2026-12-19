@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Patch 114 item 8: one-tap Stop button face — red circle, white square.
+     Vector (not the ⏹ glyph) so it renders identically on every font. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+        android:width="24dp"
+        android:height="24dp"
+        android:viewportWidth="24"
+        android:viewportHeight="24">
+    <path
+            android:fillColor="#D32F2F"
+            android:pathData="M12,2a10,10 0,1 1,0 20a10,10 0,1 1,0 -20" />
+    <path
+            android:fillColor="#FFFFFFFF"
+            android:pathData="M8.5,8.5h7v7h-7z" />
+</vector>

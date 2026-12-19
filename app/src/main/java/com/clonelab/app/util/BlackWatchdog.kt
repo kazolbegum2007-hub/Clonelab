@@ -72,6 +72,23 @@ object BlackWatchdog {
     /** Patch 107 (Rank 1 — Quiet Host): was 30000L. The DeathRecipient fast path still fires in milliseconds; only the retry backstop slows down. */
     private const val WATCHDOG_INTERVAL_MS = 120000L
     private const val RELINK_DELAY_MS = 2000L
+    /**
+     * Patch 114 (item 4, cold-start lighten): grace before the
+     * first DeathRecipient link. The tick already waits
+     * WATCHDOG_INTERVAL_MS (120 s); the only cold-start cost was
+     * linkDeathRecipient() running synchronously inside
+     * App.onCreate (a getService binder round-trip to :black,
+     * which may itself still be starting). Deferring the first
+     * link by 30 s keeps it off the cold-start path. Restart
+     * logic is not weakened in any window that matters: a
+     * :black death inside the grace is still caught by the
+     * 120 s tick backstop and by recheckNow() on foreground,
+     * and no clone is running yet in the first seconds of a
+     * cold main start (the tick only acts while a clone runs).
+     * Every later link (tick, recheckNow, binderDied re-link)
+     * is immediate, exactly as before.
+     */
+    private const val INITIAL_LINK_GRACE_MS = 30000L
 
     private val handler = Handler(Looper.getMainLooper())
     private var appContext: Context? = null
@@ -156,10 +173,15 @@ object BlackWatchdog {
             appContext = context.applicationContext
             running = true
             deathToastShown = false
-            // Patch 101: link the fast path at once, so a :black
-            // death any time after startup is caught in
-            // milliseconds instead of at the next 120 s tick.
-            linkDeathRecipient()
+            // Patch 101: link the fast path so a :black death is
+            // caught in milliseconds instead of at the next
+            // 120 s tick. Patch 114 (item 4): the FIRST link is
+            // deferred by INITIAL_LINK_GRACE_MS (cold-start
+            // lighten, see the constant); guarded by `running`
+            // so a stop() inside the grace cancels it in effect.
+            handler.postDelayed({
+                if (running) linkDeathRecipient()
+            }, INITIAL_LINK_GRACE_MS)
             handler.postDelayed(tickRunnable, WATCHDOG_INTERVAL_MS)
         } catch (e: Throwable) {
             // Never let watchdog startup break app startup.

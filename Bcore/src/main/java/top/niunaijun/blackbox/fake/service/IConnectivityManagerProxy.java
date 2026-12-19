@@ -644,6 +644,20 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
      * Patch111NetworkCallbackHook (WifiInfo/LinkProperties
      * getter hooks — registration and unregistration are never
      * touched, so callback matching cannot break).
+     *
+     * Patch 114 item 2: this proxy can answer before
+     * BlackBoxLoader.applyUserProfile has seeded the holder (hooks
+     * are installed before beforeCreateApplication runs it). The
+     * scrub then derived its SSID/BSSID/MAC from the empty holder —
+     * an "XX-Home-...." SSID for user 0 — a clone tell that also
+     * contradicted the profile values served moments later. While
+     * VirtualUserSettings.isProfileLoaded() is false the transport
+     * info is nulled instead: no real SSID/BSSID leaks, no derived
+     * placeholder is invented, and the capabilities themselves
+     * (transports, bandwidth, validation) are returned untouched,
+     * so connectivity behaviour does not change. Fail-open: if the
+     * reflective null itself fails, the result is returned as-is
+     * with an ERROR audit line — never a throw into the caller.
      */
     private static Object scrubNetworkCapabilities(Object result) {
         if (!(result instanceof NetworkCapabilities)) {
@@ -660,6 +674,18 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
             return result;
         }
         if (!(transport instanceof WifiInfo)) {
+            return result;
+        }
+        if (!VirtualUserSettings.isProfileLoaded()) {
+            // Patch 114 item 2: profile not applied yet — null the
+            // transport info rather than scrubbing it with values
+            // derived from the empty holder (XX SSID, user-0 BSSID).
+            boolean nulled = nullTransportInfo(caps);
+            HookAudit.recordPine(
+                    "IConnectivityManagerProxy.getNetworkCapabilities",
+                    nulled ? "EMPTY" : "ERROR",
+                    nulled ? "transport WifiInfo nulled (profile not loaded yet)"
+                            : "transport WifiInfo null failed (profile not loaded yet)");
             return result;
         }
         try {
@@ -695,18 +721,31 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
                     "PROFILE", "transport WifiInfo scrubbed ssid=" + ssid);
         } catch (Throwable t) {
             Log.w(TAG, "Failed to scrub transport WifiInfo", t);
-            try {
-                Method setTransportInfo = NetworkCapabilities.class
-                        .getDeclaredMethod("setTransportInfo", Object.class);
-                setTransportInfo.setAccessible(true);
-                setTransportInfo.invoke(caps, new Object[]{null});
-            } catch (Throwable ignored) {
-            }
+            nullTransportInfo(caps);
             HookAudit.recordPine(
                     "IConnectivityManagerProxy.getNetworkCapabilities",
                     "ERROR", "transport WifiInfo scrub failed: " + t);
         }
         return result;
+    }
+
+    /**
+     * Null NetworkCapabilities' transport info by reflection (the
+     * setter is hidden API). True when the null was applied. Never
+     * throws: a failure leaves the transport info as it was and the
+     * caller still returns the capabilities (fail-open — the audit
+     * line at the call site records the failure).
+     */
+    private static boolean nullTransportInfo(NetworkCapabilities caps) {
+        try {
+            Method setTransportInfo = NetworkCapabilities.class
+                    .getDeclaredMethod("setTransportInfo", Object.class);
+            setTransportInfo.setAccessible(true);
+            setTransportInfo.invoke(caps, new Object[]{null});
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        }
     }
 
     /**

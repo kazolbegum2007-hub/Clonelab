@@ -30,6 +30,22 @@
                 app:text="XP"
                 app:text_color="@color/white"
                 app:text_size="8sp" />
+
+        <!-- Patch 114 item 8: one-tap Stop, top-end corner overlay.
+             GONE unless the clone is running (AppsAdapter binds it);
+             clickable child, so a tap here never reaches the tile
+             launch listener. 24dp touch target, 20dp drawn face. -->
+        <ImageButton
+                android:id="@+id/stopButton"
+                android:layout_width="24dp"
+                android:layout_height="24dp"
+                android:layout_gravity="top|end"
+                android:background="@android:color/transparent"
+                android:contentDescription="@string/app_stop"
+                android:padding="2dp"
+                android:scaleType="fitCenter"
+                android:src="@drawable/ic_stop_button"
+                android:visibility="gone" />
     </FrameLayout>
 
     <TextView
