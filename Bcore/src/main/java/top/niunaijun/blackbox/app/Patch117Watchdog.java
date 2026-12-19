@@ -13,59 +13,83 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.FileReader;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.IdentityHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.concurrent.locks.ReentrantLock;
 
 import top.niunaijun.blackbox.BlackBoxCore;
 
 /**
- * Patch 117: ANR watchdog + cold-start stage marks + low-frequency
- * session sampler, for the clone (guest) process.
+ * Patch 117 ANR watchdog, upgraded in Patch 118 to all-thread stall
+ * dumps. Class name, flag file (patch117.enabled) and log file
+ * (filesDir/diagnostics/patch117-anr.log) are deliberately KEPT from
+ * Patch 117 so the Diagnostics toggle sync, the export section and
+ * old exports stay readable; new lines carry a Patch118 prefix and
+ * the old Patch117 markers are retained where they already existed.
  *
- * Why: Patch 116 sessions on the vivo Y17s still froze 6.5-7.5 s on
- * the main thread and cold display took 39-52 s, but no log captured
- * WHERE the main thread was stuck. This class answers that next time:
+ * Why Patch 118: the Patch 117 watchdog proved the guest main thread
+ * parks inside Mako's background_downloader Flutter plugin
+ * (BDPlugin MethodChannel handler) for most of a 40 s+ cold open and
+ * during ANR stalls, but a main-thread stack alone cannot say WHAT
+ * it waits for: the lock/future/DB owner is another thread. So at
+ * ~2 s and again at ~4 s of heartbeat stall this now dumps ALL Java
+ * threads (Thread.getAllStackTraces, Java only, no native frames),
+ * main first, then candidate threads (BLOCKED, or carrying
+ * background_downloader / MethodChannel / Flutter / WorkManager /
+ * Room / SQLite frames), then the rest, each with name/id/state/
+ * priority/daemon and a capped stack. A header classifies the main
+ * thread wait kind from its top frames (park / wait / join / latch /
+ * future-get / binder / sqlite / io / monitor / cpu) and lists
+ * candidate threads with their top frame. That classification is a
+ * heuristic label, NOT proof of the lock owner: Android has no
+ * ThreadMXBean lock-owner API, so ownership must be read from the
+ * candidate stacks themselves (2 s vs 4 s comparison included via
+ * mainTopSameAsFirstDump).
  *
- * - A heartbeat runnable on the main looper stamps a volatile clock
- *   once per second (one trivial postDelayed chain; if the main
- *   thread blocks, exactly one heartbeat stays queued, never a pile).
- * - One daemon thread (below-normal priority) checks the heartbeat
- *   age every 500 ms. At ~2 s and again at ~4 s of stall it dumps
- *   the main thread stack. Same stack twice = blocked (lock / IO /
- *   binder wait); changing stack = CPU-busy. A recovery line records
- *   the total stall length when the heartbeat resumes.
- * - Dumps go DIRECTLY to filesDir/diagnostics/patch117-anr.log
- *   (append, 512 KB rotation to .1) and to logcat at ERROR with the
- *   "Patch117 ANR-WATCHDOG" marker. Direct file write is deliberate:
- *   Patch 117 also pauses the logcat tee during clone foreground
- *   even with Diagnostics ON, so the diary alone would lose the
- *   stack; this file does not depend on the tee. The Diagnostics
- *   export carries it as its own section.
- * - mark(stage) records cold-start stage timestamps (initProcess,
- *   bind, hooks installed, providers, Application.onCreate done,
- *   launch swap, renderer service) with elapsed + delta-from-first,
- *   so the next cold log shows which stage ate the 39-52 s.
- * - Every 60 s the daemon thread samples own-process PSS, Java heap,
- *   thread count and /proc/self/stat CPU ticks into the same file
- *   (file only, never logcat). Own process only; no other process
- *   is inspected.
+ * MethodChannel method/channel name is NOT captured: the method name
+ * is message data, not stack data, and capturing it would need a
+ * Pine hook on guest-dex Flutter classes (no class-load hook exists
+ * in CloneLab; forcing the guest class load or decoding the channel
+ * ByteBuffer on the main thread adds hot-path own code and risks
+ * altering plugin behaviour). The dump instead records channelHint:
+ * the MethodChannel / BDPlugin / background_downloader frame classes
+ * present in the main stack.
  *
- * Gating: the app module mirrors the Settings Diagnostics toggle
- * into filesDir/diagnostics/patch117.enabled ("1"/"0") on main
- * process start and on every toggle change; this class re-reads it
- * at most every 10 s on the watchdog thread. Absent file = ON
- * (fail-open capture: a clone launched before the main process ever
- * synced must still record its first freeze; the sync writes "0"
- * explicitly when Diagnostics is OFF, so OFF is honoured from the
- * first main-process start after this patch). Turning Diagnostics
- * ON mid-session arms the watchdog within ~10 s; OFF disarms dumps,
- * marks and sampling (the 1 s heartbeat stamp keeps running so
- * re-arming is instant and stall age stays truthful).
+ * Cost bounds so the dump cannot worsen the freeze it measures:
+ * - Runs only on the below-normal-priority watchdog daemon thread,
+ *   never on main; the 1 s heartbeat is still one volatile write.
+ * - At most 2 dumps per stall episode (2 s + 4 s), full all-thread
+ *   episodes rate-limited to one per 60 s and 20 per process;
+ *   episodes inside the window fall back to the Patch 117 main-only
+ *   dump and say so (rateLimited=1). Cold-open first stall is
+ *   always a full episode.
+ * - Per dump caps: 140 threads, 80 main frames, 28 frames for other
+ *   threads, ~200 KB block, 512 KB file rotation (unchanged).
+ *   Truncation drops least-interesting threads first and records
+ *   the omitted count; main + candidates are written first.
+ * - Logcat copy is header + candidates + main top frames only, so
+ *   logd is not flooded during a freeze; the full dump is file-only.
+ * - The dump string is built WITHOUT holding the file lock; the
+ *   lock is held only for one append write. mark() (called on main)
+ *   uses tryLock and drops its file line if a dump write is in
+ *   progress (its logcat line already went out), so main can never
+ *   block behind watchdog file IO (priority-inversion guard).
+ * - Diagnostics-gated exactly as Patch 117 (flag file re-read every
+ *   10 s, absent = ON fail-open, explicit "0" = OFF).
  *
- * Cost: 1 heartbeat/sec on main (a volatile write + repost), 2 age
- * checks/sec on a daemon thread, one small flag-file read per 10 s,
- * one sampler line per 60 s. No polling of other processes, no
- * hooks, no identity values touched. Everything is wrapped in
- * try/catch(Throwable): instrumentation must never break the clone,
- * a call, video, or the Task page.
+ * Privacy: stacks are class/method/file:line only, no arguments, no
+ * message data; thread names are included (they can contain a
+ * package or feature name). Local diagnostics file + user-exported
+ * Diagnostics section only, same as Patch 117.
+ *
+ * Everything is wrapped in try/catch(Throwable): instrumentation
+ * must never break the clone, a call, video, or the Task page.
+ * Identity values are not touched; no hooks are installed.
  */
 public final class Patch117Watchdog {
 
@@ -80,9 +104,14 @@ public final class Patch117Watchdog {
     private static final long SAMPLE_MS = 60_000L;
     private static final long FLAG_POLL_MS = 10_000L;
     private static final int MAX_FRAMES_FILE = 80;
-    private static final int MAX_FRAMES_LOG = 40;
+    private static final int MAX_FRAMES_OTHER = 28;
+    private static final int MAX_THREADS = 140;
+    private static final int MAX_CANDIDATES_LISTED = 12;
+    private static final int MAX_BLOCK_CHARS = 200_000;
+    private static final long FULL_EPISODE_MIN_GAP_MS = 60_000L;
+    private static final int MAX_FULL_EPISODES = 20;
 
-    private static final Object sFileLock = new Object();
+    private static final ReentrantLock sFileLock = new ReentrantLock();
     private static volatile boolean sStarted = false;
     private static volatile boolean sEnabled = true;
     private static volatile long sFlagReadMs = 0L;
@@ -90,6 +119,9 @@ public final class Patch117Watchdog {
     private static volatile long sFirstMarkMs = 0L;
     private static volatile String sPkg = "?";
     private static volatile String sProcess = "?";
+    // Top main frame of this episode's first dump, for the 2s/4s
+    // same-stack comparison. Watchdog thread only.
+    private static String sEpisodeMainTop = null;
 
     private Patch117Watchdog() {
     }
@@ -146,7 +178,8 @@ public final class Patch117Watchdog {
 
     /**
      * Cold-start stage timestamp. Few calls per launch, each one
-     * small append + one logcat line, only while enabled. Never throws.
+     * small append + one logcat line, only while enabled. Never
+     * throws, and never blocks main behind a dump write (tryLock).
      */
     public static void mark(String stage) {
         try {
@@ -164,7 +197,7 @@ public final class Patch117Watchdog {
                     + " deltaFromFirstMs=" + (now - sFirstMarkMs)
                     + " wallMs=" + System.currentTimeMillis();
             Log.i(TAG, line);
-            appendLine(line);
+            appendLine(line, false);
         } catch (Throwable ignored) {
             // Never throw out of instrumentation.
         }
@@ -173,7 +206,11 @@ public final class Patch117Watchdog {
     private static void loop() {
         boolean dumped1 = false;
         boolean dumped2 = false;
+        boolean episodeFull = false;
         long stallStartBeatMs = 0L;
+        long stallCpuTicksStart = -1L;
+        long lastFullEpisodeMs = 0L;
+        int fullEpisodes = 0;
         long lastSampleMs = SystemClock.elapsedRealtime();
         long lastCpuTicks = cpuTicks();
         while (true) {
@@ -188,14 +225,26 @@ public final class Patch117Watchdog {
                 if (age >= DUMP1_MS) {
                     if (stallStartBeatMs == 0L) {
                         stallStartBeatMs = sLastBeatMs;
+                        stallCpuTicksStart = cpuTicks();
+                        sEpisodeMainTop = null;
+                        // Rate limit decided once per episode, so
+                        // the 2 s and 4 s dumps are the same kind.
+                        episodeFull = sEnabled
+                                && fullEpisodes < MAX_FULL_EPISODES
+                                && (lastFullEpisodeMs == 0L
+                                    || now - lastFullEpisodeMs >= FULL_EPISODE_MIN_GAP_MS);
+                        if (episodeFull) {
+                            fullEpisodes++;
+                            lastFullEpisodeMs = now;
+                        }
                     }
                     if (sEnabled && !dumped1) {
                         dumped1 = true;
-                        dumpMainStack("2s", age);
+                        dumpStall("2s", age, episodeFull, stallCpuTicksStart);
                     }
                     if (sEnabled && !dumped2 && age >= DUMP2_MS) {
                         dumped2 = true;
-                        dumpMainStack("4s", age);
+                        dumpStall("4s", age, episodeFull, stallCpuTicksStart);
                     }
                 } else {
                     if (stallStartBeatMs != 0L && (dumped1 || dumped2)) {
@@ -203,13 +252,17 @@ public final class Patch117Watchdog {
                                 + " pid=" + Process.myPid()
                                 + " pkg=" + sPkg + " process=" + sProcess
                                 + " stallMs=" + (sLastBeatMs - stallStartBeatMs)
-                                + " wallMs=" + System.currentTimeMillis();
+                                + " wallMs=" + System.currentTimeMillis()
+                                + " Patch118 fullDump=" + (episodeFull ? "1" : "0");
                         Log.e(TAG, line);
-                        appendLine(line);
+                        appendLine(line, true);
                     }
                     dumped1 = false;
                     dumped2 = false;
+                    episodeFull = false;
                     stallStartBeatMs = 0L;
+                    stallCpuTicksStart = -1L;
+                    sEpisodeMainTop = null;
                 }
                 if (sEnabled && now - lastSampleMs >= SAMPLE_MS) {
                     long ticks = cpuTicks();
@@ -217,7 +270,7 @@ public final class Patch117Watchdog {
                             ? ticks - lastCpuTicks : -1L;
                     lastCpuTicks = ticks;
                     lastSampleMs = now;
-                    appendLine(sampleLine("SAMPLE", tickDelta));
+                    appendLine(sampleLine("SAMPLE", tickDelta, ticks, -1), true);
                 }
             } catch (Throwable ignored) {
                 // The watchdog must outlive its own failures; the
@@ -227,48 +280,390 @@ public final class Patch117Watchdog {
         }
     }
 
-    private static void dumpMainStack(String stage, long ageMs) {
+    /**
+     * One stall dump. full=true: all Java threads; full=false
+     * (rate-limited episode): Patch 117 main-only behaviour, labelled.
+     * Built lock-free on the watchdog thread; one append at the end.
+     */
+    private static void dumpStall(String stage, long ageMs, boolean full,
+                                  long stallCpuTicksStart) {
         try {
             Thread main = Looper.getMainLooper().getThread();
-            StackTraceElement[] frames = main.getStackTrace();
+            long ticksNow = cpuTicks();
+            long cpuDeltaStall = (ticksNow >= 0 && stallCpuTicksStart >= 0)
+                    ? ticksNow - stallCpuTicksStart : -1L;
+            Map<Thread, StackTraceElement[]> all = null;
+            if (full) {
+                try {
+                    all = Thread.getAllStackTraces();
+                } catch (Throwable ignored) {
+                    all = null; // fall back to main-only below
+                }
+            }
+            StackTraceElement[] mainFrames;
+            if (all != null && all.get(main) != null) {
+                mainFrames = all.get(main);
+            } else {
+                mainFrames = main.getStackTrace();
+            }
+            String mainTop = mainFrames.length > 0
+                    ? mainFrames[0].toString() : "(no frames)";
+            String sameAsFirst;
+            if (sEpisodeMainTop == null) {
+                sEpisodeMainTop = mainTop;
+                sameAsFirst = "first";
+            } else {
+                sameAsFirst = sEpisodeMainTop.equals(mainTop) ? "1" : "0";
+            }
+            int threadCount = all != null ? all.size() : -1;
+
             StringBuilder sb = new StringBuilder();
-            sb.append("Patch117 ANR-WATCHDOG stage=").append(stage)
+            sb.append("Patch118 ANR-WATCHDOG stage=").append(stage)
                     .append(" stallAgeMs=").append(ageMs)
                     .append(" pid=").append(Process.myPid())
                     .append(" pkg=").append(sPkg)
                     .append(" process=").append(sProcess)
                     .append(" mainState=").append(main.getState())
+                    .append(" fullDump=").append(all != null ? "1" : "0")
+                    .append(" rateLimited=").append(full ? "0" : "1")
+                    .append(" threads=").append(threadCount)
+                    .append(" mainTopSameAsFirstDump=").append(sameAsFirst)
+                    .append(" waitKind=").append(classifyWait(main, mainFrames))
+                    .append(" channelHint=").append(channelHint(mainFrames))
+                    .append(" methodName=not-captured")
+                    .append(" elapsedMs=").append(SystemClock.elapsedRealtime())
                     .append(" wallMs=").append(System.currentTimeMillis())
                     .append('\n');
-            sb.append(sampleLine("STALL-SAMPLE", -1L)).append('\n');
-            int n = Math.min(frames.length, MAX_FRAMES_FILE);
-            for (int i = 0; i < n; i++) {
-                sb.append("    at ").append(frames[i]).append('\n');
+            sb.append(sampleLine("STALL-SAMPLE", cpuDeltaStall, ticksNow, threadCount))
+                    .append('\n');
+            List<Thread> ordered = null;
+            if (all != null) {
+                ordered = orderedThreads(main, all);
+                sb.append(stateCounts(all)).append('\n');
+                appendCandidates(sb, main, all, ordered);
             }
-            if (frames.length > n) {
-                sb.append("    ... ").append(frames.length - n)
-                        .append(" more frames\n");
-            }
-            String block = sb.toString();
-            appendLine(block);
-            // Logcat copy (mylog / tee when running), frame-capped
-            // so one dump cannot flood logd.
-            StringBuilder logSb = new StringBuilder();
-            String[] lines = block.split("\n");
-            int logN = Math.min(lines.length, MAX_FRAMES_LOG + 2);
-            for (int i = 0; i < logN; i++) {
-                if (i > 0) {
-                    logSb.append('\n');
+            appendThread(sb, main, mainFrames, true, true);
+            int omitted = 0;
+            if (all != null) {
+                int written = 0;
+                for (int i = 0; i < ordered.size(); i++) {
+                    Thread t = ordered.get(i);
+                    if (t == main) {
+                        continue;
+                    }
+                    if (written >= MAX_THREADS || sb.length() > MAX_BLOCK_CHARS) {
+                        omitted++;
+                        continue;
+                    }
+                    written++;
+                    appendThread(sb, t, all.get(t), false, isCandidate(t, all.get(t)));
                 }
-                logSb.append(lines[i]);
+                if (omitted > 0) {
+                    sb.append("Patch118 omittedThreads=").append(omitted)
+                            .append(" (caps: ").append(MAX_THREADS)
+                            .append(" threads / ").append(MAX_BLOCK_CHARS)
+                            .append(" chars; main+candidates written first)\n");
+                }
             }
-            Log.e(TAG, logSb.toString());
+            sb.append("Patch118 END stage=").append(stage)
+                    .append(" wallMs=").append(System.currentTimeMillis())
+                    .append('\n');
+            appendLine(sb.toString(), true);
+            // Logcat copy: header + sample + candidates + main top
+            // frames only. The full all-thread dump is file-only so
+            // logd load cannot deepen the freeze.
+            Log.e(TAG, logcatSummary(sb.toString(), mainFrames));
         } catch (Throwable ignored) {
             // Fail-open.
         }
     }
 
-    private static String sampleLine(String kind, long cpuTickDelta) {
+    /** First lines of the block plus main top frames, frame-capped. */
+    private static String logcatSummary(String block, StackTraceElement[] mainFrames) {
+        StringBuilder logSb = new StringBuilder();
+        String[] lines = block.split("\n");
+        int head = Math.min(lines.length, 2 + MAX_CANDIDATES_LISTED + 1);
+        for (int i = 0; i < head; i++) {
+            // Stop the head at the main thread block; its frames
+            // are added capped below instead of in full.
+            if (lines[i].startsWith("-- thread") && i >= 2) {
+                break;
+            }
+            if (logSb.length() > 0) {
+                logSb.append('\n');
+            }
+            logSb.append(lines[i]);
+        }
+        int n = Math.min(mainFrames.length, 12);
+        for (int i = 0; i < n; i++) {
+            logSb.append("\n    at ").append(mainFrames[i]);
+        }
+        logSb.append("\nPatch118 full all-thread dump in patch117-anr.log");
+        return logSb.toString();
+    }
+
+    private static void appendThread(StringBuilder sb, Thread t,
+                                     StackTraceElement[] frames,
+                                     boolean isMain, boolean candidate) {
+        sb.append("-- thread name=\"").append(safeName(t.getName())).append('"')
+                .append(" id=").append(t.getId())
+                .append(" state=").append(t.getState())
+                .append(" prio=").append(t.getPriority())
+                .append(" daemon=").append(t.isDaemon() ? "1" : "0")
+                .append(isMain ? " MAIN" : "")
+                .append(candidate && !isMain ? " CANDIDATE" : "")
+                .append(" frames=").append(frames != null ? frames.length : 0)
+                .append('\n');
+        if (t == Thread.currentThread()) {
+            sb.append("    (watchdog self, frames omitted)\n");
+            return;
+        }
+        if (frames == null) {
+            sb.append("    (no stack)\n");
+            return;
+        }
+        int cap = isMain ? MAX_FRAMES_FILE : MAX_FRAMES_OTHER;
+        int n = Math.min(frames.length, cap);
+        for (int i = 0; i < n; i++) {
+            sb.append("    at ").append(frames[i]).append('\n');
+        }
+        if (frames.length > n) {
+            sb.append("    ... ").append(frames.length - n)
+                    .append(" more frames\n");
+        }
+    }
+
+    /** Candidate summary: BLOCKED or interesting-frame threads. */
+    private static void appendCandidates(StringBuilder sb, Thread main,
+                                         Map<Thread, StackTraceElement[]> all,
+                                         List<Thread> ordered) {
+        int listed = 0;
+        int total = 0;
+        for (int k = 0; k < ordered.size(); k++) {
+            Thread t = ordered.get(k);
+            if (t == main || t == Thread.currentThread()) {
+                continue;
+            }
+            String why = candidateWhy(t, all.get(t));
+            if (why == null) {
+                continue;
+            }
+            total++;
+            if (listed < MAX_CANDIDATES_LISTED) {
+                listed++;
+                StackTraceElement[] f = all.get(t);
+                sb.append("Patch118 CANDIDATE name=\"")
+                        .append(safeName(t.getName())).append('"')
+                        .append(" id=").append(t.getId())
+                        .append(" state=").append(t.getState())
+                        .append(" why=").append(why)
+                        .append(" top=")
+                        .append(f != null && f.length > 0 ? f[0].toString() : "(no frames)")
+                        .append('\n');
+            }
+        }
+        sb.append("Patch118 candidatesTotal=").append(total)
+                .append(" listed=").append(listed)
+                .append(" (heuristic only, not proof of lock owner)\n");
+    }
+
+    private static boolean isCandidate(Thread t, StackTraceElement[] frames) {
+        return candidateWhy(t, frames) != null;
+    }
+
+    /** Why this thread may hold what main waits for, or null. */
+    private static String candidateWhy(Thread t, StackTraceElement[] frames) {
+        if (t.getState() == Thread.State.BLOCKED) {
+            return "blocked-on-monitor";
+        }
+        if (frames == null) {
+            return null;
+        }
+        int n = Math.min(frames.length, 40);
+        for (int i = 0; i < n; i++) {
+            String s = (frames[i].getClassName() + "." + frames[i].getMethodName())
+                    .toLowerCase(Locale.US);
+            if (s.contains("background_downloader") || s.contains("bdplugin")) {
+                return "background_downloader-frame";
+            }
+            if (s.contains("methodchannel") || s.contains("io.flutter")) {
+                return "flutter-channel-frame";
+            }
+            if (s.contains("androidx.work") || s.contains("workmanager")) {
+                return "workmanager-frame";
+            }
+            if (s.contains("androidx.room") || s.contains("sqlite")) {
+                return "room-sqlite-frame";
+            }
+        }
+        return null;
+    }
+
+    /** Main first, then candidates, then BLOCKED, then the rest. */
+    private static List<Thread> orderedThreads(Thread main,
+                                               Map<Thread, StackTraceElement[]> all) {
+        // Ranks precomputed once per thread: candidateWhy scans
+        // frames and allocates, so it must not run inside the sort
+        // comparator (that would be thousands of allocations during
+        // the freeze being measured).
+        final IdentityHashMap<Thread, Integer> ranks =
+                new IdentityHashMap<Thread, Integer>();
+        List<Thread> list = new ArrayList<Thread>(all.keySet());
+        for (int i = 0; i < list.size(); i++) {
+            Thread t = list.get(i);
+            int rank;
+            if (t == main) {
+                rank = 0;
+            } else if (isCandidate(t, all.get(t))) {
+                rank = 1;
+            } else if (t.getState() == Thread.State.BLOCKED) {
+                rank = 2;
+            } else if (t.getState() == Thread.State.RUNNABLE) {
+                rank = 3;
+            } else {
+                rank = 4;
+            }
+            ranks.put(t, Integer.valueOf(rank));
+        }
+        Collections.sort(list, new Comparator<Thread>() {
+            @Override
+            public int compare(Thread a, Thread b) {
+                int ra = ranks.get(a).intValue();
+                int rb = ranks.get(b).intValue();
+                if (ra != rb) {
+                    return ra - rb;
+                }
+                String na = a.getName() != null ? a.getName() : "";
+                String nb = b.getName() != null ? b.getName() : "";
+                return na.compareTo(nb);
+            }
+        });
+        return list;
+    }
+
+    private static String stateCounts(Map<Thread, StackTraceElement[]> all) {
+        int runnable = 0;
+        int blocked = 0;
+        int waiting = 0;
+        int timed = 0;
+        int other = 0;
+        for (Thread t : all.keySet()) {
+            Thread.State s = t.getState();
+            if (s == Thread.State.RUNNABLE) {
+                runnable++;
+            } else if (s == Thread.State.BLOCKED) {
+                blocked++;
+            } else if (s == Thread.State.WAITING) {
+                waiting++;
+            } else if (s == Thread.State.TIMED_WAITING) {
+                timed++;
+            } else {
+                other++;
+            }
+        }
+        return "Patch118 threadStates runnable=" + runnable
+                + " blocked=" + blocked
+                + " waiting=" + waiting
+                + " timedWaiting=" + timed
+                + " other=" + other;
+    }
+
+    /**
+     * Heuristic wait classification from the main thread top frames.
+     * A label for reading the dump, never a proven root cause.
+     */
+    private static String classifyWait(Thread main, StackTraceElement[] frames) {
+        if (main.getState() == Thread.State.BLOCKED) {
+            return "monitor-blocked";
+        }
+        int n = Math.min(frames.length, 14);
+        for (int i = 0; i < n; i++) {
+            String s = (frames[i].getClassName() + "." + frames[i].getMethodName())
+                    .toLowerCase(Locale.US);
+            if (s.contains("locksupport.park") || s.contains("unsafe.park")) {
+                // Park sub-kind from the frames below the park.
+                for (int j = i; j < Math.min(frames.length, 24); j++) {
+                    String d = (frames[j].getClassName() + "." + frames[j].getMethodName())
+                            .toLowerCase(Locale.US);
+                    if (d.contains("countdownlatch")) {
+                        return "park-latch";
+                    }
+                    if (d.contains("futuretask") || d.contains("completablefuture")) {
+                        return "park-future-get";
+                    }
+                    if (d.contains("reentrantlock") || d.contains("abstractqueuedsynchronizer")) {
+                        return "park-lock";
+                    }
+                    if (d.contains("semaphore")) {
+                        return "park-semaphore";
+                    }
+                    if (d.contains("runblocking") || d.contains("blockingeventloop")) {
+                        return "park-runblocking";
+                    }
+                }
+                return "park-unknown";
+            }
+            if (s.equals("java.lang.object.wait")) {
+                return "object-wait";
+            }
+            if (s.equals("java.lang.thread.join")) {
+                return "thread-join";
+            }
+            if (s.contains("binderproxy.transact") || s.contains("transactnative")) {
+                return "binder-transact";
+            }
+            if (s.contains("sqlite")) {
+                return "sqlite";
+            }
+            if (s.contains("socketinputstream") || s.contains("fileinputstream.read")
+                    || s.contains("randomaccessfile")) {
+                return "io-read";
+            }
+            if (s.equals("java.lang.thread.sleep")) {
+                return "sleep";
+            }
+        }
+        if (main.getState() == Thread.State.RUNNABLE) {
+            return "runnable-cpu-or-native";
+        }
+        return "unknown";
+    }
+
+    /**
+     * MethodChannel / plugin frame classes in the main stack, if any.
+     * The channel method name itself is message data and is not
+     * captured (see class comment).
+     */
+    private static String channelHint(StackTraceElement[] frames) {
+        StringBuilder hint = new StringBuilder();
+        int found = 0;
+        for (int i = 0; i < frames.length && found < 4; i++) {
+            String cls = frames[i].getClassName();
+            String lower = cls.toLowerCase(Locale.US);
+            if (lower.contains("methodchannel") || lower.contains("bdplugin")
+                    || lower.contains("background_downloader")) {
+                if (hint.indexOf(cls) < 0) {
+                    if (found > 0) {
+                        hint.append(',');
+                    }
+                    hint.append(cls);
+                    found++;
+                }
+            }
+        }
+        return found > 0 ? hint.toString() : "none-in-stack";
+    }
+
+    private static String safeName(String name) {
+        if (name == null) {
+            return "?";
+        }
+        String s = name.replace('\n', ' ').replace('\r', ' ').replace('"', '\'');
+        return s.length() > 80 ? s.substring(0, 80) : s;
+    }
+
+    private static String sampleLine(String kind, long cpuTickDelta,
+                                     long cpuTicksAbs, int threadCount) {
         long pssKb = -1L;
         try {
             pssKb = Debug.getPss();
@@ -278,15 +673,17 @@ public final class Patch117Watchdog {
         Runtime rt = Runtime.getRuntime();
         long heapUsedKb = (rt.totalMemory() - rt.freeMemory()) / 1024L;
         long heapMaxKb = rt.maxMemory() / 1024L;
+        int threads = threadCount >= 0 ? threadCount : Thread.activeCount();
         return "Patch117 " + kind
                 + " pid=" + Process.myPid()
                 + " pkg=" + sPkg + " process=" + sProcess
                 + " pssKb=" + pssKb
                 + " heapUsedKb=" + heapUsedKb
                 + " heapMaxKb=" + heapMaxKb
-                + " threads=" + Thread.activeCount()
-                + " cpuTicksDelta60s=" + cpuTickDelta
-                + " wallMs=" + System.currentTimeMillis();
+                + " threads=" + threads
+                + ("SAMPLE".equals(kind) ? " cpuTicksDelta60s=" : " cpuTicksDeltaSinceStallDetected=") + cpuTickDelta
+                + " wallMs=" + System.currentTimeMillis()
+                + " Patch118 cpuTicksAbs=" + cpuTicksAbs;
     }
 
     /** utime+stime from /proc/self/stat, or -1. Own process only. */
@@ -345,40 +742,54 @@ public final class Patch117Watchdog {
         }
     }
 
-    /** One append per block; rotation at 512 KB. Never throws. */
-    private static void appendLine(String text) {
-        synchronized (sFileLock) {
-            try {
-                Context ctx = BlackBoxCore.getContext();
-                if (ctx == null) {
-                    return;
-                }
-                File dir = new File(ctx.getFilesDir(), "diagnostics");
-                if (!dir.exists()) {
-                    dir.mkdirs();
-                }
-                File file = new File(dir, FILE_NAME);
-                if (file.exists() && file.length() > MAX_BYTES) {
-                    File old = new File(dir, FILE_NAME + ".1");
-                    if (old.exists()) {
-                        old.delete();
-                    }
-                    file.renameTo(old);
-                }
-                FileOutputStream out = new FileOutputStream(file, true);
-                try {
-                    out.write(text.getBytes("UTF-8"));
-                    if (!text.endsWith("\n")) {
-                        out.write('\n');
-                    }
-                    out.flush();
-                } finally {
-                    out.close();
-                }
-            } catch (Throwable ignored) {
-                // The logcat copy already went out; a failed file
-                // append must never disturb the clone.
+    /**
+     * One append per block; rotation at 512 KB. Never throws.
+     * waitForLock=false (mark, on main): tryLock only, drop the file
+     * line rather than block main behind a dump write.
+     */
+    private static void appendLine(String text, boolean waitForLock) {
+        boolean locked;
+        if (waitForLock) {
+            sFileLock.lock();
+            locked = true;
+        } else {
+            locked = sFileLock.tryLock();
+        }
+        if (!locked) {
+            return;
+        }
+        try {
+            Context ctx = BlackBoxCore.getContext();
+            if (ctx == null) {
+                return;
             }
+            File dir = new File(ctx.getFilesDir(), "diagnostics");
+            if (!dir.exists()) {
+                dir.mkdirs();
+            }
+            File file = new File(dir, FILE_NAME);
+            if (file.exists() && file.length() > MAX_BYTES) {
+                File old = new File(dir, FILE_NAME + ".1");
+                if (old.exists()) {
+                    old.delete();
+                }
+                file.renameTo(old);
+            }
+            FileOutputStream out = new FileOutputStream(file, true);
+            try {
+                out.write(text.getBytes("UTF-8"));
+                if (!text.endsWith("\n")) {
+                    out.write('\n');
+                }
+                out.flush();
+            } finally {
+                out.close();
+            }
+        } catch (Throwable ignored) {
+            // The logcat copy already went out; a failed file
+            // append must never disturb the clone.
+        } finally {
+            sFileLock.unlock();
         }
     }
 }

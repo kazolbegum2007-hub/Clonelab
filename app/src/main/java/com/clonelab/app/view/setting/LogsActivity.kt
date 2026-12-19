@@ -1184,15 +1184,17 @@ class LogsActivity : AppCompatActivity() {
     }
 
     /**
-     * Patch 117: read filesDir/diagnostics/patch117-anr.log (+ .1
-     * rotation, oldest first). Written by the clone-side watchdog
-     * only while Diagnostics is ON (flag file synced from the
-     * Settings toggle); absent file says so plainly instead of
-     * looking like a dead watchdog. No getString(): export thread.
+     * Patch 117, extended Patch 118: read
+     * filesDir/diagnostics/patch117-anr.log (+ .1 rotation, oldest
+     * first). File name kept from Patch 117 for continuity. Written
+     * by the clone-side watchdog only while Diagnostics is ON (flag
+     * file synced from the Settings toggle); absent file says so
+     * plainly instead of looking like a dead watchdog. No
+     * getString(): export thread.
      */
     private fun buildPatch117Text(): String {
         val out = StringBuilder()
-        out.append("Clone main-thread heartbeat watchdog: stall over 2 s and 4 s dumps the main stack (same stack twice = blocked, changing = CPU-busy), recovery line gives total stall. COLD lines are cold-start stage timestamps (deltaFromFirstMs). SAMPLE lines are own-process PSS/heap/threads/CPU ticks every 60 s. Written directly by the clone process, so the tee pause during clone foreground does not lose it.\n")
+        out.append("Clone main-thread heartbeat watchdog (Patch 117, all-thread dumps since Patch 118; log file name patch117-anr.log kept). Stall over 2 s and 4 s dumps ALL Java threads, main first, then CANDIDATE threads (BLOCKED, or background_downloader/MethodChannel/Flutter/WorkManager/Room/SQLite frames); header waitKind + channelHint classify the main wait (heuristic, not proof of lock owner; MethodChannel method name is not captured). mainTopSameAsFirstDump=1 at 4 s = same top frame as 2 s (blocked, not CPU-busy). Full episodes are rate-limited (1 per 60 s, 20 per process); rateLimited=1 episodes are main-only. Recovery line gives total stall. COLD lines are cold-start stage timestamps (deltaFromFirstMs). SAMPLE/STALL-SAMPLE lines are own-process PSS/heap/threads/CPU ticks. Written directly by the clone process, so the tee pause during clone foreground does not lose it. Stacks contain class/method/line and thread names only, no arguments or message data.\n")
         val dir = File(filesDir, "diagnostics")
         var any = false
         for (name in listOf("patch117-anr.log.1", "patch117-anr.log")) {
@@ -1212,7 +1214,7 @@ class LogsActivity : AppCompatActivity() {
             }
         }
         if (!any) {
-            out.append("No Patch117 watchdog record yet — turn Diagnostics ON in Settings, open a cloned app, reproduce the freeze, then export again. (Diagnostics OFF disarms the watchdog.)\n")
+            out.append("No Patch117/Patch118 watchdog record yet — turn Diagnostics ON in Settings, open a cloned app, reproduce the freeze, then export again. (Diagnostics OFF disarms the watchdog.)\n")
         }
         return out.toString()
     }
@@ -1232,9 +1234,10 @@ class LogsActivity : AppCompatActivity() {
             // Patch 95: 5 s PSS samples of the host processes, only
             // while a clone runs (MemorySampler, diagnostic only).
             val memory = MemorySampler.exportText(this@LogsActivity)
-            // Patch 117: clone-side ANR watchdog file (stack dumps,
-            // cold stages, PSS samples) — written directly by the
-            // clone process, independent of the logcat tee pause.
+            // Patch 117/118: clone-side ANR watchdog file (all-thread
+            // stall dumps since 118, cold stages, PSS samples) —
+            // written directly by the clone process, independent of
+            // the logcat tee pause.
             val patch117 = buildPatch117Text()
             val appLog = AppLogger.exportText(this@LogsActivity)
             // Patch 103 (P103-3b): the :black renderer-state file —
@@ -1251,7 +1254,7 @@ class LogsActivity : AppCompatActivity() {
             } else {
                 systemResult.text
             }
-            val text = "$identity\n=== PERSONA CHECK ===\n$persona\n\n=== HOOK HEALTH ===\n$hookHealth\n=== HOOK AUDIT ===\n$hookAudit\n\n=== PROFILE FAKE CHECK ===\n$profileFakeCheck\n=== LIVE TRACE ===\n$liveTrace\n\n=== MEMORY ===\n$memory\n\n=== PATCH117 ANR WATCHDOG (clone main-thread stalls, cold stages, PSS samples) ===\n$patch117\n\n=== WEBVIEW RENDERER STATE ===\n$webviewRendererState\n\n=== CLONELAB APP LOG ===\n$appLog\n\n=== LOGCAT DIARY (continuous, from app open — survives crashes) ===\n$logcatDiary\n\n=== SYSTEM LOGCAT (this app's UID only — recent ring-buffer tail) ===\n$systemLog\n"
+            val text = "$identity\n=== PERSONA CHECK ===\n$persona\n\n=== HOOK HEALTH ===\n$hookHealth\n=== HOOK AUDIT ===\n$hookAudit\n\n=== PROFILE FAKE CHECK ===\n$profileFakeCheck\n=== LIVE TRACE ===\n$liveTrace\n\n=== MEMORY ===\n$memory\n\n=== PATCH118 ANR WATCHDOG (extends PATCH117: all-thread stall dumps, waitKind/candidates, cold stages, PSS samples; file patch117-anr.log) ===\n$patch117\n\n=== WEBVIEW RENDERER STATE ===\n$webviewRendererState\n\n=== CLONELAB APP LOG ===\n$appLog\n\n=== LOGCAT DIARY (continuous, from app open — survives crashes) ===\n$logcatDiary\n\n=== SYSTEM LOGCAT (this app's UID only — recent ring-buffer tail) ===\n$systemLog\n"
             runOnUiThread {
                 pendingExportText = text
                 val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
