@@ -91,12 +91,14 @@
     <string name="patch120_manual_quarantine_title">Manual quarantine (নাম বদল .bak)</string>
     <string name="patch120_manual_quarantine_summary">নিজে বেছে profile/app-এর জমা download হিসাব নাম বদলে .bak রাখে। কিছু মোছে না, ফেরত আনা যায়। আগে clone Stop করে নাও।</string>
     <string name="patch120_manual_clean_title">Manual clean এখনই</string>
-    <string name="patch120_manual_clean_summary">নিজে বেছে profile/app-এর শেষ-হওয়া download record আর পুরনো cache এখনই মোছে। Login/chat মোছে না। আগে clone Stop করে নাও।</string>
+    <string name="patch120_manual_clean_summary">নিজে বেছে profile/app-এর শেষ-হওয়া download record, পুরনো cache আর পুরনো .bak এখনই মোছে। Login/chat মোছে না। Clone চলমান থাকলে Force Stop-এর popup আসবে।</string>
     <string name="patch120_manual_restore_title">Restore .bak ফেরত আনো</string>
     <string name="patch120_manual_restore_summary">Quarantine করা .bak হিসাব ফেরত আনে। আগে clone Stop করে নাও।</string>
     <string name="patch121_manual_clean_title">Manual Clean</string>
-    <string name="patch121_manual_clean_confirm">%1$s (Profile %2$d) — জমা শেষ-হওয়া download record আর পুরনো cache এখনই মোছা হবে। Login/chat মোছা হবে না। আগে এই clone app-টা লাল Stop বোতামে বন্ধ করেছো তো? চলমান অবস্থায় করলে হিসাব নষ্ট হতে পারে।</string>
+    <string name="patch121_manual_clean_confirm">%1$s (Profile %2$d) — জমা শেষ-হওয়া download record, পুরনো cache আর পুরনো .bak থাকলে সেটাও স্থায়ীভাবে এখনই মোছা হবে। Login/chat মোছা হবে না। আগে এই clone app-টা লাল Stop বোতামে বন্ধ করেছো তো? চলমান অবস্থায় করলে হিসাব নষ্ট হতে পারে।</string>
     <string name="patch121_manual_clean_do">হ্যাঁ, clean করো</string>
+    <string name="patch122_manual_clean_running">%1$s (Profile %2$d) এখন চলছে। Clean করার আগে Force Stop করতে হবে — চলমান অবস্থায় clean করলে হিসাব নষ্ট হতে পারে। Force Stop করে তারপর clean করবো? পুরনো .bak থাকলে সেটাও স্থায়ীভাবে মুছে যাবে। Login/chat মোছা হবে না।</string>
+    <string name="patch122_manual_clean_force_stop_do">Force Stop + Clean</string>
     <string name="tee_disable_during_clone_title">Pause logcat diary while a clone runs</string>
     <string name="tee_disable_during_clone_summary">Stops the continuous logcat recorder while a cloned app is in the foreground, so the host stays quiet and vivo PEM is less likely to stop CloneLab. Your mylog capture still has every log line and more, but start mylog before CloneLab and keep it running. The Diagnostics export still shows hook health, gate and WebView state. Only applies while Diagnostics is on. Default on.</string>
     <string name="daemon_enable">Daemon</string>

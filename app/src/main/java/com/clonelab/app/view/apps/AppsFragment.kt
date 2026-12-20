@@ -391,44 +391,107 @@ class AppsFragment : Fragment() {
 
     /**
      * Patch 121: big blue Manual Clean button on every tile
-     * (approved demo 2026-12-20). Confirm first (warn to Stop
-     * the clone), then the Patch 120 manual-clean path for
-     * THIS package/user on a background thread — bypasses the
-     * auto running-check by user design, data rules inside
-     * Patch119AutoClean still apply (never login/chat).
+     * (approved demo 2026-12-20). Patch 122 (user note
+     * 2026-12-20): if THIS clone is running, the popup offers
+     * Force Stop first and clean then proceeds automatically
+     * (Patch119AutoClean.forceStopThenManualClean, aborting if
+     * the clone is still running after the stop). If it is not
+     * running — or the running state is unknown, fail-open —
+     * the existing confirm flow runs. The running check is a
+     * binder call, so it runs on a background thread and the
+     * dialog is posted back; data rules inside
+     * Patch119AutoClean still apply (never login/chat, old
+     * .bak deleted permanently as the dialog says).
      * Fail-open: any failure toasts and never breaks launch.
      */
     private fun confirmManualClean(info: AppInfo) {
         try {
             val pkg = info.packageName
             val uid = userID
-            android.app.AlertDialog.Builder(requireContext())
-                .setTitle(R.string.patch121_manual_clean_title)
-                .setMessage(getString(R.string.patch121_manual_clean_confirm, info.name, uid))
-                .setPositiveButton(R.string.patch121_manual_clean_do) { _, _ ->
-                    Thread {
-                        val result = try {
-                            Patch119AutoClean.manualClean(pkg, uid)
-                        } catch (e: Throwable) {
-                            "ব্যর্থ: ${e.message}"
-                        }
-                        try {
-                            viewBinding.recyclerView.post {
-                                try {
-                                    requireContext().toast(result)
-                                } catch (ignored: Throwable) {
-                                }
-                                refreshRunningState()
-                            }
-                        } catch (ignored: Throwable) {
-                        }
-                    }.start()
+            val name = info.name
+            Thread {
+                val running = try {
+                    Patch119AutoClean.isTargetRunning(pkg, uid)
+                } catch (e: Throwable) {
+                    null
                 }
-                .setNegativeButton(R.string.cancel, null)
-                .show()
+                try {
+                    viewBinding.recyclerView.post {
+                        if (!isAdded) return@post
+                        try {
+                            if (running == true) {
+                                android.app.AlertDialog.Builder(requireContext())
+                                    .setTitle(R.string.patch121_manual_clean_title)
+                                    .setMessage(
+                                        getString(
+                                            R.string.patch122_manual_clean_running,
+                                            name, uid
+                                        )
+                                    )
+                                    .setPositiveButton(
+                                        R.string.patch122_manual_clean_force_stop_do
+                                    ) { _, _ ->
+                                        runManualClean(pkg, uid, forceStopFirst = true)
+                                    }
+                                    .setNegativeButton(R.string.cancel, null)
+                                    .show()
+                            } else {
+                                android.app.AlertDialog.Builder(requireContext())
+                                    .setTitle(R.string.patch121_manual_clean_title)
+                                    .setMessage(
+                                        getString(
+                                            R.string.patch121_manual_clean_confirm,
+                                            name, uid
+                                        )
+                                    )
+                                    .setPositiveButton(R.string.patch121_manual_clean_do) { _, _ ->
+                                        runManualClean(pkg, uid, forceStopFirst = false)
+                                    }
+                                    .setNegativeButton(R.string.cancel, null)
+                                    .show()
+                            }
+                        } catch (e: Throwable) {
+                            e.printStackTrace()
+                        }
+                    }
+                } catch (ignored: Throwable) {
+                }
+            }.start()
         } catch (e: Throwable) {
             e.printStackTrace()
         }
+    }
+
+    /** Patch 122: run Manual Clean (optionally force-stop first) off-thread, toast, refresh tiles. */
+    private fun runManualClean(pkg: String, uid: Int, forceStopFirst: Boolean) {
+        Thread {
+            val result = try {
+                if (forceStopFirst) {
+                    Patch119AutoClean.forceStopThenManualClean(pkg, uid)
+                } else {
+                    Patch119AutoClean.manualClean(pkg, uid)
+                }
+            } catch (e: Throwable) {
+                "ব্যর্থ: ${e.message}"
+            }
+            try {
+                viewBinding.recyclerView.post {
+                    try {
+                        requireContext().toast(result)
+                    } catch (ignored: Throwable) {
+                    }
+                    if (forceStopFirst) {
+                        runningSinceMs.remove(pkg)
+                        if (runningPackages.remove(pkg) && this::mAdapter.isInitialized) {
+                            mAdapter.notifyDataSetChanged()
+                        }
+                        updateCallModeBar()
+                    }
+                    refreshRunningState()
+                }
+            } catch (ignored: Throwable) {
+            }
+        }.start()
     }
 
     /**

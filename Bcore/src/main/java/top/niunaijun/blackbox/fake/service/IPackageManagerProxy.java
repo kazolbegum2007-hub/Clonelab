@@ -22,6 +22,7 @@ import top.niunaijun.blackbox.BlackBoxCore;
 import top.niunaijun.blackbox.app.BActivityThread;
 import top.niunaijun.blackbox.app.FakeSystemPackages;
 import top.niunaijun.blackbox.app.HookAudit;
+import top.niunaijun.blackbox.app.Patch122PathHide;
 import top.niunaijun.blackbox.core.env.AppSystemEnv;
 import top.niunaijun.blackbox.fake.hook.BinderInvocationStub;
 import top.niunaijun.blackbox.fake.hook.MethodHook;
@@ -138,6 +139,8 @@ public class IPackageManagerProxy extends BinderInvocationStub {
             int flags = MethodParameterUtils.toIntValue(args[2]);
             ResolveInfo resolveInfo = BlackBoxCore.getBPackageManager().resolveIntent(intent, resolvedType, flags, BActivityThread.getUserId());
             if (resolveInfo != null) {
+                // Patch 122: hide host name in own-package paths.
+                Patch122PathHide.hideResolveInfo(resolveInfo);
                 return resolveInfo;
             }
             // Patch 21 (Audit 7 S5-D5): fail closed. An unresolved intent
@@ -178,6 +181,7 @@ public class IPackageManagerProxy extends BinderInvocationStub {
             int flags = MethodParameterUtils.toIntValue(args[2]);
             ResolveInfo resolveInfo = BlackBoxCore.getBPackageManager().resolveService(intent, flags, resolvedType, BActivityThread.getUserId());
             if (resolveInfo != null) {
+                Patch122PathHide.hideResolveInfo(resolveInfo);
                 return resolveInfo;
             }
             // Patch 21 (Audit 7 S5-D5): fail closed, same rule as
@@ -341,6 +345,9 @@ public class IPackageManagerProxy extends BinderInvocationStub {
                 }
             }
             if (packageInfo != null) {
+                // Patch 122: caller-owned binder copy; rewrite
+                // own-package storage paths (redirect-backed).
+                Patch122PathHide.hidePackageInfo(packageInfo);
                 return packageInfo;
             }
             // Patch 53: the profile-implied system packages have no
@@ -360,6 +367,7 @@ public class IPackageManagerProxy extends BinderInvocationStub {
                 fakeInfo = FakeSystemPackages.getFakePackageInfo(packageName);
             }
             if (fakeInfo != null) {
+                Patch122PathHide.hidePackageInfo(fakeInfo);
                 return fakeInfo;
             }
             if (AppSystemEnv.isHostVisiblePackage(packageName)) {
@@ -383,6 +391,7 @@ public class IPackageManagerProxy extends BinderInvocationStub {
                     && !AppSystemEnv.isWebViewPackage(packageName)) {
                 PackageInfo common = FakeSystemPackages.getCommonFakePackageInfo(packageName);
                 if (common != null) {
+                    Patch122PathHide.hidePackageInfo(common);
                     return common;
                 }
             }
@@ -469,8 +478,10 @@ public class IPackageManagerProxy extends BinderInvocationStub {
             ComponentName componentName = (ComponentName) args[0];
             int flags = MethodParameterUtils.toIntValue(args[1]);
             ProviderInfo providerInfo = BlackBoxCore.getBPackageManager().getProviderInfo(componentName, flags, BActivityThread.getUserId());
-            if (providerInfo != null)
+            if (providerInfo != null) {
+                Patch122PathHide.hideComponentInfo(providerInfo);
                 return providerInfo;
+            }
             if (AppSystemEnv.isHostVisiblePackage(componentName)) {
                 return method.invoke(who, args);
             }
@@ -485,8 +496,10 @@ public class IPackageManagerProxy extends BinderInvocationStub {
             ComponentName componentName = (ComponentName) args[0];
             int flags = MethodParameterUtils.toIntValue(args[1]);
             ActivityInfo receiverInfo = BlackBoxCore.getBPackageManager().getReceiverInfo(componentName, flags, BActivityThread.getUserId());
-            if (receiverInfo != null)
+            if (receiverInfo != null) {
+                Patch122PathHide.hideComponentInfo(receiverInfo);
                 return receiverInfo;
+            }
             if (AppSystemEnv.isHostVisiblePackage(componentName)) {
                 return method.invoke(who, args);
             }
@@ -501,8 +514,10 @@ public class IPackageManagerProxy extends BinderInvocationStub {
             ComponentName componentName = (ComponentName) args[0];
             int flags = MethodParameterUtils.toIntValue(args[1]);
             ActivityInfo activityInfo = BlackBoxCore.getBPackageManager().getActivityInfo(componentName, flags, BActivityThread.getUserId());
-            if (activityInfo != null)
+            if (activityInfo != null) {
+                Patch122PathHide.hideComponentInfo(activityInfo);
                 return activityInfo;
+            }
             if (AppSystemEnv.isHostVisiblePackage(componentName)) {
                 return method.invoke(who, args);
             }
@@ -518,8 +533,10 @@ public class IPackageManagerProxy extends BinderInvocationStub {
             ComponentName componentName = (ComponentName) args[0];
             int flags = MethodParameterUtils.toIntValue(args[1]);
             ServiceInfo serviceInfo = BlackBoxCore.getBPackageManager().getServiceInfo(componentName, flags, BActivityThread.getUserId());
-            if (serviceInfo != null)
+            if (serviceInfo != null) {
+                Patch122PathHide.hideComponentInfo(serviceInfo);
                 return serviceInfo;
+            }
             if (AppSystemEnv.isHostVisiblePackage(componentName)) {
                 return method.invoke(who, args);
             }
@@ -534,6 +551,8 @@ public class IPackageManagerProxy extends BinderInvocationStub {
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             int flags = MethodParameterUtils.toIntValue(args[0]);
             List<ApplicationInfo> installedApplications = BlackBoxCore.getBPackageManager().getInstalledApplications(flags, BActivityThread.getUserId());
+            // Patch 122: own-package entry only (helper enforces).
+            Patch122PathHide.hideApplicationList(installedApplications);
             return ParceledListSliceCompat.create(installedApplications);
         }
     }
@@ -545,6 +564,7 @@ public class IPackageManagerProxy extends BinderInvocationStub {
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             int flags = MethodParameterUtils.toIntValue(args[0]);
             List<PackageInfo> installedPackages = BlackBoxCore.getBPackageManager().getInstalledPackages(flags, BActivityThread.getUserId());
+            Patch122PathHide.hidePackageList(installedPackages);
             return ParceledListSliceCompat.create(installedPackages);
         }
     }
@@ -611,6 +631,7 @@ public class IPackageManagerProxy extends BinderInvocationStub {
             }
             ApplicationInfo applicationInfo = BlackBoxCore.getBPackageManager().getApplicationInfo(packageName, flags, BActivityThread.getUserId());
             if (applicationInfo != null) {
+                Patch122PathHide.hideInPlace(applicationInfo);
                 return applicationInfo;
             }
             // Patch 72 (R25): mirror the GetPackageInfo P53 fake for
@@ -638,6 +659,7 @@ public class IPackageManagerProxy extends BinderInvocationStub {
             PackageInfo fakeInfo = FakeSystemPackages.getFakePackageInfo(packageName);
             if (fakeInfo != null && fakeInfo.applicationInfo != null
                     && !AppSystemEnv.isWebViewPackage(packageName)) {
+                Patch122PathHide.hideInPlace(fakeInfo.applicationInfo);
                 return fakeInfo.applicationInfo;
             }
             // Patch 73: a listed common package gets the generic
@@ -653,6 +675,7 @@ public class IPackageManagerProxy extends BinderInvocationStub {
                     && !AppSystemEnv.isWebViewPackage(packageName)) {
                 PackageInfo common = FakeSystemPackages.getCommonFakePackageInfo(packageName);
                 if (common != null && common.applicationInfo != null) {
+                    Patch122PathHide.hideInPlace(common.applicationInfo);
                     return common.applicationInfo;
                 }
             }
@@ -684,6 +707,11 @@ public class IPackageManagerProxy extends BinderInvocationStub {
             int flags = MethodParameterUtils.toIntValue(args[2]);
             List<ProviderInfo> providers = BlackBoxCore.getBPackageManager().
                     queryContentProviders(BActivityThread.getAppProcessName(), BActivityThread.getBUid(), flags, BActivityThread.getUserId());
+            if (providers != null) {
+                for (ProviderInfo provider : providers) {
+                    Patch122PathHide.hideComponentInfo(provider);
+                }
+            }
             return ParceledListSliceCompat.create(providers);
         }
     }
@@ -700,6 +728,11 @@ public class IPackageManagerProxy extends BinderInvocationStub {
             int flags = MethodParameterUtils.toIntValue(
                     MethodParameterUtils.getFirstParam(args, Number.class));
             List<ResolveInfo> resolves = BlackBoxCore.getBPackageManager().queryBroadcastReceivers(intent, flags, type, BActivityThread.getUserId());
+            if (resolves != null) {
+                for (ResolveInfo resolve : resolves) {
+                    Patch122PathHide.hideResolveInfo(resolve);
+                }
+            }
             Slog.d(TAG, "queryIntentReceivers: " + resolves);
 
             // http://androidxref.com/7.0.0_r1/xref/frameworks/base/core/java/android/app/ApplicationPackageManager.java#872
@@ -728,6 +761,7 @@ public class IPackageManagerProxy extends BinderInvocationStub {
             if (providerInfo == null) {
                 return null;
             }
+            Patch122PathHide.hideComponentInfo(providerInfo);
             return providerInfo;
         }
     }

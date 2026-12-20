@@ -162,6 +162,28 @@ public class IOCore {
             rule.put(String.format("/data/data/%s", packageName), packageInfo.dataDir);
             rule.put(String.format("/data/user/%d/%s", systemUserId, packageName), packageInfo.dataDir);
 
+            // Patch 122 (Item 1): backing redirects for the two
+            // additional fake prefixes the presentation layer now
+            // hands out, so opening a presented path still reaches
+            // the real file (Java trie + native rule, same as the
+            // data-dir rule above):
+            // - device-protected storage: Context getters on a DE
+            //   context and ApplicationInfo.deviceProtectedDataDir
+            //   present /data/user_de/<hostUid>/<pkg>/... instead
+            //   of the blackbox tree (which names the host pkg).
+            // - app dir: a storage-installed clone's
+            //   sourceDir/publicSourceDir/splitSourceDirs and
+            //   getPackageCodePath present /data/app/<pkg>/...
+            //   The trailing slash keeps the native strstr rule
+            //   from matching a sibling package whose name merely
+            //   starts with this one (/data/app/com.foo vs
+            //   /data/app/com.foobar); the exact app-dir itself
+            //   is covered by the Patch 72 File-method swap.
+            rule.put(String.format("/data/user_de/%d/%s", systemUserId, packageName),
+                    BEnvironment.getDeDataDir(packageName, BActivityThread.getUserId()).getAbsolutePath());
+            rule.put(String.format("/data/app/%s/", packageName),
+                    BEnvironment.getAppDir(packageName).getAbsolutePath() + "/");
+
             if (BlackBoxCore.getContext().getExternalCacheDir() != null && context.getExternalCacheDir() != null) {
                 File external = BEnvironment.getExternalUserDir(BActivityThread.getUserId());
 

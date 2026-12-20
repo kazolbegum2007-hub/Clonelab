@@ -2540,11 +2540,39 @@ public class BActivityThread extends IBActivityThread.Stub {
     private static final String PATCH72_SQLITE_KEY = "fake.DataPath.SQLite.openDatabase";
 
     /**
-     * Patch 72: the six path prefixes the hooks rewrite between.
-     * Immutable; one instance is captured by every hook installed
-     * for this clone process. A null real external / obb base means
-     * "no rewrite for that family" (the external getters already
-     * return clean paths on stock Android, so they pass through).
+     * Patch 122 (Item 1): HookHealth keys for the additional
+     * presentation channels closed on top of Patch 72 — the
+     * plural external getters (File[]), Context.getApplicationInfo
+     * (answered with a rewritten copy), getPackageCodePath /
+     * getPackageResourcePath, getSharedPreferencesPath, and the
+     * PackageManager-query ApplicationInfo rewrite
+     * (Patch122PathHide, recorded once per process from the PM
+     * proxy; FAILED here when the redirect probe fails and the
+     * rewrite stays gated off).
+     */
+    private static final String[] PATCH122_CONTEXT_KEYS = {
+            "fake.DataPath.Context.getExternalFilesDirs",
+            "fake.DataPath.Context.getExternalCacheDirs",
+            "fake.DataPath.Context.getExternalMediaDirs",
+            "fake.DataPath.Context.getObbDirs",
+            "fake.DataPath.Context.getApplicationInfo",
+            "fake.DataPath.Context.getPackageCodePath",
+            "fake.DataPath.Context.getPackageResourcePath",
+            "fake.DataPath.Context.getSharedPreferencesPath",
+    };
+
+    private static final String PATCH122_PM_KEY = "fake.DataPath.PMApplicationInfo";
+
+    /**
+     * Patch 72: the path prefixes the hooks rewrite between
+     * (Patch 122 adds the device-protected data dir and the app
+     * dir families). Immutable; one instance is captured by
+     * every hook installed for this clone process. A null real
+     * base means "no rewrite for that family" (the external
+     * getters already return clean paths on stock Android, so
+     * they pass through; a DE/app family whose IOCore redirect
+     * probe failed is nulled at install — fail closed per
+     * family, never present an unbacked fake path).
      */
     private static final class Patch72Paths {
         final String realDataDir;
@@ -2553,16 +2581,26 @@ public class BActivityThread extends IBActivityThread.Stub {
         final String fakeExternalBase;
         final String realObbBase;
         final String fakeObbBase;
+        final String realDeDataDir;
+        final String fakeDeDataDir;
+        final String realAppDir;
+        final String fakeAppDir;
 
         Patch72Paths(String realDataDir, String fakeDataDir,
                      String realExternalBase, String fakeExternalBase,
-                     String realObbBase, String fakeObbBase) {
+                     String realObbBase, String fakeObbBase,
+                     String realDeDataDir, String fakeDeDataDir,
+                     String realAppDir, String fakeAppDir) {
             this.realDataDir = realDataDir;
             this.fakeDataDir = fakeDataDir;
             this.realExternalBase = realExternalBase;
             this.fakeExternalBase = fakeExternalBase;
             this.realObbBase = realObbBase;
             this.fakeObbBase = fakeObbBase;
+            this.realDeDataDir = realDeDataDir;
+            this.fakeDeDataDir = fakeDeDataDir;
+            this.realAppDir = realAppDir;
+            this.fakeAppDir = fakeAppDir;
         }
     }
 
@@ -2604,6 +2642,17 @@ public class BActivityThread extends IBActivityThread.Stub {
         if (startsWithDir(realPath, paths.realObbBase)) {
             return paths.fakeObbBase + realPath.substring(paths.realObbBase.length());
         }
+        // Patch 122 families. Order after the data dir is safe:
+        // the real DE/app prefixes share no prefix with the real
+        // data dir (data/user_de/... and data/app/... vs
+        // data/user/<vuid>/<pkg>), and startsWithDir is
+        // boundary-checked.
+        if (startsWithDir(realPath, paths.realDeDataDir)) {
+            return paths.fakeDeDataDir + realPath.substring(paths.realDeDataDir.length());
+        }
+        if (startsWithDir(realPath, paths.realAppDir)) {
+            return paths.fakeAppDir + realPath.substring(paths.realAppDir.length());
+        }
         return realPath;
     }
 
@@ -2626,6 +2675,18 @@ public class BActivityThread extends IBActivityThread.Stub {
                 return fakePath;
             }
             return paths.realObbBase + fakePath.substring(paths.fakeObbBase.length());
+        }
+        if (startsWithDir(fakePath, paths.fakeDeDataDir)) {
+            if (paths.realDeDataDir == null) {
+                return fakePath;
+            }
+            return paths.realDeDataDir + fakePath.substring(paths.fakeDeDataDir.length());
+        }
+        if (startsWithDir(fakePath, paths.fakeAppDir)) {
+            if (paths.realAppDir == null) {
+                return fakePath;
+            }
+            return paths.realAppDir + fakePath.substring(paths.fakeAppDir.length());
         }
         return fakePath;
     }
@@ -2692,8 +2753,28 @@ public class BActivityThread extends IBActivityThread.Stub {
             realExternalBase = null;
             realObbBase = null;
         }
+        // Patch 122 families, same best-effort rule. Their
+        // IOCore redirects are probed at install; a failed
+        // probe nulls the family there.
+        String fakeDeDataDir = "/data/user_de/" + hostUserId + "/" + packageName;
+        String fakeAppDir = "/data/app/" + packageName;
+        String realDeDataDir = null;
+        String realAppDir = null;
+        try {
+            realDeDataDir = stripTrailingSlash(
+                    BEnvironment.getDeDataDir(packageName, BActivityThread.getUserId()).getAbsolutePath());
+        } catch (Throwable ignored) {
+            realDeDataDir = null;
+        }
+        try {
+            realAppDir = stripTrailingSlash(
+                    BEnvironment.getAppDir(packageName).getAbsolutePath());
+        } catch (Throwable ignored) {
+            realAppDir = null;
+        }
         return new Patch72Paths(real, fakeDataDir, realExternalBase, fakeExternalBase,
-                realObbBase, fakeObbBase);
+                realObbBase, fakeObbBase, realDeDataDir, fakeDeDataDir,
+                realAppDir, fakeAppDir);
     }
 
     /** Patch 72: record FAILED on every data-path key. */
@@ -2705,12 +2786,24 @@ public class BActivityThread extends IBActivityThread.Stub {
             HookHealth.record(PATCH72_FILE_KEYS[i], HookHealth.STATUS_FAILED, reason);
         }
         HookHealth.record(PATCH72_SQLITE_KEY, HookHealth.STATUS_FAILED, reason);
+        // Patch 122: nothing installs and the PM rewrite stays
+        // gated off, so its keys fail with the same reason.
+        for (int i = 0; i < PATCH122_CONTEXT_KEYS.length; i++) {
+            HookHealth.record(PATCH122_CONTEXT_KEYS[i], HookHealth.STATUS_FAILED, reason);
+        }
+        HookHealth.record(PATCH122_PM_KEY, HookHealth.STATUS_FAILED, reason);
     }
 
     /** Patch 72: record SKIPPED on the ten Context-getter keys. */
     private static void recordPatch72SkippedGetters(String reason) {
         for (int i = 0; i < PATCH72_GETTER_KEYS.length; i++) {
             HookHealth.recordSkipped(PATCH72_GETTER_KEYS[i], reason);
+        }
+        // Patch 122 Context keys skip with them; the PM key does
+        // not — the PM rewrite is gated on the redirect probe,
+        // not on ContextImpl being hookable.
+        for (int i = 0; i < PATCH122_CONTEXT_KEYS.length; i++) {
+            HookHealth.recordSkipped(PATCH122_CONTEXT_KEYS[i], reason);
         }
     }
 
@@ -2781,10 +2874,18 @@ public class BActivityThread extends IBActivityThread.Stub {
      * IOCore.enableRedirect uses it as the redirect TARGET, the
      * framework builds mDataDir and every private dir from it, and
      * SQLite / ART / File's natives would break on a fake mDataDir.
-     * Direct field reads (getApplicationInfo().dataDir,
-     * nativeLibraryDir, sourceDir, deviceProtectedDataDir) still
-     * leak the real path — a known gap for a later item, NOT fixed
-     * here.
+     * Patch 122 closes the presentation side of that gap without
+     * touching the framework instance: Context.getApplicationInfo()
+     * is answered with a rewritten copy and PackageManager query
+     * results are rewritten in place (Patch122PathHide), the
+     * plural external getters / getPackageCodePath /
+     * getPackageResourcePath / getSharedPreferencesPath are hooked
+     * like the ten getters, and the DE + app-dir families join the
+     * rewrite map with their own IOCore redirects. Still leaking
+     * by design: nativeLibraryDir into the blackbox lib dir (no
+     * consistent redirect backing), other virtual packages'
+     * records, LoadedApk fields read by reflection, and native
+     * channels (/proc/self/maps, unhooked cmdline reads).
      *
      * Installed for every app (not Mako-only), after
      * IOCore.enableRedirect and before makeApplication, so no app
@@ -2795,7 +2896,7 @@ public class BActivityThread extends IBActivityThread.Stub {
      * records nothing on success. It never throws.
      */
     private void installPatch72DataPathHooks(String packageName, String realDataDir) {
-        final Patch72Paths paths = buildPatch72Paths(packageName, realDataDir);
+        Patch72Paths paths = buildPatch72Paths(packageName, realDataDir);
         if (paths == null) {
             return;
         }
@@ -2813,6 +2914,34 @@ public class BActivityThread extends IBActivityThread.Stub {
             HookAudit.recordPine("Patch72.DataPath.probe", "ERROR", reason);
             return;
         }
+        // Patch 122: probe the DE and app-dir redirects the same
+        // way, per family. A missing rule nulls only that family
+        // (its getters/records keep the real path) instead of
+        // failing the whole install or presenting an unbacked
+        // fake path. The PM/Context ApplicationInfo rewrite is
+        // gated on exactly these probe results.
+        boolean deBacked = paths.realDeDataDir != null
+                && (paths.realDeDataDir + "/probe").equals(
+                        IOCore.get().redirectPath(paths.fakeDeDataDir + "/probe"));
+        boolean appBacked = paths.realAppDir != null
+                && (paths.realAppDir + "/base.apk").equals(
+                        IOCore.get().redirectPath(paths.fakeAppDir + "/base.apk"));
+        if (!deBacked || !appBacked) {
+            paths = new Patch72Paths(paths.realDataDir, paths.fakeDataDir,
+                    paths.realExternalBase, paths.fakeExternalBase,
+                    paths.realObbBase, paths.fakeObbBase,
+                    deBacked ? paths.realDeDataDir : null, paths.fakeDeDataDir,
+                    appBacked ? paths.realAppDir : null, paths.fakeAppDir);
+            LiveTrace.record("Patch122.DataPath", "BY_DESIGN",
+                    "family probe de=" + deBacked + " app=" + appBacked, true, "ok");
+        }
+        Patch122PathHide.setRedirectBacked(true, deBacked, appBacked);
+        // Armed now; Patch122PathHide re-records the same OK
+        // once when a PM query actually rewrites a record.
+        HookHealth.recordOk(PATCH122_PM_KEY,
+                "armed (de=" + deBacked + " app=" + appBacked
+                        + "); own-package PM records rewritten on query");
+        final Patch72Paths effPaths = paths;
         // Patch 76 (belt-and-braces, Diagnostics #27 sub-case (i)):
         // install-time CreateUserExecutor creates the real data dir
         // on a FRESH install, but updatePackage never runs it — so
@@ -2822,14 +2951,14 @@ public class BActivityThread extends IBActivityThread.Stub {
         // redirected Dart mkdirat fails ENOENT before any UI builds.
         // Ensure the real dir exists here, at every clone start,
         // before any app code runs. This is the clone's own blackbox
-        // tree (paths.realDataDir) — never host /data/user/0. The
+        // tree (effPaths.realDataDir) — never host /data/user/0. The
         // fake getters below are unchanged: the app still sees only
         // /data/user/0/<pkg>/... . Fail-silent: if creation fails,
         // the native mkdirat parent-creation (Patch 76, my_mkdirat)
         // is the second line of defence, and the hooks below still
         // install.
         try {
-            File realDir = new File(paths.realDataDir);
+            File realDir = new File(effPaths.realDataDir);
             if (!realDir.exists()) {
                 boolean created = realDir.mkdirs();
                 LiveTrace.record("Patch72.DataPath", "BY_DESIGN",
@@ -2839,7 +2968,8 @@ public class BActivityThread extends IBActivityThread.Stub {
             // Never fail clone start for a best-effort pre-create.
         }
         int installedCount = 0;
-        int totalCount = PATCH72_GETTER_KEYS.length + PATCH72_FILE_KEYS.length + 1;
+        int totalCount = PATCH72_GETTER_KEYS.length + PATCH72_FILE_KEYS.length + 1
+                + PATCH122_CONTEXT_KEYS.length;
         // (A) ContextImpl path getters.
         Class<?> contextImpl = null;
         try {
@@ -2849,34 +2979,74 @@ public class BActivityThread extends IBActivityThread.Stub {
             HookAudit.recordPine("Pine.ContextImpl", "ERROR", "Class.forName failed: " + e);
         }
         if (contextImpl != null) {
-            if (hookPatch72ContextGetter(contextImpl, "getDataDir", paths, "fake.DataPath.getDataDir")) {
+            if (hookPatch72ContextGetter(contextImpl, "getDataDir", effPaths, "fake.DataPath.getDataDir")) {
                 installedCount++;
             }
-            if (hookPatch72ContextGetter(contextImpl, "getFilesDir", paths, "fake.DataPath.getFilesDir")) {
+            if (hookPatch72ContextGetter(contextImpl, "getFilesDir", effPaths, "fake.DataPath.getFilesDir")) {
                 installedCount++;
             }
-            if (hookPatch72ContextGetter(contextImpl, "getCacheDir", paths, "fake.DataPath.getCacheDir")) {
+            if (hookPatch72ContextGetter(contextImpl, "getCacheDir", effPaths, "fake.DataPath.getCacheDir")) {
                 installedCount++;
             }
-            if (hookPatch72ContextGetter(contextImpl, "getDatabasePath", paths, "fake.DataPath.getDatabasePath", String.class)) {
+            if (hookPatch72ContextGetter(contextImpl, "getDatabasePath", effPaths, "fake.DataPath.getDatabasePath", String.class)) {
                 installedCount++;
             }
-            if (hookPatch72ContextGetter(contextImpl, "getCodeCacheDir", paths, "fake.DataPath.getCodeCacheDir")) {
+            if (hookPatch72ContextGetter(contextImpl, "getCodeCacheDir", effPaths, "fake.DataPath.getCodeCacheDir")) {
                 installedCount++;
             }
-            if (hookPatch72ContextGetter(contextImpl, "getNoBackupFilesDir", paths, "fake.DataPath.getNoBackupFilesDir")) {
+            if (hookPatch72ContextGetter(contextImpl, "getNoBackupFilesDir", effPaths, "fake.DataPath.getNoBackupFilesDir")) {
                 installedCount++;
             }
-            if (hookPatch72ContextGetter(contextImpl, "getDir", paths, "fake.DataPath.getDir", String.class, int.class)) {
+            if (hookPatch72ContextGetter(contextImpl, "getDir", effPaths, "fake.DataPath.getDir", String.class, int.class)) {
                 installedCount++;
             }
-            if (hookPatch72ContextGetter(contextImpl, "getExternalFilesDir", paths, "fake.DataPath.getExternalFilesDir", String.class)) {
+            if (hookPatch72ContextGetter(contextImpl, "getExternalFilesDir", effPaths, "fake.DataPath.getExternalFilesDir", String.class)) {
                 installedCount++;
             }
-            if (hookPatch72ContextGetter(contextImpl, "getExternalCacheDir", paths, "fake.DataPath.getExternalCacheDir")) {
+            if (hookPatch72ContextGetter(contextImpl, "getExternalCacheDir", effPaths, "fake.DataPath.getExternalCacheDir")) {
                 installedCount++;
             }
-            if (hookPatch72ContextGetter(contextImpl, "getObbDir", paths, "fake.DataPath.getObbDir")) {
+            if (hookPatch72ContextGetter(contextImpl, "getObbDir", effPaths, "fake.DataPath.getObbDir")) {
+                installedCount++;
+            }
+            // Patch 122 (Item 1): remaining Context presentation
+            // channels. The plural getters return File[] (the
+            // singular external getters delegate to them, so an
+            // element may already be fake/clean — the rewrite is
+            // then a no-op; a real blackbox element, which some
+            // OEM/framework paths produce, is mapped). Stock
+            // Android already returns clean clone-package paths
+            // here, so this is defence in depth, not a behaviour
+            // change on the common path.
+            if (hookPatch122ContextArrayGetter(contextImpl, "getExternalFilesDirs", effPaths,
+                    "fake.DataPath.Context.getExternalFilesDirs", String.class)) {
+                installedCount++;
+            }
+            if (hookPatch122ContextArrayGetter(contextImpl, "getExternalCacheDirs", effPaths,
+                    "fake.DataPath.Context.getExternalCacheDirs")) {
+                installedCount++;
+            }
+            if (hookPatch122ContextArrayGetter(contextImpl, "getExternalMediaDirs", effPaths,
+                    "fake.DataPath.Context.getExternalMediaDirs")) {
+                installedCount++;
+            }
+            if (hookPatch122ContextArrayGetter(contextImpl, "getObbDirs", effPaths,
+                    "fake.DataPath.Context.getObbDirs")) {
+                installedCount++;
+            }
+            if (hookPatch122ContextApplicationInfo(contextImpl)) {
+                installedCount++;
+            }
+            if (hookPatch122ContextStringGetter(contextImpl, "getPackageCodePath", effPaths,
+                    "fake.DataPath.Context.getPackageCodePath")) {
+                installedCount++;
+            }
+            if (hookPatch122ContextStringGetter(contextImpl, "getPackageResourcePath", effPaths,
+                    "fake.DataPath.Context.getPackageResourcePath")) {
+                installedCount++;
+            }
+            if (hookPatch72ContextGetter(contextImpl, "getSharedPreferencesPath", effPaths,
+                    "fake.DataPath.Context.getSharedPreferencesPath", String.class)) {
                 installedCount++;
             }
         } else {
@@ -2900,40 +3070,40 @@ public class BActivityThread extends IBActivityThread.Stub {
         final Patch73StatvfsProfile spaceProfile = derivePatch73StatvfsProfile();
         // (B) java.io.File companions (native-method File ops — see
         // the method javadoc above for why each one is needed).
-        if (hookPatch72FileMethod("exists", paths, "fake.DataPath.File.exists", new Class<?>[0])) {
+        if (hookPatch72FileMethod("exists", effPaths, "fake.DataPath.File.exists", new Class<?>[0])) {
             installedCount++;
         }
-        if (hookPatch72FileMethod("isDirectory", paths, "fake.DataPath.File.isDirectory", new Class<?>[0])) {
+        if (hookPatch72FileMethod("isDirectory", effPaths, "fake.DataPath.File.isDirectory", new Class<?>[0])) {
             installedCount++;
         }
-        if (hookPatch72FileMethod("isFile", paths, "fake.DataPath.File.isFile", new Class<?>[0])) {
+        if (hookPatch72FileMethod("isFile", effPaths, "fake.DataPath.File.isFile", new Class<?>[0])) {
             installedCount++;
         }
-        if (hookPatch72FileMethod("mkdir", paths, "fake.DataPath.File.mkdir", new Class<?>[0])) {
+        if (hookPatch72FileMethod("mkdir", effPaths, "fake.DataPath.File.mkdir", new Class<?>[0])) {
             installedCount++;
         }
-        if (hookPatch72FileMethod("list", paths, "fake.DataPath.File.list", new Class<?>[0])) {
+        if (hookPatch72FileMethod("list", effPaths, "fake.DataPath.File.list", new Class<?>[0])) {
             installedCount++;
         }
-        if (hookPatch72FileMethod("createNewFile", paths, "fake.DataPath.File.createNewFile", new Class<?>[0])) {
+        if (hookPatch72FileMethod("createNewFile", effPaths, "fake.DataPath.File.createNewFile", new Class<?>[0])) {
             installedCount++;
         }
-        if (hookPatch72FileMethod("lastModified", paths, "fake.DataPath.File.lastModified", new Class<?>[0])) {
+        if (hookPatch72FileMethod("lastModified", effPaths, "fake.DataPath.File.lastModified", new Class<?>[0])) {
             installedCount++;
         }
-        if (hookPatch72FileMethod("setReadable", paths, "fake.DataPath.File.setReadable", new Class<?>[]{boolean.class}, new Class<?>[]{boolean.class, boolean.class})) {
+        if (hookPatch72FileMethod("setReadable", effPaths, "fake.DataPath.File.setReadable", new Class<?>[]{boolean.class}, new Class<?>[]{boolean.class, boolean.class})) {
             installedCount++;
         }
-        if (hookPatch72FileMethod("setWritable", paths, "fake.DataPath.File.setWritable", new Class<?>[]{boolean.class}, new Class<?>[]{boolean.class, boolean.class})) {
+        if (hookPatch72FileMethod("setWritable", effPaths, "fake.DataPath.File.setWritable", new Class<?>[]{boolean.class}, new Class<?>[]{boolean.class, boolean.class})) {
             installedCount++;
         }
-        if (hookPatch72FileMethod("setExecutable", paths, "fake.DataPath.File.setExecutable", new Class<?>[]{boolean.class}, new Class<?>[]{boolean.class, boolean.class})) {
+        if (hookPatch72FileMethod("setExecutable", effPaths, "fake.DataPath.File.setExecutable", new Class<?>[]{boolean.class}, new Class<?>[]{boolean.class, boolean.class})) {
             installedCount++;
         }
-        if (hookPatch72FileMethod("setLastModified", paths, "fake.DataPath.File.setLastModified", new Class<?>[]{long.class})) {
+        if (hookPatch72FileMethod("setLastModified", effPaths, "fake.DataPath.File.setLastModified", new Class<?>[]{long.class})) {
             installedCount++;
         }
-        if (hookPatch72FileMethod("setReadOnly", paths, "fake.DataPath.File.setReadOnly", new Class<?>[0])) {
+        if (hookPatch72FileMethod("setReadOnly", effPaths, "fake.DataPath.File.setReadOnly", new Class<?>[0])) {
             installedCount++;
         }
         // Patch 80: the three space methods carry the profile fake
@@ -2942,17 +3112,17 @@ public class BActivityThread extends IBActivityThread.Stub {
         // the P80 half, for the single Patch80.FileSpace install
         // line below.
         int spaceInstalledCount = 0;
-        if (hookPatch72FileMethod("getFreeSpace", paths, "fake.DataPath.File.getFreeSpace",
+        if (hookPatch72FileMethod("getFreeSpace", effPaths, "fake.DataPath.File.getFreeSpace",
                 spaceProfile, PATCH80_SPACE_FREE, new Class<?>[0])) {
             installedCount++;
             spaceInstalledCount++;
         }
-        if (hookPatch72FileMethod("getTotalSpace", paths, "fake.DataPath.File.getTotalSpace",
+        if (hookPatch72FileMethod("getTotalSpace", effPaths, "fake.DataPath.File.getTotalSpace",
                 spaceProfile, PATCH80_SPACE_TOTAL, new Class<?>[0])) {
             installedCount++;
             spaceInstalledCount++;
         }
-        if (hookPatch72FileMethod("getUsableSpace", paths, "fake.DataPath.File.getUsableSpace",
+        if (hookPatch72FileMethod("getUsableSpace", effPaths, "fake.DataPath.File.getUsableSpace",
                 spaceProfile, PATCH80_SPACE_USABLE, new Class<?>[0])) {
             installedCount++;
             spaceInstalledCount++;
@@ -2971,7 +3141,7 @@ public class BActivityThread extends IBActivityThread.Stub {
                     true, "ok");
         }
         // (C) SQLiteDatabase.openDatabase (3 overloads, one key).
-        if (hookPatch72SqliteOpenDatabase(paths, PATCH72_SQLITE_KEY)) {
+        if (hookPatch72SqliteOpenDatabase(effPaths, PATCH72_SQLITE_KEY)) {
             installedCount++;
         }
         // Install line — only if at least one hook landed (a bare
@@ -2981,7 +3151,7 @@ public class BActivityThread extends IBActivityThread.Stub {
         // package names.
         if (installedCount > 0) {
             LiveTrace.record("Patch72.DataPath", "BY_DESIGN",
-                    "fake=" + paths.fakeDataDir + " " + installedCount + "/" + totalCount + " installed",
+                    "fake=" + effPaths.fakeDataDir + " " + installedCount + "/" + totalCount + " installed",
                     true, "ok");
         }
     }
@@ -3062,6 +3232,155 @@ public class BActivityThread extends IBActivityThread.Stub {
             return false;
         } catch (Throwable e) {
             Slog.e(TAG, "Patch 72: cannot hook ContextImpl." + name, e);
+            HookAudit.recordPine("Pine.ContextImpl." + name, "ERROR", "install failed: " + e);
+            HookHealth.recordFailed(key, e);
+            return false;
+        }
+    }
+
+    /**
+     * Patch 122: hook one ContextImpl plural external getter
+     * (afterCall File[] element rewrite). Null elements
+     * (unmounted volume) pass through; the array is cloned only
+     * when an element actually changes, so the common clean
+     * result is returned as the framework built it. A throw
+     * from the original passes through untouched.
+     */
+    private boolean hookPatch122ContextArrayGetter(Class<?> contextImpl, String name,
+                                                   final Patch72Paths paths, String key,
+                                                   Class<?>... params) {
+        try {
+            Method method = contextImpl.getMethod(name, params);
+            Pine.hook(method, new MethodHook() {
+                @Override
+                public void afterCall(Pine.CallFrame callFrame) {
+                    try {
+                        if (callFrame.hasThrowable()) {
+                            return;
+                        }
+                        Object result = callFrame.getResult();
+                        if (!(result instanceof File[])) {
+                            return;
+                        }
+                        File[] dirs = (File[]) result;
+                        File[] out = null;
+                        for (int i = 0; i < dirs.length; i++) {
+                            if (dirs[i] == null) {
+                                continue;
+                            }
+                            File fake = fakeFileFor(paths, dirs[i]);
+                            if (fake != dirs[i]) {
+                                if (out == null) {
+                                    out = dirs.clone();
+                                }
+                                out[i] = fake;
+                            }
+                        }
+                        if (out != null) {
+                            callFrame.setResult(out);
+                        }
+                    } catch (Throwable ignored) {
+                        // Fail open: the original result stands.
+                    }
+                }
+            });
+            HookHealth.recordOk(key, "Pine hook installed on ContextImpl." + name
+                    + " (afterCall rewrites File[] elements to fake paths)");
+            return true;
+        } catch (NoSuchMethodException e) {
+            HookHealth.recordSkipped(key, "ContextImpl." + name + " not present on this Android version");
+            return false;
+        } catch (Throwable e) {
+            Slog.e(TAG, "Patch 122: cannot hook ContextImpl." + name, e);
+            HookAudit.recordPine("Pine.ContextImpl." + name, "ERROR", "install failed: " + e);
+            HookHealth.recordFailed(key, e);
+            return false;
+        }
+    }
+
+    /**
+     * Patch 122: hook ContextImpl.getApplicationInfo (afterCall
+     * copy swap). The framework instance is never mutated —
+     * Patch122PathHide.hideCopy returns a cached rewritten copy
+     * for the clone's own package and the original unchanged
+     * for any other context. A throw passes through.
+     */
+    private boolean hookPatch122ContextApplicationInfo(Class<?> contextImpl) {
+        String key = "fake.DataPath.Context.getApplicationInfo";
+        try {
+            Method method = contextImpl.getMethod("getApplicationInfo");
+            Pine.hook(method, new MethodHook() {
+                @Override
+                public void afterCall(Pine.CallFrame callFrame) {
+                    try {
+                        if (callFrame.hasThrowable()) {
+                            return;
+                        }
+                        Object result = callFrame.getResult();
+                        if (result instanceof ApplicationInfo) {
+                            ApplicationInfo copy =
+                                    Patch122PathHide.hideCopy((ApplicationInfo) result);
+                            if (copy != result) {
+                                callFrame.setResult(copy);
+                            }
+                        }
+                    } catch (Throwable ignored) {
+                        // Fail open: the original result stands.
+                    }
+                }
+            });
+            HookHealth.recordOk(key, "Pine hook installed on ContextImpl.getApplicationInfo"
+                    + " (afterCall returns a rewritten copy; framework instance untouched)");
+            return true;
+        } catch (NoSuchMethodException e) {
+            HookHealth.recordSkipped(key, "ContextImpl.getApplicationInfo not present on this Android version");
+            return false;
+        } catch (Throwable e) {
+            Slog.e(TAG, "Patch 122: cannot hook ContextImpl.getApplicationInfo", e);
+            HookAudit.recordPine("Pine.ContextImpl.getApplicationInfo", "ERROR", "install failed: " + e);
+            HookHealth.recordFailed(key, e);
+            return false;
+        }
+    }
+
+    /**
+     * Patch 122: hook one ContextImpl String path getter
+     * (getPackageCodePath / getPackageResourcePath, afterCall
+     * prefix rewrite). Only a real blackbox app-dir prefix is
+     * mapped to /data/app/&lt;pkg&gt; (redirect-backed); a clean
+     * host /data/app/~~... path passes through unchanged.
+     */
+    private boolean hookPatch122ContextStringGetter(Class<?> contextImpl, String name,
+                                                    final Patch72Paths paths, String key) {
+        try {
+            Method method = contextImpl.getMethod(name);
+            Pine.hook(method, new MethodHook() {
+                @Override
+                public void afterCall(Pine.CallFrame callFrame) {
+                    try {
+                        if (callFrame.hasThrowable()) {
+                            return;
+                        }
+                        Object result = callFrame.getResult();
+                        if (result instanceof String) {
+                            String fake = fakePathFor(paths, (String) result);
+                            if (fake != null && !fake.equals(result)) {
+                                callFrame.setResult(fake);
+                            }
+                        }
+                    } catch (Throwable ignored) {
+                        // Fail open: the original result stands.
+                    }
+                }
+            });
+            HookHealth.recordOk(key, "Pine hook installed on ContextImpl." + name
+                    + " (afterCall rewrites the blackbox app-dir prefix)");
+            return true;
+        } catch (NoSuchMethodException e) {
+            HookHealth.recordSkipped(key, "ContextImpl." + name + " not present on this Android version");
+            return false;
+        } catch (Throwable e) {
+            Slog.e(TAG, "Patch 122: cannot hook ContextImpl." + name, e);
             HookAudit.recordPine("Pine.ContextImpl." + name, "ERROR", "install failed: " + e);
             HookHealth.recordFailed(key, e);
             return false;
@@ -3187,10 +3506,12 @@ public class BActivityThread extends IBActivityThread.Stub {
                                 // identical result, only cheaper.
                                 // Every fake prefix realPathFor
                                 // can rewrite starts with
-                                // /data/user/ (fake data dir) or
+                                // /data/user/ (fake data dir),
                                 // /storage/emulated/ (fake
-                                // external/obb), so any other
-                                // absolute path is returned
+                                // external/obb), or — Patch 122 —
+                                // /data/user_de/ (fake DE dir) /
+                                // /data/app/ (fake app dir), so any
+                                // other absolute path is returned
                                 // unchanged by realPathFor and
                                 // needs no rewrite check at all.
                                 // No result caching: exists() /
@@ -3198,7 +3519,9 @@ public class BActivityThread extends IBActivityThread.Stub {
                                 // memoised, a file created
                                 // between calls is still seen.
                                 if (abs.startsWith("/data/user/")
-                                        || abs.startsWith("/storage/emulated/")) {
+                                        || abs.startsWith("/storage/emulated/")
+                                        || abs.startsWith("/data/user_de/")
+                                        || abs.startsWith("/data/app/")) {
                                     String real = realPathFor(paths, abs);
                                     // realPathFor returns the input
                                     // reference when unchanged, so

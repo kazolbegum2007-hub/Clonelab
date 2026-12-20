@@ -99,7 +99,9 @@ class SettingFragment : PreferenceFragmentCompat() {
             true
         }
         findPreference<Preference>("patch120_manual_clean")?.setOnPreferenceClickListener {
-            manualCleanFlow("Manual clean") { pkg, user ->
+            // Patch 122: running clone -> Force Stop popup first,
+            // then clean automatically (same as the tile button).
+            manualCleanFlow("Manual clean", isManualClean = true) { pkg, user ->
                 Patch119AutoClean.manualClean(pkg, user)
             }
             true
@@ -172,8 +174,17 @@ class SettingFragment : PreferenceFragmentCompat() {
      * run on a background thread, toast the result. Manual path
      * bypasses the auto running-check by user design; data
      * rules inside Patch119AutoClean still apply.
+     * Patch 122: for Manual Clean only, a running clone gets a
+     * Force Stop popup first and clean proceeds automatically
+     * after the stop (aborting if still running); not running
+     * or unknown state keeps the existing confirm flow.
+     * Quarantine/restore keep the old confirm exactly.
      */
-    private fun manualCleanFlow(title: String, action: (String, Int) -> String) {
+    private fun manualCleanFlow(
+        title: String,
+        isManualClean: Boolean = false,
+        action: (String, Int) -> String
+    ) {
         val targets = ArrayList<Pair<Int, String>>()
         try {
             val userIds = BlackBoxCore.get().getUsers().map { it.id }.sorted()
@@ -197,30 +208,85 @@ class SettingFragment : PreferenceFragmentCompat() {
             return
         }
         val labels = targets.map { "Profile ${it.first} — ${it.second}" }.toTypedArray()
+
+        fun runAction(pkg: String, userId: Int, forceStopFirst: Boolean) {
+            Thread {
+                val result = try {
+                    if (forceStopFirst) {
+                        Patch119AutoClean.forceStopThenManualClean(pkg, userId)
+                    } else {
+                        action(pkg, userId)
+                    }
+                } catch (e: Throwable) {
+                    "ব্যর্থ: ${e.message}"
+                }
+                Handler(Looper.getMainLooper()).post { toast(result) }
+            }.start()
+        }
+
+        fun confirmDialog(pkg: String, userId: Int) {
+            val bakWarning = if (isManualClean) {
+                "পুরনো .bak থাকলে সেটাও স্থায়ীভাবে মুছে যাবে। "
+            } else ""
+            android.app.AlertDialog.Builder(requireContext())
+                .setTitle(title)
+                .setMessage(
+                    "Profile $userId — $pkg\n\n" +
+                        "আগে এই clone app-টা লাল Stop বোতামে বন্ধ করেছো তো? " +
+                        "চলমান অবস্থায় করলে হিসাব নষ্ট হতে পারে। " +
+                        bakWarning +
+                        "Login/chat মোছা হবে না।"
+                )
+                .setPositiveButton("হ্যাঁ, করো") { _, _ ->
+                    runAction(pkg, userId, forceStopFirst = false)
+                }
+                .setNegativeButton("বাতিল", null)
+                .show()
+        }
+
+        fun runningDialog(pkg: String, userId: Int) {
+            android.app.AlertDialog.Builder(requireContext())
+                .setTitle(title)
+                .setMessage(
+                    "Profile $userId — $pkg\n\n" +
+                        "এই clone app-টা এখন চলছে। Clean করার আগে Force Stop করতে হবে — " +
+                        "চলমান অবস্থায় clean করলে হিসাব নষ্ট হতে পারে। " +
+                        "Force Stop করে তারপর clean করবো? " +
+                        "পুরনো .bak থাকলে সেটাও স্থায়ীভাবে মুছে যাবে। " +
+                        "Login/chat মোছা হবে না।"
+                )
+                .setPositiveButton("Force Stop + Clean") { _, _ ->
+                    runAction(pkg, userId, forceStopFirst = true)
+                }
+                .setNegativeButton("বাতিল", null)
+                .show()
+        }
+
         android.app.AlertDialog.Builder(requireContext())
             .setTitle(title)
             .setItems(labels) { _, which ->
                 val (userId, pkg) = targets[which]
-                android.app.AlertDialog.Builder(requireContext())
-                    .setTitle(title)
-                    .setMessage(
-                        "Profile $userId — $pkg\n\n" +
-                            "আগে এই clone app-টা লাল Stop বোতামে বন্ধ করেছো তো? " +
-                            "চলমান অবস্থায় করলে হিসাব নষ্ট হতে পারে। " +
-                            "Login/chat মোছা হবে না।"
-                    )
-                    .setPositiveButton("হ্যাঁ, করো") { _, _ ->
-                        Thread {
-                            val result = try {
-                                action(pkg, userId)
-                            } catch (e: Throwable) {
-                                "ব্যর্থ: ${e.message}"
+                if (!isManualClean) {
+                    confirmDialog(pkg, userId)
+                } else {
+                    // Binder running-check off the UI thread;
+                    // unknown state fails open to the confirm.
+                    Thread {
+                        val running = try {
+                            Patch119AutoClean.isTargetRunning(pkg, userId)
+                        } catch (e: Throwable) {
+                            null
+                        }
+                        Handler(Looper.getMainLooper()).post {
+                            if (!isAdded) return@post
+                            if (running == true) {
+                                runningDialog(pkg, userId)
+                            } else {
+                                confirmDialog(pkg, userId)
                             }
-                            Handler(Looper.getMainLooper()).post { toast(result) }
-                        }.start()
-                    }
-                    .setNegativeButton("বাতিল", null)
-                    .show()
+                        }
+                    }.start()
+                }
             }
             .setNegativeButton("বাতিল", null)
             .show()

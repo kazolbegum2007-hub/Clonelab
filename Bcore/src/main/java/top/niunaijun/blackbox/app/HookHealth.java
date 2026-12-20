@@ -287,6 +287,19 @@ public final class HookHealth {
             {"Data path", "fake.DataPath.Context.getExternalFilesDir", "not attempted yet"},
             {"Data path", "fake.DataPath.Context.getExternalCacheDir", "not attempted yet"},
             {"Data path", "fake.DataPath.Context.getObbDir", "not attempted yet"},
+            // Patch 122: remaining storage-path presentation
+            // channels (plural external getters, ApplicationInfo
+            // copy, package code/resource path, shared-prefs
+            // path, PM query records). Same install as above.
+            {"Data path", "fake.DataPath.Context.getExternalFilesDirs", "not attempted yet"},
+            {"Data path", "fake.DataPath.Context.getExternalCacheDirs", "not attempted yet"},
+            {"Data path", "fake.DataPath.Context.getExternalMediaDirs", "not attempted yet"},
+            {"Data path", "fake.DataPath.Context.getObbDirs", "not attempted yet"},
+            {"Data path", "fake.DataPath.Context.getApplicationInfo", "not attempted yet"},
+            {"Data path", "fake.DataPath.Context.getPackageCodePath", "not attempted yet"},
+            {"Data path", "fake.DataPath.Context.getPackageResourcePath", "not attempted yet"},
+            {"Data path", "fake.DataPath.Context.getSharedPreferencesPath", "not attempted yet"},
+            {"Data path", "fake.DataPath.PMApplicationInfo", "not attempted yet"},
             {"Data path", "fake.DataPath.File.exists", "not attempted yet"},
             {"Data path", "fake.DataPath.File.isDirectory", "not attempted yet"},
             {"Data path", "fake.DataPath.File.isFile", "not attempted yet"},

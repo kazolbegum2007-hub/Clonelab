@@ -6,6 +6,7 @@ import android.database.sqlite.SQLiteDatabase
 import com.clonelab.app.app.App
 import com.clonelab.app.util.AppLogger
 import java.io.File
+import top.niunaijun.blackbox.BlackBoxCore
 import top.niunaijun.blackbox.core.env.BEnvironment
 import top.niunaijun.blackbox.fake.frameworks.BActivityManager
 
@@ -38,6 +39,12 @@ import top.niunaijun.blackbox.fake.frameworks.BActivityManager
  *   deleting; a marker file records what happened. Restore: stop
  *   the clone, delete the fresh androidx.work.workdb* files, rename
  *   the .patch119.bak files back, KEEP the marker (prevents re-quarantine).
+ * - Patch 122: Manual Clean also permanently deletes the old
+ *   quarantine set (androidx.work.workdb*.patch119.bak in
+ *   no_backup/ and databases/) and its marker, so a stale .bak
+ *   (tens of MB on the proven profile) does not sit forever and
+ *   Restore after a clean honestly reports nothing to restore.
+ *   Exact filenames only, regular files only, never a symlink.
  * - Cache: internal cache/ only (never code_cache, never external),
  *   files older than 1 h deleted, then oldest-first down to a 20 MB
  *   cap (files younger than 10 min are never deleted). Symlinked dirs are
@@ -130,15 +137,148 @@ object Patch119AutoClean {
             AppLogger.info(TAG, "PATCH120 manual-clean pkg=$packageName user=$userId")
             val dbFile = locateWorkDb(dataDir)
             var msg = "WorkDB পাওয়া যায়নি"
+            var pruned = false
             if (dbFile != null) {
                 val counts = workDbCounts(dbFile)
-                msg = if (prune(packageName, userId, dbFile)) {
-                    writeMarker(File(dbFile.parentFile, MARKER), "state=real-clean manual=switch-bypass")
+                pruned = prune(packageName, userId, dbFile)
+                msg = if (pruned) {
                     "Clean হয়েছে (terminal ${counts?.second ?: -1} record সরানো হয়েছে)"
                 } else "Prune হয়নি — log দেখো"
             }
             cleanCache(packageName, userId, dataDir, bypassRunningCheck = true)
-            "$msg + cache clean"
+            // Patch 122: old quarantine .bak set + marker go too
+            // (exact names, both DB dirs). Done even when the
+            // fresh WorkDB is missing/prune failed: the .bak is
+            // not open by anything (it is a renamed-aside file),
+            // and the confirm dialog warned it is permanent.
+            val bak = deleteQuarantineBak(packageName, userId, dataDir)
+            if (pruned && dbFile != null) {
+                // Fresh marker AFTER the marker sweep above, so
+                // the surviving marker describes this clean, not
+                // a stale quarantine whose .bak no longer exists.
+                writeMarker(
+                    File(dbFile.parentFile, MARKER),
+                    "state=real-clean manual=patch122 bakDeleted=${bak.first}"
+                )
+            }
+            val bakMsg = if (bak.first > 0) {
+                " + পুরনো .bak মোছা হয়েছে (${bak.first} ফাইল, ${bak.second / 1024} KB)"
+            } else " + পুরনো .bak নেই"
+            "$msg + cache clean$bakMsg"
+        } catch (e: Throwable) {
+            "ব্যর্থ: ${e.message}"
+        }
+    }
+
+    /**
+     * Patch 122: delete the quarantine set for this package/user:
+     * androidx.work.workdb{-wal,-shm,-journal,}.patch119.bak and
+     * the marker, in no_backup/ and databases/ only. Exact
+     * filenames, regular files only, symlinks never followed or
+     * deleted. Returns (files deleted, bytes freed); marker
+     * deletions are not counted in either number. Never touches
+     * the live WorkDB, shared_prefs, files/, or any other name.
+     */
+    private fun deleteQuarantineBak(
+        packageName: String, userId: Int, dataDir: File
+    ): Pair<Int, Long> {
+        var deleted = 0
+        var freed = 0L
+        for (sub in listOf("no_backup", "databases")) {
+            val dir = File(dataDir, sub)
+            if (!dir.isDirectory || isSymlink(dir)) continue
+            for (suffix in listOf("-wal", "-shm", "-journal", "")) {
+                val bak = File(dir, WORKDB + suffix + ".patch119.bak")
+                try {
+                    if (!bak.isFile || isSymlink(bak)) continue
+                    val len = bak.length()
+                    if (bak.delete()) {
+                        deleted++
+                        freed += len
+                    } else {
+                        AppLogger.info(
+                            TAG,
+                            "PATCH122 bak delete failed pkg=$packageName user=$userId dir=$sub file=${bak.name}"
+                        )
+                    }
+                } catch (e: Throwable) {
+                    AppLogger.info(
+                        TAG,
+                        "PATCH122 bak delete error pkg=$packageName user=$userId dir=$sub err=${e.message}"
+                    )
+                }
+            }
+            // Marker describes a quarantine that no longer exists
+            // once the .bak set is gone; manualClean writes a
+            // fresh real-clean marker when the prune succeeded.
+            try {
+                val marker = File(dir, MARKER)
+                if (marker.isFile && !isSymlink(marker)) marker.delete()
+            } catch (ignored: Throwable) {
+            }
+        }
+        if (deleted > 0) {
+            AppLogger.info(
+                TAG,
+                "PATCH122 bak deleted pkg=$packageName user=$userId files=$deleted freedBytes=$freed"
+            )
+        }
+        return Pair(deleted, freed)
+    }
+
+    /**
+     * Patch 122 (Item 3): is THIS package/user running right now?
+     * Target-specific (unlike stoppedCheck, whose any-live-slot
+     * rule would popup for another clone). True = a live process
+     * record exists, false = proven no record, null = unknown
+     * (binder/list failure) — callers fail open to the existing
+     * confirm flow on null, never block clean on an unknown.
+     */
+    fun isTargetRunning(packageName: String, userId: Int): Boolean? {
+        return try {
+            val info = BActivityManager.get().getRunningAppProcesses(packageName, userId)
+            val list = info?.mAppProcessInfoList ?: return null
+            !list.isEmpty()
+        } catch (e: Throwable) {
+            null
+        }
+    }
+
+    /**
+     * Patch 122 (Item 3): Force Stop, wait for the process
+     * record to clear, then Manual Clean automatically. Runs on
+     * the caller's background thread. Bounded wait (~3 s): a
+     * short settle first (killPackageAsUser removes the record
+     * synchronously, before the process actually dies), then
+     * poll. If the clone is still (or again) running at the
+     * deadline, clean is ABORTED and nothing is deleted — the
+     * user retries from the popup instead of cleaning a live
+     * database. Unknown state at the deadline also aborts.
+     */
+    fun forceStopThenManualClean(packageName: String, userId: Int): String {
+        return try {
+            AppLogger.info(TAG, "PATCH122 force-stop-then-clean pkg=$packageName user=$userId")
+            BlackBoxCore.get().stopPackage(packageName, userId)
+            var waitedMs = 0L
+            // Settle: let the killed process actually die and
+            // release the WorkDB before pruning it.
+            Thread.sleep(600L)
+            waitedMs += 600L
+            while (isTargetRunning(packageName, userId) != false && waitedMs < 3000L) {
+                Thread.sleep(200L)
+                waitedMs += 200L
+            }
+            if (isTargetRunning(packageName, userId) != false) {
+                AppLogger.info(
+                    TAG,
+                    "PATCH122 force-stop-then-clean abort pkg=$packageName user=$userId waitedMs=$waitedMs still-running-or-unknown"
+                )
+                return "Force Stop-এর পরও app চলছে মনে হচ্ছে — clean বাতিল, কিছু মোছা হয়নি। আবার চেষ্টা করো।"
+            }
+            "Force Stop হয়েছে। " + manualClean(packageName, userId)
+        } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
+            "ব্যর্থ: interrupted"
         } catch (e: Throwable) {
             "ব্যর্থ: ${e.message}"
         }
@@ -424,7 +564,8 @@ object Patch119AutoClean {
         out.append("Patch 119 data inventory (sizes/counts only, no contents). ")
         out.append("WorkDB rows = total WorkSpec / terminal (prune candidates, all ages). ")
         out.append("Quarantine .patch119.bak present = manual quarantine rename happened; ")
-        out.append("restore = stop clone, delete fresh $WORKDB*, rename .bak back, KEEP marker.\n")
+        out.append("restore = stop clone, delete fresh $WORKDB*, rename .bak back, KEEP marker. ")
+        out.append("Patch 122: Manual Clean permanently deletes the .bak set + marker.\n")
         for (userId in userIds) {
             out.append("--- User ").append(userId).append(" ---\n")
             try {
