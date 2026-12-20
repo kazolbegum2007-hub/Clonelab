@@ -107,6 +107,7 @@ import top.niunaijun.blackbox.fake.hook.MicrophoneCharacteristicsHook;
 import top.niunaijun.blackbox.fake.hook.SensorHook;
 import top.niunaijun.blackbox.fake.hook.WebViewUserAgentHook;
 import top.niunaijun.blackbox.fake.hook.Patch110IdentityHook;
+import top.niunaijun.blackbox.fake.hook.Patch124ChromiumPackageHook;
 import top.niunaijun.blackbox.fake.hook.Patch111NetworkCallbackHook;
 import top.niunaijun.blackbox.fake.service.HCallbackProxy;
 import top.niunaijun.blackbox.hotfix.HotfixManager;
@@ -786,6 +787,17 @@ public class BActivityThread extends IBActivityThread.Stub {
         // its inner Pine hooks each try/catch internally, so OK here
         // means only "install() returned", not that every inner Pine
         // hook succeeded — the reason says so.
+        // Patch 124 (item B): Chromium ApkInfo embedding name.
+        // Install before any WebView creation so the first
+        // Context.getPackageName() Chromium reads is the guest.
+        try {
+            Patch124ChromiumPackageHook.install();
+            HookHealth.recordOk("pine.Patch124ChromiumPackageHook.install",
+                    "install() returned");
+        } catch (Throwable e) {
+            HookHealth.recordFailed(
+                    "pine.Patch124ChromiumPackageHook.install", e);
+        }
         try {
             WebViewUserAgentHook.install();
             HookHealth.recordOk("pine.WebViewUserAgentHook.install",

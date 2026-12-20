@@ -26,6 +26,7 @@ import top.niunaijun.blackbox.app.Patch122PathHide;
 import top.niunaijun.blackbox.core.env.AppSystemEnv;
 import top.niunaijun.blackbox.fake.hook.BinderInvocationStub;
 import top.niunaijun.blackbox.fake.hook.MethodHook;
+import top.niunaijun.blackbox.fake.hook.Patch124ChromiumPackageHook;
 import top.niunaijun.blackbox.fake.hook.ProxyMethod;
 import top.niunaijun.blackbox.fake.service.base.PkgMethodProxy;
 import top.niunaijun.blackbox.fake.service.base.ValueMethodProxy;
@@ -128,6 +129,83 @@ public class IPackageManagerProxy extends BinderInvocationStub {
             // Default to false: the deny stands.
         }
         return false;
+    }
+
+    /**
+     * Patch 124 (item A): Chromium host-package query answered
+     * with the GUEST record. ApkInfo only reads versionCode from
+     * this record and dereferences it unconditionally, so the
+     * answer must never be null: guest virtual record first,
+     * real host record as fallback, null only if both fail
+     * (caller then falls through to the normal chain, whose
+     * virtual host branch answers the real host record).
+     */
+    private static PackageInfo chromiumGuestPackageInfo(int flag) {
+        try {
+            String guest = Patch124ChromiumPackageHook.safeGuestPackage();
+            if (guest == null || guest.isEmpty()
+                    || guest.equals(BlackBoxCore.getHostPkg())) {
+                return null;
+            }
+            PackageInfo info = BlackBoxCore.getBPackageManager()
+                    .getPackageInfo(guest, flag, BActivityThread.getUserId());
+            if (info == null && flag != 0) {
+                info = BlackBoxCore.getBPackageManager()
+                        .getPackageInfo(guest, 0, BActivityThread.getUserId());
+            }
+            if (info != null) {
+                Patch122PathHide.hidePackageInfo(info);
+                Patch124ChromiumPackageHook.mark(
+                        "guest-record-served-packageinfo", guest,
+                        "chromium-host-query");
+            } else {
+                Patch124ChromiumPackageHook.mark(
+                        "guest-record-missing-packageinfo", guest,
+                        "fallback-guest-record-null");
+            }
+            return info;
+        } catch (Throwable e) {
+            Patch124ChromiumPackageHook.mark(
+                    "guest-record-error-packageinfo",
+                    Patch124ChromiumPackageHook.safeGuestPackage(),
+                    "fallback-" + e.getClass().getSimpleName());
+            return null;
+        }
+    }
+
+    private static android.content.pm.ApplicationInfo chromiumGuestApplicationInfo(int flags) {
+        try {
+            String guest = Patch124ChromiumPackageHook.safeGuestPackage();
+            if (guest == null || guest.isEmpty()
+                    || guest.equals(BlackBoxCore.getHostPkg())) {
+                return null;
+            }
+            android.content.pm.ApplicationInfo info = BlackBoxCore
+                    .getBPackageManager().getApplicationInfo(
+                            guest, flags, BActivityThread.getUserId());
+            if (info == null && flags != 0) {
+                info = BlackBoxCore.getBPackageManager()
+                        .getApplicationInfo(guest, 0,
+                                BActivityThread.getUserId());
+            }
+            if (info != null) {
+                Patch122PathHide.hideInPlace(info);
+                Patch124ChromiumPackageHook.mark(
+                        "guest-record-served-applicationinfo", guest,
+                        "chromium-host-query");
+            } else {
+                Patch124ChromiumPackageHook.mark(
+                        "guest-record-missing-applicationinfo", guest,
+                        "fallback-guest-record-null");
+            }
+            return info;
+        } catch (Throwable e) {
+            Patch124ChromiumPackageHook.mark(
+                    "guest-record-error-applicationinfo",
+                    Patch124ChromiumPackageHook.safeGuestPackage(),
+                    "fallback-" + e.getClass().getSimpleName());
+            return null;
+        }
     }
 
     @ProxyMethod("resolveIntent")
@@ -268,6 +346,33 @@ public class IPackageManagerProxy extends BinderInvocationStub {
             // providers/Application run) the deny is exactly as
             // before — clone-runtime hiding unchanged on every
             // Android version.
+            // Patch 124 (item A): Chromium asking about the host
+            // package gets the GUEST record (version/label of the
+            // embedding guest, as on a real phone); fallback is
+            // the real host record — never null (ApkInfo NPE).
+            if (BlackBoxCore.getHostPkg().equals(packageName)
+                    && isChromiumInitCaller()) {
+                PackageInfo guestInfo = chromiumGuestPackageInfo(flag);
+                if (guestInfo != null) {
+                    return guestInfo;
+                }
+                try {
+                    Object real = method.invoke(who, args);
+                    if (real != null) {
+                        Patch124ChromiumPackageHook.mark(
+                                "fallback-host-record-served",
+                                Patch124ChromiumPackageHook.safeGuestPackage(),
+                                "fallback-guest-record-unavailable");
+                        return real;
+                    }
+                } catch (Throwable e) {
+                    Patch124ChromiumPackageHook.mark(
+                            "fallback-host-invoke-failed",
+                            Patch124ChromiumPackageHook.safeGuestPackage(),
+                            "fallback-" + e.getClass().getSimpleName());
+                    // Fall through to the normal chain below.
+                }
+            }
             if (BlackBoxCore.getHostPkg().equals(packageName) && !isChromiumInitCaller()) {
                 if (!BActivityThread.currentActivityThread().isInit()) {
                     try {
@@ -614,6 +719,32 @@ public class IPackageManagerProxy extends BinderInvocationStub {
             // info.metaData without a null check. Pre-bind the query
             // is answered directly from the real PM; after bind the
             // deny stands exactly as before.
+            // Patch 124 (item A): same guest-record answer as
+            // GetPackageInfo, host record fallback, never null.
+            if (BlackBoxCore.getHostPkg().equals(packageName)
+                    && isChromiumInitCaller()) {
+                android.content.pm.ApplicationInfo guestInfo =
+                        chromiumGuestApplicationInfo(flags);
+                if (guestInfo != null) {
+                    return guestInfo;
+                }
+                try {
+                    Object real = method.invoke(who, args);
+                    if (real != null) {
+                        Patch124ChromiumPackageHook.mark(
+                                "fallback-host-record-served",
+                                Patch124ChromiumPackageHook.safeGuestPackage(),
+                                "fallback-guest-record-unavailable");
+                        return real;
+                    }
+                } catch (Throwable e) {
+                    Patch124ChromiumPackageHook.mark(
+                            "fallback-host-invoke-failed",
+                            Patch124ChromiumPackageHook.safeGuestPackage(),
+                            "fallback-" + e.getClass().getSimpleName());
+                    // Fall through to the normal chain below.
+                }
+            }
             if (BlackBoxCore.getHostPkg().equals(packageName) && !isChromiumInitCaller()) {
                 if (!BActivityThread.currentActivityThread().isInit()) {
                     try {
