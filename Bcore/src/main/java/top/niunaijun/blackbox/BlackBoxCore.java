@@ -30,6 +30,7 @@ import black.android.os.BRUserHandle;
 import me.weishu.reflection.Reflection;
 import top.canyie.pine.PineConfig;
 import top.niunaijun.blackbox.app.LauncherActivity;
+import top.niunaijun.blackbox.app.Patch127Snapshot;
 import top.niunaijun.blackbox.app.LiveTrace;
 import top.niunaijun.blackbox.app.configuration.AppLifecycleCallback;
 import top.niunaijun.blackbox.app.configuration.ClientConfiguration;
@@ -200,6 +201,18 @@ public class BlackBoxCore extends ClientConfiguration {
     }
 
     public void startActivity(Intent intent, int userId) {
+        // Patch 127: host launch write of the early profile
+        // snapshot. Every host launch (tile, shortcut through
+        // launchApk) passes here before the guest process
+        // starts, so a profile saved moments earlier is what
+        // the guest preloads in initProcess. Main process
+        // only; never throws into launch.
+        try {
+            if (isMainProcess()) {
+                Patch127Snapshot.writeFromHostPrefs(sContext, userId);
+            }
+        } catch (Throwable ignored) {
+        }
         if (mClientConfiguration.isEnableLauncherActivity()) {
             LauncherActivity.launch(intent, userId);
         } else {

@@ -1,5 +1,7 @@
 package top.niunaijun.blackbox.app;
 
+import android.content.Context;
+import android.content.SharedPreferences;
 import android.os.Process;
 import android.os.UserHandle;
 import android.view.Display;
@@ -11,6 +13,8 @@ import java.security.MessageDigest;
 import java.util.Locale;
 import java.util.TimeZone;
 import java.util.UUID;
+
+import top.niunaijun.blackbox.BlackBoxCore;
 
 /**
  * Patch 126 light profile snapshot plus derived helpers.
@@ -42,6 +46,19 @@ public final class Patch126Profile {
     private static volatile boolean sCaptureIsProfile;
     private static volatile String sPreLoaderTimezoneId;
     private static volatile boolean sPreLoaderNoted;
+    // Patch 127: early snapshot seed state. The snapshot zone
+    // and tag are what preloadGuest applied before bind; the
+    // host zone and locale are what the process had before
+    // that, kept so a stale snapshot (profile changed since
+    // the snapshot was written) can be discarded at capture
+    // time and the host defaults restored instead of serving
+    // the old profile zone as current.
+    private static volatile boolean sSnapshotSeeded;
+    private static volatile String sSnapshotTimezoneId;
+    private static volatile String sSnapshotLocaleTag;
+    private static volatile String sSnapshotCountry;
+    private static volatile String sHostTimezoneBeforeSeed;
+    private static volatile Locale sHostLocaleBeforeSeed;
 
     private Patch126Profile() {
     }
@@ -68,107 +85,362 @@ public final class Patch126Profile {
     }
 
     /**
+     * Patch 127: seed the timezone and locale snapshot from
+     * the early profile snapshot, before bind and hooks, and
+     * apply them as the Java defaults the same way the loader
+     * later does. The first timezone or locale read in the
+     * early window then answers the profile value instead of
+     * the host fallback. A null zone or tag seeds nothing for
+     * that channel and restores the host default a prior seed
+     * replaced. captureDefaults re-checks the seed against
+     * the loader and discards it if the profile moved on.
+     *
+     * Audit fix (recycled re-init): re-seeding is allowed. A
+     * process recycled for another user (or re-initialised
+     * for the same user after a profile change) before bind
+     * must not keep the prior user timezone and locale while
+     * the holder is re-seeded for the new user: the old
+     * first-seed-wins guard did exactly that and the preload
+     * marker still claimed the new user values. The true
+     * host defaults are captured only on the first seed and
+     * preserved across re-seeds, so restoring them never
+     * restores a prior profile value. Returns true only when
+     * both channels read back as requested (seeded value, or
+     * restored host default for a null channel), so the
+     * caller marker never claims an unverified seed.
+     * Never throws.
+     */
+    public static boolean seedSnapshot(String timezoneId, String localeTag,
+                                       String country) {
+        try {
+            if (!sSnapshotSeeded) {
+                try {
+                    if (sPreLoaderNoted
+                            && sPreLoaderTimezoneId != null) {
+                        // Hook install already noted the true
+                        // host zone before any loader ran; the
+                        // current default may already be a
+                        // prior profile zone and must not be
+                        // captured as host.
+                        sHostTimezoneBeforeSeed =
+                                sPreLoaderTimezoneId;
+                    } else {
+                        TimeZone host = TimeZone.getDefault();
+                        sHostTimezoneBeforeSeed =
+                                host == null ? null : host.getID();
+                        // The pre loader host snapshot is the
+                        // true host zone, not the seeded
+                        // profile zone.
+                        sPreLoaderTimezoneId =
+                                sHostTimezoneBeforeSeed;
+                        sPreLoaderNoted = true;
+                    }
+                } catch (Throwable ignored) {
+                }
+                try {
+                    sHostLocaleBeforeSeed = Locale.getDefault();
+                } catch (Throwable ignored) {
+                }
+            }
+            sSnapshotSeeded = true;
+            sSnapshotTimezoneId = timezoneId;
+            sSnapshotLocaleTag = localeTag;
+            sSnapshotCountry = country;
+            boolean zoneOk;
+            if (timezoneId != null && !timezoneId.isEmpty()) {
+                sTimezoneId = timezoneId;
+                try {
+                    TimeZone.setDefault(
+                            TimeZone.getTimeZone(timezoneId));
+                } catch (Throwable ignored) {
+                }
+                zoneOk = timezoneId.equals(currentZoneId());
+            } else {
+                sTimezoneId = null;
+                restoreHostZone();
+                zoneOk = sHostTimezoneBeforeSeed == null
+                        || sHostTimezoneBeforeSeed.equals(
+                                currentZoneId());
+            }
+            boolean localeOk;
+            if (localeTag != null && !localeTag.isEmpty()) {
+                sLocaleTag = localeTag;
+                Locale wanted = Locale.forLanguageTag(localeTag);
+                try {
+                    Locale.setDefault(wanted);
+                } catch (Throwable ignored) {
+                }
+                localeOk = wanted.equals(Locale.getDefault());
+            } else {
+                sLocaleTag = null;
+                restoreHostLocale();
+                localeOk = sHostLocaleBeforeSeed == null
+                        || sHostLocaleBeforeSeed.equals(
+                                Locale.getDefault());
+            }
+            sCaptured = sTimezoneId != null || sLocaleTag != null;
+            sCaptureIsProfile = sCaptured;
+            return zoneOk && localeOk;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    /** True once any snapshot seed ran in this process. */
+    public static boolean snapshotSeeded() {
+        return sSnapshotSeeded;
+    }
+
+    private static String currentZoneId() {
+        try {
+            TimeZone tz = TimeZone.getDefault();
+            return tz == null ? null : tz.getID();
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static void restoreHostZone() {
+        try {
+            String host = sHostTimezoneBeforeSeed != null
+                    ? sHostTimezoneBeforeSeed
+                    : (sPreLoaderNoted ? sPreLoaderTimezoneId : null);
+            if (host != null && !host.isEmpty()
+                    && !host.equals(currentZoneId())) {
+                TimeZone.setDefault(TimeZone.getTimeZone(host));
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void restoreHostLocale() {
+        try {
+            if (sHostLocaleBeforeSeed != null
+                    && !sHostLocaleBeforeSeed.equals(
+                            Locale.getDefault())) {
+                Locale.setDefault(sHostLocaleBeforeSeed);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static boolean isKnownZone(String zone) {
+        if (zone == null || zone.isEmpty()) {
+            return false;
+        }
+        try {
+            for (String id : TimeZone.getAvailableIDs()) {
+                if (zone.equals(id)) {
+                    return true;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
+    }
+
+    /** Loader timezone read result: readable, and its zone. */
+    private static final class LoaderTimezone {
+        boolean readable;
+        String zone;
+    }
+
+    /**
+     * The timezone the loader applied, read from the same
+     * profile prefs the loader read (host context, same
+     * file, same key), with the same Patch 119 cluster
+     * repair VirtualProfileStore.getSettings applies, so
+     * this is the loader value and not a second guess. The
+     * holder carries no timezone field and the loader does
+     * not reset the Java default when the profile timezone
+     * is cleared, so neither the holder nor the Java
+     * default can tell a cleared or host-equal timezone
+     * apart from a snapshot seed left standing. Null zone
+     * with readable true means the profile timezone is
+     * cleared or unset; readable false means the prefs
+     * could not be read at all. Never throws.
+     */
+    private static LoaderTimezone readLoaderTimezone() {
+        LoaderTimezone result = new LoaderTimezone();
+        try {
+            Context context = BlackBoxCore.getContext();
+            if (context == null) {
+                return result;
+            }
+            SharedPreferences prefs = context.getSharedPreferences(
+                    "virtual_profile_store", Context.MODE_PRIVATE);
+            String prefix = "user_"
+                    + VirtualUserSettings.getCurrentUserId() + "_";
+            String stored = blankToNull(
+                    prefs.getString(prefix + "timezone", null));
+            String repaired = VirtualUserSettings
+                    .patch119ClusterRepairedTimezone(
+                            blankToNull(prefs.getString(
+                                    prefix + "country", null)),
+                            stored,
+                            blankToNull(prefs.getString(
+                                    prefix + "device_user_agent",
+                                    null)),
+                            blankToNull(prefs.getString(
+                                    prefix + "device_model", null)));
+            result.zone = repaired != null ? repaired : stored;
+            result.readable = true;
+        } catch (Throwable ignored) {
+            result.readable = false;
+            result.zone = null;
+        }
+        return result;
+    }
+
+    private static String blankToNull(String value) {
+        return value == null || value.trim().isEmpty()
+                ? null : value;
+    }
+
+    /**
      * Capture the profile timezone and locale. Called after
      * onBeforeCreateApplication, where the loader has applied
      * the profile values through TimeZone.setDefault and
      * Locale.setDefault when the profile carries them.
      *
-     * Audit fix (B5): the old capture read the Java defaults
-     * unconditionally, so a profile with no timezone or
-     * locale setting captured the HOST zone and locale and
-     * served them marked PROFILE. Now:
-     * - locale is captured only from the holder tag the
-     *   loader sets, never from Locale.getDefault;
-     * - the zone is the loader set default only when it
-     *   provably changed from the pre loader host snapshot,
-     *   or when a configured profile is present and no
-     *   snapshot exists;
-     * - otherwise the country derived zone takes priority
-     *   over the host default, and the Java default is
-     *   aligned to it so every channel agrees;
-     * - with no profile setting and no country, nothing is
-     *   captured and callers fall back to the real value
-     *   with a REAL marker.
-     * Returns a short detail string for the caller marker, or
-     * null when nothing profile sourced was captured.
+     * The loader is authoritative (Patch 127 audit fix):
+     * - locale and country come from the holder the loader
+     *   just seeded, never from the Java defaults and never
+     *   from the early snapshot;
+     * - the zone is the loader timezone from the profile
+     *   prefs (readLoaderTimezone) when the loader finished
+     *   and that zone is usable, including a zone equal to
+     *   the host zone the user explicitly chose;
+     * - a cleared or unset loader timezone discards any
+     *   snapshot zone instead of keeping it: the country
+     *   derived zone stands when a profile country is set,
+     *   otherwise nothing is captured and the host default
+     *   the seed replaced is restored, so the guest refresh
+     *   can never rewrite a stale zone back into the
+     *   snapshot and make it permanent;
+     * - when the loader did not finish or its prefs cannot
+     *   be read, the snapshot zone itself is unconfirmed
+     *   and discarded; only a holder country derived zone
+     *   may stand, named as such in the source, and the
+     *   guest refresh cannot write anything while the
+     *   loader is unfinished, so it cannot go permanent.
+     * The Java defaults are aligned to the captured values
+     * (or restored to the host defaults) so every channel
+     * agrees. Returns a short detail string for the caller
+     * marker, or null when nothing profile sourced was
+     * captured.
      */
     public static String captureDefaults() {
         try {
-            String tag = null;
+            String holderTag = null;
+            String holderCountry = null;
             try {
-                tag = VirtualUserSettings.getLocaleTag();
-                if (tag != null && tag.isEmpty()) {
-                    tag = null;
-                }
+                holderTag = blankToNull(
+                        VirtualUserSettings.getLocaleTag());
+                holderCountry = blankToNull(
+                        VirtualUserSettings.getCountryCode());
             } catch (Throwable ignored) {
             }
-            String country = null;
-            String derived = null;
+            String derived = holderCountry == null ? null
+                    : VirtualUserSettings
+                            .timezoneForCountry(holderCountry);
+            if (derived != null && derived.isEmpty()) {
+                derived = null;
+            }
+            boolean loaderFinished = false;
             try {
-                country = VirtualUserSettings.getCountryCode();
-                if (country != null && !country.isEmpty()) {
-                    derived = VirtualUserSettings
-                            .timezoneForCountry(country);
-                }
+                loaderFinished =
+                        VirtualUserSettings.isProfileLoaded();
             } catch (Throwable ignored) {
             }
-            String current = null;
-            try {
-                TimeZone tz = TimeZone.getDefault();
-                if (tz != null) {
-                    current = tz.getID();
-                }
-            } catch (Throwable ignored) {
-            }
-            boolean usableCurrent = current != null
-                    && !current.isEmpty() && !"GMT".equals(current);
-            boolean loaderSet = usableCurrent
-                    && sPreLoaderNoted
-                    && !current.equals(sPreLoaderTimezoneId);
-            boolean profilePresent = false;
-            try {
-                profilePresent = VirtualUserSettings.hasProfile()
-                        || tag != null || country != null;
-            } catch (Throwable ignored) {
-            }
+            LoaderTimezone loader = loaderFinished
+                    ? readLoaderTimezone() : new LoaderTimezone();
             String zone = null;
             String source = null;
-            if (loaderSet) {
-                zone = current;
-                source = "loader";
-            } else if (derived != null && !derived.isEmpty()) {
-                // Country derived zone has priority over a
-                // host default the loader never replaced.
+            if (loader.readable && loader.zone != null
+                    && isKnownZone(loader.zone)) {
+                zone = loader.zone;
+                source = sSnapshotSeeded
+                        && loader.zone.equals(sSnapshotTimezoneId)
+                        ? "loader-confirms-snapshot" : "loader-prefs";
+            } else if (derived != null) {
                 zone = derived;
-                source = "country";
-                if (!derived.equals(current)) {
+                if (!loaderFinished) {
+                    source = "country-loader-unfinished";
+                } else if (!loader.readable) {
+                    source = "country-prefs-unreadable";
+                } else if (loader.zone == null) {
+                    source = "country-loader-tz-cleared";
+                } else {
+                    source = "country-loader-tz-unknown";
+                }
+            } else {
+                if (!loaderFinished) {
+                    source = "none-loader-unfinished";
+                } else if (!loader.readable) {
+                    source = "none-prefs-unreadable";
+                } else if (loader.zone == null) {
+                    source = "none-loader-tz-cleared";
+                } else {
+                    source = "none-loader-tz-unknown";
+                }
+            }
+            boolean snapshotDiscarded = sSnapshotSeeded
+                    && sSnapshotTimezoneId != null
+                    && !sSnapshotTimezoneId.equals(zone);
+            if (zone != null) {
+                if (!zone.equals(currentZoneId())) {
                     try {
                         TimeZone.setDefault(
-                                TimeZone.getTimeZone(derived));
+                                TimeZone.getTimeZone(zone));
                     } catch (Throwable ignored) {
                     }
                 }
-            } else if (profilePresent && usableCurrent
-                    && !sPreLoaderNoted) {
-                // No pre loader snapshot (hook installed late):
-                // a configured profile is the only evidence
-                // available, and it is enough.
-                zone = current;
-                source = "profile-present";
+            } else {
+                // Undo a snapshot or prior user seed the
+                // loader did not confirm; the host default
+                // stands and is marked REAL by the caller.
+                restoreHostZone();
+            }
+            if (holderTag != null) {
+                Locale wanted = Locale.forLanguageTag(holderTag);
+                if (!wanted.equals(Locale.getDefault())) {
+                    try {
+                        Locale.setDefault(wanted);
+                    } catch (Throwable ignored) {
+                    }
+                }
+            } else if (sSnapshotSeeded
+                    && sSnapshotLocaleTag != null) {
+                Locale current = Locale.getDefault();
+                if (current != null && sSnapshotLocaleTag.equals(
+                        current.toLanguageTag())) {
+                    restoreHostLocale();
+                }
             }
             sTimezoneId = zone;
-            sLocaleTag = tag;
-            sCaptured = zone != null || tag != null;
+            sLocaleTag = holderTag;
+            sCaptured = zone != null || holderTag != null;
             sCaptureIsProfile = sCaptured;
             if (!sCaptured) {
                 return null;
             }
             boolean countryMatch = zone != null && derived != null
                     && zone.equals(derived);
-            return "tz=" + zone + " locale=" + tag
+            return "tz=" + zone + " locale=" + holderTag
                     + " source=" + source
+                    + " loaderTz=" + loader.zone
+                    + " snapshotTz=" + sSnapshotTimezoneId
+                    + " snapshotDiscarded=" + snapshotDiscarded
                     + " countryMatch=" + countryMatch;
         } catch (Throwable ignored) {
+            // A failed capture must not leave a prior seed
+            // captured for the guest refresh to rewrite.
+            sTimezoneId = null;
+            sLocaleTag = null;
+            sCaptured = false;
+            sCaptureIsProfile = false;
+            restoreHostZone();
             return null;
         }
     }
@@ -190,7 +462,7 @@ public final class Patch126Profile {
         // derives the zone; the host default is never
         // answered here.
         try {
-            if (VirtualUserSettings.isProfileLoaded()) {
+            if (VirtualUserSettings.isIdentityReady()) {
                 String country =
                         VirtualUserSettings.getCountryCode();
                 if (country != null && !country.isEmpty()) {
@@ -211,7 +483,7 @@ public final class Patch126Profile {
             return sLocaleTag;
         }
         try {
-            if (VirtualUserSettings.isProfileLoaded()) {
+            if (VirtualUserSettings.isIdentityReady()) {
                 String tag = VirtualUserSettings.getLocaleTag();
                 if (tag != null && !tag.isEmpty()) {
                     return tag;

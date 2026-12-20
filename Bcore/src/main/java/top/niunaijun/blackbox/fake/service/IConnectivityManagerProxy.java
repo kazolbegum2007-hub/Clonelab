@@ -7,6 +7,7 @@ import android.net.LinkProperties;
 import android.net.NetworkCapabilities;
 import android.net.wifi.WifiInfo;
 import android.net.RouteInfo;
+import android.os.Build;
 import android.util.Log;
 
 import java.lang.reflect.Constructor;
@@ -28,6 +29,7 @@ import top.niunaijun.blackbox.fake.hook.BinderInvocationStub;
 import top.niunaijun.blackbox.fake.hook.MethodHook;
 import top.niunaijun.blackbox.fake.hook.Patch111NetworkCallbackHook;
 import top.niunaijun.blackbox.fake.hook.Patch125Marker;
+import top.niunaijun.blackbox.fake.hook.Patch127Marker;
 import top.niunaijun.blackbox.fake.hook.ProxyMethod;
 import top.niunaijun.blackbox.fake.hook.ProxyMethods;
 import top.niunaijun.blackbox.fake.hook.ScanClass;
@@ -764,9 +766,11 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
      * info is nulled instead: no real SSID/BSSID leaks, no derived
      * placeholder is invented, and the capabilities themselves
      * (transports, bandwidth, validation) are returned untouched,
-     * so connectivity behaviour does not change. Fail-open: if the
-     * reflective null itself fails, the result is returned as-is
-     * with an ERROR audit line — never a throw into the caller.
+     * so connectivity behaviour does not change. Patch 127
+     * audit fix: every reflection failure here fails closed
+     * (neutral scrub, rebuilt or empty capabilities, or
+     * null), never the real capabilities and never a throw
+     * into the caller.
      */
     private static Object scrubNetworkCapabilities(Object result) {
         if (!(result instanceof NetworkCapabilities)) {
@@ -778,80 +782,402 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
             Method getTransportInfo = NetworkCapabilities.class
                     .getMethod("getTransportInfo");
             transport = getTransportInfo.invoke(caps);
-        } catch (Throwable ignored) {
-            // API < 31: no transport info to scrub.
+        } catch (Throwable t) {
+            if (Build.VERSION.SDK_INT < 31) {
+                // No transport info API on this version:
+                // nothing to leak through it.
+                return result;
+            }
+            // Audit fix: a reflection failure on a version
+            // that HAS transport info must never return the
+            // real capabilities, whose WifiInfo may carry
+            // the real SSID and BSSID. Fail closed: null
+            // the transport, rebuild without it, empty
+            // capabilities, or null, in that order.
+            Patch127Marker.mark("TransportWifi.fallback", "EMPTY",
+                    "getTransportInfo reflection failed "
+                            + t.getClass().getSimpleName()
+                            + ", fail closed");
+            return ensureNoRealTransport(caps, null);
+        }
+        if (transport == null) {
             return result;
         }
         if (!(transport instanceof WifiInfo)) {
+            // A non-Wifi transport (for example VCN) carries
+            // no SSID or BSSID to scrub.
             return result;
         }
-        if (!VirtualUserSettings.isProfileLoaded()) {
+        if (!VirtualUserSettings.isIdentityReady()) {
             // Patch 114 item 2: profile not applied yet — null the
             // transport info rather than scrubbing it with values
             // derived from the empty holder (XX SSID, user-0 BSSID).
-            boolean nulled = nullTransportInfo(caps);
+            // Patch 127: the old null attempt used the wrong
+            // setter signature and failed on the phone, so the
+            // real SSID and BSSID rode back. ensureNoRealTransport
+            // now tries the real signature, the field, a neutral
+            // in-place scrub and finally a rebuilt capabilities
+            // object, so the early answer is null or neutral,
+            // never real.
+            Object safe = ensureNoRealTransport(caps, (WifiInfo) transport);
             HookAudit.recordPine(
                     "IConnectivityManagerProxy.getNetworkCapabilities",
-                    nulled ? "EMPTY" : "ERROR",
-                    nulled ? "transport WifiInfo nulled (profile not loaded yet)"
-                            : "transport WifiInfo null failed (profile not loaded yet)");
-            return result;
+                    "EMPTY",
+                    "transport WifiInfo early safe result="
+                            + (safe == null ? "null-caps"
+                                    : safe == caps ? "caps"
+                                    : "rebuilt-or-empty")
+                            + " (profile not loaded yet)");
+            return safe;
         }
         try {
             WifiInfo wifiInfo = (WifiInfo) transport;
             String ssid = VirtualUserSettings.fakeSavedSsid(); // Patch 112: no BlackBox_Wifi tell
-            BRWifiInfo.get(wifiInfo)._set_mBSSID(
-                    VirtualUserSettings.fakeScanBssid(0));
-            BRWifiInfo.get(wifiInfo)._set_mMacAddress(
-                    VirtualUserSettings.effectiveMacAddress());
+            String bssid = VirtualUserSettings.fakeScanBssid(0);
+            String mac = VirtualUserSettings.effectiveMacAddress();
+            String ip = VirtualUserSettings.effectiveLocalIp(
+                    VirtualUserSettings.getLocalIp());
+            BRWifiInfo.get(wifiInfo)._set_mBSSID(bssid);
+            BRWifiInfo.get(wifiInfo)._set_mMacAddress(mac);
             BRWifiInfo.get(wifiInfo)._set_mWifiSsid(
                     BRWifiSsid.get().createFromAsciiEncoded(ssid));
-            try {
-                String[] parts = VirtualUserSettings
-                        .effectiveLocalIp(VirtualUserSettings.getLocalIp())
-                        .split("\\.");
-                byte[] addr = new byte[4];
-                for (int i = 0; i < 4; i++) {
-                    addr[i] = (byte) Integer.parseInt(parts[i]);
-                }
-                java.lang.reflect.Field ipField =
-                        WifiInfo.class.getDeclaredField("mIpAddress");
-                ipField.setAccessible(true);
-                ipField.set(wifiInfo, InetAddress.getByAddress(addr));
-            } catch (Throwable ignored) {
-                // SSID/BSSID/MAC scrub above still holds.
+            String[] parts = ip.split("\\.");
+            byte[] addr = new byte[4];
+            for (int i = 0; i < 4; i++) {
+                addr[i] = (byte) Integer.parseInt(parts[i]);
             }
+            java.lang.reflect.Field ipField =
+                    WifiInfo.class.getDeclaredField("mIpAddress");
+            ipField.setAccessible(true);
+            ipField.set(wifiInfo, InetAddress.getByAddress(addr));
             // Patch 111 item 2: same deterministic signal values
             // getConnectionInfo reports (link speed / frequency /
             // RSSI), so transport info cannot contradict it.
             IWifiManagerProxy.applyWifiSignalValues(wifiInfo);
+            // Audit fix: verify the scrub read back, IP and
+            // signal included. A setter or field write that
+            // failed silently must not return the real
+            // values under a PROFILE marker; any mismatch
+            // falls through to the fail-closed path below.
+            if (!profileScrubVerified(wifiInfo, ssid, bssid, mac, ip)) {
+                HookAudit.recordPine(
+                        "IConnectivityManagerProxy.getNetworkCapabilities",
+                        "ERROR",
+                        "transport WifiInfo scrub read-back mismatch");
+                Patch127Marker.mark("TransportWifi.fallback", "EMPTY",
+                        "profile scrub read-back mismatch, fail closed");
+                return ensureNoRealTransport(caps, wifiInfo);
+            }
             HookAudit.recordPine(
                     "IConnectivityManagerProxy.getNetworkCapabilities",
                     "PROFILE", "transport WifiInfo scrubbed ssid=" + ssid);
+            Patch127Marker.mark("TransportWifi.served", "PROFILE",
+                    "ssid=" + ssid + " bssid mac ip signal verified");
         } catch (Throwable t) {
             Log.w(TAG, "Failed to scrub transport WifiInfo", t);
-            nullTransportInfo(caps);
             HookAudit.recordPine(
                     "IConnectivityManagerProxy.getNetworkCapabilities",
                     "ERROR", "transport WifiInfo scrub failed: " + t);
+            // Patch 127: a failed scrub must not return the
+            // real transport info either.
+            return ensureNoRealTransport(caps, (WifiInfo) transport);
         }
         return result;
     }
 
     /**
-     * Null NetworkCapabilities' transport info by reflection (the
-     * setter is hidden API). True when the null was applied. Never
-     * throws: a failure leaves the transport info as it was and the
-     * caller still returns the capabilities (fail-open — the audit
-     * line at the call site records the failure).
+     * Patch 127: make sure a capabilities object carries no
+     * real WifiInfo. Order: null the transport info (real
+     * setter signature, then the field), scrub the WifiInfo
+     * to neutral in place, and as a last resort rebuild a
+     * capabilities object with the same transports,
+     * capabilities and bandwidth but no transport info.
+     * Returns the object to hand back; never the real
+     * SSID or BSSID, and never throws into the caller. The
+     * transport argument may be null when reading it failed
+     * in the first place; the neutral scrub step is then
+     * skipped and the rebuild path decides. Every failure
+     * path fails closed (rebuilt, empty, or null
+     * capabilities), never the real object.
+     */
+    private static Object ensureNoRealTransport(
+            NetworkCapabilities caps, WifiInfo transport) {
+        try {
+            if (nullTransportInfo(caps)) {
+                Patch127Marker.mark("TransportWifi.null", "EMPTY",
+                        "transport info nulled");
+                return caps;
+            }
+            if (transport != null
+                    && IWifiManagerProxy.scrubWifiInfoNeutral(transport)) {
+                Patch127Marker.mark("TransportWifi.fallback", "EMPTY",
+                        "null failed, neutral scrub ip signal verified");
+                return caps;
+            }
+            NetworkCapabilities rebuilt = rebuildWithoutTransport(caps);
+            Object rebuiltTransport = transportInfoOf(rebuilt);
+            if (rebuiltTransport != null
+                    && rebuiltTransport != TRANSPORT_READ_FAILED) {
+                // A fresh object never had transport info
+                // set, so a present value here means the
+                // rebuild cannot be trusted either.
+                Patch127Marker.mark("TransportWifi.fallback", "EMPTY",
+                        "rebuilt capabilities carry transport, empty");
+                return new NetworkCapabilities();
+            }
+            Patch127Marker.mark("TransportWifi.fallback", "EMPTY",
+                    "null and scrub failed, rebuilt capabilities"
+                            + (rebuiltTransport
+                                    == TRANSPORT_READ_FAILED
+                                    ? " transport read-back unverified"
+                                    : " transport null verified"));
+            return rebuilt;
+        } catch (Throwable t) {
+            // Even the rebuild failed: empty capabilities,
+            // and if even that cannot be built, null. The
+            // real capabilities are never the fallback:
+            // they may carry the real SSID and BSSID, and
+            // null is a normal getNetworkCapabilities
+            // answer. This path only runs when every scrub
+            // already failed.
+            try {
+                NetworkCapabilities empty = new NetworkCapabilities();
+                Patch127Marker.mark("TransportWifi.fallback", "EMPTY",
+                        "rebuild failed "
+                                + t.getClass().getSimpleName()
+                                + ", empty capabilities");
+                return empty;
+            } catch (Throwable ignored) {
+                Patch127Marker.mark("TransportWifi.fallback", "EMPTY",
+                        "rebuild and empty failed, null capabilities");
+                return null;
+            }
+        }
+    }
+
+    /**
+     * Rebuild capabilities without transport info, copying
+     * transports, capabilities, bandwidth and signal by
+     * reflection (the add and set methods are hidden API).
+     * Each copy step is independent; a step that fails
+     * leaves that part at the empty default.
+     */
+    private static NetworkCapabilities rebuildWithoutTransport(
+            NetworkCapabilities caps) {
+        NetworkCapabilities rebuilt = new NetworkCapabilities();
+        try {
+            Method hasTransport = NetworkCapabilities.class
+                    .getMethod("hasTransport", int.class);
+            Method addTransport = NetworkCapabilities.class
+                    .getDeclaredMethod("addTransportType", int.class);
+            addTransport.setAccessible(true);
+            for (int transport = 0; transport <= 10; transport++) {
+                Object has = hasTransport.invoke(caps,
+                        Integer.valueOf(transport));
+                if (Boolean.TRUE.equals(has)) {
+                    addTransport.invoke(rebuilt,
+                            Integer.valueOf(transport));
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            Method hasCapability = NetworkCapabilities.class
+                    .getMethod("hasCapability", int.class);
+            Method addCapability = NetworkCapabilities.class
+                    .getDeclaredMethod("addCapability", int.class);
+            addCapability.setAccessible(true);
+            for (int capability = 0; capability <= 30; capability++) {
+                Object has = hasCapability.invoke(caps,
+                        Integer.valueOf(capability));
+                if (Boolean.TRUE.equals(has)) {
+                    addCapability.invoke(rebuilt,
+                            Integer.valueOf(capability));
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        copyIntCapability(caps, rebuilt, "getLinkDownstreamBandwidthKbps",
+                "setLinkDownstreamBandwidthKbps");
+        copyIntCapability(caps, rebuilt, "getLinkUpstreamBandwidthKbps",
+                "setLinkUpstreamBandwidthKbps");
+        copyIntCapability(caps, rebuilt, "getSignalStrength",
+                "setSignalStrength");
+        return rebuilt;
+    }
+
+    private static void copyIntCapability(NetworkCapabilities from,
+                                          NetworkCapabilities to,
+                                          String getter, String setter) {
+        try {
+            Method get = NetworkCapabilities.class.getMethod(getter);
+            Object value = get.invoke(from);
+            if (value instanceof Number) {
+                Method set = NetworkCapabilities.class
+                        .getDeclaredMethod(setter, int.class);
+                set.setAccessible(true);
+                set.invoke(to, Integer.valueOf(
+                        ((Number) value).intValue()));
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /**
+     * Null NetworkCapabilities transport info by reflection
+     * (the setter is hidden API). Patch 127: the parameter
+     * type is android.net.TransportInfo since API 31, not
+     * Object; the old Object signature never matched, which
+     * is why the early null failed on the phone and the real
+     * WifiInfo returned. Try the TransportInfo signature,
+     * the Object and WifiInfo shapes, then the field
+     * directly, verifying the read back after each. True
+     * only when the transport info is confirmed null; a
+     * read that itself fails is not success. Never throws.
      */
     private static boolean nullTransportInfo(NetworkCapabilities caps) {
+        Class<?>[] paramTypes = new Class<?>[3];
         try {
-            Method setTransportInfo = NetworkCapabilities.class
-                    .getDeclaredMethod("setTransportInfo", Object.class);
-            setTransportInfo.setAccessible(true);
-            setTransportInfo.invoke(caps, new Object[]{null});
-            return true;
+            paramTypes[0] = Class.forName("android.net.TransportInfo");
+        } catch (Throwable ignored) {
+        }
+        paramTypes[1] = Object.class;
+        paramTypes[2] = WifiInfo.class;
+        for (Class<?> paramType : paramTypes) {
+            if (paramType == null) {
+                continue;
+            }
+            try {
+                Method setTransportInfo = NetworkCapabilities.class
+                        .getDeclaredMethod("setTransportInfo", paramType);
+                setTransportInfo.setAccessible(true);
+                setTransportInfo.invoke(caps, new Object[]{null});
+                if (transportInfoOf(caps) == null) {
+                    return true;
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        String[] fieldNames = {"mTransportInfo"};
+        for (String fieldName : fieldNames) {
+            try {
+                java.lang.reflect.Field field =
+                        NetworkCapabilities.class
+                                .getDeclaredField(fieldName);
+                field.setAccessible(true);
+                field.set(caps, null);
+                if (transportInfoOf(caps) == null) {
+                    return true;
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        return transportInfoOf(caps) == null;
+    }
+
+    /**
+     * Sentinel for a transport read that failed. Audit fix:
+     * the old read returned null on any reflection failure,
+     * so nullTransportInfo reported success while the real
+     * WifiInfo was still attached. A failed read is now
+     * distinct from a confirmed null, and only a confirmed
+     * null counts as nulled.
+     */
+    private static final Object TRANSPORT_READ_FAILED = new Object();
+
+    private static Object transportInfoOf(NetworkCapabilities caps) {
+        try {
+            Method getTransportInfo = NetworkCapabilities.class
+                    .getMethod("getTransportInfo");
+            return getTransportInfo.invoke(caps);
+        } catch (Throwable ignored) {
+            // Second read channel: the field itself. A null
+            // field is a confirmed null; a present field is
+            // the real transport; only both failing is an
+            // unconfirmed read.
+            try {
+                java.lang.reflect.Field field =
+                        NetworkCapabilities.class
+                                .getDeclaredField("mTransportInfo");
+                field.setAccessible(true);
+                return field.get(caps);
+            } catch (Throwable ignoredAgain) {
+                return TRANSPORT_READ_FAILED;
+            }
+        }
+    }
+
+    /**
+     * Read back a profile scrubbed WifiInfo: BSSID, MAC, IP
+     * and every signal field must equal the profile values,
+     * and the SSID field must be present and name the
+     * profile SSID. Any unreadable field answers false.
+     * Never throws.
+     */
+    private static boolean profileScrubVerified(WifiInfo wifiInfo,
+                                                String ssid,
+                                                String bssid,
+                                                String mac,
+                                                String ip) {
+        try {
+            Object ssidField = wifiFieldValue(wifiInfo, "mWifiSsid");
+            if (ssidField == null
+                    || !String.valueOf(ssidField).contains(ssid)) {
+                return false;
+            }
+            if (!bssid.equals(wifiFieldValue(wifiInfo, "mBSSID"))) {
+                return false;
+            }
+            Object macField = wifiFieldValue(wifiInfo, "mMacAddress");
+            if (!(macField instanceof String)
+                    || !mac.equalsIgnoreCase((String) macField)) {
+                return false;
+            }
+            Object ipField = wifiFieldValue(wifiInfo, "mIpAddress");
+            if (!(ipField instanceof InetAddress)
+                    || !ip.equals(((InetAddress) ipField)
+                            .getHostAddress())) {
+                return false;
+            }
+            return wifiIntFieldEquals(wifiInfo, "mLinkSpeed",
+                            VirtualUserSettings
+                                    .effectiveWifiLinkSpeedMbps())
+                    && wifiIntFieldEquals(wifiInfo, "mTxLinkSpeedMbps",
+                            VirtualUserSettings
+                                    .effectiveWifiTxLinkSpeedMbps())
+                    && wifiIntFieldEquals(wifiInfo, "mRxLinkSpeedMbps",
+                            VirtualUserSettings
+                                    .effectiveWifiRxLinkSpeedMbps())
+                    && wifiIntFieldEquals(wifiInfo, "mFrequency",
+                            VirtualUserSettings
+                                    .effectiveWifiFrequencyMhz())
+                    && wifiIntFieldEquals(wifiInfo, "mRssi",
+                            VirtualUserSettings
+                                    .effectiveWifiRssiDbm());
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static Object wifiFieldValue(WifiInfo wifiInfo,
+                                         String name) {
+        try {
+            java.lang.reflect.Field field =
+                    WifiInfo.class.getDeclaredField(name);
+            field.setAccessible(true);
+            return field.get(wifiInfo);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static boolean wifiIntFieldEquals(WifiInfo wifiInfo,
+                                              String name, int wanted) {
+        try {
+            java.lang.reflect.Field field =
+                    WifiInfo.class.getDeclaredField(name);
+            field.setAccessible(true);
+            return field.getInt(wifiInfo) == wanted;
         } catch (Throwable ignored) {
             return false;
         }

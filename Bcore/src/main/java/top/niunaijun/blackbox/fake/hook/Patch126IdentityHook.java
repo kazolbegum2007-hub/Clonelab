@@ -80,7 +80,10 @@ public final class Patch126IdentityHook {
 
     private static boolean loaded() {
         try {
-            return VirtualUserSettings.isProfileLoaded();
+            // Patch 127: the early snapshot seed counts as
+            // loaded for identity answers; the values are
+            // the same profile values the loader re-seeds.
+            return VirtualUserSettings.isIdentityReady();
         } catch (Throwable ignored) {
             return false;
         }
@@ -177,6 +180,8 @@ public final class Patch126IdentityHook {
                             if (zone == null) {
                                 Patch126Marker.mark("Timezone.fallback",
                                         "REAL", "ZoneId pre capture");
+                                Patch127Marker.mark("Timezone.fallback",
+                                        "REAL", "ZoneId pre capture");
                                 return false;
                             }
                             Class<?> clazz =
@@ -185,6 +190,8 @@ public final class Patch126IdentityHook {
                                     "of", String.class).invoke(null, zone);
                             frame.setResult(value);
                             Patch126Marker.mark("Timezone.served",
+                                    "PROFILE", "ZoneId " + zone);
+                            Patch127Marker.mark("Timezone.served",
                                     "PROFILE", "ZoneId " + zone);
                             return true;
                         }
@@ -201,6 +208,8 @@ public final class Patch126IdentityHook {
                             if (zone == null) {
                                 Patch126Marker.mark("Timezone.fallback",
                                         "REAL", "ICU pre capture");
+                                Patch127Marker.mark("Timezone.fallback",
+                                        "REAL", "ICU pre capture");
                                 return false;
                             }
                             Class<?> clazz = Class.forName(
@@ -213,6 +222,8 @@ public final class Patch126IdentityHook {
                             }
                             frame.setResult(value);
                             Patch126Marker.mark("Timezone.served",
+                                    "PROFILE", "ICU " + zone);
+                            Patch127Marker.mark("Timezone.served",
                                     "PROFILE", "ICU " + zone);
                             return true;
                         }

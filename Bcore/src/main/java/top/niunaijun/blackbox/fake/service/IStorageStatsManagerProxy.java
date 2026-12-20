@@ -47,7 +47,7 @@ public class IStorageStatsManagerProxy extends BinderInvocationStub {
         // profile, package stats answer the profile shape.
         String name = method.getName();
         try {
-            if (VirtualUserSettings.isProfileLoaded()) {
+            if (VirtualUserSettings.isIdentityReady()) {
                 if ("getTotalBytes".equals(name)) {
                     Patch126Marker.mark("StorageStats.served",
                             "PROFILE", "binder total bytes");

@@ -1247,6 +1247,7 @@ public class HookAudit {
         // and markers show both states in order.
         String key = userId + "|" + pkg + "|" + api
                 + "|pl=" + VirtualUserSettings.isProfileLoaded()
+                + "|snap=" + VirtualUserSettings.isSnapshotSeeded()
                 + "|" + (context == null ? "" : context);
 
         boolean shouldWrite;

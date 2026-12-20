@@ -149,6 +149,15 @@ public class VirtualUserSettings {
     // every holder field: hooks read it on binder/app threads while
     // applyUserProfile writes it on the startup thread.
     private static volatile boolean sProfileLoaded = false;
+    // Patch 127: true only while the holder holds the early
+    // snapshot seed (Patch127Snapshot.preloadGuest, before bind
+    // and hooks). clear() resets it, so the loader re-seed that
+    // follows reports not-seeded until it finishes and sets
+    // sProfileLoaded. Identity hooks may serve from either
+    // state (isIdentityReady); side-effect timing (native MAC,
+    // redirects, location seed, DNS gateway) still keys on
+    // isProfileLoaded alone and is unchanged.
+    private static volatile boolean sSnapshotSeeded = false;
 
     /**
      * The virtual user this process is running as. Called by
@@ -198,6 +207,28 @@ public class VirtualUserSettings {
     /** True iff applyUserProfile finished seeding this holder. */
     public static boolean isProfileLoaded() {
         return sProfileLoaded;
+    }
+
+    /** Patch 127: mark the early snapshot seed (see field). */
+    public static void setSnapshotSeeded(boolean snapshotSeeded) {
+        sSnapshotSeeded = snapshotSeeded;
+    }
+
+    /** True iff the holder holds the Patch 127 snapshot seed. */
+    public static boolean isSnapshotSeeded() {
+        return sSnapshotSeeded;
+    }
+
+    /**
+     * Patch 127: the holder carries this user profile values,
+     * either from the early snapshot or from the finished
+     * loader seed, so identity answers (SSID, timezone,
+     * model, operator) may serve profile values instead of
+     * the empty-holder derivation or a null. This never
+     * claims the loader side effects ran.
+     */
+    public static boolean isIdentityReady() {
+        return sProfileLoaded || sSnapshotSeeded;
     }
 
     public static void setLocaleTag(String tag) {
@@ -1114,6 +1145,9 @@ public class VirtualUserSettings {
         // recycled process must re-finish applyUserProfile before
         // hooks serve profile-derived transport WifiInfo again.
         sProfileLoaded = false;
+        // Patch 127: a cleared holder is not snapshot seeded
+        // either; the loader re-seed must finish first.
+        sSnapshotSeeded = false;
     }
 
     /**

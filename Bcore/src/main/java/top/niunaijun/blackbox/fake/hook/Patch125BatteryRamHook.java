@@ -126,7 +126,7 @@ public final class Patch125BatteryRamHook {
             // battery. Plugged state stays real. The seed
             // before profile load is the derived holder, so
             // the level can move inside the band at load.
-            boolean early = !VirtualUserSettings.isProfileLoaded();
+            boolean early = !VirtualUserSettings.isIdentityReady();
             Intent copy = new Intent(intent);
             int level = levelPercent();
             copy.putExtra(BatteryManager.EXTRA_LEVEL, level);
@@ -162,7 +162,7 @@ public final class Patch125BatteryRamHook {
     }
 
     private static String batterySource() {
-        return VirtualUserSettings.isProfileLoaded()
+        return VirtualUserSettings.isIdentityReady()
                 ? "PROFILE" : "FAKE";
     }
 
@@ -265,7 +265,7 @@ public final class Patch125BatteryRamHook {
                 public void afterCall(Pine.CallFrame frame) {
                     try {
                         if (frame.getThrowable() != null
-                                || !VirtualUserSettings.isProfileLoaded()) {
+                                || !VirtualUserSettings.isIdentityReady()) {
                             return;
                         }
                         if (frame.args == null || frame.args.length == 0

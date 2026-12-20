@@ -70,7 +70,7 @@ public class IFingerprintManagerProxy extends BinderInvocationStub {
                         .systemFeatureOverride(
                                 "android.hardware.fingerprint");
                 if (feature != null
-                        && VirtualUserSettings.isProfileLoaded()) {
+                        && VirtualUserSettings.isIdentityReady()) {
                     Patch126Marker.mark("ProxyStub.served",
                             "PROFILE",
                             "fingerprint hardware " + feature);

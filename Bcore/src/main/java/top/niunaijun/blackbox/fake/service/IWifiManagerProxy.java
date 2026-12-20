@@ -23,6 +23,7 @@ import top.niunaijun.blackbox.app.VirtualUserSettings;
 import top.niunaijun.blackbox.fake.hook.BinderInvocationStub;
 import top.niunaijun.blackbox.fake.hook.MethodHook;
 import top.niunaijun.blackbox.fake.hook.Patch126Marker;
+import top.niunaijun.blackbox.fake.hook.Patch127Marker;
 import top.niunaijun.blackbox.fake.hook.ProxyMethod;
 import top.niunaijun.blackbox.utils.compat.ParceledListSliceCompat;
 
@@ -102,6 +103,112 @@ public class IWifiManagerProxy extends BinderInvocationStub {
         }
     }
 
+    /**
+     * Patch 127: scrub a WifiInfo copy to neutral unknown
+     * values in place, for the early window when neither the
+     * snapshot nor the loader has seeded the holder and the
+     * transport info could not be nulled. SSID and BSSID go
+     * null (the unknown answer), MAC to the Android
+     * placeholder, IP to 0.0.0.0, signal fields to unknown.
+     * Returns true only when every scrubbed field reads
+     * back neutral, identity, IP and signal alike (audit
+     * fix: IP and signal were set but never verified, so a
+     * failed field write still reported success with the
+     * real local IP or signal standing). A field that
+     * cannot be read back is not proof of neutral and
+     * answers false, so the caller falls through to a
+     * stronger fallback instead of returning real values.
+     * Never throws.
+     */
+    public static boolean scrubWifiInfoNeutral(WifiInfo wifiInfo) {
+        if (wifiInfo == null) {
+            return true;
+        }
+        try {
+            BRWifiInfo.get(wifiInfo)._set_mBSSID(null);
+        } catch (Throwable ignored) {
+        }
+        try {
+            BRWifiInfo.get(wifiInfo)._set_mMacAddress(
+                    "02:00:00:00:00:00");
+        } catch (Throwable ignored) {
+        }
+        try {
+            BRWifiInfo.get(wifiInfo)._set_mWifiSsid(null);
+        } catch (Throwable ignored) {
+        }
+        try {
+            java.lang.reflect.Field ipField =
+                    WifiInfo.class.getDeclaredField("mIpAddress");
+            ipField.setAccessible(true);
+            ipField.set(wifiInfo,
+                    InetAddress.getByAddress(new byte[4]));
+        } catch (Throwable ignored) {
+        }
+        setWifiIntField(wifiInfo, "mLinkSpeed", -1);
+        setWifiIntField(wifiInfo, "mTxLinkSpeedMbps", -1);
+        setWifiIntField(wifiInfo, "mRxLinkSpeedMbps", -1);
+        setWifiIntField(wifiInfo, "mFrequency", -1);
+        setWifiIntField(wifiInfo, "mRssi", -127);
+        return wifiFieldIsNeutral(wifiInfo, "mBSSID")
+                && wifiFieldIsNeutral(wifiInfo, "mWifiSsid")
+                && "02:00:00:00:00:00".equals(
+                        wifiFieldValue(wifiInfo, "mMacAddress"))
+                && wifiIpIsZero(wifiInfo)
+                && wifiIntFieldEquals(wifiInfo, "mLinkSpeed", -1)
+                && wifiIntFieldEquals(wifiInfo, "mTxLinkSpeedMbps", -1)
+                && wifiIntFieldEquals(wifiInfo, "mRxLinkSpeedMbps", -1)
+                && wifiIntFieldEquals(wifiInfo, "mFrequency", -1)
+                && wifiIntFieldEquals(wifiInfo, "mRssi", -127);
+    }
+
+    /** True only when mIpAddress reads back 0.0.0.0. */
+    private static boolean wifiIpIsZero(WifiInfo wifiInfo) {
+        Object value = wifiFieldValue(wifiInfo, "mIpAddress");
+        return value instanceof InetAddress
+                && "0.0.0.0".equals(
+                        ((InetAddress) value).getHostAddress());
+    }
+
+    /** True only when the int field reads back the value. */
+    private static boolean wifiIntFieldEquals(WifiInfo wifiInfo,
+                                              String name, int wanted) {
+        try {
+            java.lang.reflect.Field field =
+                    WifiInfo.class.getDeclaredField(name);
+            field.setAccessible(true);
+            return field.getInt(wifiInfo) == wanted;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static Object wifiFieldValue(WifiInfo wifiInfo, String name) {
+        try {
+            java.lang.reflect.Field field =
+                    WifiInfo.class.getDeclaredField(name);
+            field.setAccessible(true);
+            return field.get(wifiInfo);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static boolean wifiFieldIsNeutral(WifiInfo wifiInfo,
+                                              String name) {
+        // Null is neutral. A field that cannot be read back
+        // is not proof of neutral, so it answers false and
+        // the caller uses the stronger fallback.
+        try {
+            java.lang.reflect.Field field =
+                    WifiInfo.class.getDeclaredField(name);
+            field.setAccessible(true);
+            return field.get(wifiInfo) == null;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
     private static String gatewayOf(String ip) {
         int lastDot = ip.lastIndexOf('.');
         if (lastDot < 0) {
@@ -124,12 +231,21 @@ public class IWifiManagerProxy extends BinderInvocationStub {
             // from the empty holder. Null is the normal no
             // connection answer and leaks nothing; the guest
             // asks again after bind and gets the profile.
-            if (!VirtualUserSettings.isProfileLoaded()) {
+            if (!VirtualUserSettings.isIdentityReady()) {
                 Patch126Marker.mark("EarlyWifi.null", "EMPTY",
+                        "getConnectionInfo pre profile");
+                Patch127Marker.mark("EarlyWifi.null", "EMPTY",
                         "getConnectionInfo pre profile");
                 return null;
             }
-            WifiInfo wifiInfo = (WifiInfo) method.invoke(who, args);
+            WifiInfo wifiInfo;
+            try {
+                wifiInfo = (WifiInfo) method.invoke(who, args);
+            } catch (Throwable t) {
+                Patch127Marker.mark("EarlyWifi.fallback", "EMPTY",
+                        "getConnectionInfo real call failed");
+                return null;
+            }
             // S3-D15: the real service may return null; every
             // reflection line below would NPE on it.
             if (wifiInfo == null) {
@@ -144,13 +260,27 @@ public class IWifiManagerProxy extends BinderInvocationStub {
             // device — report the same fake AP BSSID the scan list
             // and saved network use (fakeScanBssid(0)), so every
             // Wi-Fi path agrees. The device MAC stays in mMacAddress.
-            BRWifiInfo.get(wifiInfo)._set_mBSSID(
-                    VirtualUserSettings.fakeScanBssid(0));
-            BRWifiInfo.get(wifiInfo)._set_mMacAddress(mac);
-            // Per-user network name from the profile when set, otherwise
-            // the long-standing fake name.
-            String ssid = VirtualUserSettings.fakeSavedSsid(); // Patch 112: no BlackBox_Wifi tell
-            BRWifiInfo.get(wifiInfo)._set_mWifiSsid(BRWifiSsid.get().createFromAsciiEncoded(ssid));
+            // Patch 127: fail closed. If any identity setter
+            // fails, the real SSID or BSSID would ride back
+            // on this object; null is the normal no
+            // connection answer and leaks nothing.
+            String ssid;
+            try {
+                BRWifiInfo.get(wifiInfo)._set_mBSSID(
+                        VirtualUserSettings.fakeScanBssid(0));
+                BRWifiInfo.get(wifiInfo)._set_mMacAddress(mac);
+                // Per-user network name from the profile when set, otherwise
+                // the long-standing fake name.
+                ssid = VirtualUserSettings.fakeSavedSsid(); // Patch 112: no BlackBox_Wifi tell
+                BRWifiInfo.get(wifiInfo)._set_mWifiSsid(BRWifiSsid.get().createFromAsciiEncoded(ssid));
+            } catch (Throwable t) {
+                Patch127Marker.mark("EarlyWifi.fallback", "EMPTY",
+                        "getConnectionInfo scrub failed "
+                                + t.getClass().getSimpleName());
+                return null;
+            }
+            Patch127Marker.mark("EarlyWifi.served", "PROFILE",
+                    "getConnectionInfo ssid=" + ssid);
             // Patch 111 item 2: deterministic per-profile signal
             // values (the real link speed / frequency / RSSI are
             // per-router fingerprints that contradict the fake AP).
@@ -232,8 +362,10 @@ public class IWifiManagerProxy extends BinderInvocationStub {
     private static Object buildFakeScanResults() {
         // Patch 126 item 1.11: no derived scan list before
         // the profile loads.
-        if (!VirtualUserSettings.isProfileLoaded()) {
+        if (!VirtualUserSettings.isIdentityReady()) {
             Patch126Marker.mark("EarlyWifi.null", "EMPTY",
+                    "scan results pre profile");
+            Patch127Marker.mark("EarlyWifi.null", "EMPTY",
                     "scan results pre profile");
             return ParceledListSliceCompat.create(new ArrayList<>());
         }
@@ -295,8 +427,10 @@ public class IWifiManagerProxy extends BinderInvocationStub {
      * stored quoted. Any failure falls back to the old empty slice.
      */
     private static Object buildFakeSavedNetwork() {
-        if (!VirtualUserSettings.isProfileLoaded()) {
+        if (!VirtualUserSettings.isIdentityReady()) {
             Patch126Marker.mark("EarlyWifi.null", "EMPTY",
+                    "saved networks pre profile");
+            Patch127Marker.mark("EarlyWifi.null", "EMPTY",
                     "saved networks pre profile");
             return ParceledListSliceCompat.create(new ArrayList<>());
         }
@@ -402,6 +536,11 @@ public class IWifiManagerProxy extends BinderInvocationStub {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             try {
+                if (!VirtualUserSettings.isIdentityReady()) {
+                    Patch127Marker.mark("EarlyWifi.null", "EMPTY",
+                            "factory mac pre profile");
+                    return new String[]{"02:00:00:00:00:00"};
+                }
                 return new String[]{VirtualUserSettings.effectiveMacAddress()};
             } catch (Throwable t) {
                 // Fail closed: never fall through to the real factory

@@ -113,6 +113,7 @@ import top.niunaijun.blackbox.fake.hook.Patch125BatteryRamHook;
 import top.niunaijun.blackbox.fake.hook.Patch125TelephonyGetterHook;
 import top.niunaijun.blackbox.fake.hook.Patch126IdentityHook;
 import top.niunaijun.blackbox.fake.hook.Patch126Marker;
+import top.niunaijun.blackbox.fake.hook.Patch127Marker;
 import top.niunaijun.blackbox.fake.service.HCallbackProxy;
 import top.niunaijun.blackbox.hotfix.HotfixManager;
 import top.niunaijun.blackbox.xposed.LibXposedLoader;
@@ -296,6 +297,22 @@ public class BActivityThread extends IBActivityThread.Stub {
             // fail-open, Diagnostics-gated (see Patch117Watchdog).
             Patch117Watchdog.start(appConfig.packageName, appConfig.processName);
             Patch117Watchdog.mark("initProcess");
+            // Patch 127: early profile snapshot preload. The
+            // identity (userId) is known here, before bind and
+            // before any hook installs, so seed the holder and
+            // the timezone and locale snapshot from the plain
+            // per-user snapshot file the host wrote on launch.
+            // Plain file read only inside the load; side
+            // effects stay in the loader at their current
+            // place. Missing or corrupt snapshot seeds nothing
+            // and the current path runs unchanged. Never
+            // throws out of init.
+            try {
+                Patch127Snapshot.preloadGuest(appConfig.userId, isInit());
+            } catch (Throwable e) {
+                Patch127Marker.mark("Snapshot.preload.fallback", "REAL",
+                        "initProcess " + e.getClass().getSimpleName());
+            }
             try {
                 HookAudit.recordPine("BActivityThread.initProcess", "FAKE",
                         "fakeUid=" + sFakeUid);
@@ -962,6 +979,17 @@ public class BActivityThread extends IBActivityThread.Stub {
             } catch (Throwable e) {
                 Patch126Marker.mark("HttpAgent.fallback", "REAL",
                         e.getClass().getSimpleName());
+            }
+            // Patch 127: refresh the early snapshot from the
+            // authoritative holder now that the loader and
+            // captureDefaults finished, so the next start
+            // preloads current values even when its launch
+            // bypasses the host write. Fail-open inside.
+            try {
+                Patch127Snapshot.refreshFromHolder(getUserId());
+            } catch (Throwable e) {
+                Patch127Marker.mark("Snapshot.write.fallback", "REAL",
+                        "guest-refresh " + e.getClass().getSimpleName());
             }
             // Patch 34: overwrite android.os.Build static fields with
             // the per-user persona values — must run here, after
@@ -4845,10 +4873,11 @@ public class BActivityThread extends IBActivityThread.Stub {
      * phone value and never null. The getters are read lazily at
      * call time, so the hook is installed before the profile is
      * applied and still reports the right values. persist.* keys
-     * are deliberately NOT hooked: persist.sys.timezone / locale /
-     * language / country are read truthfully by the framework for
-     * boot and resources (CloneLab already sets the clone's
-     * locale/timezone through the Java APIs), persist.sys.usb.config
+     * other than the Patch 126 timezone and locale keys are
+     * deliberately NOT hooked: persist.sys.timezone / locale /
+     * language / country answer the profile snapshot since
+     * Patch 126 (the Java get path joined in Patch 127), while
+     * persist.sys.usb.config
      * and persist.service.adb.enable are debug state, not identity,
      * and no standard persist.* key carries a per-device identifier.
      * Patch 113: SystemProperties.getInt/getLong/getBoolean are
@@ -4878,6 +4907,18 @@ public class BActivityThread extends IBActivityThread.Stub {
                         String fake = fakeOperatorProperty(key);
                         String api = "SystemProperties.get(gsm.*)";
                         if (fake == null) {
+                            // Patch 127: the Java get path never
+                            // consulted the Patch 126 persist
+                            // resolver (only the native and typed
+                            // paths did through fakeSystemProperty),
+                            // so persist.sys.timezone and the
+                            // locale keys always returned the real
+                            // host values here. Serve the profile
+                            // snapshot values on this path too.
+                            fake = fakePatch126Property(key);
+                            api = "SystemProperties.get(persist.*)";
+                        }
+                        if (fake == null) {
                             fake = fakeIdentityProperty(key);
                             api = "SystemProperties.get(ro.*)";
                         }
@@ -4903,6 +4944,13 @@ public class BActivityThread extends IBActivityThread.Stub {
                                     && args[0] instanceof String
                                     && isFakedPropertyKey((String) args[0])) {
                                 callFrame.setResult("");
+                                if (isPatch126PropertyKey(
+                                        (String) args[0])) {
+                                    Patch127Marker.mark(
+                                            "SystemProp.fallback",
+                                            "EMPTY",
+                                            args[0] + " exception");
+                                }
                             }
                         } catch (Throwable ignored) {
                         }
@@ -5233,7 +5281,15 @@ public class BActivityThread extends IBActivityThread.Stub {
      * profile shape. Null passes through to the real value.
      */
     private static String fakePatch126Property(String key) {
-        if (key == null || !isPatch126PropertyKey(key)) {
+        // Patch 127 hot path gate: this resolver now runs on
+        // the Java get path too, so unrelated keys leave on
+        // a prefix check instead of the equals chain.
+        if (key == null
+                || !(key.startsWith("persist.sys.")
+                        || key.startsWith("ro.product.locale")
+                        || "gsm.version.baseband".equals(key)
+                        || "ro.baseband".equals(key))
+                || !isPatch126PropertyKey(key)) {
             return null;
         }
         if ("ro.baseband".equals(key)) {
@@ -5262,6 +5318,8 @@ public class BActivityThread extends IBActivityThread.Stub {
                 && Patch126Profile.localeTag() == null) {
             Patch126Marker.mark("TimezoneProp.fallback", "REAL",
                     key + " no profile value");
+            Patch127Marker.mark("SystemProp.fallback", "REAL",
+                    key + " no profile value");
             return null;
         }
         String value;
@@ -5279,6 +5337,14 @@ public class BActivityThread extends IBActivityThread.Stub {
         if (value != null) {
             Patch126Marker.mark("TimezoneProp.served", "PROFILE",
                     key + "=" + value);
+            Patch127Marker.mark("SystemProp.served", "PROFILE",
+                    key + "=" + value);
+        } else {
+            // Captured profile has no value for this key:
+            // the real value stands and is marked REAL,
+            // never dressed as profile.
+            Patch127Marker.mark("SystemProp.fallback", "REAL",
+                    key + " no value for key");
         }
         return value;
     }

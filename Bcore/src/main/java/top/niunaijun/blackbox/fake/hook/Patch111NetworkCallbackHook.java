@@ -63,6 +63,11 @@ public final class Patch111NetworkCallbackHook {
     private static final ThreadLocal<Boolean> sGuard =
             new ThreadLocal<Boolean>();
 
+    // Patch 127: sentinel for a hook answer of null itself
+    // (a plain null return from a value supplier means keep
+    // the real result, which is wrong for an early BSSID).
+    private static final Object NULL_RESULT = new Object();
+
     private Patch111NetworkCallbackHook() {
     }
 
@@ -93,10 +98,27 @@ public final class Patch111NetworkCallbackHook {
     // IWifiManagerProxy.getConnectionInfo + transport scrub.
     // ------------------------------------------------------------------
 
+    // Patch 127: before the snapshot or the loader seeds
+    // the holder, these getters answered values derived
+    // from the empty user-0 holder (the XX placeholder).
+    // Now the early answer is the neutral unknown shape a
+    // disconnected WifiInfo reports, and the profile shape
+    // from the first call once identity is ready.
+    private static boolean wifiReady() {
+        try {
+            return VirtualUserSettings.isIdentityReady();
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
     private static void hookWifiInfoGetters() {
         hookWifiGetter("getSSID", new WifiValue() {
             @Override
             public Object get() {
+                if (!wifiReady()) {
+                    return "<unknown ssid>";
+                }
                 String ssid = VirtualUserSettings.fakeSavedSsid(); // Patch 112: no BlackBox_Wifi tell
                 // WifiInfo.getSSID() returns the quoted form.
                 return "\"" + ssid + "\"";
@@ -105,18 +127,27 @@ public final class Patch111NetworkCallbackHook {
         hookWifiGetter("getBSSID", new WifiValue() {
             @Override
             public Object get() {
+                if (!wifiReady()) {
+                    return NULL_RESULT;
+                }
                 return VirtualUserSettings.fakeScanBssid(0);
             }
         });
         hookWifiGetter("getMacAddress", new WifiValue() {
             @Override
             public Object get() {
+                if (!wifiReady()) {
+                    return "02:00:00:00:00:00";
+                }
                 return VirtualUserSettings.effectiveMacAddress();
             }
         });
         hookWifiGetter("getIpAddress", new WifiValue() {
             @Override
             public Object get() {
+                if (!wifiReady()) {
+                    return Integer.valueOf(0);
+                }
                 return Integer.valueOf(ipToInt(VirtualUserSettings
                         .effectiveLocalIp(VirtualUserSettings.getLocalIp())));
             }
@@ -124,6 +155,9 @@ public final class Patch111NetworkCallbackHook {
         hookWifiGetter("getLinkSpeed", new WifiValue() {
             @Override
             public Object get() {
+                if (!wifiReady()) {
+                    return Integer.valueOf(-1);
+                }
                 return Integer.valueOf(
                         VirtualUserSettings.effectiveWifiLinkSpeedMbps());
             }
@@ -131,6 +165,9 @@ public final class Patch111NetworkCallbackHook {
         hookWifiGetter("getTxLinkSpeedMbps", new WifiValue() {
             @Override
             public Object get() {
+                if (!wifiReady()) {
+                    return Integer.valueOf(-1);
+                }
                 return Integer.valueOf(
                         VirtualUserSettings.effectiveWifiTxLinkSpeedMbps());
             }
@@ -138,6 +175,9 @@ public final class Patch111NetworkCallbackHook {
         hookWifiGetter("getRxLinkSpeedMbps", new WifiValue() {
             @Override
             public Object get() {
+                if (!wifiReady()) {
+                    return Integer.valueOf(-1);
+                }
                 return Integer.valueOf(
                         VirtualUserSettings.effectiveWifiRxLinkSpeedMbps());
             }
@@ -145,6 +185,9 @@ public final class Patch111NetworkCallbackHook {
         hookWifiGetter("getFrequency", new WifiValue() {
             @Override
             public Object get() {
+                if (!wifiReady()) {
+                    return Integer.valueOf(-1);
+                }
                 return Integer.valueOf(
                         VirtualUserSettings.effectiveWifiFrequencyMhz());
             }
@@ -152,8 +195,32 @@ public final class Patch111NetworkCallbackHook {
         hookWifiGetter("getRssi", new WifiValue() {
             @Override
             public Object get() {
+                if (!wifiReady()) {
+                    return Integer.valueOf(-127);
+                }
                 return Integer.valueOf(
                         VirtualUserSettings.effectiveWifiRssiDbm());
+            }
+        });
+        // Patch 127: WifiInfo.toString embeds SSID, BSSID,
+        // MAC and IP in one string; a summary keeps every
+        // channel in agreement with the getters above.
+        hookWifiGetter("toString", new WifiValue() {
+            @Override
+            public Object get() {
+                if (!wifiReady()) {
+                    return "SSID: <unknown ssid>, BSSID: null"
+                            + ", MAC: 02:00:00:00:00:00"
+                            + ", IP: 0.0.0.0";
+                }
+                return "SSID: \"" + VirtualUserSettings.fakeSavedSsid()
+                        + "\", BSSID: "
+                        + VirtualUserSettings.fakeScanBssid(0)
+                        + ", MAC: "
+                        + VirtualUserSettings.effectiveMacAddress()
+                        + ", IP: " + VirtualUserSettings
+                                .effectiveLocalIp(
+                                        VirtualUserSettings.getLocalIp());
             }
         });
     }
@@ -175,14 +242,41 @@ public final class Patch111NetworkCallbackHook {
                             return;
                         }
                         Object fake = value.get();
-                        if (fake != null) {
+                        if (fake == NULL_RESULT) {
+                            callFrame.setResult(null);
+                            Patch127Marker.mark(
+                                    "WifiGetter.null", "EMPTY",
+                                    methodName + " pre profile");
+                        } else if (fake != null) {
                             callFrame.setResult(fake);
+                            boolean ready = wifiReady();
                             HookAudit.recordPine(
                                     "Pine.WifiInfo." + methodName,
-                                    "PROFILE", String.valueOf(fake));
+                                    ready ? "PROFILE" : "EMPTY",
+                                    String.valueOf(fake));
+                            Patch127Marker.mark(
+                                    ready ? "WifiGetter.served"
+                                            : "WifiGetter.fallback",
+                                    ready ? "PROFILE" : "EMPTY",
+                                    methodName + " "
+                                            + String.valueOf(fake));
                         }
                     } catch (Throwable ignored) {
-                        // Fail-open: the real getter runs.
+                        // Patch 127: fail neutral, not real. A
+                        // supplier failure must not hand back
+                        // the real SSID, BSSID or MAC.
+                        try {
+                            Object neutral = neutralWifiValue(methodName);
+                            if (neutral == NULL_RESULT) {
+                                callFrame.setResult(null);
+                            } else if (neutral != null) {
+                                callFrame.setResult(neutral);
+                            }
+                            Patch127Marker.mark(
+                                    "WifiGetter.fallback", "EMPTY",
+                                    methodName + " supplier failed");
+                        } catch (Throwable ignoredAgain) {
+                        }
                     }
                 }
             });
@@ -191,6 +285,29 @@ public final class Patch111NetworkCallbackHook {
             // before API 29): skipped, never fatal.
             Slog.w(TAG, "hook WifiInfo." + methodName + " skipped: " + e);
         }
+    }
+
+    private static Object neutralWifiValue(String methodName) {
+        if ("getSSID".equals(methodName)) {
+            return "<unknown ssid>";
+        }
+        if ("getBSSID".equals(methodName)) {
+            return NULL_RESULT;
+        }
+        if ("getMacAddress".equals(methodName)) {
+            return "02:00:00:00:00:00";
+        }
+        if ("getIpAddress".equals(methodName)) {
+            return Integer.valueOf(0);
+        }
+        if ("getRssi".equals(methodName)) {
+            return Integer.valueOf(-127);
+        }
+        if ("toString".equals(methodName)) {
+            return "SSID: <unknown ssid>, BSSID: null"
+                    + ", MAC: 02:00:00:00:00:00, IP: 0.0.0.0";
+        }
+        return Integer.valueOf(-1);
     }
 
     /** Little-endian int form WifiInfo.getIpAddress() reports. */
@@ -328,8 +445,6 @@ public final class Patch111NetworkCallbackHook {
             }
         });
     }
-
-    private static final Object NULL_RESULT = new Object();
 
     private static LinkValue nullLinkValue() {
         return new LinkValue() {
