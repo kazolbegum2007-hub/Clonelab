@@ -381,7 +381,12 @@ public final class Patch126IdentityHook {
         if (width == null || height == null) {
             return null;
         }
-        return new Display.Mode(1, width.intValue(), height.intValue(),
+        // Display.Mode(int,int,int,float) is hidden in the
+        // SDK stubs; Patch126Profile builds it by reflection
+        // and returns null on failure, which passes the real
+        // mode through (fail open).
+        return Patch126Profile.makeDisplayMode(width.intValue(),
+                height.intValue(),
                 Patch126Profile.refreshRateHz());
     }
 

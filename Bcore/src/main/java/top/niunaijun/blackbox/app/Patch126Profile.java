@@ -1,5 +1,11 @@
 package top.niunaijun.blackbox.app;
 
+import android.os.Process;
+import android.os.UserHandle;
+import android.view.Display;
+
+import java.lang.reflect.Constructor;
+import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.Locale;
@@ -395,6 +401,104 @@ public final class Patch126Profile {
         } catch (Throwable ignored) {
         }
         return 60f;
+    }
+
+    /**
+     * Build a Display.Mode for the profile panel. The
+     * (modeId, width, height, refreshRate) constructor is a
+     * hidden API: it is absent from the SDK stubs the build
+     * compiles against (only the Parcel constructor is
+     * visible there), so naming it in code fails the build.
+     * Reflection reaches the real constructor at runtime.
+     * Newer Android versions may append extra parameters
+     * (alternative refresh rates and similar); any trailing
+     * parameter gets a neutral default. Returns null on any
+     * failure and callers pass the real mode through.
+     */
+    public static Display.Mode makeDisplayMode(int width, int height,
+                                              float refreshRate) {
+        try {
+            for (Constructor<?> ctor
+                    : Display.Mode.class.getDeclaredConstructors()) {
+                Class<?>[] types = ctor.getParameterTypes();
+                if (types.length < 4
+                        || types[0] != int.class
+                        || types[1] != int.class
+                        || types[2] != int.class
+                        || types[3] != float.class) {
+                    continue;
+                }
+                Object[] args = new Object[types.length];
+                args[0] = Integer.valueOf(1);
+                args[1] = Integer.valueOf(width);
+                args[2] = Integer.valueOf(height);
+                args[3] = Float.valueOf(refreshRate);
+                boolean fillable = true;
+                for (int i = 4; i < types.length; i++) {
+                    if (types[i] == float[].class) {
+                        args[i] = new float[0];
+                    } else if (types[i] == int.class) {
+                        args[i] = Integer.valueOf(0);
+                    } else if (types[i] == float.class) {
+                        args[i] = Float.valueOf(0f);
+                    } else if (types[i] == boolean.class) {
+                        args[i] = Boolean.FALSE;
+                    } else if (!types[i].isPrimitive()) {
+                        args[i] = null;
+                    } else {
+                        fillable = false;
+                        break;
+                    }
+                }
+                if (!fillable) {
+                    continue;
+                }
+                try {
+                    ctor.setAccessible(true);
+                    Object mode = ctor.newInstance(args);
+                    if (mode instanceof Display.Mode) {
+                        return (Display.Mode) mode;
+                    }
+                } catch (Throwable ignored) {
+                    // Try the next constructor shape.
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    /**
+     * UserHandle for a virtual user id. UserHandle.of(int)
+     * and the UserHandle(int) constructor are hidden APIs,
+     * absent from the SDK stubs, so both go through
+     * reflection. Falls back to the public
+     * Process.myUserHandle() so callers never receive null.
+     */
+    public static UserHandle userHandleFor(int userId) {
+        try {
+            Method of = UserHandle.class.getDeclaredMethod(
+                    "of", int.class);
+            of.setAccessible(true);
+            Object handle = of.invoke(null,
+                    Integer.valueOf(userId));
+            if (handle instanceof UserHandle) {
+                return (UserHandle) handle;
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            Constructor<UserHandle> ctor = UserHandle.class
+                    .getDeclaredConstructor(int.class);
+            ctor.setAccessible(true);
+            return ctor.newInstance(Integer.valueOf(userId));
+        } catch (Throwable ignored) {
+        }
+        try {
+            return Process.myUserHandle();
+        } catch (Throwable ignored) {
+            return null;
+        }
     }
 
     /**

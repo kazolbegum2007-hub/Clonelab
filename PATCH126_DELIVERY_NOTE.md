@@ -199,6 +199,16 @@ store নয়), `Patch126Marker.java`, `Patch126StubResolver.java`,
 - Duplicate import নেই; Patch126 reference সব resolve হয় (PmDenyHook inner class)।
 - Marker call সব 3-argument; string literal-এ odd-quote সমস্যা শুধু পুরনো comment-এ।
 
+- **Compile fix (Actions log, 2026-12-20):** প্রথম Actions run-এ 3 error —
+  `Display.Mode(int,int,int,float)` constructor x2 (Patch126IdentityHook,
+  IDisplayManagerProxy) আর `UserHandle.of(int)` (ILauncherAppsProxy)।
+  তিনটাই hidden API, SDK stub-এ নেই (Mode-এর শুধু Parcel constructor,
+  UserHandle.of অনুপস্থিত)। এখন `Patch126Profile.makeDisplayMode()` /
+  `userHandleFor()` reflection দিয়ে বানায়; ব্যর্থ হলে Mode null (real
+  mode pass-through) আর UserHandle-এ `Process.myUserHandle()` fallback।
+  আচরণ অপরিবর্তিত, শুধু compile পথ বদলেছে। এই zip আগের Patch 126 zip-কে
+  supersede করে; আবার Actions green-ই compile প্রমাণ।
+
 ## ফোনে পরীক্ষার ক্রম
 
 1. GitHub Actions compile green।

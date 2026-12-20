@@ -130,11 +130,18 @@ public class IDisplayManagerProxy extends ClassInvocationStub {
                                 Patch126Profile.refreshRateHz();
                         setFloatField(info, "refreshRate", refresh);
                         try {
+                            // Hidden constructor in the SDK
+                            // stubs; reflection helper, null
+                            // leaves supportedModes real.
                             android.view.Display.Mode mode =
-                                    new android.view.Display.Mode(
-                                            1, width.intValue(),
+                                    Patch126Profile.makeDisplayMode(
+                                            width.intValue(),
                                             height.intValue(),
                                             refresh);
+                            if (mode == null) {
+                                throw new IllegalStateException(
+                                        "mode construct failed");
+                            }
                             java.lang.reflect.Field modes =
                                     info.getClass()
                                             .getDeclaredField(

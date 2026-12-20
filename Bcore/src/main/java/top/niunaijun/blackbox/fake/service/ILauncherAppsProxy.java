@@ -21,6 +21,7 @@ import black.android.os.BRServiceManager;
 import top.niunaijun.blackbox.BlackBoxCore;
 import top.niunaijun.blackbox.app.BActivityThread;
 import top.niunaijun.blackbox.app.FakeSystemPackages;
+import top.niunaijun.blackbox.app.Patch126Profile;
 import top.niunaijun.blackbox.core.GmsCore;
 import top.niunaijun.blackbox.core.env.AppSystemEnv;
 import top.niunaijun.blackbox.fake.hook.BinderInvocationStub;
@@ -265,7 +266,10 @@ public class ILauncherAppsProxy extends BinderInvocationStub {
                     "android.content.pm.LauncherActivityInfo");
             ComponentName component = new ComponentName(
                     activity.packageName, activity.name);
-            UserHandle user = UserHandle.of(
+            // UserHandle.of(int) is hidden in the SDK
+            // stubs; reflection helper with a public
+            // Process.myUserHandle() fallback.
+            UserHandle user = Patch126Profile.userHandleFor(
                     BActivityThread.getUserId());
             ApplicationInfo appInfo = activity.applicationInfo;
             if (appInfo == null) {
