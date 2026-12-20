@@ -14,6 +14,7 @@ import black.android.os.BRServiceManager;
 import top.niunaijun.blackbox.app.VirtualUserSettings;
 import top.niunaijun.blackbox.fake.hook.BinderInvocationStub;
 import top.niunaijun.blackbox.fake.hook.MethodHook;
+import top.niunaijun.blackbox.fake.hook.Patch126Marker;
 import top.niunaijun.blackbox.fake.hook.ProxyMethod;
 import top.niunaijun.blackbox.utils.Slog;
 
@@ -124,14 +125,36 @@ public class ISubProxy extends BinderInvocationStub {
             String carrier = VirtualUserSettings.operatorAlphaName();
             int mcc = 1;
             int mnc = 1;
+            // Zero padded string forms, width preserved from
+            // the operator code: an MNC of 01 must stay "01",
+            // never "1", which the Builder rejects or stores
+            // as a different operator.
+            String mccString = "001";
+            String mncString = "01";
             String code = VirtualUserSettings.effectiveOperatorCode();
-            if (code != null && code.length() >= 5) {
+            if (code != null && code.length() >= 5
+                    && code.length() <= 6) {
                 try {
-                    mcc = Integer.parseInt(code.substring(0, 3));
-                    mnc = Integer.parseInt(code.substring(3));
+                    int parsedMcc = Integer.parseInt(
+                            code.substring(0, 3));
+                    int parsedMnc = Integer.parseInt(
+                            code.substring(3));
+                    mcc = parsedMcc;
+                    mnc = parsedMnc;
+                    mccString = code.substring(0, 3);
+                    mncString = code.substring(3);
                 } catch (Throwable ignored) {
-                    // Keep the 1/1 fallback above.
+                    // Keep the 001/01 fallback above.
                 }
+            }
+            if (carrier == null) {
+                carrier = "";
+            }
+            if (iccId == null) {
+                iccId = "";
+            }
+            if (number == null) {
+                number = "";
             }
             String iso = VirtualUserSettings.effectiveCountryIso();
             if (iso == null) {
@@ -144,6 +167,28 @@ public class ISubProxy extends BinderInvocationStub {
             // report, or an app comparing the two sees a mismatch.
             int subId = VirtualUserSettings.fakeSubscriptionId();
             Class<?> clazz = SubscriptionInfo.class;
+            // Patch 126 item 1.29: current Android builds
+            // SubscriptionInfo through its Builder and the
+            // old constructors are gone, which left the list
+            // empty beside a READY SIM state. Builder first,
+            // each setter best effort, constructors below as
+            // the fallback. Any failure keeps the old empty
+            // behaviour with a marker, never a crash and
+            // never the real subscription.
+            Object built = buildSubscriptionInfo(clazz, subId,
+                    iccId, carrier, number, mcc, mnc,
+                    mccString, mncString, iso);
+            if (built != null && verifySubscriptionInfo(built,
+                    subId, iccId, mccString, mncString, iso)) {
+                Patch126Marker.mark("Subscription.served",
+                        "PROFILE", "builder mcc=" + mccString
+                                + " mnc=" + mncString);
+                return built;
+            }
+            if (built != null) {
+                Patch126Marker.mark("Subscription.fallback",
+                        "EMPTY", "builder verify failed");
+            }
             try {
                 Constructor<?> ctor = clazz.getDeclaredConstructor(
                         int.class, String.class, int.class,
@@ -151,8 +196,11 @@ public class ISubProxy extends BinderInvocationStub {
                         int.class, int.class, String.class,
                         int.class, int.class, int.class, String.class);
                 ctor.setAccessible(true);
-                return ctor.newInstance(subId, iccId, 0, carrier, carrier,
-                        0, 0, number, 0, mcc, mnc, iso);
+                Object info = ctor.newInstance(subId, iccId, 0,
+                        carrier, carrier, 0, 0, number, 0,
+                        mcc, mnc, iso);
+                return verifySubscriptionInfo(info, subId, iccId,
+                        mccString, mncString, iso) ? info : null;
             } catch (NoSuchMethodException e) {
                 // Fall through to the 13-arg form below.
             }
@@ -164,8 +212,11 @@ public class ISubProxy extends BinderInvocationStub {
                         int.class, Bitmap.class,
                         int.class, int.class, String.class);
                 ctor.setAccessible(true);
-                return ctor.newInstance(subId, iccId, 0, carrier, carrier,
-                        0, 0, number, 0, null, mcc, mnc, iso);
+                Object info = ctor.newInstance(subId, iccId, 0,
+                        carrier, carrier, 0, 0, number, 0, null,
+                        mcc, mnc, iso);
+                return verifySubscriptionInfo(info, subId, iccId,
+                        mccString, mncString, iso) ? info : null;
             } catch (NoSuchMethodException e) {
                 // Fall through to the 18-arg form below.
             }
@@ -179,9 +230,12 @@ public class ISubProxy extends BinderInvocationStub {
                         boolean.class, int.class, boolean.class,
                         UUID.class, boolean.class);
                 ctor.setAccessible(true);
-                return ctor.newInstance(subId, iccId, 0, carrier, carrier,
-                        0, 0, number, 0, null, mcc, mnc, iso,
-                        false, 0, false, null, false);
+                Object info = ctor.newInstance(subId, iccId, 0,
+                        carrier, carrier, 0, 0, number, 0, null,
+                        mcc, mnc, iso, false, 0, false, null,
+                        false);
+                return verifySubscriptionInfo(info, subId, iccId,
+                        mccString, mncString, iso) ? info : null;
             } catch (NoSuchMethodException e) {
                 Slog.w(TAG, "No SubscriptionInfo constructor found; "
                         + "returning empty subscription behaviour");
@@ -190,6 +244,157 @@ public class ISubProxy extends BinderInvocationStub {
         } catch (Throwable t) {
             Slog.w(TAG, "Failed to build fake SubscriptionInfo; "
                     + "returning empty subscription behaviour", t);
+            return null;
+        }
+    }
+
+    private static Object buildSubscriptionInfo(Class<?> clazz,
+            int subId, String iccId, String carrier, String number,
+            int mcc, int mnc, String mccString, String mncString,
+            String iso) {
+        try {
+            Class<?> builderClass = Class.forName(
+                    "android.telephony.SubscriptionInfo$Builder");
+            Constructor<?> builderCtor = builderClass
+                    .getDeclaredConstructor();
+            builderCtor.setAccessible(true);
+            Object builder = builderCtor.newInstance();
+            // Required setters must land; a missing required
+            // setter means the built record would carry
+            // defaults (id -1, no operator) beside a READY
+            // SIM state, so the build is abandoned and the
+            // caller falls back to empty.
+            boolean ok = true;
+            ok &= callSetter(builder, "setId", int.class, subId);
+            ok &= callSetter(builder, "setIccId", String.class,
+                    iccId);
+            ok &= callSetter(builder, "setSimSlotIndex",
+                    int.class, 0);
+            callSetter(builder, "setDisplayName",
+                    CharSequence.class, carrier);
+            callSetter(builder, "setCarrierName",
+                    CharSequence.class, carrier);
+            callSetter(builder, "setNameSource", int.class, 0);
+            callSetter(builder, "setIconTint", int.class, 0);
+            callSetter(builder, "setNumber", String.class,
+                    number);
+            callSetter(builder, "setDataRoaming", int.class, 0);
+            boolean mccOk = callSetter(builder, "setMccString",
+                    String.class, mccString)
+                    | callSetter(builder, "setMcc", int.class,
+                            mcc);
+            boolean mncOk = callSetter(builder, "setMncString",
+                    String.class, mncString)
+                    | callSetter(builder, "setMnc", int.class,
+                            mnc);
+            ok &= mccOk && mncOk;
+            ok &= callSetter(builder, "setCountryIso",
+                    String.class, iso);
+            callSetter(builder, "setEmbedded", boolean.class,
+                    Boolean.FALSE);
+            callSetter(builder, "setCardId", int.class, 0);
+            callSetter(builder, "setOpportunistic",
+                    boolean.class, Boolean.FALSE);
+            if (!ok) {
+                Patch126Marker.mark("Subscription.fallback",
+                        "EMPTY", "builder required setter missing");
+                return null;
+            }
+            Object info = builderClass.getMethod("build")
+                    .invoke(builder);
+            return info;
+        } catch (Throwable e) {
+            Patch126Marker.mark("Subscription.fallback", "EMPTY",
+                    "builder " + e.getClass().getSimpleName());
+            return null;
+        }
+    }
+
+    private static boolean callSetter(Object builder, String name,
+            Class<?> type, Object value) {
+        try {
+            Method setter = builder.getClass()
+                    .getMethod(name, type);
+            setter.setAccessible(true);
+            setter.invoke(builder, value);
+            return true;
+        } catch (Throwable ignored) {
+            // Setter absent or rejected on this Android
+            // version.
+            return false;
+        }
+    }
+
+    /**
+     * Verify the built record actually carries the profile
+     * fields before it is served: subscription id, ICCID,
+     * MCC and MNC string forms and country ISO, through
+     * whichever getters this Android version exposes. A
+     * record that fails is dropped and the caller answers
+     * the empty shape, never a half default record and
+     * never the real subscription.
+     */
+    private static boolean verifySubscriptionInfo(Object info,
+            int subId, String iccId, String mccString,
+            String mncString, String iso) {
+        try {
+            if (info == null) {
+                return false;
+            }
+            Object id = callGetter(info, "getSubscriptionId");
+            if (id instanceof Number
+                    && ((Number) id).intValue() != subId) {
+                return false;
+            }
+            Object builtIcc = callGetter(info, "getIccId");
+            if (builtIcc instanceof String && iccId != null
+                    && !iccId.isEmpty()
+                    && !iccId.equals(builtIcc)) {
+                return false;
+            }
+            Object builtMcc = callGetter(info, "getMccString");
+            if (builtMcc instanceof String
+                    && !mccString.equals(builtMcc)) {
+                return false;
+            }
+            Object builtMnc = callGetter(info, "getMncString");
+            if (builtMnc instanceof String
+                    && !mncString.equals(builtMnc)) {
+                return false;
+            }
+            if (!(builtMcc instanceof String)) {
+                Object mccInt = callGetter(info, "getMcc");
+                if (mccInt instanceof Number
+                        && ((Number) mccInt).intValue()
+                                != Integer.parseInt(mccString)) {
+                    return false;
+                }
+            }
+            if (!(builtMnc instanceof String)) {
+                Object mncInt = callGetter(info, "getMnc");
+                if (mncInt instanceof Number
+                        && ((Number) mncInt).intValue()
+                                != Integer.parseInt(mncString)) {
+                    return false;
+                }
+            }
+            Object builtIso = callGetter(info, "getCountryIso");
+            if (builtIso instanceof String && iso != null
+                    && !iso.equalsIgnoreCase((String) builtIso)) {
+                return false;
+            }
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static Object callGetter(Object target, String name) {
+        try {
+            Method getter = target.getClass().getMethod(name);
+            getter.setAccessible(true);
+            return getter.invoke(target);
+        } catch (Throwable ignored) {
             return null;
         }
     }

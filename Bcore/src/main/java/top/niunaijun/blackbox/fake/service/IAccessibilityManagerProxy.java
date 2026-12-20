@@ -11,7 +11,10 @@ import top.niunaijun.blackbox.BlackBoxCore;
 import top.niunaijun.blackbox.core.system.user.BUserHandle;
 import top.niunaijun.blackbox.fake.hook.BinderInvocationStub;
 import top.niunaijun.blackbox.fake.hook.MethodHook;
+import top.niunaijun.blackbox.fake.hook.Patch126Marker;
 import top.niunaijun.blackbox.fake.hook.ProxyMethods;
+
+import java.util.ArrayList;
 
 /**
  * Created by Milk on 4/25/21.
@@ -42,8 +45,21 @@ public class IAccessibilityManagerProxy extends BinderInvocationStub {
         return false;
     }
 
+    // Patch 126 item 1.34: enabled and installed service
+    // lists answer empty, so host accessibility services are
+    // not named to the guest. Event delivery is untouched.
+    @ProxyMethods({"getInstalledAccessibilityServiceList",
+            "getEnabledAccessibilityServiceList"})
+    public static class EmptyServiceList extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) {
+            Patch126Marker.mark("AccessibilityList.empty", "EMPTY",
+                    method.getName());
+            return new ArrayList<Object>();
+        }
+    }
+
     @ProxyMethods({"interrupt", "sendAccessibilityEvent", "addClient",
-            "getInstalledAccessibilityServiceList", "getEnabledAccessibilityServiceList",
             "addAccessibilityInteractionConnection", "getWindowToken"})
     public static class ReplaceUserId extends MethodHook {
         @Override

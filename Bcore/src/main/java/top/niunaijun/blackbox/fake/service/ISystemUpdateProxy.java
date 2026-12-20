@@ -2,8 +2,8 @@ package top.niunaijun.blackbox.fake.service;
 
 
 import black.android.os.BRServiceManager;
-import black.android.view.BRIAutoFillManagerStub;
 import top.niunaijun.blackbox.fake.hook.BinderInvocationStub;
+import top.niunaijun.blackbox.fake.hook.Patch126StubResolver;
 
 /**
  * @author Findger
@@ -17,7 +17,9 @@ public class ISystemUpdateProxy extends BinderInvocationStub {
 
     @Override
     protected Object getWho() {
-        return BRIAutoFillManagerStub.get().asInterface(BRServiceManager.get().getService("system_update"));
+        // Patch 126 item 1.2: was wrapped as IAutoFillManager.
+        return Patch126StubResolver.resolve("system_update",
+                new String[]{"android.os.ISystemUpdateManager"});
     }
 
     @Override

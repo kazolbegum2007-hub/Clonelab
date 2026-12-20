@@ -22,6 +22,7 @@ import top.niunaijun.blackbox.app.HookAudit;
 import top.niunaijun.blackbox.app.VirtualUserSettings;
 import top.niunaijun.blackbox.fake.hook.BinderInvocationStub;
 import top.niunaijun.blackbox.fake.hook.MethodHook;
+import top.niunaijun.blackbox.fake.hook.Patch126Marker;
 import top.niunaijun.blackbox.fake.hook.ProxyMethod;
 import top.niunaijun.blackbox.utils.compat.ParceledListSliceCompat;
 
@@ -118,6 +119,16 @@ public class IWifiManagerProxy extends BinderInvocationStub {
         * */
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            // Patch 126 item 1.11: before the profile loads
+            // the scrub below would derive an SSID and MAC
+            // from the empty holder. Null is the normal no
+            // connection answer and leaks nothing; the guest
+            // asks again after bind and gets the profile.
+            if (!VirtualUserSettings.isProfileLoaded()) {
+                Patch126Marker.mark("EarlyWifi.null", "EMPTY",
+                        "getConnectionInfo pre profile");
+                return null;
+            }
             WifiInfo wifiInfo = (WifiInfo) method.invoke(who, args);
             // S3-D15: the real service may return null; every
             // reflection line below would NPE on it.
@@ -219,6 +230,13 @@ public class IWifiManagerProxy extends BinderInvocationStub {
     }
 
     private static Object buildFakeScanResults() {
+        // Patch 126 item 1.11: no derived scan list before
+        // the profile loads.
+        if (!VirtualUserSettings.isProfileLoaded()) {
+            Patch126Marker.mark("EarlyWifi.null", "EMPTY",
+                    "scan results pre profile");
+            return ParceledListSliceCompat.create(new ArrayList<>());
+        }
         try {
             List<String> ssids = VirtualUserSettings.fakeScanSsids();
             if (ssids == null || ssids.isEmpty()) {
@@ -277,6 +295,11 @@ public class IWifiManagerProxy extends BinderInvocationStub {
      * stored quoted. Any failure falls back to the old empty slice.
      */
     private static Object buildFakeSavedNetwork() {
+        if (!VirtualUserSettings.isProfileLoaded()) {
+            Patch126Marker.mark("EarlyWifi.null", "EMPTY",
+                    "saved networks pre profile");
+            return ParceledListSliceCompat.create(new ArrayList<>());
+        }
         try {
             String ssid = VirtualUserSettings.fakeSavedSsid();
             if (ssid == null || ssid.isEmpty()) {

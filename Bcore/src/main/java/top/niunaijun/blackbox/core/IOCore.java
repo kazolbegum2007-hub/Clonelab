@@ -20,6 +20,7 @@ import java.util.Set;
 import top.niunaijun.blackbox.BlackBoxCore;
 import top.niunaijun.blackbox.app.BActivityThread;
 import top.niunaijun.blackbox.core.env.BEnvironment;
+import top.niunaijun.blackbox.fake.hook.Patch126Marker;
 import top.niunaijun.blackbox.utils.FileUtils;
 import top.niunaijun.blackbox.utils.TrieTree;
 
@@ -90,7 +91,114 @@ public class IOCore {
         if (TextUtils.isEmpty(path)) {
             return false;
         }
-        return mRedirectMap.containsKey(path);
+        if (mRedirectMap.containsKey(path)) {
+            return true;
+        }
+        // Patch 126 item 1.14: exact match after lexical
+        // normalisation counts too.
+        if (!needsNormalise(path)) {
+            return false;
+        }
+        String normalised = normaliseForMatch(path);
+        return normalised != null
+                && mRedirectMap.containsKey(normalised);
+    }
+
+    /**
+     * Patch 126 item 1.14: lexical normalisation for redirect
+     * matching only. Double slashes, dot segments and dot dot
+     * segments collapse; a relative path is matched against
+     * the working directory. Nothing here touches the file
+     * system, so symlink behaviour is unchanged, and a path
+     * with no matching rule keeps its original spelling.
+     */
+    /**
+     * Audit fix (B7): allocation free fast check on the IO
+     * hot path. Normalisation (split, deque, builder, a
+     * user.dir lookup) runs only when the spelling can
+     * actually differ from the canonical one: a double
+     * slash, a dot or dot dot segment, or a relative path
+     * into a sensitive tree. Every other path, the vast
+     * majority of guest IO, allocates nothing here.
+     */
+    private static boolean needsNormalise(String path) {
+        if (path == null || path.isEmpty()) {
+            return false;
+        }
+        if (path.contains("//") || path.contains("/./")
+                || path.contains("/../")
+                || path.endsWith("/.") || path.endsWith("/..")) {
+            return true;
+        }
+        if (path.charAt(0) != '/') {
+            // Relative spelling: sensitive only when it can
+            // resolve into a redirected tree from the working
+            // directory, or climbs out of it.
+            return path.equals(".") || path.equals("..")
+                    || path.startsWith("./")
+                    || path.startsWith("../")
+                    || path.startsWith("data/")
+                    || path.startsWith("sdcard/")
+                    || path.startsWith("storage/")
+                    || path.startsWith("proc/")
+                    || path.startsWith("system/")
+                    || path.startsWith("vendor/")
+                    || path.startsWith("product/")
+                    || path.startsWith("odm/");
+        }
+        return false;
+    }
+
+    /**
+     * Directory boundary prefix check: a rule key matches
+     * only the exact path or a path under it, never a
+     * sibling whose name merely starts with the key
+     * (/data/data/com.foo must not redirect
+     * /data/data/com.foobar).
+     */
+    private static boolean boundaryMatch(String key,
+            String path) {
+        if (key == null || path == null
+                || !path.startsWith(key)) {
+            return false;
+        }
+        return path.length() == key.length()
+                || key.endsWith("/")
+                || path.charAt(key.length()) == '/';
+    }
+
+    private static String normaliseForMatch(String path) {
+        try {
+            String candidate = path;
+            if (!candidate.startsWith("/")) {
+                String dir = System.getProperty("user.dir");
+                if (dir == null || dir.isEmpty()) {
+                    return null;
+                }
+                candidate = dir + "/" + candidate;
+            }
+            java.util.Deque<String> parts =
+                    new java.util.ArrayDeque<>();
+            for (String part : candidate.split("/")) {
+                if (part.isEmpty() || ".".equals(part)) {
+                    continue;
+                }
+                if ("..".equals(part)) {
+                    if (!parts.isEmpty()) {
+                        parts.removeLast();
+                    }
+                    continue;
+                }
+                parts.addLast(part);
+            }
+            StringBuilder out = new StringBuilder();
+            for (String part : parts) {
+                out.append('/').append(part);
+            }
+            return out.length() == 0 ? "/" : out.toString();
+        } catch (Throwable e) {
+            return null;
+        }
     }
 
     public void addBlackRedirect(String path) {
@@ -114,9 +222,33 @@ public class IOCore {
         // per-user Pictures. (Patch 21, S5-D4.)
 
         //Search the key from TrieTree
-        String key = mTrieTree.search(path);
-        if (!TextUtils.isEmpty(key))
-            path = path.replace(key, Objects.requireNonNull(mRedirectMap.get(key)));
+        String key = mTrieTree.searchBoundary(path);
+        if (!TextUtils.isEmpty(key) && boundaryMatch(key, path)) {
+            // Prefix only, never every occurrence.
+            return Objects.requireNonNull(mRedirectMap.get(key))
+                    + path.substring(key.length());
+        }
+        // Patch 126 item 1.14: spelling variants of a
+        // redirected path used to miss every rule and reach
+        // the real file. Match the normalised spelling; no
+        // match keeps the original path untouched. The fast
+        // check keeps ordinary paths allocation free.
+        if (!needsNormalise(path)) {
+            return path;
+        }
+        String normalised = normaliseForMatch(path);
+        if (normalised != null && !normalised.equals(path)
+                && !normalised.contains("/blackbox/")) {
+            String normKey = mTrieTree.searchBoundary(normalised);
+            if (!TextUtils.isEmpty(normKey)
+                    && boundaryMatch(normKey, normalised)) {
+                Patch126Marker.mark("PathNorm.redirected",
+                        "PROFILE", "prefix after normalise");
+                return Objects.requireNonNull(
+                        mRedirectMap.get(normKey))
+                        + normalised.substring(normKey.length());
+            }
+        }
 
         return path;
     }
@@ -133,9 +265,29 @@ public class IOCore {
             return path;
 
         //Search the key from TrieTree
-        String key = mTrieTree.search(path);
-        if (!TextUtils.isEmpty(key))
-            path = path.replace(key, Objects.requireNonNull(rule.get(key)));
+        String key = mTrieTree.searchBoundary(path);
+        if (!TextUtils.isEmpty(key) && boundaryMatch(key, path)) {
+            String target = rule.get(key);
+            if (target != null) {
+                return target + path.substring(key.length());
+            }
+            return path;
+        }
+        if (!needsNormalise(path)) {
+            return path;
+        }
+        String normalised = normaliseForMatch(path);
+        if (normalised != null && !normalised.equals(path)) {
+            String normKey = mTrieTree.searchBoundary(normalised);
+            if (!TextUtils.isEmpty(normKey)
+                    && boundaryMatch(normKey, normalised)
+                    && rule.get(normKey) != null) {
+                Patch126Marker.mark("PathNorm.redirected",
+                        "PROFILE", "rule prefix after normalise");
+                return rule.get(normKey)
+                        + normalised.substring(normKey.length());
+            }
+        }
 
         return path;
     }

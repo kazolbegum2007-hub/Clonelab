@@ -3,9 +3,9 @@ package top.niunaijun.blackbox.fake.service;
 import android.content.Context;
 import android.os.IBinder;
 
-import black.android.net.wifi.BRIWifiManagerStub;
 import black.android.os.BRServiceManager;
 import top.niunaijun.blackbox.fake.hook.BinderInvocationStub;
+import top.niunaijun.blackbox.fake.hook.Patch126StubResolver;
 
 /**
  * @author Findger
@@ -20,7 +20,11 @@ public class IWifiScannerProxy extends BinderInvocationStub {
 
     @Override
     protected Object getWho() {
-        return BRIWifiManagerStub.get().asInterface(BRServiceManager.get().getService("wifiscanner"));
+        // Patch 126 item 1.2: was wrapped as IWifiManager.
+        // Scan result delivery stays as it was; this only
+        // makes the proxy interface the real scanner one.
+        return Patch126StubResolver.resolve("wifiscanner",
+                new String[]{"android.net.wifi.IWifiScanner"});
     }
 
     @Override

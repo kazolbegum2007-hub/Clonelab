@@ -5,9 +5,11 @@ import android.os.IInterface;
 import java.lang.reflect.Method;
 
 import black.android.hardware.display.BRDisplayManagerGlobal;
+import top.niunaijun.blackbox.app.Patch126Profile;
 import top.niunaijun.blackbox.app.VirtualUserSettings;
 import top.niunaijun.blackbox.fake.hook.ClassInvocationStub;
 import top.niunaijun.blackbox.fake.hook.MethodHook;
+import top.niunaijun.blackbox.fake.hook.Patch126Marker;
 import top.niunaijun.blackbox.fake.hook.ProxyMethod;
 import top.niunaijun.blackbox.fake.service.base.PkgMethodProxy;
 import top.niunaijun.blackbox.utils.MethodParameterUtils;
@@ -117,6 +119,39 @@ public class IDisplayManagerProxy extends ClassInvocationStub {
                         setIntField(info, "logicalDensityDpi", dpi);
                         setFloatField(info, "physicalXDpi", dpi);
                         setFloatField(info, "physicalYDpi", dpi);
+                    }
+                    // Patch 126 item 1.8: refresh rate and the
+                    // supported mode list follow the profile
+                    // panel when a profile screen is set. HDR
+                    // and cutout fields are left alone, a null
+                    // there can break guest readers.
+                    if (width != null && height != null) {
+                        float refresh =
+                                Patch126Profile.refreshRateHz();
+                        setFloatField(info, "refreshRate", refresh);
+                        try {
+                            android.view.Display.Mode mode =
+                                    new android.view.Display.Mode(
+                                            1, width.intValue(),
+                                            height.intValue(),
+                                            refresh);
+                            java.lang.reflect.Field modes =
+                                    info.getClass()
+                                            .getDeclaredField(
+                                                    "supportedModes");
+                            modes.setAccessible(true);
+                            modes.set(info,
+                                    new android.view.Display.Mode[]{
+                                            mode});
+                            setIntField(info, "modeId", 1);
+                            setIntField(info, "defaultModeId", 1);
+                        } catch (Throwable ignored) {
+                            // Field shape differs; refresh
+                            // above still stands.
+                        }
+                        Patch126Marker.mark("DisplayMode.served",
+                                "PROFILE",
+                                "DisplayInfo refresh=" + refresh);
                     }
                 }
             }

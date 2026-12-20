@@ -30,6 +30,7 @@ import top.niunaijun.blackbox.fake.hook.BinderInvocationStub;
 import top.niunaijun.blackbox.fake.hook.MethodHook;
 import top.niunaijun.blackbox.fake.hook.Patch124ChromiumPackageHook;
 import top.niunaijun.blackbox.fake.hook.Patch125Marker;
+import top.niunaijun.blackbox.fake.hook.Patch126Marker;
 import top.niunaijun.blackbox.fake.hook.ProxyMethod;
 import top.niunaijun.blackbox.fake.service.base.PkgMethodProxy;
 import top.niunaijun.blackbox.fake.service.base.ValueMethodProxy;
@@ -87,6 +88,20 @@ public class IPackageManagerProxy extends BinderInvocationStub {
         addMethodHook(new ValueMethodProxy("addOnPermissionsChangeListener", 0));
         addMethodHook(new ValueMethodProxy("removeOnPermissionsChangeListener", 0));
         addMethodHook(new PkgMethodProxy("shouldShowRequestPermissionRationale"));
+        // Patch 126 item 1.39: narrow host deny hooks for the
+        // package manager methods that had no hook and could
+        // name host user apps or the host package itself.
+        String[] patch126Deny = new String[]{
+                "isPackageAvailable", "getPackageGids",
+                "checkSignatures", "getNameForUid",
+                "getPackagesHoldingPermissions",
+                "getPersistentApplications",
+                "queryInstrumentation", "getPackageInstaller",
+                "getApplicationEnabledSetting",
+        };
+        for (String name : patch126Deny) {
+            addMethodHook(name, new Patch126PmDenyHook(name));
+        }
     }
 
     /**
@@ -246,10 +261,14 @@ public class IPackageManagerProxy extends BinderInvocationStub {
                 Slog.d(TAG, "S5-D5 deny resolveIntent (unresolved, not host): " + intent);
                 return null;
             }
-            // Fully implicit intent: no component and no setPackage(), so
-            // no target package exists to check against the allow-list.
-            // Ambiguous case — left passing through (see report).
-            return method.invoke(who, args);
+            // Patch 126 item 1.17: fully implicit intent. The
+            // host answer is kept only when it is a virtual
+            // package, an allow listed package or a system
+            // handler, the same rule the Patch 125 implicit
+            // query merge uses. A host user app as the default
+            // handler answers null instead of naming it.
+            return patch126FilterResolve(method, who, args,
+                    "resolveIntent");
         }
     }
 
@@ -283,9 +302,10 @@ public class IPackageManagerProxy extends BinderInvocationStub {
                 Slog.d(TAG, "S5-D5 deny resolveService (unresolved, not host): " + intent);
                 return null;
             }
-            // Fully implicit intent: no target package to check.
-            // Ambiguous case — left passing through (see report).
-            return method.invoke(who, args);
+            // Patch 126 item 1.17: same implicit rule as
+            // resolveIntent above.
+            return patch126FilterResolve(method, who, args,
+                    "resolveService");
         }
     }
 
@@ -475,6 +495,66 @@ public class IPackageManagerProxy extends BinderInvocationStub {
                 fakeInfo = FakeSystemPackages.getFakePackageInfo(packageName);
             }
             if (fakeInfo != null) {
+                // Patch 126: Play Store and Play services
+                // signature copy. A guest asking with
+                // GET_SIGNATURES or GET_SIGNING_CERTIFICATES
+                // gets the real Google signing certificate
+                // copied from the host record into the fake
+                // record. The host record itself, with its
+                // real version and paths, is never returned.
+                // Any failure leaves the fake record without
+                // signatures and marks the fallback; a wrong
+                // invented signature is never served.
+                if (FakeSystemPackages.isSignatureCopyPackage(
+                        packageName)
+                        && (flag & (PackageManager.GET_SIGNATURES
+                                | 0x08000000)) != 0) {
+                    boolean applied = false;
+                    if (FakeSystemPackages
+                            .hasCachedHostSignatures(packageName)) {
+                        applied = FakeSystemPackages
+                                .applyHostSignatures(fakeInfo, null);
+                    }
+                    if (!applied) {
+                        try {
+                            Object[] realArgs = args.clone();
+                            // Preserve the flags arg type: int
+                            // before Android 14, long after.
+                            // An Integer in a long slot makes
+                            // Method.invoke throw and the copy
+                            // silently never happens.
+                            int wantFlags = flag
+                                    | PackageManager.GET_SIGNATURES
+                                    | 0x08000000;
+                            realArgs[1] = args[1] instanceof Long
+                                    ? (Object) Long.valueOf(wantFlags)
+                                    : (Object) Integer.valueOf(
+                                            wantFlags);
+                            Object real = method.invoke(who, realArgs);
+                            if (real instanceof PackageInfo) {
+                                applied = FakeSystemPackages
+                                        .applyHostSignatures(fakeInfo,
+                                                (PackageInfo) real);
+                            }
+                        } catch (Throwable e) {
+                            Patch126Marker.mark(
+                                    "PlaySignature.fallback", "EMPTY",
+                                    packageName + " "
+                                            + e.getClass()
+                                                    .getSimpleName());
+                        }
+                    }
+                    // BY_DESIGN, not PROFILE: the served
+                    // certificate is the real Google signing
+                    // certificate copied from the host record,
+                    // exactly what a real phone reports for
+                    // Play Store and Play services.
+                    Patch126Marker.mark(
+                            applied ? "PlaySignature.served"
+                                    : "PlaySignature.fallback",
+                            applied ? "BY_DESIGN" : "EMPTY",
+                            packageName + " flags=" + flag);
+                }
                 Patch122PathHide.hidePackageInfo(fakeInfo);
                 return fakeInfo;
             }
@@ -1076,6 +1156,767 @@ public class IPackageManagerProxy extends BinderInvocationStub {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             return PackageManager.COMPONENT_ENABLED_STATE_DEFAULT;
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Patch 126 items 1.17 and 1.39: implicit resolve filter and
+    // narrow package manager host deny.
+    // ------------------------------------------------------------------
+
+    private static Object patch126FilterResolve(Method method,
+            Object who, Object[] args, String kind) throws Throwable {
+        Object result;
+        try {
+            result = method.invoke(who, args);
+        } catch (Throwable e) {
+            Patch126Marker.mark("Resolve.fallback", "EMPTY",
+                    kind + " " + e.getClass().getSimpleName());
+            return null;
+        }
+        if (!(result instanceof ResolveInfo)) {
+            return result;
+        }
+        ResolveInfo info = (ResolveInfo) result;
+        String pkg = patch125ResolvePackage(info);
+        ApplicationInfo appInfo = patch125ResolveAppInfo(info);
+        boolean system = appInfo != null && (appInfo.flags
+                & (ApplicationInfo.FLAG_SYSTEM
+                        | ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) != 0;
+        if (pkg != null && (patch125IsVirtual(pkg)
+                || patch125AllowHost(pkg) || system)
+                && !pkg.equals(BlackBoxCore.getHostPkg())) {
+            Patch122PathHide.hideResolveInfo(info);
+            Patch126Marker.mark("Resolve.served", "BY_DESIGN",
+                    kind + " pkg=" + pkg + " system=" + system);
+            return info;
+        }
+        // The real default handler is a host user app (the
+        // common case: a user installed default browser).
+        // Answering null breaks link opening, so fall back to
+        // the first virtual or system handler for the same
+        // intent, the Patch 125 query merge rule. Only when
+        // no such handler exists does the answer stay null.
+        ResolveInfo fallback = patch126SystemResolveFallback(
+                method, who, args, kind);
+        if (fallback != null) {
+            Patch122PathHide.hideResolveInfo(fallback);
+            Patch126Marker.mark("Resolve.fallback", "BY_DESIGN",
+                    kind + " system handler "
+                            + patch125ResolvePackage(fallback));
+            return fallback;
+        }
+        Patch126Marker.mark("Resolve.deny", "EMPTY",
+                kind + " host user handler hidden");
+        return null;
+    }
+
+    private static ResolveInfo patch126SystemResolveFallback(
+            Method method, Object who, Object[] args, String kind) {
+        try {
+            Intent intent = args != null && args.length > 0
+                    && args[0] instanceof Intent
+                    ? (Intent) args[0] : null;
+            if (intent == null) {
+                return null;
+            }
+            boolean service = "resolveService".equals(kind);
+            String resolvedType = args.length > 1
+                    && args[1] instanceof String
+                    ? (String) args[1] : null;
+            int flags = args.length > 2
+                    ? MethodParameterUtils.toIntValue(args[2]) : 0;
+            // Virtual handlers first.
+            List<ResolveInfo> virtual = patch125VirtualList(
+                    service ? 1 : 0, intent, flags, resolvedType);
+            for (ResolveInfo info : virtual) {
+                String pkg = patch125ResolvePackage(info);
+                if (pkg != null
+                        && !pkg.equals(BlackBoxCore.getHostPkg())) {
+                    return info;
+                }
+            }
+            // Then host SYSTEM handlers only, through the
+            // matching query method with the same arg shape.
+            String queryName = service
+                    ? "queryIntentServices"
+                    : "queryIntentActivities";
+            Method query = null;
+            for (Method candidate : who.getClass().getMethods()) {
+                if (queryName.equals(candidate.getName())
+                        && candidate.getParameterTypes().length
+                                == args.length) {
+                    query = candidate;
+                    break;
+                }
+            }
+            if (query == null) {
+                return null;
+            }
+            Object result = query.invoke(who, args);
+            List<?> list = null;
+            if (result instanceof List) {
+                list = (List<?>) result;
+            } else if (result != null && ParceledListSliceCompat
+                    .isParceledListSlice(result)) {
+                list = BRParceledListSlice.get(result).getList();
+            }
+            if (list == null) {
+                return null;
+            }
+            ResolveInfo firstSystem = null;
+            for (Object item : list) {
+                if (!(item instanceof ResolveInfo)) {
+                    continue;
+                }
+                ResolveInfo info = (ResolveInfo) item;
+                String pkg = patch125ResolvePackage(info);
+                ApplicationInfo appInfo =
+                        patch125ResolveAppInfo(info);
+                boolean system = appInfo != null && (appInfo.flags
+                        & (ApplicationInfo.FLAG_SYSTEM
+                                | ApplicationInfo
+                                        .FLAG_UPDATED_SYSTEM_APP)) != 0;
+                if (pkg == null
+                        || pkg.equals(BlackBoxCore.getHostPkg())
+                        || (!system && !patch125AllowHost(pkg))) {
+                    continue;
+                }
+                // Prefer a browser shaped system handler for
+                // view intents when one is present.
+                if (pkg.contains("browser")
+                        || pkg.equals("com.android.chrome")
+                        || pkg.equals(
+                                "com.google.android.apps.chrome")) {
+                    return info;
+                }
+                if (firstSystem == null) {
+                    firstSystem = info;
+                }
+            }
+            return firstSystem;
+        } catch (Throwable e) {
+            Patch126Marker.mark("Resolve.fallback", "EMPTY",
+                    kind + " system fallback "
+                            + e.getClass().getSimpleName());
+            return null;
+        }
+    }
+
+    private static boolean patch126PackageVisible(String pkg) {
+        if (pkg == null || pkg.equals(BlackBoxCore.getHostPkg())) {
+            return false;
+        }
+        return patch125IsVirtual(pkg) || patch125AllowHost(pkg)
+                || FakeSystemPackages.isCommonPackage(pkg)
+                || FakeSystemPackages.getFakePackageInfo(pkg) != null;
+    }
+
+    /**
+     * One narrow deny hook, dispatched by method name. Every
+     * answer is the not installed or empty shape the real
+     * package manager uses, never a throw into the guest.
+     * Pre bind calls pass through for the same bind safety
+     * reason as the Patch 125 query hooks.
+     */
+    public static class Patch126PmDenyHook extends MethodHook {
+        private final String mName;
+
+        Patch126PmDenyHook(String name) {
+            mName = name;
+        }
+
+        @Override
+        protected String getMethodName() {
+            return mName;
+        }
+
+        @Override
+        protected Object hook(Object who, Method method,
+                Object[] args) throws Throwable {
+            if (!patch125IsInit()) {
+                return method.invoke(who, args);
+            }
+            try {
+                if ("isPackageAvailable".equals(mName)) {
+                    String pkg = args != null && args.length > 0
+                            && args[0] instanceof String
+                            ? (String) args[0] : null;
+                    boolean visible = patch126PackageVisible(pkg);
+                    // A real system package is available on a
+                    // real phone even when it is not on the
+                    // fake or allow lists. Host user apps stay
+                    // unavailable.
+                    boolean system = !visible
+                            && patch126IsSystemPackage(who, pkg);
+                    Patch126Marker.mark("PmDeny.served",
+                            visible ? "PROFILE"
+                                    : system ? "BY_DESIGN" : "EMPTY",
+                            "isPackageAvailable " + pkg);
+                    return Boolean.valueOf(visible || system);
+                }
+                if ("getPackageGids".equals(mName)) {
+                    String pkg = args != null && args.length > 0
+                            && args[0] instanceof String
+                            ? (String) args[0] : null;
+                    if (!patch126PackageVisible(pkg)) {
+                        Patch126Marker.mark("PmDeny.deny", "EMPTY",
+                                "getPackageGids " + pkg);
+                        return new int[0];
+                    }
+                    return method.invoke(who, args);
+                }
+                if ("checkSignatures".equals(mName)) {
+                    String first = args != null && args.length > 0
+                            && args[0] instanceof String
+                            ? (String) args[0] : null;
+                    String second = args != null && args.length > 1
+                            && args[1] instanceof String
+                            ? (String) args[1] : null;
+                    return Integer.valueOf(patch126CheckSignatures(
+                            method, who, args, first, second));
+                }
+                if ("getNameForUid".equals(mName)) {
+                    // Own uid answers the guest package name.
+                    // The real service maps the host uid to the
+                    // host package, and the virtual uid to
+                    // nothing; both are wrong for the caller
+                    // itself.
+                    int uid = args != null && args.length > 0
+                            ? MethodParameterUtils.toIntValue(
+                                    args[0]) : -1;
+                    String own = BActivityThread
+                            .getAppPackageName();
+                    if (own != null && (uid
+                                    == BActivityThread.getBUid()
+                            || uid == BlackBoxCore.getHostUid())) {
+                        Patch126Marker.mark("PmDeny.served",
+                                "PROFILE", "getNameForUid own");
+                        return own;
+                    }
+                    Object result = method.invoke(who, args);
+                    if (result instanceof String) {
+                        String name = (String) result;
+                        String pkg = name;
+                        int colon = pkg.indexOf(':');
+                        if (colon > 0) {
+                            pkg = pkg.substring(0, colon);
+                        }
+                        if (pkg.equals(BlackBoxCore.getHostPkg())
+                                || (!patch126PackageVisible(pkg)
+                                        && pkg.contains(".")
+                                        && !pkg.startsWith("android.")
+                                        && !pkg.startsWith(
+                                                "com.android."))) {
+                            Patch126Marker.mark("PmDeny.deny",
+                                    "EMPTY", "getNameForUid hidden");
+                            return null;
+                        }
+                    }
+                    return result;
+                }
+                if ("getApplicationEnabledSetting".equals(mName)) {
+                    String pkg = args != null && args.length > 0
+                            && args[0] instanceof String
+                            ? (String) args[0] : null;
+                    if (!patch126PackageVisible(pkg)
+                            && !patch126IsSystemPackage(who, pkg)) {
+                        Patch126Marker.mark("PmDeny.deny", "EMPTY",
+                                "enabled setting " + pkg);
+                        return Integer.valueOf(PackageManager
+                                .COMPONENT_ENABLED_STATE_DISABLED);
+                    }
+                    if (patch125IsVirtual(pkg)
+                            || FakeSystemPackages
+                                    .getFakePackageInfo(pkg) != null
+                            || FakeSystemPackages
+                                    .isCommonPackage(pkg)) {
+                        // Own and virtual packages are enabled;
+                        // the real service does not know them
+                        // and throws for unknown packages.
+                        Patch126Marker.mark("PmDeny.served",
+                                "PROFILE",
+                                "enabled setting virtual " + pkg);
+                        return Integer.valueOf(PackageManager
+                                .COMPONENT_ENABLED_STATE_ENABLED);
+                    }
+                    try {
+                        return method.invoke(who, args);
+                    } catch (Throwable e) {
+                        Patch126Marker.mark("PmDeny.fallback",
+                                "PROFILE",
+                                "enabled setting " + pkg + " "
+                                        + e.getClass()
+                                                .getSimpleName());
+                        return Integer.valueOf(PackageManager
+                                .COMPONENT_ENABLED_STATE_ENABLED);
+                    }
+                }
+                if ("getPackagesHoldingPermissions".equals(mName)
+                        || "getPersistentApplications".equals(mName)
+                        || "queryInstrumentation".equals(mName)) {
+                    return patch126FilterPackageList(
+                            method, who, args, mName);
+                }
+                if ("getPackageInstaller".equals(mName)) {
+                    Object installer = patch126EmptyPackageInstaller(
+                            method);
+                    Patch126Marker.mark(
+                            installer != null
+                                    ? "PmDeny.served"
+                                    : "PmDeny.fallback",
+                            installer != null ? "EMPTY" : "REAL",
+                            "package installer sessions empty");
+                    if (installer != null) {
+                        return installer;
+                    }
+                    return method.invoke(who, args);
+                }
+            } catch (Throwable e) {
+                Patch126Marker.mark("PmDeny.fallback", "EMPTY",
+                        mName + " " + e.getClass().getSimpleName());
+                return patch126DenyDefault(method);
+            }
+            return method.invoke(who, args);
+        }
+    }
+
+    // PackageManager signature result constants. The old
+    // hook returned -3 labelled NO_MATCH; -3 is in fact
+    // SIGNATURE_SECOND_NOT_SIGNED and NO_MATCH is -4.
+    private static final int SIG_MATCH = 0;
+    private static final int SIG_NEITHER_SIGNED = -1;
+    private static final int SIG_FIRST_NOT_SIGNED = -2;
+    private static final int SIG_SECOND_NOT_SIGNED = -3;
+    private static final int SIG_NO_MATCH = -4;
+    private static final int SIG_UNKNOWN_PACKAGE = -5;
+
+    /**
+     * checkSignatures with honest constants. A host or
+     * hidden package is SIGNATURE_UNKNOWN_PACKAGE. Two real
+     * packages (vending against GMS included) take the real
+     * comparison. A virtual package is compared by signature
+     * set: the virtual record signature against the other
+     * side, where vending and GMS use the host real signature
+     * (the same certificate the fake record now carries), so
+     * a Google signed guest matches and any other guest
+     * answers NO_MATCH, as on a real phone.
+     */
+    private static int patch126CheckSignatures(Method method,
+            Object who, Object[] args, String first, String second) {
+        try {
+            if (first == null || second == null
+                    || BlackBoxCore.getHostPkg().equals(first)
+                    || BlackBoxCore.getHostPkg().equals(second)
+                    || (!patch126PackageVisible(first)
+                            && !patch126IsSystemPackage(who, first))
+                    || (!patch126PackageVisible(second)
+                            && !patch126IsSystemPackage(
+                                    who, second))) {
+                Patch126Marker.mark("PmDeny.deny", "EMPTY",
+                        "checkSignatures unknown package");
+                return SIG_UNKNOWN_PACKAGE;
+            }
+            boolean firstVirtual = patch125IsVirtual(first);
+            boolean secondVirtual = patch125IsVirtual(second);
+            if (!firstVirtual && !secondVirtual) {
+                Object real = method.invoke(who, args);
+                int value = real instanceof Number
+                        ? ((Number) real).intValue()
+                        : SIG_UNKNOWN_PACKAGE;
+                Patch126Marker.mark("PmDeny.served", "BY_DESIGN",
+                        "checkSignatures real pair=" + value);
+                return value;
+            }
+            java.util.Set<String> firstSigs =
+                    patch126SignatureSet(who, first, firstVirtual);
+            java.util.Set<String> secondSigs =
+                    patch126SignatureSet(who, second, secondVirtual);
+            if (firstSigs == null || secondSigs == null) {
+                Patch126Marker.mark("PmDeny.fallback", "EMPTY",
+                        "checkSignatures signature unavailable");
+                return SIG_UNKNOWN_PACKAGE;
+            }
+            int value;
+            if (firstSigs.isEmpty() && secondSigs.isEmpty()) {
+                value = SIG_NEITHER_SIGNED;
+            } else if (firstSigs.isEmpty()) {
+                value = SIG_FIRST_NOT_SIGNED;
+            } else if (secondSigs.isEmpty()) {
+                value = SIG_SECOND_NOT_SIGNED;
+            } else if (firstSigs.equals(secondSigs)) {
+                value = SIG_MATCH;
+            } else {
+                value = SIG_NO_MATCH;
+            }
+            Patch126Marker.mark("PmDeny.served", "PROFILE",
+                    "checkSignatures virtual pair=" + value);
+            return value;
+        } catch (Throwable e) {
+            Patch126Marker.mark("PmDeny.fallback", "EMPTY",
+                    "checkSignatures "
+                            + e.getClass().getSimpleName());
+            return SIG_UNKNOWN_PACKAGE;
+        }
+    }
+
+    /**
+     * Signature set as hex strings, or null when no record
+     * could be read. Virtual packages read the virtual
+     * record; vending and GMS read the host real record (the
+     * fake record signature copy is the fallback); other
+     * visible packages read the fake record when it carries
+     * signatures, else the host real record for system and
+     * allow listed packages only.
+     */
+    private static java.util.Set<String> patch126SignatureSet(
+            Object who, String pkg, boolean virtual) {
+        try {
+            PackageInfo info = null;
+            if (virtual) {
+                info = BlackBoxCore.getBPackageManager()
+                        .getPackageInfo(pkg,
+                                PackageManager.GET_SIGNATURES,
+                                BActivityThread.getUserId());
+                if (info != null && (info.signatures == null
+                        || info.signatures.length == 0)) {
+                    PackageInfo retry = BlackBoxCore
+                            .getBPackageManager().getPackageInfo(
+                                    pkg,
+                                    PackageManager.GET_SIGNATURES
+                                            | 0x08000000,
+                                    BActivityThread.getUserId());
+                    if (retry != null) {
+                        info = retry;
+                    }
+                }
+            } else if (FakeSystemPackages
+                    .isSignatureCopyPackage(pkg)) {
+                info = patch126HostPackageInfo(who, pkg);
+                if (info == null || info.signatures == null
+                        || info.signatures.length == 0) {
+                    PackageInfo fake = FakeSystemPackages
+                            .getFakePackageInfo(pkg);
+                    if (fake != null) {
+                        FakeSystemPackages.applyHostSignatures(
+                                fake, info);
+                        info = fake;
+                    }
+                }
+            } else {
+                PackageInfo fake = FakeSystemPackages
+                        .getFakePackageInfo(pkg);
+                if (fake != null && fake.signatures != null
+                        && fake.signatures.length > 0) {
+                    info = fake;
+                } else if (patch125AllowHost(pkg)
+                        || patch126IsSystemPackage(who, pkg)) {
+                    info = patch126HostPackageInfo(who, pkg);
+                } else if (fake != null) {
+                    info = fake;
+                }
+            }
+            if (info == null) {
+                return null;
+            }
+            java.util.Set<String> out =
+                    new java.util.HashSet<String>();
+            if (info.signatures != null) {
+                for (android.content.pm.Signature sig
+                        : info.signatures) {
+                    if (sig != null) {
+                        out.add(sig.toCharsString());
+                    }
+                }
+            }
+            if (out.isEmpty()) {
+                // SigningInfo only record: read the current
+                // signers reflectively (compile SDK 28 shape
+                // differs across versions).
+                try {
+                    Object signingInfo = PackageInfo.class
+                            .getField("signingInfo").get(info);
+                    if (signingInfo != null) {
+                        Object signers = signingInfo.getClass()
+                                .getMethod(
+                                        "getApkContentsSigners")
+                                .invoke(signingInfo);
+                        if (signers instanceof
+                                android.content.pm.Signature[]) {
+                            for (android.content.pm.Signature sig
+                                    : (android.content.pm
+                                            .Signature[]) signers) {
+                                if (sig != null) {
+                                    out.add(sig.toCharsString());
+                                }
+                            }
+                        }
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+            return out;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    /** Host real PackageInfo with signatures, via the real PM. */
+    private static PackageInfo patch126HostPackageInfo(
+            Object who, String pkg) {
+        try {
+            int flags = PackageManager.GET_SIGNATURES
+                    | 0x08000000;
+            for (Method candidate : who.getClass().getMethods()) {
+                if (!"getPackageInfo".equals(candidate.getName())
+                        || candidate.getParameterTypes().length
+                                != 3) {
+                    continue;
+                }
+                Class<?>[] types = candidate.getParameterTypes();
+                if (types[0] != String.class) {
+                    continue;
+                }
+                Object flagArg = types[1] == long.class
+                        ? (Object) Long.valueOf(flags)
+                        : (Object) Integer.valueOf(flags);
+                Object result = candidate.invoke(who, pkg,
+                        flagArg, Integer.valueOf(
+                                BlackBoxCore.getHostUserId()));
+                if (result instanceof PackageInfo) {
+                    return (PackageInfo) result;
+                }
+                return null;
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    /** True when the host record for pkg is a system app. */
+    private static boolean patch126IsSystemPackage(Object who,
+            String pkg) {
+        try {
+            if (pkg == null
+                    || pkg.equals(BlackBoxCore.getHostPkg())) {
+                return false;
+            }
+            for (Method candidate : who.getClass().getMethods()) {
+                if (!"getApplicationInfo".equals(
+                        candidate.getName())
+                        || candidate.getParameterTypes().length
+                                != 3) {
+                    continue;
+                }
+                Class<?>[] types = candidate.getParameterTypes();
+                if (types[0] != String.class) {
+                    continue;
+                }
+                Object flagArg = types[1] == long.class
+                        ? (Object) Long.valueOf(0L)
+                        : (Object) Integer.valueOf(0);
+                Object result = candidate.invoke(who, pkg,
+                        flagArg, Integer.valueOf(
+                                BlackBoxCore.getHostUserId()));
+                if (result instanceof ApplicationInfo) {
+                    int flags = ((ApplicationInfo) result).flags;
+                    return (flags
+                            & (ApplicationInfo.FLAG_SYSTEM
+                                    | ApplicationInfo
+                                            .FLAG_UPDATED_SYSTEM_APP))
+                            != 0;
+                }
+                return false;
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
+    }
+
+    private static Object patch126DenyDefault(Method method) {
+        Class<?> type = method == null ? null : method.getReturnType();
+        if (type == boolean.class) {
+            return Boolean.FALSE;
+        }
+        if (type == int.class) {
+            return Integer.valueOf(-1);
+        }
+        if (type == int[].class) {
+            return new int[0];
+        }
+        if (type != null && List.class.isAssignableFrom(type)) {
+            return new ArrayList<Object>();
+        }
+        return null;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Object patch126FilterPackageList(Method method,
+            Object who, Object[] args, String kind) {
+        List<Object> kept = new ArrayList<Object>();
+        int hidden = 0;
+        try {
+            Object result = method.invoke(who, args);
+            List<?> list = null;
+            if (result instanceof List) {
+                list = (List<?>) result;
+            } else if (result != null && ParceledListSliceCompat
+                    .isParceledListSlice(result)) {
+                list = BRParceledListSlice.get(result).getList();
+            }
+            if (list != null) {
+                for (Object item : list) {
+                    String pkg = null;
+                    boolean system = false;
+                    if (item instanceof PackageInfo) {
+                        PackageInfo info = (PackageInfo) item;
+                        pkg = info.packageName;
+                        system = info.applicationInfo != null
+                                && (info.applicationInfo.flags
+                                        & (ApplicationInfo.FLAG_SYSTEM
+                                                | ApplicationInfo
+                                                        .FLAG_UPDATED_SYSTEM_APP)) != 0;
+                    } else if (item instanceof ApplicationInfo) {
+                        ApplicationInfo info = (ApplicationInfo) item;
+                        pkg = info.packageName;
+                        system = (info.flags
+                                & (ApplicationInfo.FLAG_SYSTEM
+                                        | ApplicationInfo
+                                                .FLAG_UPDATED_SYSTEM_APP)) != 0;
+                    } else if (item != null) {
+                        // InstrumentationInfo and friends carry a
+                        // packageName field.
+                        try {
+                            Object value = item.getClass()
+                                    .getField("packageName").get(item);
+                            if (value instanceof String) {
+                                pkg = (String) value;
+                            }
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                    if (pkg != null
+                            && (patch126PackageVisible(pkg) || system)
+                            && !pkg.equals(BlackBoxCore.getHostPkg())) {
+                        kept.add(item);
+                    } else {
+                        hidden++;
+                    }
+                }
+            }
+        } catch (Throwable e) {
+            Patch126Marker.mark("PmDeny.fallback", "EMPTY",
+                    kind + " " + e.getClass().getSimpleName());
+        }
+        Patch126Marker.mark("PmDeny.served", "PROFILE",
+                kind + " kept=" + kept.size() + " hidden=" + hidden);
+        if (method != null && List.class.isAssignableFrom(
+                method.getReturnType())) {
+            return kept;
+        }
+        // Type safe: a slice return never receives the raw
+        // list (that is a ClassCastException in the caller).
+        // A wrap failure answers an empty slice, and only a
+        // total slice failure falls back to the list.
+        try {
+            Object slice = ParceledListSliceCompat.create(
+                    (List) kept);
+            if (slice != null && (method == null
+                    || method.getReturnType().isInstance(slice))) {
+                return slice;
+            }
+        } catch (Throwable ignored) {
+        }
+        Patch126Marker.mark("PmDeny.fallback", "EMPTY",
+                kind + " slice wrap failed, empty slice");
+        try {
+            Object empty = ParceledListSliceCompat.create(
+                    new ArrayList<Object>());
+            if (empty != null) {
+                return empty;
+            }
+        } catch (Throwable ignored) {
+        }
+        return kept;
+    }
+
+    /**
+     * An IPackageInstaller proxy with no sessions. Installing
+     * through the guest package manager would install on the
+     * host, so create and abandon answer the failure shape and
+     * every session list is empty.
+     */
+    private static Object patch126EmptyPackageInstaller(
+            Method method) {
+        try {
+            Class<?> iface = method.getReturnType();
+            if (iface == null || !iface.isInterface()) {
+                iface = Class.forName(
+                        "android.content.pm.IPackageInstaller");
+            }
+            final Class<?> installerIface = iface;
+            return java.lang.reflect.Proxy.newProxyInstance(
+                    installerIface.getClassLoader(),
+                    new Class<?>[]{installerIface},
+                    new java.lang.reflect.InvocationHandler() {
+                        @Override
+                        public Object invoke(Object proxy,
+                                Method called, Object[] callArgs) {
+                            String name = called.getName();
+                            Class<?> type = called.getReturnType();
+                            Patch126Marker.mark("PmDeny.installer",
+                                    "EMPTY", name);
+                            if ("asBinder".equals(name)) {
+                                return new android.os.Binder();
+                            }
+                            // Installing from the guest would
+                            // install on the host, so session
+                            // creation and opening fail with
+                            // the proper runtime failure shape
+                            // instead of a -1 session id or a
+                            // null session the caller then
+                            // dereferences. Session lists stay
+                            // empty below.
+                            if ("createSession".equals(name)
+                                    || "openSession".equals(name)) {
+                                throw new SecurityException(
+                                        "PackageInstaller is not"
+                                                + " available");
+                            }
+                            if (type == int.class) {
+                                return Integer.valueOf(-1);
+                            }
+                            if (type == long.class) {
+                                return Long.valueOf(-1L);
+                            }
+                            if (type == boolean.class) {
+                                return Boolean.FALSE;
+                            }
+                            if (List.class.isAssignableFrom(type)) {
+                                return new ArrayList<Object>();
+                            }
+                            if (type.getName().contains(
+                                    "ParceledListSlice")) {
+                                Object slice = ParceledListSliceCompat
+                                        .create(new ArrayList<Object>());
+                                if (slice != null) {
+                                    return slice;
+                                }
+                            }
+                            if (type.isArray()) {
+                                return java.lang.reflect.Array
+                                        .newInstance(
+                                                type.getComponentType(),
+                                                0);
+                            }
+                            return null;
+                        }
+                    });
+        } catch (Throwable e) {
+            Patch126Marker.mark("PmDeny.fallback", "REAL",
+                    "installer proxy "
+                            + e.getClass().getSimpleName());
+            return null;
         }
     }
 

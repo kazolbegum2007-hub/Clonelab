@@ -12,7 +12,9 @@ import top.niunaijun.blackbox.BlackBoxCore;
 import top.niunaijun.blackbox.app.BActivityThread;
 import top.niunaijun.blackbox.app.HookAudit;
 import top.niunaijun.blackbox.app.LiveTrace;
+import top.niunaijun.blackbox.app.Patch126Profile;
 import top.niunaijun.blackbox.fake.hook.ClassInvocationStub;
+import top.niunaijun.blackbox.fake.hook.Patch126Marker;
 import top.niunaijun.blackbox.utils.compat.BuildCompat;
 import top.niunaijun.blackbox.utils.compat.ContextCompat;
 
@@ -85,6 +87,15 @@ public class ContentProviderStub extends ClassInvocationStub implements BContent
         // uid is the host uid 10764, and system_server threw
         // SecurityException ("Calling uid: 10764 doesn't match source
         // uid: 10001") on the first Meto launch. Scan ALL args.
+        // Patch 126 item 1.26: OAID and GSF provider paths.
+        // The GAID hook answers the profile GAID; these
+        // provider routes must not hand back the host OAID,
+        // GSF id or advertising id beside it.
+        Object patch126Result = interceptPatch126Provider(
+                method, args);
+        if (patch126Result != null) {
+            return patch126Result;
+        }
         fixProviderArgs(args);
         try {
             Object result = method.invoke(mBase, args);
@@ -271,6 +282,97 @@ public class ContentProviderStub extends ClassInvocationStub implements BContent
      * fix itself fails the call below still runs under its own
      * fail-open catch.
      */
+    private static final String[] OAID_AUTHORITIES = {
+            "com.huawei.hwid.pps.apiprovider",
+            "com.samsung.android.deviceidservice",
+            "com.heytap.openid",
+            "com.vivo.vms.IdProvider",
+            "com.zui.deviceidservice",
+            "com.asus.msa.SupplementaryDID",
+            "com.coolpad.deviceidsupport",
+            "com.bun.miitmdid",
+            "com.google.android.gms.ads.identifier",
+    };
+
+    private Object interceptPatch126Provider(Method method,
+            Object[] args) {
+        try {
+            Uri uri = firstUri(args);
+            if (uri == null || uri.getAuthority() == null) {
+                return null;
+            }
+            String authority = uri.getAuthority();
+            String lower = authority.toLowerCase(
+                    java.util.Locale.US);
+            boolean oaid = lower.contains("oaid")
+                    || lower.contains("openadvertising");
+            for (String known : OAID_AUTHORITIES) {
+                if (known.equalsIgnoreCase(authority)) {
+                    oaid = true;
+                    break;
+                }
+            }
+            if (oaid) {
+                Patch126Marker.mark("GaidPaths.blocked", "EMPTY",
+                        authority + " " + method.getName());
+                if ("call".equals(method.getName())) {
+                    return new Bundle();
+                }
+                if ("query".equals(method.getName())) {
+                    return new MatrixCursor(
+                            new String[]{"_id", "name", "value"});
+                }
+                return safeDefault(method);
+            }
+            if ("com.google.android.gsf.gservices"
+                    .equalsIgnoreCase(authority)
+                    && "query".equals(method.getName())) {
+                // Only the android_id row is answered, with
+                // the profile GSF shape. Other gservices keys
+                // are configuration and pass through.
+                boolean wantsId = false;
+                if (args != null) {
+                    for (Object arg : args) {
+                        if (arg instanceof String[]
+                                && java.util.Arrays.asList(
+                                        (String[]) arg)
+                                        .contains("android_id")) {
+                            wantsId = true;
+                        }
+                        if (arg instanceof Bundle) {
+                            String[] selectionArgs = ((Bundle) arg)
+                                    .getStringArray(
+                                            "android:query-arg-sql-selection-args");
+                            if (selectionArgs != null
+                                    && java.util.Arrays.asList(
+                                            selectionArgs)
+                                            .contains("android_id")) {
+                                wantsId = true;
+                            }
+                        }
+                    }
+                }
+                if (uri.getPath() != null
+                        && uri.getPath().contains("android_id")) {
+                    wantsId = true;
+                }
+                if (wantsId) {
+                    MatrixCursor cursor = new MatrixCursor(
+                            new String[]{"name", "value"});
+                    cursor.addRow(new Object[]{"android_id",
+                            Patch126Profile.gsfAndroidId()});
+                    Patch126Marker.mark("GaidPaths.served",
+                            "PROFILE", "gsf android_id shape");
+                    return cursor;
+                }
+            }
+        } catch (Throwable e) {
+            Patch126Marker.mark("GaidPaths.fallback", "REAL",
+                    e.getClass().getSimpleName());
+        }
+        return null;
+    }
+
     private void fixProviderArgs(Object[] args) {
         if (args == null || args.length == 0) {
             return;

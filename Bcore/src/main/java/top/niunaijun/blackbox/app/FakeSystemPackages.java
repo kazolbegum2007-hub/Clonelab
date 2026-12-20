@@ -2,8 +2,11 @@ package top.niunaijun.blackbox.app;
 
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInfo;
+import android.content.pm.Signature;
 
+import java.lang.reflect.Field;
 import java.util.Locale;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Patch 53: faked PackageInfo records for the system packages a
@@ -49,13 +52,23 @@ import java.util.Locale;
  *
  * The records are minimal but well-formed: packageName,
  * versionName, versionCode and an ApplicationInfo (FLAG_SYSTEM,
- * enabled, standard AOSP sourceDir). Deliberately NOT set:
- * signatures (null — a fake signature would be worse than
- * none; HookAudit compares signatures only when both sides
- * have them) and firstInstallTime/lastUpdateTime (0 — no real
- * install date exists for a package that was never installed
- * in the clone). Never throws: any failure returns null and
- * the caller falls through to the old behaviour.
+ * enabled, standard AOSP sourceDir). Deliberately NOT set at
+ * build time: signatures and firstInstallTime/lastUpdateTime
+ * (0 — no real install date exists for a package that was
+ * never installed in the clone).
+ *
+ * Patch 126: a guest that asks for signatures (GET_SIGNATURES
+ * or GET_SIGNING_CERTIFICATES) on vending or GMS used to get
+ * null, and signature gates in guest apps failed closed on
+ * it. The proxy now copies the real host record signatures
+ * into the fake record for those two packages only, through
+ * applyHostSignatures below. The signing certificate is the
+ * real Google certificate, exactly what a real phone reports
+ * for Play Store and Play services; a wrong invented
+ * signature is never served, and any failure leaves the fake
+ * record signature free with a fallback marker at the caller.
+ * Never throws: any failure returns null and the caller falls
+ * through to the old behaviour.
  */
 public final class FakeSystemPackages {
     public static final String WEBVIEW_PACKAGE = "com.google.android.webview";
@@ -75,6 +88,92 @@ public final class FakeSystemPackages {
     private static final int GMS_VERSION_CODE = 242013013;
 
     private FakeSystemPackages() {
+    }
+
+    // Patch 126: host signatures copied per package, filled by
+    // the package manager proxy from the real host record.
+    private static final ConcurrentHashMap<String, Signature[]>
+            sHostSignatures = new ConcurrentHashMap<String, Signature[]>();
+    private static final ConcurrentHashMap<String, Object>
+            sHostSigningInfo = new ConcurrentHashMap<String, Object>();
+
+    /** True for the two packages whose host signature is copied. */
+    public static boolean isSignatureCopyPackage(String packageName) {
+        return VENDING_PACKAGE.equals(packageName)
+                || GMS_PACKAGE.equals(packageName);
+    }
+
+    public static boolean hasCachedHostSignatures(String packageName) {
+        return packageName != null
+                && sHostSignatures.containsKey(packageName);
+    }
+
+    /**
+     * Copy signatures and signing info from a real host record
+     * into a fake record, caching them for later queries.
+     * Returns true only when a non empty signature set was
+     * actually applied. A null or empty real record changes
+     * nothing and returns false, so the caller can mark the
+     * fallback honestly.
+     */
+    public static boolean applyHostSignatures(PackageInfo fake,
+            PackageInfo real) {
+        try {
+            if (fake == null || fake.packageName == null
+                    || !isSignatureCopyPackage(fake.packageName)) {
+                return false;
+            }
+            Signature[] signatures = null;
+            Object signingInfo = null;
+            if (real != null) {
+                signatures = real.signatures;
+                signingInfo = readSigningInfo(real);
+                if (signatures != null && signatures.length > 0) {
+                    sHostSignatures.put(fake.packageName,
+                            signatures.clone());
+                }
+                if (signingInfo != null) {
+                    sHostSigningInfo.put(fake.packageName, signingInfo);
+                }
+            }
+            if (signatures == null || signatures.length == 0) {
+                signatures = sHostSignatures.get(fake.packageName);
+            }
+            if (signingInfo == null) {
+                signingInfo = sHostSigningInfo.get(fake.packageName);
+            }
+            boolean applied = false;
+            if (signatures != null && signatures.length > 0) {
+                fake.signatures = signatures.clone();
+                applied = true;
+            }
+            if (signingInfo != null && writeSigningInfo(fake, signingInfo)) {
+                applied = true;
+            }
+            return applied;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static Object readSigningInfo(PackageInfo info) {
+        try {
+            Field field = PackageInfo.class.getField("signingInfo");
+            return field.get(info);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static boolean writeSigningInfo(PackageInfo info,
+            Object signingInfo) {
+        try {
+            Field field = PackageInfo.class.getField("signingInfo");
+            field.set(info, signingInfo);
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        }
     }
 
     /**

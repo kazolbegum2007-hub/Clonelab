@@ -111,6 +111,8 @@ import top.niunaijun.blackbox.fake.hook.Patch124ChromiumPackageHook;
 import top.niunaijun.blackbox.fake.hook.Patch111NetworkCallbackHook;
 import top.niunaijun.blackbox.fake.hook.Patch125BatteryRamHook;
 import top.niunaijun.blackbox.fake.hook.Patch125TelephonyGetterHook;
+import top.niunaijun.blackbox.fake.hook.Patch126IdentityHook;
+import top.niunaijun.blackbox.fake.hook.Patch126Marker;
 import top.niunaijun.blackbox.fake.service.HCallbackProxy;
 import top.niunaijun.blackbox.hotfix.HotfixManager;
 import top.niunaijun.blackbox.xposed.LibXposedLoader;
@@ -886,6 +888,22 @@ public class BActivityThread extends IBActivityThread.Stub {
                     "fake.Patch125BatteryRamHook.install", e);
         }
 
+        // Patch 126: public API identity consistency hooks
+        // (timezone and locale, Bluetooth, display mode, input
+        // device, NFC, accessibility and usage lists, storage
+        // stats, NetworkInfo extra info, eSIM, carrier config
+        // and telephony object strings). Each inner hook
+        // installs or skips on its own and values resolve at
+        // call time, so a failure cannot break bind or calls.
+        try {
+            Patch126IdentityHook.install();
+            HookHealth.recordOk("fake.Patch126IdentityHook.install",
+                    "install() returned");
+        } catch (Throwable e) {
+            HookHealth.recordFailed(
+                    "fake.Patch126IdentityHook.install", e);
+        }
+
         Patch117Watchdog.mark("hooks-installed");
         AppBindData bindData = new AppBindData();
         bindData.appInfo = applicationInfo;
@@ -910,6 +928,41 @@ public class BActivityThread extends IBActivityThread.Stub {
         Application application;
         try {
             onBeforeCreateApplication(packageName, processName, packageContext);
+            // Patch 126 items 1.1 and 1.10: capture the profile
+            // timezone and locale the loader just applied, so
+            // ZoneId, ICU and the timezone and locale properties
+            // answer the same values, and set http.agent to the
+            // Dalvik shape naming the profile model and build.
+            // Fail open: a failure leaves the real defaults and
+            // the bind proceeds.
+            try {
+                String captured = Patch126Profile.captureDefaults();
+                if (captured != null
+                        && Patch126Profile.captureIsProfile()) {
+                    Patch126Marker.mark("Timezone.captured",
+                            "PROFILE", captured);
+                } else {
+                    // No profile timezone or locale setting:
+                    // the host default stands and is marked
+                    // REAL, never captured as PROFILE.
+                    Patch126Marker.mark("Timezone.fallback", "REAL",
+                            "no profile timezone or locale"
+                                    + " setting, host default"
+                                    + " stands");
+                }
+                String agent = Patch126Profile.httpAgent();
+                if (agent != null) {
+                    System.setProperty("http.agent", agent);
+                    Patch126Marker.mark("HttpAgent.served",
+                            "PROFILE", agent);
+                } else {
+                    Patch126Marker.mark("HttpAgent.fallback", "REAL",
+                            "no profile model or build");
+                }
+            } catch (Throwable e) {
+                Patch126Marker.mark("HttpAgent.fallback", "REAL",
+                        e.getClass().getSimpleName());
+            }
             // Patch 34: overwrite android.os.Build static fields with
             // the per-user persona values — must run here, after
             // applyUserProfile has populated VirtualUserSettings
@@ -1166,13 +1219,18 @@ public class BActivityThread extends IBActivityThread.Stub {
                             HookAudit.recordPine("MediaDrm.getPropertyByteArray(provisioningUniqueId)",
                                     "PROFILE", "bytes(" + (fakeId == null ? 0 : fakeId.length) + ")");
                         } else if ("serviceCertificate".equals(args[0])) {
-                            // Patch 27: same rule for the service
-                            // certificate bytes.
-                            byte[] fakeCert = VirtualUserSettings.effectiveServiceCertificate(
-                                    getUserId(), VirtualUserSettings.getServiceCertificate());
+                            // Patch 126 item 1.30: a real service
+                            // certificate is a DER certificate of
+                            // about a kilobyte, not 16 bytes. The
+                            // shape is served, seeded from the
+                            // profile certificate value. It is not
+                            // a valid certificate and the license
+                            // path is untouched.
+                            byte[] fakeCert = Patch126Profile
+                                    .widevineServiceCertificateBytes();
                             callFrame.setResult(fakeCert);
-                            HookAudit.recordPine("MediaDrm.getPropertyByteArray(serviceCertificate)",
-                                    "PROFILE", "bytes(" + (fakeCert == null ? 0 : fakeCert.length) + ")");
+                            Patch126Marker.mark("WidevineCert.shape",
+                                    "FAKE", "bytes=" + fakeCert.length);
                         }
                     } catch (Throwable e) {
                         // S4-D5: never fall through to the real hardware
@@ -1191,8 +1249,8 @@ public class BActivityThread extends IBActivityThread.Stub {
                                     callFrame.setResult(VirtualUserSettings.effectiveProvisioningId(
                                             getUserId(), VirtualUserSettings.getProvisioningId()));
                                 } else if ("serviceCertificate".equals(args[0])) {
-                                    callFrame.setResult(VirtualUserSettings.effectiveServiceCertificate(
-                                            getUserId(), VirtualUserSettings.getServiceCertificate()));
+                                    callFrame.setResult(Patch126Profile
+                                            .widevineServiceCertificateBytes());
                                 } else {
                                     return;
                                 }
@@ -2739,6 +2797,131 @@ public class BActivityThread extends IBActivityThread.Stub {
     }
 
     /**
+     * Patch 126 item 1.13: File.getCanonicalPath and
+     * getCanonicalFile resolve symlinks and dot segments, so
+     * they could hand back the real clone path beside the
+     * fake data dir every getter reports. Presentation only:
+     * the canonical result is normalised lexically and the
+     * known real prefixes are rewritten to the fake ones.
+     * The file itself and every IO path are untouched, and a
+     * failure leaves the original result standing. Unknown
+     * symlink targets outside the known prefixes still show
+     * as they are.
+     */
+    private static final java.util.concurrent.atomic.AtomicBoolean
+            sPatch126CanonicalInstalled =
+                    new java.util.concurrent.atomic.AtomicBoolean(
+                            false);
+
+    private static void installPatch126CanonicalHooks(
+            final Patch72Paths paths) {
+        // Double hook guard: this install runs on every bind
+        // path that rebuilds the data path prefixes, and a
+        // second Pine hook on the same File methods would
+        // rewrite twice and double count markers. The first
+        // paths snapshot wins for the process, the same rule
+        // the other one shot identity installs use.
+        if (!sPatch126CanonicalInstalled.compareAndSet(
+                false, true)) {
+            Patch126Marker.mark("CanonicalPath.installed",
+                    "BY_DESIGN", "already installed, skipped");
+            return;
+        }
+        try {
+            java.lang.reflect.Method pathMethod = File.class
+                    .getMethod("getCanonicalPath");
+            Pine.hook(pathMethod, new MethodHook() {
+                @Override
+                public void afterCall(Pine.CallFrame frame) {
+                    try {
+                        if (frame.hasThrowable()
+                                || !(frame.getResult()
+                                        instanceof String)) {
+                            return;
+                        }
+                        String result = (String) frame.getResult();
+                        String rewritten = rewriteCanonical(
+                                paths, result);
+                        if (!rewritten.equals(result)) {
+                            frame.setResult(rewritten);
+                            Patch126Marker.mark(
+                                    "CanonicalPath.rewritten",
+                                    "PROFILE", "getCanonicalPath");
+                        }
+                    } catch (Throwable ignored) {
+                        // Original result stands.
+                    }
+                }
+            });
+            java.lang.reflect.Method fileMethod = File.class
+                    .getMethod("getCanonicalFile");
+            Pine.hook(fileMethod, new MethodHook() {
+                @Override
+                public void afterCall(Pine.CallFrame frame) {
+                    try {
+                        if (frame.hasThrowable()
+                                || !(frame.getResult()
+                                        instanceof File)) {
+                            return;
+                        }
+                        File result = (File) frame.getResult();
+                        String rewritten = rewriteCanonical(paths,
+                                result.getAbsolutePath());
+                        if (!rewritten.equals(
+                                result.getAbsolutePath())) {
+                            frame.setResult(new File(rewritten));
+                            Patch126Marker.mark(
+                                    "CanonicalPath.rewritten",
+                                    "PROFILE", "getCanonicalFile");
+                        }
+                    } catch (Throwable ignored) {
+                        // Original result stands.
+                    }
+                }
+            });
+            Patch126Marker.mark("CanonicalPath.installed", "FAKE",
+                    "getCanonicalPath and getCanonicalFile");
+        } catch (Throwable e) {
+            sPatch126CanonicalInstalled.set(false);
+            Patch126Marker.mark("CanonicalPath.fallback", "REAL",
+                    e.getClass().getSimpleName());
+        }
+    }
+
+    private static String rewriteCanonical(Patch72Paths paths,
+            String canonical) {
+        if (canonical == null) {
+            return null;
+        }
+        String normalised = canonical;
+        try {
+            java.util.Deque<String> parts =
+                    new java.util.ArrayDeque<>();
+            for (String part : canonical.split("/")) {
+                if (part.isEmpty() || ".".equals(part)) {
+                    continue;
+                }
+                if ("..".equals(part)) {
+                    if (!parts.isEmpty()) {
+                        parts.removeLast();
+                    }
+                    continue;
+                }
+                parts.addLast(part);
+            }
+            StringBuilder out = new StringBuilder();
+            for (String part : parts) {
+                out.append('/').append(part);
+            }
+            normalised = out.length() == 0 ? "/" : out.toString();
+        } catch (Throwable ignored) {
+            normalised = canonical;
+        }
+        String fake = fakePathFor(paths, normalised);
+        return fake == null ? canonical : fake;
+    }
+
+    /**
      * Patch 72: build the rewrite prefixes for this clone. The fake
      * user id is the HOST Android user id, so the fake data prefix
      * is exactly the key IOCore.enableRedirect already registers
@@ -3174,6 +3357,8 @@ public class BActivityThread extends IBActivityThread.Stub {
                     "installed (totals resolve at call time from the loaded profile) (" + spaceInstalledCount + "/3)",
                     true, "ok");
         }
+        // Patch 126 item 1.13: canonical path presentation.
+        installPatch126CanonicalHooks(effPaths);
         // (C) SQLiteDatabase.openDatabase (3 overloads, one key).
         if (hookPatch72SqliteOpenDatabase(effPaths, PATCH72_SQLITE_KEY)) {
             installedCount++;
@@ -5019,7 +5204,83 @@ public class BActivityThread extends IBActivityThread.Stub {
 
     /** True for any key this hook fakes (gsm.* operator keys or ro.* identity keys). */
     private static boolean isFakedPropertyKey(String key) {
-        return isOperatorPropertyKey(key) || isIdentityPropertyKey(key);
+        return isOperatorPropertyKey(key) || isIdentityPropertyKey(key)
+                || isPatch126PropertyKey(key);
+    }
+
+    /**
+     * Patch 126 items 1.10 and 1.16: timezone, locale and
+     * baseband property keys. Pure string classification.
+     */
+    private static boolean isPatch126PropertyKey(String key) {
+        return "persist.sys.timezone".equals(key)
+                || "persist.sys.locale".equals(key)
+                || "persist.sys.language".equals(key)
+                || "persist.sys.country".equals(key)
+                || "ro.product.locale".equals(key)
+                || "ro.product.locale.language".equals(key)
+                || "ro.product.locale.country".equals(key)
+                || "gsm.version.baseband".equals(key)
+                || "ro.baseband".equals(key);
+    }
+
+    /**
+     * Patch 126 property values. Timezone and locale answer
+     * only after captureDefaults ran, so an early framework
+     * read keeps the real value instead of a guess; after
+     * capture they agree with TimeZone.getDefault, ZoneId and
+     * ICU by construction. Baseband is the seed derived
+     * profile shape. Null passes through to the real value.
+     */
+    private static String fakePatch126Property(String key) {
+        if (key == null || !isPatch126PropertyKey(key)) {
+            return null;
+        }
+        if ("ro.baseband".equals(key)) {
+            // ro.baseband is the radio type, not a version:
+            // gsm, cdma, lte or unknown. The profile SIM is
+            // a GSM shape everywhere else, so gsm is the
+            // consistent answer. The version string belongs
+            // to gsm.version.baseband only.
+            Patch126Marker.mark("Baseband.served", "FAKE",
+                    "ro.baseband=gsm");
+            return "gsm";
+        }
+        if ("gsm.version.baseband".equals(key)) {
+            String baseband = Patch126Profile.basebandVersion();
+            if (baseband != null) {
+                Patch126Marker.mark("Baseband.served", "FAKE",
+                        key);
+            }
+            return baseband;
+        }
+        // No capture gate: Patch126Profile answers only a
+        // profile sourced or country derived value, and null
+        // (host default stands, REAL marker) otherwise.
+        if (!Patch126Profile.isCaptured()
+                && Patch126Profile.timezoneId() == null
+                && Patch126Profile.localeTag() == null) {
+            Patch126Marker.mark("TimezoneProp.fallback", "REAL",
+                    key + " no profile value");
+            return null;
+        }
+        String value;
+        if ("persist.sys.timezone".equals(key)) {
+            value = Patch126Profile.timezoneId();
+        } else if ("persist.sys.language".equals(key)
+                || "ro.product.locale.language".equals(key)) {
+            value = Patch126Profile.language();
+        } else if ("persist.sys.country".equals(key)
+                || "ro.product.locale.country".equals(key)) {
+            value = Patch126Profile.localeCountry();
+        } else {
+            value = Patch126Profile.localeTag();
+        }
+        if (value != null) {
+            Patch126Marker.mark("TimezoneProp.served", "PROFILE",
+                    key + "=" + value);
+        }
+        return value;
     }
 
     /**
@@ -5040,6 +5301,10 @@ public class BActivityThread extends IBActivityThread.Stub {
             return null;
         }
         String fake = fakeOperatorProperty(key);
+        if (fake != null) {
+            return fake;
+        }
+        fake = fakePatch126Property(key);
         if (fake != null) {
             return fake;
         }
@@ -5435,6 +5700,22 @@ public class BActivityThread extends IBActivityThread.Stub {
             Slog.e(TAG, "fake /sys CPU freq files failed", e);
             HookAudit.recordPine("IOCore.addRedirect(/sys/devices/system/cpu/cpu*/cpufreq/*)", "ERROR", "install failed: " + e);
         }
+        // Patch 126 items 1.15 and 1.16: partition build.prop
+        // files and the kernel command line.
+        try {
+            redirectPartitionBuildProps(userId);
+        } catch (Throwable e) {
+            Slog.e(TAG, "fake partition build.prop failed", e);
+            Patch126Marker.mark("BuildProp.fallback", "REAL",
+                    e.getClass().getSimpleName());
+        }
+        try {
+            redirectProcCmdline(userId);
+        } catch (Throwable e) {
+            Slog.e(TAG, "fake /proc/cmdline failed", e);
+            Patch126Marker.mark("Cmdline.fallback", "REAL",
+                    e.getClass().getSimpleName());
+        }
         for (String sysPath : SYS_SERIAL_PATHS) {
             try {
                 redirectSysSerial(userId, sysPath);
@@ -5442,6 +5723,171 @@ public class BActivityThread extends IBActivityThread.Stub {
                 Slog.e(TAG, "fake " + sysPath + " failed", e);
                 HookAudit.recordPine("IOCore.addRedirect(" + sysPath + ")", "ERROR", "install failed: " + e);
             }
+        }
+    }
+
+    /**
+     * Patch 126 item 1.15: the partition build.prop files
+     * beside /system/build.prop. Only a partition file that
+     * exists on this phone is redirected, never conjured.
+     * Content is the profile build.prop plus the partition
+     * keys, all from the same effective getters the property
+     * resolver answers, so file and property channels agree.
+     */
+    private void redirectPartitionBuildProps(int userId)
+            throws Throwable {
+        String fingerprint =
+                VirtualUserSettings.effectiveFingerprint();
+        if (fingerprint == null || fingerprint.isEmpty()) {
+            Patch126Marker.mark("BuildProp.fallback", "REAL",
+                    "no fingerprint");
+            return;
+        }
+        String[][] partitions = {
+                {"/vendor/build.prop", "vendor"},
+                {"/odm/build.prop", "odm"},
+                {"/product/build.prop", "product"},
+                {"/system_ext/build.prop", "system_ext"},
+                {"/system/product/build.prop", "product"},
+                {"/default.prop", "system"},
+                {"/vendor/default.prop", "vendor"},
+        };
+        int installed = 0;
+        for (String[] entry : partitions) {
+            String realPath = entry[0];
+            String partition = entry[1];
+            try {
+                if (!new File(realPath).exists()) {
+                    continue;
+                }
+                StringBuilder out = new StringBuilder(
+                        buildPropContent());
+                appendBuildProp(out,
+                        "ro.product." + partition + ".model",
+                        VirtualUserSettings.effectiveModel());
+                appendBuildProp(out,
+                        "ro.product." + partition + ".brand",
+                        VirtualUserSettings.effectiveBrand());
+                appendBuildProp(out,
+                        "ro.product." + partition + ".device",
+                        VirtualUserSettings.effectiveDevice());
+                appendBuildProp(out,
+                        "ro.product." + partition
+                                + ".manufacturer",
+                        VirtualUserSettings
+                                .effectiveManufacturer());
+                appendBuildProp(out,
+                        "ro.product." + partition + ".name",
+                        VirtualUserSettings.effectiveProductName());
+                appendBuildProp(out,
+                        "ro." + partition + ".build.fingerprint",
+                        fingerprint);
+                appendBuildProp(out,
+                        "ro." + partition + ".build.id",
+                        VirtualUserSettings.effectiveBuildId());
+                appendBuildProp(out,
+                        "ro." + partition
+                                + ".build.version.release",
+                        VirtualUserSettings
+                                .effectiveAndroidVersion());
+                appendBuildProp(out,
+                        "ro." + partition
+                                + ".build.version.incremental",
+                        VirtualUserSettings.effectiveIncremental());
+                appendBuildProp(out,
+                        "ro." + partition + ".build.tags",
+                        VirtualUserSettings.effectiveBuildTags());
+                appendBuildProp(out,
+                        "ro." + partition + ".build.type",
+                        VirtualUserSettings.effectiveBuildType());
+                String name = "fake" + realPath.replace('/', '_');
+                File fakeFile = new File(
+                        BEnvironment.getUserDir(userId), name);
+                writeFakeFile(fakeFile, out.toString());
+                IOCore.get().addRedirect(realPath,
+                        fakeFile.getAbsolutePath());
+                installed++;
+            } catch (Throwable ignored) {
+                // One partition failure costs that file only.
+            }
+        }
+        if (installed > 0) {
+            Patch126Marker.mark("BuildProp.partition", "PROFILE",
+                    "files=" + installed);
+        } else {
+            Patch126Marker.mark("BuildProp.fallback", "REAL",
+                    "no partition build.prop exists");
+        }
+    }
+
+    /**
+     * Patch 126 item 1.16: /proc/cmdline carries the real
+     * serial, bootloader and hardware in its androidboot
+     * tokens. The real file is read before any redirect
+     * exists for it, identity token values are replaced with
+     * the profile values, SKU tokens are dropped, and every
+     * other token stays verbatim. Unreadable means no
+     * redirect, the denial or real file stands.
+     */
+    private void redirectProcCmdline(int userId) throws Throwable {
+        String real = readSmallFile(new File("/proc/cmdline"));
+        if (real == null || real.trim().isEmpty()) {
+            Patch126Marker.mark("Cmdline.fallback", "REAL",
+                    "unreadable or empty");
+            return;
+        }
+        String serial = VirtualUserSettings.effectiveSerial();
+        String bootloader =
+                VirtualUserSettings.effectiveBootloader();
+        String hardware = VirtualUserSettings.effectiveHardware();
+        StringBuilder out = new StringBuilder(real.length());
+        int scrubbed = 0;
+        for (String token : real.trim().split("\\s+")) {
+            if (token.isEmpty()) {
+                continue;
+            }
+            String lower = token.toLowerCase(Locale.US);
+            if (lower.contains("sku")) {
+                scrubbed++;
+                continue;
+            }
+            if ((lower.startsWith("androidboot.serialno=")
+                    || lower.startsWith("serialno="))
+                    && serial != null) {
+                token = token.substring(0,
+                        token.indexOf('=') + 1) + serial;
+                scrubbed++;
+            } else if (lower.startsWith("androidboot.bootloader=")
+                    && bootloader != null) {
+                token = token.substring(0,
+                        token.indexOf('=') + 1) + bootloader;
+                scrubbed++;
+            } else if (lower.startsWith("androidboot.hardware=")
+                    && hardware != null) {
+                token = token.substring(0,
+                        token.indexOf('=') + 1) + hardware;
+                scrubbed++;
+            }
+            if (out.length() > 0) {
+                out.append(' ');
+            }
+            out.append(token);
+        }
+        out.append('\n');
+        File fakeFile = new File(BEnvironment.getUserDir(userId),
+                "fake_proc_cmdline");
+        writeFakeFile(fakeFile, out.toString());
+        IOCore.get().addRedirect("/proc/cmdline",
+                fakeFile.getAbsolutePath());
+        if (scrubbed > 0) {
+            Patch126Marker.mark("Cmdline.scrubbed", "PROFILE",
+                    "tokens=" + scrubbed);
+        } else {
+            // Nothing was scrubbed: the redirect serves a
+            // verbatim copy of the real cmdline, and the
+            // marker says REAL instead of claiming PROFILE.
+            Patch126Marker.mark("Cmdline.fallback", "REAL",
+                    "tokens=0 verbatim copy");
         }
     }
 

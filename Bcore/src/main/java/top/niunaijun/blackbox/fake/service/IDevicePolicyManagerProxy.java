@@ -9,6 +9,7 @@ import black.android.app.admin.BRIDevicePolicyManagerStub;
 import black.android.os.BRServiceManager;
 import top.niunaijun.blackbox.fake.hook.BinderInvocationStub;
 import top.niunaijun.blackbox.fake.hook.MethodHook;
+import top.niunaijun.blackbox.fake.hook.Patch126Marker;
 import top.niunaijun.blackbox.fake.hook.ProxyMethod;
 import top.niunaijun.blackbox.utils.MethodParameterUtils;
 
@@ -55,7 +56,12 @@ public class IDevicePolicyManagerProxy extends BinderInvocationStub {
 
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            return new ComponentName("", "");
+            // Patch 126 item 1.7: an unmanaged phone answers
+            // null here, and the owner names below answer null
+            // too instead of the old BlackBox string.
+            Patch126Marker.mark("DevicePolicy.name", "EMPTY",
+                    "no device owner");
+            return null;
         }
     }
 
@@ -64,7 +70,9 @@ public class IDevicePolicyManagerProxy extends BinderInvocationStub {
 
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            return "BlackBox";
+            Patch126Marker.mark("DevicePolicy.name", "EMPTY",
+                    "device owner name null");
+            return null;
         }
     }
 
@@ -73,7 +81,9 @@ public class IDevicePolicyManagerProxy extends BinderInvocationStub {
 
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            return "BlackBox";
+            Patch126Marker.mark("DevicePolicy.name", "EMPTY",
+                    "profile owner name null");
+            return null;
         }
     }
 

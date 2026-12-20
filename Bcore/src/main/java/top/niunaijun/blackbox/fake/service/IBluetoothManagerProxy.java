@@ -5,9 +5,11 @@ import android.os.IBinder;
 import java.lang.reflect.Method;
 
 import black.android.os.BRServiceManager;
+import top.niunaijun.blackbox.app.Patch126Profile;
 import top.niunaijun.blackbox.app.VirtualUserSettings;
 import top.niunaijun.blackbox.fake.hook.BinderInvocationStub;
 import top.niunaijun.blackbox.fake.hook.MethodHook;
+import top.niunaijun.blackbox.fake.hook.Patch126Marker;
 import top.niunaijun.blackbox.fake.hook.ProxyMethod;
 import top.niunaijun.blackbox.utils.Slog;
 
@@ -63,15 +65,24 @@ public class IBluetoothManagerProxy extends BinderInvocationStub {
     }
 
     /**
-     * The Bluetooth address: "02:00:00:00:00:00" is the placeholder
-     * Android itself returns when the real address is hidden, so
-     * apps already expect it. Never the phone's real Bluetooth MAC.
+     * Patch 126 item 1.12: the seed stable profile Bluetooth
+     * MAC, the same value the public adapter hook and the
+     * bluetooth_address setting answer. Never the host MAC
+     * and no longer the identical placeholder for every user.
      */
     @ProxyMethod("getAddress")
     public static class GetAddress extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            return "02:00:00:00:00:00";
+            boolean macFallback = Patch126Profile
+                    .bluetoothMacIsFallback();
+            Patch126Marker.mark(
+                    macFallback ? "Bluetooth.fallback"
+                            : "Bluetooth.served",
+                    macFallback ? "EMPTY" : "PROFILE",
+                    macFallback ? "manager address placeholder"
+                            : "manager address seed");
+            return Patch126Profile.bluetoothMac();
         }
     }
 

@@ -81,4 +81,37 @@ public class TrieTree {
         }
         return null;
     }
+
+    /**
+     * Patch 126 audit fix (B7): first stored prefix that ends
+     * on a directory boundary of the searched path. A stored
+     * prefix that ends mid segment (com.foo inside
+     * com.foobar) is skipped and the walk continues, so a
+     * longer stored rule for the sibling can still match.
+     * The first boundary match wins, preserving the old
+     * shortest rule order for nested rules.
+     */
+    public String searchBoundary(String word) {
+        if (word == null) {
+            return null;
+        }
+        TrieNode current = root;
+        for (int index = 0; index < word.length(); ++index) {
+            char content = word.charAt(index);
+            TrieNode node = new TrieNode(content, null);
+            if (current.children.contains(node))
+                current = current.nextNode(content);
+            else
+                return null;
+            if (current.isEnd) {
+                int keyLength = index + 1;
+                if (keyLength == word.length()
+                        || content == '/'
+                        || word.charAt(keyLength) == '/') {
+                    return current.word;
+                }
+            }
+        }
+        return null;
+    }
 }

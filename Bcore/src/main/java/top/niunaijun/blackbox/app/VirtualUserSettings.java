@@ -97,6 +97,12 @@ public class VirtualUserSettings {
     private static volatile String sFingerprint;
     private static volatile String sSerial;
     private static volatile String sUserAgent;
+    // Patch 126: real WebView Chrome version captured in the
+    // guest process before the UA hook installs. The served UA
+    // names this version so it agrees with the real WebView
+    // package record the guest can read. Null outside a guest
+    // process, where the derived version below stands.
+    private static volatile String sRealWebViewChromeVersion;
     // Patch 31: per-user proxy (network) for this virtual user.
     // Stored profile values only — the proxy is user-supplied
     // (host, port, credentials, type, country), never derived and
@@ -2394,7 +2400,51 @@ public class VirtualUserSettings {
             return true;
         }
         return isStaleVersionAutoUserAgent(trimmed)
-                || isStaleDivergentAutoUserAgent(trimmed);
+                || isStaleDivergentAutoUserAgent(trimmed)
+                || isPre126AutoUserAgent(trimmed);
+    }
+
+    /**
+     * Patch 126: true when a stored UA is the pre-126 auto
+     * shape, with a language token and no wv or Version token.
+     * Only the exact auto skeleton counts, and only when its
+     * model is a device table model, so a free text hand typed
+     * UA is kept. A hand typed UA in the exact old auto shape
+     * naming a table model is indistinguishable, the same
+     * known limit as the other stale checks.
+     */
+    public static boolean isPre126AutoUserAgent(String value) {
+        if (value == null) {
+            return false;
+        }
+        String trimmed = value.trim();
+        if (!trimmed.startsWith("Mozilla/5.0 (Linux; Android ")
+                || trimmed.contains("; wv)")
+                || trimmed.contains("Version/4.0")
+                || !trimmed.contains(" AppleWebKit/537.36"
+                        + " (KHTML, like Gecko) Chrome/")
+                || !trimmed.endsWith(" Mobile Safari/537.36")) {
+            return false;
+        }
+        int versionEnd = trimmed.indexOf(';',
+                "Mozilla/5.0 (Linux; Android ".length());
+        int buildMarker = versionEnd < 0 ? -1
+                : trimmed.indexOf(" Build/", versionEnd);
+        if (buildMarker < 0) {
+            return false;
+        }
+        String uaModel = trimmed.substring(versionEnd + 1, buildMarker).trim();
+        if (deviceRowForModel(uaModel) == null) {
+            return false;
+        }
+        int buildEnd = trimmed.indexOf(';', buildMarker);
+        int parenEnd = buildEnd < 0 ? -1
+                : trimmed.indexOf(')', buildEnd);
+        if (parenEnd <= buildEnd) {
+            return false;
+        }
+        String lang = trimmed.substring(buildEnd + 1, parenEnd).trim();
+        return lang.matches("[a-z]{2,3}-[A-Z]{2}");
     }
 
     /**
@@ -2874,6 +2924,17 @@ public class VirtualUserSettings {
         sUserAgent = userAgent;
     }
 
+    /** Patch 126: capture the real WebView Chrome version. */
+    public static void setRealWebViewChromeVersion(String version) {
+        if (version != null && version.matches("[0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+")) {
+            sRealWebViewChromeVersion = version;
+        }
+    }
+
+    public static String getRealWebViewChromeVersion() {
+        return sRealWebViewChromeVersion;
+    }
+
     public static String getUserAgent() {
         return sUserAgent;
     }
@@ -3038,9 +3099,21 @@ public class VirtualUserSettings {
                 // Keep the 120 / 6000 / 10 fallback above.
             }
         }
+        // Patch 126 item 1.9: real WebView UA shape. The wv and
+        // Version tokens are what a WebView on a real phone
+        // sends, the language token is gone from modern Chrome
+        // UAs, and the Chrome version is the real WebView
+        // version captured in this process when there is one,
+        // so the UA agrees with the WebView package record.
+        // The lang value is still derived above for the stale
+        // checks that read stored UAs; it is not served.
+        String chromeVersion = sRealWebViewChromeVersion;
+        if (chromeVersion == null || chromeVersion.isEmpty()) {
+            chromeVersion = major + ".0." + build + "." + patch;
+        }
         return "Mozilla/5.0 (Linux; Android " + version + "; " + fakeModel
-                + " Build/" + fakeBuildId + "; " + lang + ") AppleWebKit/537.36"
-                + " (KHTML, like Gecko) Chrome/" + major + ".0." + build + "." + patch
+                + " Build/" + fakeBuildId + "; wv) AppleWebKit/537.36"
+                + " (KHTML, like Gecko) Version/4.0 Chrome/" + chromeVersion
                 + " Mobile Safari/537.36";
     }
 

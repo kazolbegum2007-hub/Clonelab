@@ -203,6 +203,27 @@ public final class WebViewUserAgentHook {
                     String real = WebSettings.getDefaultUserAgent(ctx);
                     if (real != null && !real.isEmpty()) {
                         sRealDefaultUa = real;
+                        // Patch 126 item 1.9: the served UA names
+                        // the real WebView Chrome version, so it
+                        // agrees with the real WebView package
+                        // record. Only the version token is kept,
+                        // never the real model or build.
+                        java.util.regex.Matcher chrome =
+                                java.util.regex.Pattern.compile(
+                                        "Chrome/([0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+)")
+                                        .matcher(real);
+                        if (chrome.find()) {
+                            VirtualUserSettings
+                                    .setRealWebViewChromeVersion(
+                                            chrome.group(1));
+                            Patch126Marker.mark("UaTemplate.installed",
+                                    "PROFILE",
+                                    "real chrome " + chrome.group(1));
+                        } else {
+                            Patch126Marker.mark("UaTemplate.fallback",
+                                    "FAKE",
+                                    "no chrome token in real UA, derived stands");
+                        }
                     }
                 }
             } catch (Throwable e) {
@@ -316,6 +337,14 @@ public final class WebViewUserAgentHook {
                             }
                             HookAudit.recordPine("WebSettings.getDefaultUserAgent",
                                     source, preview(returned));
+                            if (returned.contains("; wv)")
+                                    && returned.contains("Version/4.0")) {
+                                Patch126Marker.mark("UaTemplate.served",
+                                        "PROFILE",
+                                        "wv shape chrome="
+                                                + VirtualUserSettings
+                                                        .getRealWebViewChromeVersion());
+                            }
                         }
                     } catch (Throwable ignored) {
                         // Audit must never break the call.

@@ -1201,11 +1201,15 @@ public final class PersonaConsistency {
         }
         out.append("\n");
 
-        // ---- MediaDrm byte[] ids: deviceUniqueId, provisioningUniqueId
-        // and serviceCertificate are 32 hex chars each (the byte-array
-        // hook returns them) and must never coincide (different salts,
-        // Patch 27). Within one user these are derived values — the
-        // real cross-user proof is the cross-user block in Diagnostics.
+        // ---- MediaDrm byte[] ids: deviceUniqueId and
+        // provisioningUniqueId are 32 hex chars each and must never
+        // coincide (different salts, Patch 27). Patch 126: the
+        // serviceCertificate hex below is only the derivation
+        // seed; the served value is a DER shaped byte array of
+        // about a kilobyte, not 16 bytes and not a valid
+        // certificate. Within one user these are derived values,
+        // the real cross-user proof is the cross-user block in
+        // Diagnostics.
         String widevineHex = VirtualUserSettings.effectiveWidevineHex();
         String provisioningHex = VirtualUserSettings.effectiveProvisioningHex();
         String serviceCertHex =
@@ -1222,8 +1226,8 @@ public final class PersonaConsistency {
         out.append("MediaDrm byte[]: ").append(mediaBytesMatch ? "MATCH" : "MISMATCH")
                 .append(" — deviceUniqueId=").append(trunc(widevineHex, 16))
                 .append(" | provisioningUniqueId=").append(trunc(provisioningHex, 16))
-                .append(" | serviceCertificate=").append(trunc(serviceCertHex, 16))
-                .append(" (each 32 hex: ").append(hexOk ? "yes" : "NO")
+                .append(" | serviceCertificateSeed=").append(trunc(serviceCertHex, 16))
+                .append(" (ids 32 hex, cert seed 32 hex: ").append(hexOk ? "yes" : "NO")
                 .append("; all three distinct: ").append(distinctIds ? "yes" : "NO")
                 .append("; derived per user — cross-user distinctness in Diagnostics)")
                 .append("\n");

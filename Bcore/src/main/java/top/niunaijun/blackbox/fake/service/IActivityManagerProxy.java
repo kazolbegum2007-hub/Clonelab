@@ -41,6 +41,7 @@ import top.niunaijun.blackbox.fake.frameworks.BPackageManager;
 import top.niunaijun.blackbox.fake.hook.ClassInvocationStub;
 import top.niunaijun.blackbox.fake.hook.MethodHook;
 import top.niunaijun.blackbox.fake.hook.Patch125BatteryRamHook;
+import top.niunaijun.blackbox.fake.hook.Patch126Marker;
 import top.niunaijun.blackbox.fake.hook.ProxyMethod;
 import top.niunaijun.blackbox.fake.hook.ScanClass;
 import top.niunaijun.blackbox.fake.service.base.PkgMethodProxy;
@@ -326,6 +327,153 @@ public class IActivityManagerProxy extends ClassInvocationStub {
 
         private int getUserIndex() {
             return getAuthIndex() + 1;
+        }
+    }
+
+    /**
+     * Patch 126 item 1.38: getContentProviderExternal had no
+     * hook, so a guest could acquire host providers the
+     * getContentProvider path already denies, contacts,
+     * calendar, SMS and call log included. The same allow
+     * list as getContentProvider applies: settings, media,
+     * telephony and the documents providers pass, virtual
+     * providers take the initProcess plus proxy authority
+     * plus ContentProviderStub path, everything else answers
+     * null. Image
+     * picking goes through the documents and media
+     * authorities, which stay open.
+     */
+    @ProxyMethod("getContentProviderExternal")
+    public static class GetContentProviderExternal extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Exception {
+            String auth = null;
+            int authIndex = -1;
+            if (args != null) {
+                for (int i = 0; i < args.length; i++) {
+                    if (args[i] instanceof String) {
+                        auth = (String) args[i];
+                        authIndex = i;
+                        break;
+                    }
+                }
+            }
+            if (auth == null) {
+                return method.invoke(who, args);
+            }
+            if (ProxyManifest.isProxy(auth)
+                    || auth.equals("settings") || auth.equals("media")
+                    || auth.equals("telephony")
+                    || auth.equals("com.android.providers.media.documents")
+                    || auth.equals("com.android.externalstorage.documents")
+                    || auth.equals("com.android.providers.downloads.documents")) {
+                Patch126Marker.mark("ProviderExternal.served",
+                        "BY_DESIGN", auth);
+                Object content = method.invoke(who, args);
+                ContentProviderDelegate.update(content, auth);
+                return content;
+            }
+            ProviderInfo providerInfo = null;
+            try {
+                providerInfo = BlackBoxCore
+                        .getBPackageManager().resolveContentProvider(
+                                auth, GET_META_DATA,
+                                BActivityThread.getUserId());
+            } catch (Throwable ignored) {
+                // Deny below.
+            }
+            if (providerInfo != null
+                    && AppSystemEnv.isHostPackage(
+                            providerInfo.packageName)) {
+                Patch126Marker.mark("ProviderExternal.served",
+                        "BY_DESIGN", auth + " host pass through");
+                return method.invoke(who, args);
+            }
+            if (providerInfo != null) {
+                // Audit fix (B2): a virtual provider must take
+                // the same path as GetContentProvider above:
+                // initProcess for the provider package, acquire
+                // its client binder, ask the real AMS only for
+                // the proxy authority, then wrap the binder in
+                // ContentProviderStub and stamp the virtual
+                // ProviderInfo. Calling the real AMS with the
+                // virtual authority directly (the old code)
+                // could never resolve inside the container and
+                // leaked the query to the host provider table.
+                try {
+                    IBinder providerBinder = null;
+                    if (BActivityThread.getAppPid() != -1) {
+                        AppConfig appConfig = BlackBoxCore
+                                .getBActivityManager().initProcess(
+                                        providerInfo.packageName,
+                                        providerInfo.processName,
+                                        BActivityThread.getUserId());
+                        if (appConfig != null
+                                && appConfig.bpid
+                                        != BActivityThread
+                                                .getAppPid()) {
+                            providerBinder = BlackBoxCore
+                                    .getBActivityManager()
+                                    .acquireContentProviderClient(
+                                            providerInfo);
+                        }
+                        if (providerBinder != null) {
+                            args[authIndex] = ProxyManifest
+                                    .getProxyAuthorities(
+                                            appConfig.bpid);
+                            int userIndex = authIndex + 1;
+                            if (userIndex < args.length
+                                    && args[userIndex]
+                                            instanceof Number) {
+                                args[userIndex] = Integer.valueOf(
+                                        BlackBoxCore
+                                                .getHostUserId());
+                            }
+                        }
+                    }
+                    if (providerBinder == null) {
+                        Patch126Marker.mark(
+                                "ProviderExternal.fallback",
+                                "EMPTY",
+                                auth + " virtual binder null");
+                        return null;
+                    }
+                    Object content = method.invoke(who, args);
+                    if (content == null) {
+                        Patch126Marker.mark(
+                                "ProviderExternal.fallback",
+                                "EMPTY",
+                                auth + " proxy holder null");
+                        return null;
+                    }
+                    Reflector.with(content)
+                            .field("info")
+                            .set(providerInfo);
+                    Reflector.with(content)
+                            .field("provider")
+                            .set(new ContentProviderStub().wrapper(
+                                    BRContentProviderNative.get()
+                                            .asInterface(
+                                                    providerBinder),
+                                    BActivityThread
+                                            .getAppPackageName(),
+                                    BActivityThread.getBUid()));
+                    Patch126Marker.mark("ProviderExternal.served",
+                            "PROFILE", auth + " virtual wrapped");
+                    return content;
+                } catch (Throwable e) {
+                    Patch126Marker.mark("ProviderExternal.fallback",
+                            "EMPTY", auth + " virtual "
+                                    + e.getClass().getSimpleName());
+                    return null;
+                }
+            }
+            // Contacts, calendar, SMS, call log and every other
+            // authority the virtual package manager cannot
+            // resolve stay denied, exactly as getContentProvider.
+            Patch126Marker.mark("ProviderExternal.deny", "EMPTY",
+                    auth);
+            return null;
         }
     }
 

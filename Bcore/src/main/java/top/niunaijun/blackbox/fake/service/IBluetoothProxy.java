@@ -15,9 +15,11 @@ import java.util.List;
 import java.util.Set;
 
 import black.android.os.BRServiceManager;
+import top.niunaijun.blackbox.app.Patch126Profile;
 import top.niunaijun.blackbox.app.VirtualUserSettings;
 import top.niunaijun.blackbox.fake.hook.BinderInvocationStub;
 import top.niunaijun.blackbox.fake.hook.MethodHook;
+import top.niunaijun.blackbox.fake.hook.Patch126Marker;
 import top.niunaijun.blackbox.fake.hook.ProxyMethod;
 import top.niunaijun.blackbox.utils.Slog;
 
@@ -418,7 +420,17 @@ public class IBluetoothProxy extends BinderInvocationStub {
             // SynchronousResultReceiver arg if one is ever
             // present (unverified shape); otherwise unchanged.
             // It never throws, so no real-address fallback.
-            return deliver(args, "02:00:00:00:00:00");
+            // Patch 126 item 1.12: seed stable profile MAC,
+            // same as the manager proxy and public hook.
+            boolean macFallback = Patch126Profile
+                    .bluetoothMacIsFallback();
+            Patch126Marker.mark(
+                    macFallback ? "Bluetooth.fallback"
+                            : "Bluetooth.served",
+                    macFallback ? "EMPTY" : "PROFILE",
+                    macFallback ? "service address placeholder"
+                            : "service address seed");
+            return deliver(args, Patch126Profile.bluetoothMac());
         }
     }
 

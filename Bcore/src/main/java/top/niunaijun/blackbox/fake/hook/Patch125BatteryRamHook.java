@@ -121,11 +121,12 @@ public final class Patch125BatteryRamHook {
             if (plugged >= 0) {
                 sLastPlugged = plugged;
             }
-            if (!VirtualUserSettings.isProfileLoaded()) {
-                Patch125Marker.mark("Battery.intent", "REAL",
-                        "early profile not loaded plugged=" + plugged);
-                return intent;
-            }
+            // Patch 126 item 1.21: the early window answers
+            // the same mid band level instead of the real
+            // battery. Plugged state stays real. The seed
+            // before profile load is the derived holder, so
+            // the level can move inside the band at load.
+            boolean early = !VirtualUserSettings.isProfileLoaded();
             Intent copy = new Intent(intent);
             int level = levelPercent();
             copy.putExtra(BatteryManager.EXTRA_LEVEL, level);
@@ -143,9 +144,15 @@ public final class Patch125BatteryRamHook {
             copy.removeExtra("max_charging_voltage");
             copy.removeExtra("charge_counter");
             copy.removeExtra("energy_counter");
-            Patch125Marker.mark("Battery.intent", "PROFILE",
-                    "level=" + level + " plugged=" + plugged
-                            + " status=" + statusForPlugged(plugged));
+            if (early) {
+                Patch126Marker.mark("Battery.early", "FAKE",
+                        "level=" + level + " plugged=" + plugged);
+            } else {
+                Patch125Marker.mark("Battery.intent", "PROFILE",
+                        "level=" + level + " plugged=" + plugged
+                                + " status="
+                                + statusForPlugged(plugged));
+            }
             return copy;
         } catch (Throwable e) {
             Patch125Marker.mark("Battery.intentFail", "REAL",
@@ -154,19 +161,22 @@ public final class Patch125BatteryRamHook {
         }
     }
 
+    private static String batterySource() {
+        return VirtualUserSettings.isProfileLoaded()
+                ? "PROFILE" : "FAKE";
+    }
+
     private static void hookBatteryManager() {
         hookMethod(BatteryManager.class, "getIntProperty",
                 new Class<?>[]{int.class}, new HookBody() {
             @Override
             public boolean before(Pine.CallFrame frame) {
-                if (!VirtualUserSettings.isProfileLoaded()) {
-                    return false;
-                }
+                // Patch 126 item 1.21: early band answer.
                 int id = frame.args != null && frame.args.length > 0
                         && frame.args[0] instanceof Number
                         ? ((Number) frame.args[0]).intValue() : -1;
                 frame.setResult(Integer.valueOf(intProperty(id)));
-                Patch125Marker.mark("Battery.getIntProperty", "PROFILE",
+                Patch125Marker.mark("Battery.getIntProperty", batterySource(),
                         "id=" + id);
                 return true;
             }
@@ -175,14 +185,12 @@ public final class Patch125BatteryRamHook {
                 new Class<?>[]{int.class}, new HookBody() {
             @Override
             public boolean before(Pine.CallFrame frame) {
-                if (!VirtualUserSettings.isProfileLoaded()) {
-                    return false;
-                }
+                // Patch 126 item 1.21: early band answer.
                 int id = frame.args != null && frame.args.length > 0
                         && frame.args[0] instanceof Number
                         ? ((Number) frame.args[0]).intValue() : -1;
                 frame.setResult(Long.valueOf(longProperty(id)));
-                Patch125Marker.mark("Battery.getLongProperty", "PROFILE",
+                Patch125Marker.mark("Battery.getLongProperty", batterySource(),
                         "id=" + id);
                 return true;
             }
@@ -191,16 +199,14 @@ public final class Patch125BatteryRamHook {
                 new Class<?>[0], new HookBody() {
             @Override
             public boolean before(Pine.CallFrame frame) {
-                if (!VirtualUserSettings.isProfileLoaded()) {
-                    return false;
-                }
+                // Patch 126 item 1.21: early band answer.
                 boolean charging = sLastPlugged > 0
                         || (sLastPlugged < 0
                                 && currentStatus()
                                         == BatteryManager
                                                 .BATTERY_STATUS_CHARGING);
                 frame.setResult(Boolean.valueOf(charging));
-                Patch125Marker.mark("Battery.isCharging", "PROFILE",
+                Patch125Marker.mark("Battery.isCharging", batterySource(),
                         "charging=" + charging
                                 + " plugged=" + sLastPlugged);
                 return true;
@@ -210,9 +216,7 @@ public final class Patch125BatteryRamHook {
                 new Class<?>[0], new HookBody() {
             @Override
             public boolean before(Pine.CallFrame frame) {
-                if (!VirtualUserSettings.isProfileLoaded()) {
-                    return false;
-                }
+                // Patch 126 item 1.21: early band answer.
                 frame.setResult(Long.valueOf(-1L));
                 Patch125Marker.mark("Battery.chargeTime", "FAKE",
                         "minus one unknown");

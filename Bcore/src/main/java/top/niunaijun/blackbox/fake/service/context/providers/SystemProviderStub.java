@@ -11,9 +11,11 @@ import java.util.ArrayList;
 import black.android.content.BRAttributionSource;
 import top.niunaijun.blackbox.BlackBoxCore;
 import top.niunaijun.blackbox.app.HookAudit;
+import top.niunaijun.blackbox.app.Patch126Profile;
 import top.niunaijun.blackbox.app.VirtualUserSettings;
 import top.niunaijun.blackbox.fake.hook.ClassInvocationStub;
 import top.niunaijun.blackbox.fake.hook.Patch125Marker;
+import top.niunaijun.blackbox.fake.hook.Patch126Marker;
 import top.niunaijun.blackbox.utils.compat.ContextCompat;
 
 /**
@@ -76,6 +78,37 @@ public class SystemProviderStub extends ClassInvocationStub implements BContentP
         Object deviceNameResult = interceptDeviceName(method, args);
         if (deviceNameResult != null) {
             return deviceNameResult;
+        }
+        // Patch 126 items 1.3, 1.25 and 1.40: the remaining
+        // sensitive settings rows, LIST calls and writes to
+        // sensitive rows. Single reads answer the profile
+        // value, LIST answers are scrubbed in place, writes
+        // to a sensitive row are swallowed so a guest cannot
+        // change the host setting.
+        Object patch126Result = interceptPatch126Setting(method, args);
+        if (patch126Result != null) {
+            return patch126Result;
+        }
+        if (isPatch126ListCall(method, args)) {
+            fixProviderArgs(args);
+            try {
+                Object result = method.invoke(mBase, args);
+                if (result instanceof Bundle) {
+                    int changed = scrubSettingsBundle(
+                            (Bundle) result, 0);
+                    Patch126Marker.mark("SettingsList.scrubbed",
+                            changed > 0 ? "PROFILE" : "BY_DESIGN",
+                            "rows changed=" + changed);
+                } else {
+                    Patch126Marker.mark("SettingsList.fallback",
+                            "REAL", "non bundle list answer");
+                }
+                return result;
+            } catch (Throwable e) {
+                Patch126Marker.mark("SettingsList.fallback",
+                        "EMPTY", e.getClass().getSimpleName());
+                return new Bundle();
+            }
         }
         // Patch 40 (Diagnostics #18 LoginActivity crash): the old code
         // only inspected args[0] for an AttributionSource, but on
@@ -470,7 +503,247 @@ public class SystemProviderStub extends ClassInvocationStub implements BContentP
 
     private static boolean isSensitiveName(String name) {
         return "android_id".equals(name)
-                || "device_name".equals(name);
+                || "device_name".equals(name)
+                || patch126SettingValue(name) != null;
+    }
+
+    /**
+     * Patch 126 sensitive settings rows and their profile
+     * values, or null for an ordinary row. One table drives
+     * the single read intercept, the copy filter and the
+     * LIST scrub, so every path answers the same value.
+     */
+    private static String patch126SettingValue(String name) {
+        if (name == null) {
+            return null;
+        }
+        if ("boot_count".equals(name)) {
+            return Patch126Profile.bootCount();
+        }
+        if ("bluetooth_name".equals(name)) {
+            return VirtualUserSettings.effectiveDeviceName(
+                    VirtualUserSettings.getDeviceName());
+        }
+        if ("bluetooth_address".equals(name)) {
+            return Patch126Profile.bluetoothMac();
+        }
+        if ("default_input_method".equals(name)) {
+            return "com.google.android.inputmethod.latin"
+                    + "/com.android.inputmethod.latin.LatinIME";
+        }
+        if ("enabled_accessibility_services".equals(name)
+                || "enabled_notification_listeners".equals(name)
+                || "lock_screen_owner_info".equals(name)) {
+            return "";
+        }
+        if ("advertising_id".equals(name)) {
+            return Patch126Profile.effectiveGaid();
+        }
+        if ("limit_ad_tracking".equals(name)) {
+            return "0";
+        }
+        if ("adb_enabled".equals(name)
+                || "development_settings_enabled".equals(name)) {
+            return "0";
+        }
+        return null;
+    }
+
+    private static boolean isPatch126ListCall(Method method,
+            Object[] args) {
+        if (!"call".equals(method.getName()) || args == null) {
+            return false;
+        }
+        for (Object arg : args) {
+            if ("LIST_secure".equals(arg)
+                    || "LIST_global".equals(arg)
+                    || "LIST_system".equals(arg)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Scrub a LIST answer bundle in place. The shape is a
+     * list of name and value bundles on current Android, and
+     * older shapes carry string entries; both are walked
+     * recursively and only sensitive rows change.
+     */
+    private static int scrubSettingsBundle(Bundle bundle, int depth) {
+        int changed = 0;
+        if (bundle == null || depth > 4) {
+            return 0;
+        }
+        try {
+            Object name = bundle.get("name");
+            if (name instanceof String
+                    && isSensitiveName((String) name)
+                    && bundle.containsKey("value")) {
+                bundle.putString("value",
+                        sensitiveValue((String) name));
+                changed++;
+            }
+            for (String key : new ArrayList<String>(bundle.keySet())) {
+                Object value = bundle.get(key);
+                if (value instanceof Bundle) {
+                    changed += scrubSettingsBundle(
+                            (Bundle) value, depth + 1);
+                } else if (value instanceof java.util.List) {
+                    java.util.List<?> list = (java.util.List<?>) value;
+                    for (int i = 0; i < list.size(); i++) {
+                        Object item = list.get(i);
+                        if (item instanceof Bundle) {
+                            changed += scrubSettingsBundle(
+                                    (Bundle) item, depth + 1);
+                        } else if (item instanceof String) {
+                            String scrubbed = scrubNameEqualsValue(
+                                    (String) item);
+                            if (scrubbed != null) {
+                                try {
+                                    @SuppressWarnings("unchecked")
+                                    java.util.List<Object> mutable =
+                                            (java.util.List<Object>) list;
+                                    mutable.set(i, scrubbed);
+                                    changed++;
+                                } catch (Throwable ignored) {
+                                }
+                            }
+                        }
+                    }
+                } else if (value instanceof String[]) {
+                    String[] array = (String[]) value;
+                    for (int i = 0; i < array.length; i++) {
+                        String scrubbed =
+                                scrubNameEqualsValue(array[i]);
+                        if (scrubbed != null) {
+                            array[i] = scrubbed;
+                            changed++;
+                        }
+                    }
+                } else if (value instanceof String
+                        && isSensitiveName(key)) {
+                    bundle.putString(key, sensitiveValue(key));
+                    changed++;
+                }
+            }
+        } catch (Throwable ignored) {
+            // Best effort; the marker count says what changed.
+        }
+        return changed;
+    }
+
+    private static String scrubNameEqualsValue(String entry) {
+        if (entry == null) {
+            return null;
+        }
+        int equals = entry.indexOf('=');
+        if (equals <= 0) {
+            return null;
+        }
+        String name = entry.substring(0, equals).trim();
+        if (!isSensitiveName(name)) {
+            return null;
+        }
+        return name + "=" + sensitiveValue(name);
+    }
+
+    /**
+     * Single sensitive row reads and writes. Reads answer
+     * the profile value in the same shape the provider
+     * uses; writes answer success without touching the host
+     * row. Multi name and dump queries defer to the copy
+     * filter, exactly like android_id.
+     */
+    private Object interceptPatch126Setting(Method method,
+            Object[] args) {
+        if (args == null) {
+            return null;
+        }
+        String methodName = method.getName();
+        if ("call".equals(methodName)) {
+            for (int i = 0; i + 1 < args.length; i++) {
+                Object verb = args[i];
+                Object name = args[i + 1];
+                if (!(verb instanceof String)
+                        || !(name instanceof String)) {
+                    continue;
+                }
+                String value = patch126SettingValue((String) name);
+                if (value == null) {
+                    continue;
+                }
+                if (((String) verb).startsWith("GET_")) {
+                    Bundle result = new Bundle();
+                    result.putString("value", value);
+                    Patch126Marker.mark("SettingsRows.scrubbed",
+                            "PROFILE", "GET " + name);
+                    return result;
+                }
+                if (((String) verb).startsWith("PUT_")) {
+                    Patch126Marker.mark("SettingsRows.writeBlocked",
+                            "FAKE", "PUT " + name);
+                    return new Bundle();
+                }
+            }
+            return null;
+        }
+        if ("query".equals(methodName)) {
+            String uriName = uriSingleName(args);
+            if (uriName != null
+                    && patch126SettingValue(uriName) != null
+                    && !deferToCopyFilter(args)) {
+                Patch126Marker.mark("SettingsRows.scrubbed",
+                        "PROFILE", "query " + uriName);
+                return singleSettingCursor(args, uriName,
+                        patch126SettingValue(uriName));
+            }
+            ParsedQuery query = parseQuery(args);
+            java.util.List<String> proven = provenPositiveNames(query);
+            if (proven != null && proven.size() == 1
+                    && patch126SettingValue(proven.get(0)) != null
+                    && !deferToCopyFilter(args)) {
+                Patch126Marker.mark("SettingsRows.scrubbed",
+                        "PROFILE", "query " + proven.get(0));
+                return singleSettingCursor(args, proven.get(0),
+                        patch126SettingValue(proven.get(0)));
+            }
+            // Patch 126 item 1.40: a sensitive name anywhere
+            // in the uri path, multi user shapes included,
+            // defers to the copy filter through copyMode.
+            return null;
+        }
+        if ("insert".equals(methodName)
+                || "update".equals(methodName)
+                || "delete".equals(methodName)) {
+            String uriName = uriSingleName(args);
+            boolean sensitive = uriName != null
+                    && isSensitiveName(uriName);
+            if (!sensitive) {
+                for (Object arg : args) {
+                    if (arg instanceof android.content.ContentValues) {
+                        Object value = ((android.content.ContentValues)
+                                arg).get("name");
+                        if (value instanceof String
+                                && isSensitiveName((String) value)) {
+                            sensitive = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            if (sensitive) {
+                Patch126Marker.mark("SettingsRows.writeBlocked",
+                        "FAKE", methodName + " sensitive row");
+                if ("insert".equals(methodName)) {
+                    Uri uri = firstUri(args);
+                    return uri != null ? uri
+                            : Uri.parse("content://settings/secure");
+                }
+                return Integer.valueOf(0);
+            }
+        }
+        return null;
     }
 
     // content://settings/secure/android_id or
@@ -493,11 +766,21 @@ public class SystemProviderStub extends ClassInvocationStub implements BContentP
             return null;
         }
         java.util.List<String> segments = uri.getPathSegments();
-        if (segments == null || segments.size() < 2
-                || !isSettingsTable(segments.get(0))) {
+        if (segments == null || segments.size() < 2) {
             return null;
         }
-        return segments.get(1);
+        if (isSettingsTable(segments.get(0))) {
+            return segments.get(1);
+        }
+        // Patch 126 item 1.40: multi user uri shapes carry a
+        // user segment before the table. The first table
+        // segment still names the setting after it.
+        for (int i = 0; i + 1 < segments.size(); i++) {
+            if (isSettingsTable(segments.get(i))) {
+                return segments.get(i + 1);
+            }
+        }
+        return null;
     }
 
     private static boolean isSettingsTable(String segment) {
@@ -912,6 +1195,10 @@ public class SystemProviderStub extends ClassInvocationStub implements BContentP
     private static String sensitiveValue(String name) {
         if ("android_id".equals(name)) {
             return VirtualUserSettings.effectiveAndroidId();
+        }
+        String patch126 = patch126SettingValue(name);
+        if (patch126 != null) {
+            return patch126;
         }
         return VirtualUserSettings.effectiveDeviceName(
                 VirtualUserSettings.getDeviceName());
