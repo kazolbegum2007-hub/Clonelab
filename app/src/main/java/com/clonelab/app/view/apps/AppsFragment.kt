@@ -2,7 +2,6 @@ package com.clonelab.app.view.apps
 
 import android.graphics.Point
 import android.os.Bundle
-import android.os.SystemClock
 import android.text.TextUtils
 import android.view.LayoutInflater
 import android.view.MotionEvent
@@ -64,27 +63,7 @@ class AppsFragment : Fragment() {
     @Volatile
     private var runningRefreshGen = 0
 
-    // Patch 115 (item 5): package last opened from this screen.
-    // Call mode keeps this clone and stops the other running
-    // clones of this user. Null until the user opens a clone
-    // here; the bar then only warns and the button stays
-    // disabled, so call mode can never stop the clone the user
-    // is about to call in by guessing.
-    private var lastLaunchedPackage: String? = null
 
-    // Patch 116 (item 4): session-age warning. First-seen-running
-    // stamp (elapsedRealtime) per package, maintained only at the
-    // existing one-shot refresh points — no polling, no handler,
-    // no timer thread, no auto-kill. The stamp is when THIS screen
-    // first saw the clone running, so the age is a lower bound on
-    // the true session age (launching from here stamps within
-    // seconds of launch; if the CloneLab UI process was recreated
-    // while a clone ran, the age understates and the warning
-    // simply comes later — never a false early warning). At
-    // 20+ minutes the call-mode bar gains a Stop-and-reopen
-    // warning: the 2026-12-19 ANR freezes came in long Mako
-    // sessions, and a fresh Stop-reset is the known relief.
-    private val runningSinceMs = HashMap<String, Long>()
 
     private val patchPicker =
         registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -121,6 +100,13 @@ class AppsFragment : Fragment() {
 
         viewBinding.recyclerView.adapter = mAdapter
         viewBinding.recyclerView.layoutManager = GridLayoutManager(requireContext(), 4)
+        // Patch 123: tiles must not jump/move on clean/stop
+        // refresh. No item animator (notifyDataSetChanged change
+        // animations moved tiles), fixed size (grid size never
+        // depends on content). The call-mode bar that pushed the
+        // grid down/up is removed below (layout + code).
+        viewBinding.recyclerView.itemAnimator = null
+        viewBinding.recyclerView.setHasFixedSize(true)
 
         val touchCallBack = AppsTouchCallBack { from, to ->
             onItemMove(from, to)
@@ -131,22 +117,10 @@ class AppsFragment : Fragment() {
         itemTouchHelper.attachToRecyclerView(viewBinding.recyclerView)
 
         mAdapter.setItemClickListener { _, data, _ ->
-            // Patch 115 (item 5): remember the call-mode keep
-            // target before launching.
-            lastLaunchedPackage = data.packageName
             showLoading()
             viewModel.launchApk(data.packageName, userID)
         }
 
-        // Patch 115 (item 5): one-tap stop-others. Fail-open:
-        // a failure here never breaks the tile/launch path.
-        try {
-            viewBinding.callModeButton.setOnClickListener {
-                stopOthersForCallMode()
-            }
-        } catch (e: Throwable) {
-            e.printStackTrace()
-        }
 
 
         interceptTouch()
@@ -381,11 +355,9 @@ class AppsFragment : Fragment() {
         // killPackageAsUser removes the process record synchronously
         // in :black, so hiding the button now is truthful; the
         // refresh below re-checks against the server snapshot.
-        runningSinceMs.remove(info.packageName)
         if (runningPackages.remove(info.packageName) && this::mAdapter.isInitialized) {
             mAdapter.notifyDataSetChanged()
         }
-        updateCallModeBar()
         refreshRunningState()
     }
 
@@ -481,130 +453,15 @@ class AppsFragment : Fragment() {
                     } catch (ignored: Throwable) {
                     }
                     if (forceStopFirst) {
-                        runningSinceMs.remove(pkg)
                         if (runningPackages.remove(pkg) && this::mAdapter.isInitialized) {
                             mAdapter.notifyDataSetChanged()
                         }
-                        updateCallModeBar()
                     }
                     refreshRunningState()
                 }
             } catch (ignored: Throwable) {
             }
         }.start()
-    }
-
-    /**
-     * Patch 115 (item 5): resident warning + call-mode bar,
-     * driven only by the Patch 114 running snapshot (one-shot
-     * refresh on resume/list/launch/stop, never polled, no RAM
-     * measurement — the count is the truthful cheap signal).
-     * Visible while at least one clone of this user runs. The
-     * button is enabled only when the last-opened clone is
-     * running and at least one other clone is running too.
-     * UI thread only; fail-open.
-     */
-    private fun updateCallModeBar() {
-        try {
-            val count = runningPackages.size
-            if (count == 0) {
-                viewBinding.callModeBar.visibility = View.GONE
-                return
-            }
-            viewBinding.callModeBar.visibility = View.VISIBLE
-            val keep = lastLaunchedPackage
-            val keepRunning = keep != null && runningPackages.contains(keep)
-            when {
-                count == 1 -> {
-                    viewBinding.callModeText.text =
-                        getString(R.string.call_mode_running_one)
-                    viewBinding.callModeButton.isEnabled = false
-                }
-                keepRunning -> {
-                    viewBinding.callModeText.text = getString(
-                        R.string.call_mode_running_keep, count, appNameFor(keep))
-                    viewBinding.callModeButton.isEnabled = true
-                }
-                else -> {
-                    viewBinding.callModeText.text = getString(
-                        R.string.call_mode_running_open_first, count)
-                    viewBinding.callModeButton.isEnabled = false
-                }
-            }
-            // Patch 116 (item 4): oldest running clone at 20+
-            // minutes gains the Stop-and-reopen warning. Pure
-            // arithmetic on existing stamps — zero extra cost
-            // beyond this already-running UI update.
-            val now = SystemClock.elapsedRealtime()
-            var oldestPkg: String? = null
-            var oldestAgeMin = 0L
-            for (pkg in runningPackages) {
-                val since = runningSinceMs[pkg] ?: continue
-                val ageMin = (now - since) / 60000L
-                if (ageMin > oldestAgeMin) {
-                    oldestAgeMin = ageMin
-                    oldestPkg = pkg
-                }
-            }
-            if (oldestPkg != null && oldestAgeMin >= 20L) {
-                viewBinding.callModeText.text =
-                    viewBinding.callModeText.text.toString() + " " + getString(
-                        R.string.session_age_warning,
-                        appNameFor(oldestPkg), oldestAgeMin)
-            }
-        } catch (e: Throwable) {
-            e.printStackTrace()
-        }
-    }
-
-    /** Patch 115 (item 5): display name for a package on this screen, else the package name. */
-    private fun appNameFor(packageName: String?): String {
-        try {
-            if (packageName != null && this::mAdapter.isInitialized) {
-                for (item in mAdapter.getItems()) {
-                    if (item.packageName == packageName) return item.name
-                }
-            }
-        } catch (e: Throwable) {
-            e.printStackTrace()
-        }
-        return packageName ?: ""
-    }
-
-    /**
-     * Patch 115 (item 5): stop every running clone of this
-     * user except the last-opened one, in one tap, no
-     * confirmation (same stopPackage as the red tile button).
-     * Each stop is fail-open on its own; the snapshot and bar
-     * refresh afterwards re-check the truth from :black.
-     */
-    private fun stopOthersForCallMode() {
-        val keep = lastLaunchedPackage ?: return
-        var stopped = 0
-        try {
-            val others = ArrayList(runningPackages)
-            others.remove(keep)
-            for (pkg in others) {
-                try {
-                    BlackBoxCore.get().stopPackage(pkg, userID)
-                    stopped++
-                    runningPackages.remove(pkg)
-                    runningSinceMs.remove(pkg)
-                } catch (e: Throwable) {
-                    e.printStackTrace()
-                }
-            }
-            if (stopped > 0) {
-                toast(getString(R.string.call_mode_stopped, stopped, appNameFor(keep)))
-                if (this::mAdapter.isInitialized) {
-                    mAdapter.notifyDataSetChanged()
-                }
-            }
-        } catch (e: Throwable) {
-            e.printStackTrace()
-        }
-        updateCallModeBar()
-        refreshRunningState()
     }
 
     /**
@@ -662,26 +519,6 @@ class AppsFragment : Fragment() {
                                 mAdapter.notifyDataSetChanged()
                             }
                         }
-                        // Patch 116 (item 4): session-age stamps
-                        // follow the same snapshot. Newly seen
-                        // running = stamp now; no longer running
-                        // = stamp cleared, so the next launch
-                        // starts a fresh age.
-                        val stampNow = SystemClock.elapsedRealtime()
-                        for (pkg in nowRunning) {
-                            if (!runningSinceMs.containsKey(pkg)) {
-                                runningSinceMs[pkg] = stampNow
-                            }
-                        }
-                        val stamped = ArrayList(runningSinceMs.keys)
-                        for (pkg in stamped) {
-                            if (!nowRunning.contains(pkg)) {
-                                runningSinceMs.remove(pkg)
-                            }
-                        }
-                        // Patch 115 (item 5): bar follows the same
-                        // snapshot; no extra query, no polling.
-                        updateCallModeBar()
                     }
                 } catch (e: Throwable) {
                     e.printStackTrace()
