@@ -226,3 +226,6 @@ MediaCodec, WebView data dir ছোঁয়া হয়নি।
 9. Image picker/download; keyboard; Bluetooth নাম/address।
 10. Manual Clean, Stop, tile UI অপরিবর্তিত; Force Stop popup flow।
 11. পুরো Diagnostics export; `Patch127.*` served/fallback/REAL marker দেখে বিচার।
+
+## Compile fix (supersedes first 127 zip)
+GitHub Actions failed with 3 errors: the no-arg `NetworkCapabilities()` constructor is hidden API (SDK stub exposes only the copy constructor) at IConnectivityManagerProxy lines 926/944/967. Fixed by building the empty capabilities object through reflection (`newEmptyCapabilities()`); on any reflection failure callers fail closed with null capabilities, never the real object. Behaviour otherwise unchanged.

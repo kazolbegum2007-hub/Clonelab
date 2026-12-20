@@ -915,6 +915,11 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
                 return caps;
             }
             NetworkCapabilities rebuilt = rebuildWithoutTransport(caps);
+            if (rebuilt == null) {
+                Patch127Marker.mark("TransportWifi.fallback", "EMPTY",
+                        "rebuild unavailable, null capabilities");
+                return null;
+            }
             Object rebuiltTransport = transportInfoOf(rebuilt);
             if (rebuiltTransport != null
                     && rebuiltTransport != TRANSPORT_READ_FAILED) {
@@ -923,7 +928,7 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
                 // rebuild cannot be trusted either.
                 Patch127Marker.mark("TransportWifi.fallback", "EMPTY",
                         "rebuilt capabilities carry transport, empty");
-                return new NetworkCapabilities();
+                return newEmptyCapabilities();
             }
             Patch127Marker.mark("TransportWifi.fallback", "EMPTY",
                     "null and scrub failed, rebuilt capabilities"
@@ -940,18 +945,36 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
             // null is a normal getNetworkCapabilities
             // answer. This path only runs when every scrub
             // already failed.
-            try {
-                NetworkCapabilities empty = new NetworkCapabilities();
+            NetworkCapabilities empty = newEmptyCapabilities();
+            if (empty != null) {
                 Patch127Marker.mark("TransportWifi.fallback", "EMPTY",
                         "rebuild failed "
                                 + t.getClass().getSimpleName()
                                 + ", empty capabilities");
                 return empty;
-            } catch (Throwable ignored) {
-                Patch127Marker.mark("TransportWifi.fallback", "EMPTY",
-                        "rebuild and empty failed, null capabilities");
-                return null;
             }
+            Patch127Marker.mark("TransportWifi.fallback", "EMPTY",
+                    "rebuild and empty failed, null capabilities");
+            return null;
+        }
+    }
+
+    /**
+     * Patch 127 compile fix: the no-arg NetworkCapabilities
+     * constructor is hidden API (the SDK stub only exposes
+     * the copy constructor), so build the empty object by
+     * reflection. Null on any failure; every caller fails
+     * closed with null capabilities rather than returning
+     * the real object with its real SSID and BSSID.
+     */
+    private static NetworkCapabilities newEmptyCapabilities() {
+        try {
+            java.lang.reflect.Constructor<NetworkCapabilities> ctor =
+                    NetworkCapabilities.class.getDeclaredConstructor();
+            ctor.setAccessible(true);
+            return ctor.newInstance();
+        } catch (Throwable ignored) {
+            return null;
         }
     }
 
@@ -964,7 +987,10 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
      */
     private static NetworkCapabilities rebuildWithoutTransport(
             NetworkCapabilities caps) {
-        NetworkCapabilities rebuilt = new NetworkCapabilities();
+        NetworkCapabilities rebuilt = newEmptyCapabilities();
+        if (rebuilt == null) {
+            return null;
+        }
         try {
             Method hasTransport = NetworkCapabilities.class
                     .getMethod("hasTransport", int.class);
