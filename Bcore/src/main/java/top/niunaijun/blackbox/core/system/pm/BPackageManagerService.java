@@ -282,8 +282,16 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
     @Override
     public List<ResolveInfo> queryIntentServices(
             Intent intent, int flags, int userId) {
+        // Patch 125: a null intent is no services, not a crash
+        // in resolveTypeIfNeeded. The internal path already
+        // guards null and its result is normalised to a list.
+        if (intent == null) {
+            return Collections.emptyList();
+        }
         final String resolvedType = intent.resolveTypeIfNeeded(BlackBoxCore.getContext().getContentResolver());
-        return this.queryIntentServicesInternal(intent, resolvedType, flags, userId);
+        List<ResolveInfo> result =
+                this.queryIntentServicesInternal(intent, resolvedType, flags, userId);
+        return result == null ? Collections.<ResolveInfo>emptyList() : result;
     }
 
     private ActivityInfo getActivity(ComponentName component, int flags,
@@ -469,6 +477,8 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
     @Override
     public List<ResolveInfo> queryIntentActivities(Intent intent, int flags, String resolvedType, int userId) throws RemoteException {
         if (!sUserManager.exists(userId)) return Collections.emptyList();
+        // Patch 125: null intent is an empty answer, never a crash.
+        if (intent == null) return Collections.emptyList();
         final String pkgName = intent.getPackage();
         ComponentName comp = intent.getComponent();
         if (comp == null) {
@@ -514,8 +524,18 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
                 }
                 return result;
             }
+            // Patch 125 fix: a fully implicit intent used to fall
+            // out of the package branch and answer an empty list,
+            // even when virtual activities matched. The private
+            // resolver path already queries every virtual package
+            // for this shape, so the public AIDL path now does
+            // the same. Host merging and hiding stay in the
+            // clone side proxy, never in this service.
+            List<ResolveInfo> implicit = mComponentResolver.queryActivities(
+                    intent, resolvedType, flags, userId);
+            return implicit == null
+                    ? Collections.<ResolveInfo>emptyList() : implicit;
         }
-        return Collections.emptyList();
     }
 
     @Override
@@ -567,6 +587,54 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
             return providers;
         providers.addAll(mComponentResolver.queryProviders(processName, null, flags, userId));
         return providers;
+    }
+
+    /**
+     * Patch 125: virtual content providers matching an intent,
+     * mirroring queryIntentActivities. Explicit component first,
+     * then a package scoped query, then every virtual package
+     * for a fully implicit intent. Never null. Host merging and
+     * hiding stay in the clone side proxy.
+     */
+    @Override
+    public List<ResolveInfo> queryIntentContentProviders(
+            Intent intent, int flags, String resolvedType, int userId)
+            throws RemoteException {
+        if (!sUserManager.exists(userId) || intent == null) {
+            return Collections.emptyList();
+        }
+        ComponentName comp = intent.getComponent();
+        if (comp == null && intent.getSelector() != null) {
+            intent = intent.getSelector();
+            comp = intent.getComponent();
+        }
+        if (comp != null) {
+            List<ResolveInfo> list = new ArrayList<>(1);
+            ProviderInfo pi = getProviderInfo(comp, flags, userId);
+            if (pi != null) {
+                ResolveInfo ri = new ResolveInfo();
+                ri.providerInfo = pi;
+                list.add(ri);
+            }
+            return list;
+        }
+        synchronized (mPackages) {
+            String pkgName = intent.getPackage();
+            if (pkgName != null) {
+                BPackageSettings ps = mPackages.get(pkgName);
+                if (ps == null) {
+                    return Collections.emptyList();
+                }
+                List<ResolveInfo> result = mComponentResolver.queryProviders(
+                        intent, resolvedType, flags, ps.pkg.providers, userId);
+                return result == null
+                        ? Collections.<ResolveInfo>emptyList() : result;
+            }
+            List<ResolveInfo> result = mComponentResolver.queryProviders(
+                    intent, resolvedType, flags, userId);
+            return result == null
+                    ? Collections.<ResolveInfo>emptyList() : result;
+        }
     }
 
     @Override

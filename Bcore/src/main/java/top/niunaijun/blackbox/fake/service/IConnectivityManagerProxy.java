@@ -27,6 +27,7 @@ import top.niunaijun.blackbox.app.VirtualUserSettings;
 import top.niunaijun.blackbox.fake.hook.BinderInvocationStub;
 import top.niunaijun.blackbox.fake.hook.MethodHook;
 import top.niunaijun.blackbox.fake.hook.Patch111NetworkCallbackHook;
+import top.niunaijun.blackbox.fake.hook.Patch125Marker;
 import top.niunaijun.blackbox.fake.hook.ProxyMethod;
 import top.niunaijun.blackbox.fake.hook.ProxyMethods;
 import top.niunaijun.blackbox.fake.hook.ScanClass;
@@ -216,6 +217,10 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
                     addRoute(fake, newRouteInfo(newIpPrefix("0.0.0.0/0"), gatewayAddr, fake.getInterfaceName()));
                 }
             }
+            // Patch 125: null the identity carrying fields the
+            // copy carried over. Per field guarded, so this can
+            // never fail the whole fake.
+            scrubLinkFields(fake, real);
             return fake;
         } catch (Throwable t) {
             Log.w(TAG, "Failed to fake LinkProperties; returning null so the real link addresses never leak", t);
@@ -470,10 +475,96 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
                 Log.w(TAG, "Failed to add synthetic route; returning null", t);
                 return null;
             }
+            // Patch 125: synthetic mirror of the field scrub, so
+            // the fail open shape serves the same nulled fields
+            // and capped MTU as the copy shape.
+            scrubLinkFields(synth, real);
             return synth;
         } catch (Throwable t) {
             Log.w(TAG, "Failed to build synthetic LinkProperties", t);
             return null;
+        }
+    }
+
+
+    /**
+     * Patch 125: per field scrub of the identity carrying
+     * LinkProperties fields the copy constructor carried over
+     * from the real object. Domains, HTTP proxy, TCP buffer
+     * sizes, private DNS name and use flag, NAT64 prefix and
+     * captive portal URL are nulled, each in its own try so one
+     * absent setter on this Android version cannot lose the
+     * rest or the whole fake. MTU is never served above the
+     * real value: 1500 only when the real MTU is above 1500 or
+     * unknown zero, the real value otherwise. DNS order and
+     * routes are untouched here. The synthetic path calls this
+     * too, so both served shapes agree field by field.
+     */
+    private static void scrubLinkFields(
+            LinkProperties fake, LinkProperties real) {
+        if (fake == null) {
+            return;
+        }
+        invokeLinkSetter(fake, "setDomains", null);
+        invokeLinkSetter(fake, "setHttpProxy", null);
+        invokeLinkSetter(fake, "setTcpBufferSizes", null);
+        invokeLinkSetter(fake, "setPrivateDnsServerName", null);
+        invokeLinkSetter(fake, "setUsePrivateDns", Boolean.FALSE);
+        invokeLinkSetter(fake, "setNat64Prefix", null);
+        invokeLinkSetter(fake, "setCaptivePortalApiUrl", null);
+        int realMtu = readRealMtu(real);
+        int servedMtu = realMtu > 1500 || realMtu == 0 ? 1500 : realMtu;
+        invokeLinkSetter(fake, "setMtu", Integer.valueOf(servedMtu));
+        Patch125Marker.mark("LinkProperties.fieldScrub", "FAKE",
+                "domains/proxy/tcp/privateDns/nat64/captive=null"
+                        + " mtu=" + servedMtu + " realMtu=" + realMtu);
+    }
+
+    private static void invokeLinkSetter(
+            LinkProperties fake, String name, Object value) {
+        try {
+            Method setter = null;
+            for (Method candidate
+                    : LinkProperties.class.getDeclaredMethods()) {
+                if (name.equals(candidate.getName())
+                        && candidate.getParameterTypes().length == 1) {
+                    setter = candidate;
+                    break;
+                }
+            }
+            if (setter == null) {
+                Patch125Marker.mark("LinkProperties.setterSkip",
+                        "REAL", name + " absent");
+                return;
+            }
+            setter.setAccessible(true);
+            setter.invoke(fake, new Object[]{value});
+        } catch (Throwable e) {
+            Patch125Marker.mark("LinkProperties.setterSkip", "REAL",
+                    name + " " + e.getClass().getSimpleName());
+        }
+    }
+
+    private static int readRealMtu(LinkProperties real) {
+        if (real == null) {
+            return 0;
+        }
+        try {
+            Method getter = LinkProperties.class
+                    .getDeclaredMethod("getMtu");
+            getter.setAccessible(true);
+            Object value = getter.invoke(real);
+            return value instanceof Number
+                    ? ((Number) value).intValue() : 0;
+        } catch (Throwable ignored) {
+        }
+        try {
+            java.lang.reflect.Field field = LinkProperties.class
+                    .getDeclaredField("mMtu");
+            field.setAccessible(true);
+            return field.getInt(real);
+        } catch (Throwable ignored) {
+            return 0;
         }
     }
 
@@ -842,8 +933,17 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
                         dns = patch94DnsSummary(fake.getDnsServers());
                     } catch (Throwable ignored) {
                     }
+                    // Patch 125 label token: DNS is real servers
+                    // plus the profile gateway after load, real
+                    // only before load. The classifier reads this
+                    // token and the profile IP instead of calling
+                    // getters on the served object.
                     HookAudit.setCallContext("net=" + net + " iface=" + fake.getInterfaceName()
-                            + " dns=" + dns);
+                            + " ip=" + VirtualUserSettings.effectiveLocalIp(
+                                    VirtualUserSettings.getLocalIp())
+                            + " dns=" + dns
+                            + (VirtualUserSettings.isProfileLoaded()
+                                    ? " dnsLabel=real+gw" : " dnsLabel=real-early"));
                     return fake;
                 }
                 HookAudit.setCallContext("net=" + net + " iface=" + real.getInterfaceName()

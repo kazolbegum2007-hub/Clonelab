@@ -296,6 +296,91 @@ public final class Patch111NetworkCallbackHook {
                 return routes.isEmpty() ? null : routes;
             }
         });
+        // Patch 125: the remaining identity carrying
+        // LinkProperties getters. Domains, proxy, private DNS
+        // name, NAT64 prefix, TCP buffer sizes and the captive
+        // portal URL can name the real network, so they answer
+        // null, the same value a network without them reports.
+        // MTU is never served above the real value: 1500 only
+        // when the real MTU is above 1500 or unknown zero, the
+        // real value otherwise. DNS order above is untouched.
+        hookLinkGetter("getDomains", nullLinkValue());
+        hookLinkGetter("getHttpProxy", nullLinkValue());
+        hookLinkGetter("getPrivateDnsServerName", nullLinkValue());
+        hookLinkGetter("isPrivateDnsActive", new LinkValue() {
+            @Override
+            public Object get(Object realResult) {
+                return Boolean.FALSE;
+            }
+        });
+        hookLinkGetter("getNat64Prefix", nullLinkValue());
+        hookLinkGetter("getTcpBufferSizes", nullLinkValue());
+        hookLinkGetter("getCaptivePortalApiUrl", nullLinkValue());
+        hookLinkGetter("getMtu", new LinkValue() {
+            @Override
+            public Object get(Object realResult) {
+                int real = realResult instanceof Number
+                        ? ((Number) realResult).intValue() : 0;
+                if (real > 1500 || real == 0) {
+                    return Integer.valueOf(1500);
+                }
+                return null;
+            }
+        });
+    }
+
+    private static final Object NULL_RESULT = new Object();
+
+    private static LinkValue nullLinkValue() {
+        return new LinkValue() {
+            @Override
+            public Object get(Object realResult) {
+                return NULL_RESULT;
+            }
+        };
+    }
+
+    // Patch 125 audit labels, honest about mixed values. DNS
+    // before the profile loads is the real servers only, so it
+    // reads REAL. After load it is real servers plus the
+    // profile gateway by design, so it reads BY_DESIGN with
+    // the dns token in the value. Routes keep real
+    // destinations with a profile gateway, also BY_DESIGN.
+    // Null scrub getters read FAKE and the capped MTU reads
+    // BY_DESIGN because the cap derives from the real value.
+    private static String linkLabel(String methodName) {
+        if ("getDnsServers".equals(methodName)) {
+            return VirtualUserSettings.isProfileLoaded()
+                    ? "BY_DESIGN" : "REAL";
+        }
+        if ("getRoutes".equals(methodName)
+                || "getMtu".equals(methodName)) {
+            return "BY_DESIGN";
+        }
+        if ("getDomains".equals(methodName)
+                || "getHttpProxy".equals(methodName)
+                || "getPrivateDnsServerName".equals(methodName)
+                || "isPrivateDnsActive".equals(methodName)
+                || "getNat64Prefix".equals(methodName)
+                || "getTcpBufferSizes".equals(methodName)
+                || "getCaptivePortalApiUrl".equals(methodName)) {
+            return "FAKE";
+        }
+        return "PROFILE";
+    }
+
+    private static String linkValuePreview(
+            String methodName, Object fake) {
+        if ("getDnsServers".equals(methodName)) {
+            return (VirtualUserSettings.isProfileLoaded()
+                    ? "dns=real+gw " : "dns=real-early ")
+                    + String.valueOf(fake);
+        }
+        if ("getRoutes".equals(methodName)) {
+            return "routes=real-dest+profile-gw "
+                    + String.valueOf(fake);
+        }
+        return String.valueOf(fake);
     }
 
     private interface LinkValue {
@@ -306,7 +391,16 @@ public final class Patch111NetworkCallbackHook {
     private static void hookLinkGetter(final String methodName,
             final LinkValue value) {
         try {
-            Method method = LinkProperties.class.getMethod(methodName);
+            // Patch 125: some getters are hidden or post SDK 28,
+            // so the declared method walk is the fallback. An
+            // absent getter is a skip, never a failure.
+            Method method;
+            try {
+                method = LinkProperties.class.getMethod(methodName);
+            } catch (NoSuchMethodException e) {
+                method = LinkProperties.class
+                        .getDeclaredMethod(methodName);
+            }
             Pine.hook(method, new MethodHook() {
                 @Override
                 public void afterCall(Pine.CallFrame callFrame) {
@@ -317,11 +411,17 @@ public final class Patch111NetworkCallbackHook {
                             return;
                         }
                         Object fake = value.get(callFrame.getResult());
-                        if (fake != null) {
+                        if (fake == NULL_RESULT) {
+                            callFrame.setResult(null);
+                            HookAudit.recordPine(
+                                    "Pine.LinkProperties." + methodName,
+                                    linkLabel(methodName), "null");
+                        } else if (fake != null) {
                             callFrame.setResult(fake);
                             HookAudit.recordPine(
                                     "Pine.LinkProperties." + methodName,
-                                    "PROFILE", String.valueOf(fake));
+                                    linkLabel(methodName),
+                                    linkValuePreview(methodName, fake));
                         }
                     } catch (Throwable ignored) {
                         // Fail-open: the real result stands.

@@ -22,6 +22,8 @@ import top.niunaijun.blackbox.entity.location.BLocation;
 import top.niunaijun.blackbox.fake.frameworks.BLocationManager;
 import top.niunaijun.blackbox.fake.hook.BinderInvocationStub;
 import top.niunaijun.blackbox.fake.hook.MethodHook;
+import top.niunaijun.blackbox.fake.hook.Patch125Marker;
+import top.niunaijun.blackbox.fake.hook.ProxyMethods;
 import top.niunaijun.blackbox.fake.hook.ProxyMethod;
 import top.niunaijun.blackbox.utils.MethodParameterUtils;
 
@@ -116,13 +118,115 @@ public class ILocationManagerProxy extends BinderInvocationStub {
         return null;
     }
 
-    @ProxyMethod("registerGnssStatusCallback")
-    public static class RegisterGnssStatusCallback extends MethodHook {
+    // Patch 125: GNSS gate. Fake location OFF delegates every
+    // GNSS registration to the real service, exactly like a
+    // real phone. The old status hook swallowed registration
+    // even with fake off, so a real location app never got
+    // satellite status. Fake location ON swallows measurements,
+    // navigation message, NMEA and status registration, because
+    // real satellite data would contradict the fake position
+    // and name the real sky. Unregister follows the same gate:
+    // with fake on nothing was ever registered with the real
+    // service, so unregister is swallowed too instead of
+    // touching a registration that does not exist there.
+    // Return values follow the AIDL return type of the method
+    // that actually arrived, read from the method itself, so a
+    // boolean registration answers true, a void unregister
+    // answers nothing and no shape is guessed per version.
+    private static Object gnssSwallow(Method method, String what) {
+        Class<?> type = method.getReturnType();
+        Patch125Marker.mark("Gnss.swallowFakeOn", "FAKE",
+                what + " return=" + type.getSimpleName());
+        if (type == boolean.class) {
+            return Boolean.TRUE;
+        }
+        if (type == int.class) {
+            return Integer.valueOf(0);
+        }
+        if (type == long.class) {
+            return Long.valueOf(0L);
+        }
+        return null;
+    }
+
+    private static Object gnssGate(
+            Object who, Method method, Object[] args) throws Throwable {
+        if (!BLocationManager.isFakeLocationEnable()) {
+            Patch125Marker.mark("Gnss.delegateFakeOff", "REAL",
+                    method.getName());
+            return method.invoke(who, args);
+        }
+        return gnssSwallow(method, method.getName());
+    }
+
+    @ProxyMethods({
+            "registerGnssStatusCallback",
+            "unregisterGnssStatusCallback",
+            "registerGnssMeasurementsCallback",
+            "registerGnssMeasurementsCallbackWithAttributionTag",
+            "unregisterGnssMeasurementsCallback",
+            "addGnssMeasurementsListener",
+            "removeGnssMeasurementsListener",
+            "registerGnssNavigationMessageCallback",
+            "unregisterGnssNavigationMessageCallback",
+            "addGnssNavigationMessageListener",
+            "removeGnssNavigationMessageListener",
+            "registerGnssNmeaCallback",
+            "unregisterGnssNmeaCallback",
+            "addGpsStatusListener",
+            "registerGnssAntennaInfoListener",
+            "unregisterGnssAntennaInfoListener"
+    })
+    public static class GnssGate extends MethodHook {
 
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            // todo
-            return true;
+            return gnssGate(who, method, args);
+        }
+    }
+
+    @ProxyMethods({
+            "getGnssYearOfHardware",
+            "getGnssCapabilities"
+    })
+    public static class GnssYearCapabilities extends MethodHook {
+
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            if (!BLocationManager.isFakeLocationEnable()) {
+                Patch125Marker.mark("Gnss.delegateFakeOff", "REAL",
+                        method.getName());
+                return method.invoke(who, args);
+            }
+            Class<?> type = method.getReturnType();
+            if (type == int.class || type == long.class) {
+                Patch125Marker.mark("Gnss.yearFakeOn", "FAKE",
+                        method.getName() + " zero");
+                return type == int.class
+                        ? Integer.valueOf(0) : Long.valueOf(0L);
+            }
+            // Capabilities object shape: try an empty builder
+            // result by reflection, else null, the documented
+            // no capabilities answer on older shapes.
+            Object empty = emptyGnssCapabilities(type);
+            Patch125Marker.mark("Gnss.capabilitiesFakeOn", "FAKE",
+                    method.getName() + (empty == null
+                            ? " null" : " empty"));
+            return empty;
+        }
+
+        private static Object emptyGnssCapabilities(Class<?> type) {
+            try {
+                Class<?> builderClass = Class.forName(
+                        type.getName() + "$Builder");
+                Object builder = builderClass
+                        .getDeclaredConstructor().newInstance();
+                Method build = builderClass.getMethod("build");
+                Object result = build.invoke(builder);
+                return type.isInstance(result) ? result : null;
+            } catch (Throwable ignored) {
+                return null;
+            }
         }
     }
 
@@ -262,8 +366,10 @@ public class ILocationManagerProxy extends BinderInvocationStub {
 
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            // todo
-            return 0;
+            // Patch 125: same GNSS gate as registration. Fake
+            // off delegates, fake on swallows with the AIDL
+            // return shape of the method that arrived.
+            return gnssGate(who, method, args);
         }
     }
 

@@ -109,6 +109,8 @@ import top.niunaijun.blackbox.fake.hook.WebViewUserAgentHook;
 import top.niunaijun.blackbox.fake.hook.Patch110IdentityHook;
 import top.niunaijun.blackbox.fake.hook.Patch124ChromiumPackageHook;
 import top.niunaijun.blackbox.fake.hook.Patch111NetworkCallbackHook;
+import top.niunaijun.blackbox.fake.hook.Patch125BatteryRamHook;
+import top.niunaijun.blackbox.fake.hook.Patch125TelephonyGetterHook;
 import top.niunaijun.blackbox.fake.service.HCallbackProxy;
 import top.niunaijun.blackbox.hotfix.HotfixManager;
 import top.niunaijun.blackbox.xposed.LibXposedLoader;
@@ -863,6 +865,26 @@ public class BActivityThread extends IBActivityThread.Stub {
             HookHealth.recordFailed(
                     "fake.Patch111NetworkCallbackHook.install", e);
         }
+        // Patch 125: telephony getter scrub plus battery and RAM
+        // consistency. Hooks only; values resolve at call time
+        // and every inner hook installs or skips on its own, so
+        // a failure here cannot break bind, login or calls.
+        try {
+            Patch125TelephonyGetterHook.install();
+            HookHealth.recordOk("fake.Patch125TelephonyGetterHook.install",
+                    "install() returned");
+        } catch (Throwable e) {
+            HookHealth.recordFailed(
+                    "fake.Patch125TelephonyGetterHook.install", e);
+        }
+        try {
+            Patch125BatteryRamHook.install();
+            HookHealth.recordOk("fake.Patch125BatteryRamHook.install",
+                    "install() returned");
+        } catch (Throwable e) {
+            HookHealth.recordFailed(
+                    "fake.Patch125BatteryRamHook.install", e);
+        }
 
         Patch117Watchdog.mark("hooks-installed");
         AppBindData bindData = new AppBindData();
@@ -1607,8 +1629,8 @@ public class BActivityThread extends IBActivityThread.Stub {
             // this row only says the hook resolves at call time.
             HookHealth.recordOk("fake.GaidId",
                     "GAID resolves at call time (stored profile value when present, else P71 derivation)");
-            LiveTrace.record("Patch71.Gaid", "BY_DESIGN",
-                    "installed (call-time resolution)", true, "ok");
+            LiveTrace.record("Patch71.Gaid", "UNVERIFIED",
+                    "installed (call-time resolution, install UNVERIFIED until first serve)", true, "ok");
         } catch (ClassNotFoundException e) {
             HookHealth.recordSkipped("fake.GaidHook",
                     "AdvertisingIdClient not found in this app (no GMS AdvertisingIdClient bundled): "
@@ -1683,7 +1705,7 @@ public class BActivityThread extends IBActivityThread.Stub {
                             + (stored ? "stored profile value (regenerable from the profile screen)"
                                     : "P71 derivation (no stored value)")
                             + " gaid=" + gaid);
-            LiveTrace.record("Patch71.Gaid", "BY_DESIGN",
+            LiveTrace.record("Patch71.Gaid", "PROFILE",
                     "served gaid=" + gaid, true, "ok");
         } catch (Throwable ignored) {
         }
@@ -1795,8 +1817,8 @@ public class BActivityThread extends IBActivityThread.Stub {
             // this row only says the hook resolves at call time.
             HookHealth.recordOk("fake.FirebaseId",
                     "FID resolves at call time (stored profile value when present, else P72 derivation)");
-            LiveTrace.record("Patch72.Firebase", "BY_DESIGN",
-                    "installed (call-time resolution)", true, "ok");
+            LiveTrace.record("Patch72.Firebase", "UNVERIFIED",
+                    "installed (call-time resolution, install UNVERIFIED until first serve)", true, "ok");
         } catch (ClassNotFoundException e) {
             HookHealth.recordSkipped("fake.FirebaseHook",
                     "FirebaseInstallations not found in this app (no Firebase Installations bundled): "
@@ -1834,8 +1856,8 @@ public class BActivityThread extends IBActivityThread.Stub {
             HookHealth.recordOk("fake.FirebaseIidHook",
                     "Pine hook installed on FirebaseInstanceId.getId "
                             + "(FID resolves at call time from the loaded profile, Firebase never called)");
-            LiveTrace.record("Patch72.FirebaseIid", "BY_DESIGN",
-                    "installed (call-time resolution)", true, "ok");
+            LiveTrace.record("Patch72.FirebaseIid", "UNVERIFIED",
+                    "installed (call-time resolution, install UNVERIFIED until first serve)", true, "ok");
         } catch (ClassNotFoundException e) {
             HookHealth.recordSkipped("fake.FirebaseIidHook",
                     "FirebaseInstanceId not found in this app (no legacy firebase-iid bundled): "
@@ -1991,7 +2013,7 @@ public class BActivityThread extends IBActivityThread.Stub {
                             + (stored ? "stored profile value (regenerable from the profile screen)"
                                     : "P72 derivation (no stored value)")
                             + " fid=" + fidPreview);
-            LiveTrace.record("Patch72.Firebase", "BY_DESIGN",
+            LiveTrace.record("Patch72.Firebase", "PROFILE",
                     "served fid=" + fidPreview, true, "ok");
         } catch (Throwable ignored) {
         }
@@ -4940,6 +4962,12 @@ public class BActivityThread extends IBActivityThread.Stub {
                         + fields[j]);
                 keys.add("ro." + partitions[i]
                         + ".product." + fields[j]);
+                // Patch 125: attestation variants, base shape per
+                // partition plus both partition shapes.
+                keys.add("ro.product." + partitions[i] + "."
+                        + fields[j] + "_for_attestation");
+                keys.add("ro." + partitions[i]
+                        + ".product." + fields[j] + "_for_attestation");
             }
             keys.add("ro." + partitions[i] + ".build.fingerprint");
             keys.add("ro." + partitions[i]
@@ -4954,6 +4982,19 @@ public class BActivityThread extends IBActivityThread.Stub {
             keys.add("ro." + partitions[i] + ".build.tags");
             keys.add("ro." + partitions[i] + ".build.type");
         }
+        // Patch 125: base attestation identity keys. These are
+        // the keys key attestation and integrity readers check,
+        // so they must report the same profile values as the
+        // plain ro.product keys, never the real phone values.
+        for (int j = 0; j < fields.length; j++) {
+            keys.add("ro.product." + fields[j] + "_for_attestation");
+        }
+        // Patch 125: ro.build.product is the same product name
+        // value as ro.product.name, a trivial safe mapping.
+        // SKU keys are deliberately not added: there is no
+        // profile SKU source, and inventing one could break
+        // framework feature decisions.
+        keys.add("ro.build.product");
         keys.add("ro.soc.model");
         keys.add("ro.soc.manufacturer");
         keys.add("ro.board.platform");
@@ -5105,6 +5146,35 @@ public class BActivityThread extends IBActivityThread.Stub {
         }
         if ("ro.soc.manufacturer".equals(key)) {
             return VirtualUserSettings.effectiveSocManufacturer();
+        }
+        // Patch 125: attestation suffix resolves before the
+        // plain field suffix checks below, because a key such
+        // as ro.product.model_for_attestation does not end with
+        // the plain suffix and would otherwise fall through to
+        // the real value. The field part maps to the same
+        // profile getter as the plain key.
+        if (key.endsWith("_for_attestation")) {
+            String base = key.substring(0,
+                    key.length() - "_for_attestation".length());
+            if (base.endsWith(".model")) {
+                return VirtualUserSettings.effectiveModel();
+            }
+            if (base.endsWith(".brand")) {
+                return VirtualUserSettings.effectiveBrand();
+            }
+            if (base.endsWith(".device")) {
+                return VirtualUserSettings.effectiveDevice();
+            }
+            if (base.endsWith(".manufacturer")) {
+                return VirtualUserSettings.effectiveManufacturer();
+            }
+            if (base.endsWith(".name")) {
+                return VirtualUserSettings.effectiveProductName();
+            }
+            return null;
+        }
+        if ("ro.build.product".equals(key)) {
+            return VirtualUserSettings.effectiveProductName();
         }
         // Partition product identity by field suffix.
         if (key.endsWith(".model")) {
@@ -5400,7 +5470,7 @@ public class BActivityThread extends IBActivityThread.Stub {
             // BY_DESIGN is the file's existing skip source (see the
             // Xposed.Scope.skip line): the phone genuinely has no
             // readable cpuinfo, so conjuring a fake would be worse.
-            HookAudit.recordPine("IOCore.addRedirect(/proc/cpuinfo)", "BY_DESIGN",
+            HookAudit.recordPine("IOCore.addRedirect(/proc/cpuinfo)", "REAL",
                     "real /proc/cpuinfo unreadable or empty — no redirect installed");
             return;
         }
@@ -5455,7 +5525,7 @@ public class BActivityThread extends IBActivityThread.Stub {
             String kernel = VirtualUserSettings.effectiveKernelVersion();
             if (kernel == null || kernel.isEmpty()) {
                 // Patch 39: record the skip (see redirectProcCpuinfo).
-                HookAudit.recordPine("IOCore.addRedirect(/proc/version)", "BY_DESIGN",
+                HookAudit.recordPine("IOCore.addRedirect(/proc/version)", "REAL",
                         "real /proc/version unreadable and no kernel for this model — no redirect installed");
                 return;
             }
@@ -5476,7 +5546,7 @@ public class BActivityThread extends IBActivityThread.Stub {
             String kernel = VirtualUserSettings.effectiveKernelVersion();
             if (kernel == null || kernel.isEmpty()) {
                 // Patch 39: record the skip (see redirectProcCpuinfo).
-                HookAudit.recordPine("IOCore.addRedirect(/proc/version)", "BY_DESIGN",
+                HookAudit.recordPine("IOCore.addRedirect(/proc/version)", "REAL",
                         "unexpected /proc/version format (no 'Linux version ' prefix) and no kernel for this model — no redirect installed");
                 return;
             }
@@ -5515,7 +5585,7 @@ public class BActivityThread extends IBActivityThread.Stub {
     private void redirectProcMeminfo(int userId) throws Throwable {
         int totalMB = VirtualUserSettings.effectiveTotalRamMB();
         if (totalMB <= 0) {
-            HookAudit.recordPine("IOCore.addRedirect(/proc/meminfo)", "BY_DESIGN",
+            HookAudit.recordPine("IOCore.addRedirect(/proc/meminfo)", "REAL",
                     "no RAM for this model — no redirect installed");
             return;
         }
@@ -5594,7 +5664,7 @@ public class BActivityThread extends IBActivityThread.Stub {
     private void redirectProcNetTcp(int userId) throws Throwable {
         String localIp = VirtualUserSettings.effectiveLocalIp();
         if (localIp == null || localIp.isEmpty()) {
-            HookAudit.recordPine("IOCore.addRedirect(/proc/net/tcp)", "BY_DESIGN",
+            HookAudit.recordPine("IOCore.addRedirect(/proc/net/tcp)", "REAL",
                     "no profile local IP — no redirect installed");
             return;
         }
@@ -5674,7 +5744,7 @@ public class BActivityThread extends IBActivityThread.Stub {
     private void redirectSystemBuildProp(int userId) throws Throwable {
         String fingerprint = VirtualUserSettings.effectiveFingerprint();
         if (fingerprint == null || fingerprint.isEmpty()) {
-            HookAudit.recordPine("IOCore.addRedirect(/system/build.prop)", "BY_DESIGN",
+            HookAudit.recordPine("IOCore.addRedirect(/system/build.prop)", "REAL",
                     "no fingerprint for this profile — no redirect installed");
             return;
         }
@@ -5774,7 +5844,7 @@ public class BActivityThread extends IBActivityThread.Stub {
         int count = VirtualUserSettings.effectiveCpuCount();
         int minFreq = VirtualUserSettings.effectiveCpuMinFreqKHz();
         if (count <= 0 || minFreq < 0) {
-            HookAudit.recordPine("IOCore.addRedirect(/sys/devices/system/cpu/cpu*/cpufreq/*)", "BY_DESIGN",
+            HookAudit.recordPine("IOCore.addRedirect(/sys/devices/system/cpu/cpu*/cpufreq/*)", "REAL",
                     "no CPU table row for this model — no redirect installed");
             return;
         }

@@ -179,30 +179,86 @@ public class BPackageManager extends BlackManager<IBPackageManagerService> {
     }
 
     public List<ResolveInfo> queryIntentActivities(Intent intent, int flags, String resolvedType, int userId) {
+        // Patch 125: never null. A dead service or a binder
+        // failure is an empty answer, which every caller already
+        // handles, instead of a null dereference in the guest.
         try {
-            return getService().queryIntentActivities(intent, flags, resolvedType, userId);
+            IBPackageManagerService service = getService();
+            if (service == null) {
+                return Collections.emptyList();
+            }
+            List<ResolveInfo> result =
+                    service.queryIntentActivities(intent, flags, resolvedType, userId);
+            return result == null ? Collections.<ResolveInfo>emptyList() : result;
         } catch (RemoteException e) {
             crash(e);
         }
-        return null;
+        return Collections.emptyList();
+    }
+
+    public List<ResolveInfo> queryIntentServices(Intent intent, int flags, int userId) {
+        // Patch 125: client wrapper for the existing AIDL method,
+        // with the same never null rule as above.
+        try {
+            IBPackageManagerService service = getService();
+            if (service == null) {
+                return Collections.emptyList();
+            }
+            List<ResolveInfo> result =
+                    service.queryIntentServices(intent, flags, userId);
+            return result == null ? Collections.<ResolveInfo>emptyList() : result;
+        } catch (RemoteException e) {
+            crash(e);
+        }
+        return Collections.emptyList();
+    }
+
+    public List<ResolveInfo> queryIntentContentProviders(
+            Intent intent, int flags, String resolvedType, int userId) {
+        // Patch 125: client wrapper for the AIDL method appended
+        // at the end of IBPackageManagerService, never null.
+        try {
+            IBPackageManagerService service = getService();
+            if (service == null) {
+                return Collections.emptyList();
+            }
+            List<ResolveInfo> result = service.queryIntentContentProviders(
+                    intent, flags, resolvedType, userId);
+            return result == null ? Collections.<ResolveInfo>emptyList() : result;
+        } catch (RemoteException e) {
+            crash(e);
+        }
+        return Collections.emptyList();
     }
 
     public List<ResolveInfo> queryBroadcastReceivers(Intent intent, int flags, String resolvedType, int userId) {
         try {
-            return getService().queryBroadcastReceivers(intent, flags, resolvedType, userId);
+            IBPackageManagerService service = getService();
+            if (service == null) {
+                return Collections.emptyList();
+            }
+            List<ResolveInfo> result =
+                    service.queryBroadcastReceivers(intent, flags, resolvedType, userId);
+            return result == null ? Collections.<ResolveInfo>emptyList() : result;
         } catch (RemoteException e) {
             crash(e);
         }
-        return null;
+        return Collections.emptyList();
     }
 
     public List<ProviderInfo> queryContentProviders(String processName, int uid, int flags, int userId) {
         try {
-            return getService().queryContentProviders(processName, uid, flags, userId);
+            IBPackageManagerService service = getService();
+            if (service == null) {
+                return Collections.emptyList();
+            }
+            List<ProviderInfo> result =
+                    service.queryContentProviders(processName, uid, flags, userId);
+            return result == null ? Collections.<ProviderInfo>emptyList() : result;
         } catch (RemoteException e) {
             crash(e);
         }
-        return null;
+        return Collections.emptyList();
     }
 
     public InstallResult installPackageAsUser(String file, InstallOption option, int userId) {

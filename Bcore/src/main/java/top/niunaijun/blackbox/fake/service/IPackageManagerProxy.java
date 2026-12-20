@@ -17,16 +17,19 @@ import java.util.Arrays;
 import java.util.List;
 
 import black.android.app.BRActivityThread;
+import black.android.content.pm.BRParceledListSlice;
 import black.android.app.BRContextImpl;
 import top.niunaijun.blackbox.BlackBoxCore;
 import top.niunaijun.blackbox.app.BActivityThread;
 import top.niunaijun.blackbox.app.FakeSystemPackages;
 import top.niunaijun.blackbox.app.HookAudit;
 import top.niunaijun.blackbox.app.Patch122PathHide;
+import top.niunaijun.blackbox.core.GmsCore;
 import top.niunaijun.blackbox.core.env.AppSystemEnv;
 import top.niunaijun.blackbox.fake.hook.BinderInvocationStub;
 import top.niunaijun.blackbox.fake.hook.MethodHook;
 import top.niunaijun.blackbox.fake.hook.Patch124ChromiumPackageHook;
+import top.niunaijun.blackbox.fake.hook.Patch125Marker;
 import top.niunaijun.blackbox.fake.hook.ProxyMethod;
 import top.niunaijun.blackbox.fake.service.base.PkgMethodProxy;
 import top.niunaijun.blackbox.fake.service.base.ValueMethodProxy;
@@ -1073,6 +1076,474 @@ public class IPackageManagerProxy extends BinderInvocationStub {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             return PackageManager.COMPONENT_ENABLED_STATE_DEFAULT;
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Patch 125 item A: queryIntentActivities, queryIntentServices
+    // and queryIntentContentProviders.
+    //
+    // Before this patch none of the three had a proxy hook, so a
+    // clone query fell through to the real host PackageManager
+    // and listed every app installed on the phone. The rules now:
+    // pre bind passes through untouched, because framework bind
+    // itself queries and there is no guest code to hide from yet.
+    // An explicit target answers from the virtual list when the
+    // target is a clone, from the host only when the target is
+    // on the existing allow list (host pass through packages,
+    // open system packages, WebView providers and GMS ish
+    // packages), and an empty list otherwise, which also hides
+    // the host package itself. A MAIN LAUNCHER implicit query
+    // answers virtual only, so the launcher list is the clone
+    // list. Any other implicit query merges the virtual list
+    // with host SYSTEM handlers only, so browser, dialer,
+    // documents and share targets keep working while user apps
+    // stay hidden. The answer is never null.
+    //
+    // The asBinder change considered for this item is NOT done:
+    // swapping the binder identity risks parcel and death
+    // recipient mismatches for no proven gain.
+    // ------------------------------------------------------------------
+
+    private static boolean patch125IsInit() {
+        try {
+            return BActivityThread.currentActivityThread().isInit();
+        } catch (Throwable e) {
+            Patch125Marker.mark("Query.isInitFail", "REAL",
+                    e.getClass().getSimpleName()
+                            + " pass through for bind safety");
+            return false;
+        }
+    }
+
+    private static String patch125TargetPackage(Intent intent) {
+        String target = getTargetPackage(intent);
+        if (target == null && intent != null
+                && intent.getSelector() != null) {
+            target = getTargetPackage(intent.getSelector());
+        }
+        return target;
+    }
+
+    private static boolean patch125IsVirtual(String pkg) {
+        try {
+            if (pkg != null && pkg.equals(
+                    Patch124ChromiumPackageHook.safeGuestPackage())) {
+                return true;
+            }
+            return pkg != null && BlackBoxCore.get().isInstalled(
+                    pkg, BActivityThread.getUserId());
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static boolean patch125AllowHost(String pkg) {
+        try {
+            if (pkg == null || pkg.equals(BlackBoxCore.getHostPkg())) {
+                return false;
+            }
+            return AppSystemEnv.isHostPackage(pkg)
+                    || AppSystemEnv.isOpenPackage(pkg)
+                    || AppSystemEnv.isWebViewPackage(pkg)
+                    || GmsCore.isGoogleAppOrService(pkg);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static String patch125ResolvePackage(ResolveInfo info) {
+        try {
+            if (info == null) {
+                return null;
+            }
+            if (info.activityInfo != null) {
+                return info.activityInfo.packageName;
+            }
+            if (info.serviceInfo != null) {
+                return info.serviceInfo.packageName;
+            }
+            if (info.providerInfo != null) {
+                return info.providerInfo.packageName;
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    private static String patch125ResolveKey(ResolveInfo info) {
+        try {
+            String pkg = patch125ResolvePackage(info);
+            String name = null;
+            if (info.activityInfo != null) {
+                name = info.activityInfo.name;
+            } else if (info.serviceInfo != null) {
+                name = info.serviceInfo.name;
+            } else if (info.providerInfo != null) {
+                name = info.providerInfo.name;
+            }
+            return pkg + "/" + name;
+        } catch (Throwable ignored) {
+            return String.valueOf(info);
+        }
+    }
+
+    private static ApplicationInfo patch125ResolveAppInfo(
+            ResolveInfo info) {
+        try {
+            if (info.activityInfo != null) {
+                return info.activityInfo.applicationInfo;
+            }
+            if (info.serviceInfo != null) {
+                return info.serviceInfo.applicationInfo;
+            }
+            if (info.providerInfo != null) {
+                return info.providerInfo.applicationInfo;
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    private static List<ResolveInfo> patch125VirtualList(
+            int kind, Intent intent, int flags, String resolvedType) {
+        try {
+            List<ResolveInfo> result;
+            int userId = BActivityThread.getUserId();
+            if (kind == 1) {
+                result = BlackBoxCore.getBPackageManager()
+                        .queryIntentServices(intent, flags, userId);
+            } else if (kind == 2) {
+                result = BlackBoxCore.getBPackageManager()
+                        .queryIntentContentProviders(
+                                intent, flags, resolvedType, userId);
+            } else {
+                result = BlackBoxCore.getBPackageManager()
+                        .queryIntentActivities(
+                                intent, flags, resolvedType, userId);
+            }
+            return result == null
+                    ? new ArrayList<ResolveInfo>() : result;
+        } catch (Throwable e) {
+            Patch125Marker.mark("Query.virtualFail", "EMPTY",
+                    "kind=" + kind + " " + e.getClass().getSimpleName());
+            return new ArrayList<ResolveInfo>();
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<ResolveInfo> patch125HostList(
+            Object who, Method method, Object[] args) {
+        try {
+            Object result = method.invoke(who, args);
+            if (result instanceof List) {
+                return (List<ResolveInfo>) result;
+            }
+            if (result != null
+                    && ParceledListSliceCompat.isParceledListSlice(result)) {
+                List<?> list = BRParceledListSlice.get(result).getList();
+                List<ResolveInfo> out = new ArrayList<ResolveInfo>();
+                if (list != null) {
+                    for (Object item : list) {
+                        if (item instanceof ResolveInfo) {
+                            out.add((ResolveInfo) item);
+                        }
+                    }
+                }
+                return out;
+            }
+        } catch (Throwable e) {
+            Patch125Marker.mark("Query.hostFail", "EMPTY",
+                    method.getName() + " "
+                            + e.getClass().getSimpleName());
+        }
+        return new ArrayList<ResolveInfo>();
+    }
+
+    private static Object patch125Wrap(
+            Method method, List<ResolveInfo> list) {
+        List<ResolveInfo> safe = list == null
+                ? new ArrayList<ResolveInfo>() : list;
+        for (ResolveInfo info : safe) {
+            try {
+                Patch122PathHide.hideResolveInfo(info);
+            } catch (Throwable ignored) {
+            }
+        }
+        try {
+            if (method != null && List.class.isAssignableFrom(
+                    method.getReturnType())) {
+                return safe;
+            }
+            return ParceledListSliceCompat.create(safe);
+        } catch (Throwable e) {
+            Patch125Marker.mark("Query.wrapFail", "EMPTY",
+                    e.getClass().getSimpleName());
+            try {
+                return ParceledListSliceCompat.create(
+                        new ArrayList<ResolveInfo>());
+            } catch (Throwable ignored) {
+                return new ArrayList<ResolveInfo>();
+            }
+        }
+    }
+
+    private static Object patch125Query(
+            Object who, Method method, Object[] args, int kind) {
+        String kindName = kind == 1 ? "services"
+                : kind == 2 ? "providers" : "activities";
+        try {
+            Intent intent = null;
+            String resolvedType = null;
+            int flags = 0;
+            boolean flagsSeen = false;
+            if (args != null) {
+                for (Object arg : args) {
+                    if (intent == null && arg instanceof Intent) {
+                        intent = (Intent) arg;
+                    } else if (resolvedType == null
+                            && arg instanceof String) {
+                        resolvedType = (String) arg;
+                    } else if (!flagsSeen && arg instanceof Number) {
+                        flags = ((Number) arg).intValue();
+                        flagsSeen = true;
+                    }
+                }
+            }
+            if (intent == null) {
+                return patch125Wrap(method, new ArrayList<ResolveInfo>());
+            }
+            if (!patch125IsInit()) {
+                // Pre bind pass through, exactly as before.
+                try {
+                    Object real = method.invoke(who, args);
+                    Patch125Marker.mark("Query.preBind", "REAL",
+                            kindName);
+                    return real == null
+                            ? patch125Wrap(method,
+                                    new ArrayList<ResolveInfo>())
+                            : real;
+                } catch (Throwable e) {
+                    Patch125Marker.mark("Query.preBindFail", "EMPTY",
+                            kindName + " "
+                                    + e.getClass().getSimpleName());
+                    return patch125Wrap(method,
+                            new ArrayList<ResolveInfo>());
+                }
+            }
+            String target = patch125TargetPackage(intent);
+            if (target != null) {
+                if (patch125IsVirtual(target)) {
+                    List<ResolveInfo> virtual = patch125VirtualList(
+                            kind, intent, flags, resolvedType);
+                    List<ResolveInfo> out = new ArrayList<ResolveInfo>();
+                    for (ResolveInfo info : virtual) {
+                        if (target.equals(patch125ResolvePackage(info))) {
+                            out.add(info);
+                        }
+                    }
+                    Patch125Marker.mark("Query.explicitVirtual",
+                            "PROFILE", kindName + " target=" + target
+                                    + " n=" + out.size());
+                    return patch125Wrap(method, out);
+                }
+                if (patch125AllowHost(target)) {
+                    List<ResolveInfo> host =
+                            patch125HostList(who, method, args);
+                    List<ResolveInfo> out = new ArrayList<ResolveInfo>();
+                    for (ResolveInfo info : host) {
+                        if (target.equals(patch125ResolvePackage(info))) {
+                            out.add(info);
+                        }
+                    }
+                    Patch125Marker.mark("Query.explicitHostAllow",
+                            "BY_DESIGN", kindName + " target=" + target
+                                    + " n=" + out.size());
+                    return patch125Wrap(method, out);
+                }
+                Patch125Marker.mark("Query.explicitDeny", "FAKE",
+                        kindName + " target=" + target);
+                return patch125Wrap(method, new ArrayList<ResolveInfo>());
+            }
+            Intent effective = intent.getSelector() != null
+                    ? intent.getSelector() : intent;
+            boolean mainLauncher = Intent.ACTION_MAIN.equals(
+                    effective.getAction())
+                    && effective.hasCategory(Intent.CATEGORY_LAUNCHER);
+            List<ResolveInfo> virtual = patch125VirtualList(
+                    kind, intent, flags, resolvedType);
+            if (mainLauncher) {
+                Patch125Marker.mark("Query.mainLauncherVirtual",
+                        "PROFILE", kindName + " n=" + virtual.size());
+                return patch125Wrap(method, virtual);
+            }
+            List<ResolveInfo> out = new ArrayList<ResolveInfo>(virtual);
+            java.util.HashSet<String> seen =
+                    new java.util.HashSet<String>();
+            for (ResolveInfo info : virtual) {
+                seen.add(patch125ResolveKey(info));
+            }
+            int hostAdded = 0;
+            int hostHidden = 0;
+            for (ResolveInfo info : patch125HostList(who, method, args)) {
+                String pkg = patch125ResolvePackage(info);
+                ApplicationInfo appInfo = patch125ResolveAppInfo(info);
+                boolean system = appInfo != null && (appInfo.flags
+                        & (ApplicationInfo.FLAG_SYSTEM
+                                | ApplicationInfo
+                                        .FLAG_UPDATED_SYSTEM_APP)) != 0;
+                if (!system || pkg == null
+                        || pkg.equals(BlackBoxCore.getHostPkg())
+                        || GmsCore.isGoogleAppOrService(pkg)
+                        || seen.contains(patch125ResolveKey(info))) {
+                    hostHidden++;
+                    continue;
+                }
+                seen.add(patch125ResolveKey(info));
+                out.add(info);
+                hostAdded++;
+            }
+            Patch125Marker.mark("Query.implicitMerge", "BY_DESIGN",
+                    kindName + " virtual=" + virtual.size()
+                            + " hostSystem=" + hostAdded
+                            + " hostHidden=" + hostHidden);
+            return patch125Wrap(method, out);
+        } catch (Throwable e) {
+            // Never throw to the dispatcher, whose fallback would
+            // run the real host query and list user apps.
+            Patch125Marker.mark("Query.failClosed", "EMPTY",
+                    kindName + " " + e.getClass().getSimpleName());
+            return patch125Wrap(method, new ArrayList<ResolveInfo>());
+        }
+    }
+
+    @ProxyMethod("queryIntentActivities")
+    public static class QueryIntentActivities extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args)
+                throws Throwable {
+            return patch125Query(who, method, args, 0);
+        }
+    }
+
+    @ProxyMethod("queryIntentServices")
+    public static class QueryIntentServices extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args)
+                throws Throwable {
+            return patch125Query(who, method, args, 1);
+        }
+    }
+
+    @ProxyMethod("queryIntentContentProviders")
+    public static class QueryIntentContentProviders extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args)
+                throws Throwable {
+            return patch125Query(who, method, args, 2);
+        }
+    }
+
+    // Patch 125: raw transact guard, this proxy only. A caller
+    // that takes the package binder from ServiceManager and
+    // transacts a queryIntent code directly bypasses the method
+    // hooks above. Post bind such a call answers an empty
+    // ParceledListSlice. Transaction codes are read by
+    // reflection from the stub class, never hard coded, because
+    // they move between Android releases. An unknown code, a
+    // pre bind call and any failure in building the empty reply
+    // fall through to the real binder, with a marker.
+    private static volatile int[] sPatch125QueryCodes;
+
+    private static int[] patch125QueryCodes() {
+        int[] codes = sPatch125QueryCodes;
+        if (codes != null) {
+            return codes;
+        }
+        synchronized (IPackageManagerProxy.class) {
+            if (sPatch125QueryCodes != null) {
+                return sPatch125QueryCodes;
+            }
+            String[] names = new String[]{
+                    "TRANSACTION_queryIntentActivities",
+                    "TRANSACTION_queryIntentServices",
+                    "TRANSACTION_queryIntentContentProviders",
+                    "TRANSACTION_queryIntentReceivers",
+            };
+            int[] found = new int[names.length];
+            for (int i = 0; i < names.length; i++) {
+                found[i] = -1;
+                try {
+                    Class<?> stub = Class.forName(
+                            "android.content.pm.IPackageManager$Stub");
+                    java.lang.reflect.Field field =
+                            stub.getDeclaredField(names[i]);
+                    field.setAccessible(true);
+                    found[i] = field.getInt(null);
+                } catch (Throwable e) {
+                    Patch125Marker.mark("Query.transactCodeSkip",
+                            "REAL", names[i] + " "
+                                    + e.getClass().getSimpleName());
+                }
+            }
+            sPatch125QueryCodes = found;
+            return found;
+        }
+    }
+
+    @Override
+    public boolean transact(int code, android.os.Parcel data,
+            android.os.Parcel reply, int flags)
+            throws android.os.RemoteException {
+        boolean isQuery = false;
+        try {
+            for (int queryCode : patch125QueryCodes()) {
+                if (queryCode >= 0 && queryCode == code) {
+                    isQuery = true;
+                    break;
+                }
+            }
+        } catch (Throwable ignored) {
+            isQuery = false;
+        }
+        if (!isQuery || !patch125IsInit()) {
+            return super.transact(code, data, reply, flags);
+        }
+        try {
+            Object slice = ParceledListSliceCompat.create(
+                    new ArrayList<ResolveInfo>());
+            if (slice == null) {
+                throw new IllegalStateException("empty slice null");
+            }
+            if (reply != null) {
+                reply.writeNoException();
+                // AIDL reply shape for a ParceledListSlice return:
+                // exception header, then a presence int (1 = a
+                // slice follows), then the slice itself. Without
+                // the int the caller reads the slice header as
+                // the presence flag and misparses the reply.
+                reply.writeInt(1);
+                Method write = slice.getClass().getDeclaredMethod(
+                        "writeToParcel", android.os.Parcel.class,
+                        int.class);
+                write.setAccessible(true);
+                write.invoke(slice, reply, 0);
+            }
+            Patch125Marker.mark("Query.rawTransactDeny", "FAKE",
+                    "code=" + code);
+            return true;
+        } catch (Throwable e) {
+            try {
+                if (reply != null) {
+                    reply.setDataSize(0);
+                    reply.setDataPosition(0);
+                }
+            } catch (Throwable ignored) {
+            }
+            Patch125Marker.mark("Query.rawTransactFailOpen", "REAL",
+                    "code=" + code + " "
+                            + e.getClass().getSimpleName());
+            return super.transact(code, data, reply, flags);
         }
     }
 }

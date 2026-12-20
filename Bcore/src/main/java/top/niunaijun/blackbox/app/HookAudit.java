@@ -4,6 +4,9 @@ import android.content.Context;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInfo;
 import android.content.pm.Signature;
+import android.net.DhcpInfo;
+import android.net.LinkAddress;
+import android.net.LinkProperties;
 
 import java.io.BufferedWriter;
 import java.io.File;
@@ -80,7 +83,8 @@ public class HookAudit {
             "# HookAudit — one line per first-seen / source-changed identity-API call.\n"
             + "# Columns: HH:MM:SS | user=<id> | pkg=<package> | api=<proxy>.<method> | source=<SOURCE> | value=<preview>\n"
             + "# Sources: PROFILE = matches the profile fake, FAKE = fixed/empty fake, REAL = real phone value leaked,\n"
-            + "#          EMPTY = null result, BY_DESIGN = passes through by design, ERROR = hook threw.";
+            + "#          EMPTY = null result, BY_DESIGN = passes through or mixed by design, ERROR = hook threw,\n"
+            + "#          UNVERIFIED = install only, no served value proven yet.";
 
     /** Method names the dispatcher matches (Method.getName() / @ProxyMethod values). */
     private static final Set<String> WATCHED = new HashSet<String>();
@@ -365,9 +369,9 @@ public class HookAudit {
             if (method == null || !isWatched(method)) {
                 return;
             }
-            String source = classify(method, matched, result, error);
+            String source = classify(method, matched, result, error, context);
             String api = (proxy == null ? "?" : proxy) + "." + method;
-            String value = preview(result);
+            String value = preview(method, result);
             if (context != null && context.length() > 0) {
                 value = context + " | " + value;
             }
@@ -434,7 +438,7 @@ public class HookAudit {
     // Classification
     // ------------------------------------------------------------------
 
-    private static String classify(String method, boolean matched, Object result, Throwable error) {
+    private static String classify(String method, boolean matched, Object result, Throwable error, String context) {
         try {
             // 1. Hook threw.
             if (error != null) {
@@ -473,6 +477,20 @@ public class HookAudit {
                     && result instanceof Number
                     && ((Number) result).intValue() == 5) {
                 return "PROFILE";
+            }
+            // 5d. Patch 125: LinkProperties and DhcpInfo are
+            // mixed by design, profile IP and gateway with real
+            // DNS servers kept for working resolution. Calling
+            // that PROFILE hid the real DNS, so a profile IP
+            // match reads BY_DESIGN and anything else, a real
+            // leak shape, reads REAL. The check reads fields
+            // and the call context only, never the served
+            // object getters, so classification cannot recurse
+            // into the Patch 111 getter hooks.
+            if ("getLinkProperties".equals(method)
+                    || "getDhcpInfo".equals(method)) {
+                return mixedNetworkMatchesProfile(method, result, context)
+                        ? "BY_DESIGN" : "REAL";
             }
             // 6. Matches the expected profile fake for this method.
             if (matchesProfile(method, result)) {
@@ -802,16 +820,18 @@ public class HookAudit {
             // DNS are the profile IP with its last octet replaced by 1,
             // so the profile IP itself is what proves the fake.
             if ("getDhcpInfo".equals(method)) {
-                String ip = VirtualUserSettings.effectiveLocalIp(VirtualUserSettings.getLocalIp());
-                return ip != null && !ip.isEmpty() && s.contains(ip);
+                // Patch 125: classified in classify step 5d by
+                // field read. No toString check here, so the
+                // served object getters are never invoked.
+                return false;
             }
             // Patch 39 — LinkProperties: IConnectivityManagerProxy
             // rewrites the real link addresses to the profile IP, so
             // match the profile local IP inside its toString, same
             // rule as getDhcpInfo above. A real leak still reads REAL.
             if ("getLinkProperties".equals(method)) {
-                String ip = VirtualUserSettings.effectiveLocalIp(VirtualUserSettings.getLocalIp());
-                return ip != null && !ip.isEmpty() && s.contains(ip);
+                // Patch 125: see getDhcpInfo above.
+                return false;
             }
             // Patch 39 — factory MACs: getFactoryMacAddresses returns
             // a String[], whose plain toString is an opaque object
@@ -1087,8 +1107,77 @@ public class HookAudit {
     // Value preview
     // ------------------------------------------------------------------
 
+    /**
+     * Patch 125: profile IP proof for the mixed network
+     * objects, by field and context only. DhcpInfo fields are
+     * public ints. LinkProperties link addresses are read from
+     * the private field by reflection, and the call context IP
+     * token is the fallback. No getter on the served object is
+     * called, so the Patch 111 hooks cannot recurse here.
+     */
+    private static boolean mixedNetworkMatchesProfile(
+            String method, Object result, String context) {
+        try {
+            String ip = VirtualUserSettings.effectiveLocalIp(
+                    VirtualUserSettings.getLocalIp());
+            if (ip == null || ip.isEmpty()) {
+                return false;
+            }
+            if (context != null && context.contains("ip=" + ip)) {
+                return true;
+            }
+            if ("getDhcpInfo".equals(method)
+                    && result instanceof DhcpInfo) {
+                return ((DhcpInfo) result).ipAddress == ipToInt(ip);
+            }
+            if ("getLinkProperties".equals(method)
+                    && result instanceof LinkProperties) {
+                java.lang.reflect.Field field = LinkProperties.class
+                        .getDeclaredField("mLinkAddresses");
+                field.setAccessible(true);
+                Object addresses = field.get(result);
+                if (addresses instanceof java.util.List) {
+                    for (Object item : (java.util.List<?>) addresses) {
+                        if (item instanceof LinkAddress
+                                && ((LinkAddress) item).getAddress() != null
+                                && ip.equals(((LinkAddress) item)
+                                        .getAddress().getHostAddress())) {
+                            return true;
+                        }
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
+    }
+
+    private static int ipToInt(String ip) {
+        try {
+            String[] parts = ip.split("\\.");
+            int value = 0;
+            for (int i = 0; i < parts.length && i < 4; i++) {
+                value |= (Integer.parseInt(parts[i]) & 0xFF) << (8 * i);
+            }
+            return value;
+        } catch (Throwable ignored) {
+            return 0;
+        }
+    }
+
     /** Stringify the result, truncated to 48 chars. */
-    private static String preview(Object result) {
+    private static String preview(String method, Object result) {
+        // Patch 125: never toString the mixed network objects.
+        // Their toString can walk the same getters the hooks
+        // scrub, which is recursion risk for a label only.
+        if ("getLinkProperties".equals(method)) {
+            return result == null ? "null"
+                    : "LinkProperties(profile ip, dns real+gw by design)";
+        }
+        if ("getDhcpInfo".equals(method)) {
+            return result == null ? "null"
+                    : "DhcpInfo(profile ip, dns real+gw by design)";
+        }
         try {
             if (result == null) {
                 return "null";
@@ -1152,7 +1241,12 @@ public class HookAudit {
     private static void maybeWrite(String api, String source, String value, String context) {
         String userId = currentUserId();
         String pkg = currentPackage();
+        // Patch 125: profileLoaded is part of the dedup key, so
+        // an early line written before the profile loaded can
+        // never swallow the first loaded line for the same API,
+        // and markers show both states in order.
         String key = userId + "|" + pkg + "|" + api
+                + "|pl=" + VirtualUserSettings.isProfileLoaded()
                 + "|" + (context == null ? "" : context);
 
         boolean shouldWrite;

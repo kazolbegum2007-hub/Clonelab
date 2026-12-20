@@ -12,6 +12,7 @@ import java.util.Map;
 
 import black.android.content.BRIIntentReceiver;
 import top.niunaijun.blackbox.app.BActivityThread;
+import top.niunaijun.blackbox.fake.hook.Patch125BatteryRamHook;
 import top.niunaijun.blackbox.proxy.record.ProxyBroadcastRecord;
 
 /**
@@ -71,6 +72,12 @@ public class InnerReceiverDelegate extends IIntentReceiver.Stub {
         } else {
             perIntent = intent;
         }
+        // Patch 125: battery broadcasts are delivered on a
+        // scrubbed copy, so the guest never reads the real
+        // level, voltage or temperature and the system intent
+        // object is never mutated. Other broadcasts pass
+        // through exactly as before.
+        perIntent = Patch125BatteryRamHook.scrubBatteryIntent(perIntent);
         IIntentReceiver iIntentReceiver = mIntentReceiver.get();
         if (iIntentReceiver != null) {
             BRIIntentReceiver.get(iIntentReceiver).performReceive(perIntent, resultCode, data, extras, ordered, sticky, sendingUser);

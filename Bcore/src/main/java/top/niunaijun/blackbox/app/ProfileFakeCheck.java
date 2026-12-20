@@ -130,7 +130,7 @@ public final class ProfileFakeCheck {
             out.append("=== PROFILE FAKE CHECK — User ").append(userId).append(" ===\n");
             out.append("Patch 54 self-check, run in the clone process at clone start. ")
                     .append("Each line shows the GENERATED fake value that a reader of that path/package gets — ")
-                    .append("not the install summary. PROFILE = profile fake, SKIPPED = no redirect / no record, ")
+                    .append("not the install summary. PROFILE = profile fake, REAL = no redirect installed so the real file is served, SKIPPED = absent file / no record, ")
                     .append("FAIL = an installed fake file could not be read, REAL = host fall-through (would leak). ")
                     .append("Patch 60: Java IO does NOT bypass the native GOT hook — OsStub sends it through the ")
                     .append("same rule table as native, so file values are read by resolving the ")
@@ -178,7 +178,11 @@ public final class ProfileFakeCheck {
                 resolved = null;
             }
             if (resolved == null || resolved.equals(path)) {
-                out.append("SKIPPED | ").append(path).append(" | no redirect installed\n");
+                // Patch 125: no redirect means a reader gets the
+                // real file, so the honest label is REAL. The
+                // prefix matched absent file case below stays
+                // SKIPPED because nothing real is served there.
+                out.append("REAL | ").append(path).append(" | no redirect installed, real file served\n");
                 return;
             }
             // Patch 59: a prefix rule can resolve a path the loop

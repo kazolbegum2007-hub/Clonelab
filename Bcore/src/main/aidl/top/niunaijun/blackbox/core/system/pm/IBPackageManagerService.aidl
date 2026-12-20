@@ -46,4 +46,7 @@ interface IBPackageManagerService {
     boolean isInstalled(String packageName, int userId);
     List<InstalledPackage> getInstalledPackagesAsUser(int userId);
     String[] getPackagesForUid(int uid, int userId);
+    // Patch 125: appended at the END only, so every existing
+    // transaction code keeps its old value.
+    List<ResolveInfo> queryIntentContentProviders(in Intent intent, int flags, String resolvedType, int userId);
 }

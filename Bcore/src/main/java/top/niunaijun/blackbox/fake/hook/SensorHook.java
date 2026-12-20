@@ -80,7 +80,7 @@ import top.niunaijun.blackbox.utils.Slog;
  * the real sensor of that type when the profile model has it,
  * nothing when it does not. Presence/absence stays correct;
  * only that sensor's name/vendor/range stay real. The fallback
- * path is recorded in HookAudit as FAKE with the type listed,
+ * path is recorded in HookAudit as REAL with the type listed,
  * so the phone test shows exactly which path ran. The hook
  * NEVER crashes the app and NEVER returns an empty list for a
  * model that has a roster (an empty list would be a louder
@@ -230,7 +230,7 @@ public final class SensorHook {
                         } else {
                             HookAudit.recordPine(
                                     "Pine.SensorManager.getSensorList",
-                                    "FAKE",
+                                    "REAL",
                                     "filtered real fallback for types "
                                             + sFallbackTypes
                                             + " (fabrication failed), "
@@ -256,7 +256,7 @@ public final class SensorHook {
      * a Bluetooth heart-rate sensor) would have shown the REAL
      * list. Same afterCall path as {@link #hookGetSensorList}:
      * the fabricated list per profile model, fabrication
-     * failure -&gt; filtered real list recorded FAKE, unknown
+     * failure -&gt; filtered real list recorded REAL, unknown
      * model -&gt; real list recorded REAL, fail-open.
      *
      * Known limit: the fabricated sensors are built by
@@ -306,7 +306,7 @@ public final class SensorHook {
                         } else {
                             HookAudit.recordPine(
                                     "Pine.SensorManager.getDynamicSensorList",
-                                    "FAKE",
+                                    "REAL",
                                     "filtered real fallback for types "
                                             + sFallbackTypes
                                             + " (fabrication failed), "
@@ -404,7 +404,7 @@ public final class SensorHook {
             if (fake != null) {
                 callFrame.setResult(fake);
                 if (sFallbackTypes.contains(Integer.valueOf(type))) {
-                    HookAudit.recordPine(api, "FAKE",
+                    HookAudit.recordPine(api, "REAL",
                             "filtered real fallback for "
                                     + VirtualUserSettings
                                     .sensorTypeShortName(type)
@@ -865,7 +865,7 @@ public final class SensorHook {
                 sRegisterNote.set("wrapped:" + typeName);
                 HookAudit.recordPine(
                         "Pine.SensorManager.registerListener",
-                        fallback ? "FAKE" : "PROFILE",
+                        fallback ? "REAL" : "PROFILE",
                         typeName + " (" + model + ") — values "
                                 + "rewritten (seeded per user)"
                                 + (fallback ? " [filtered real sensor]"

@@ -40,6 +40,7 @@ import top.niunaijun.blackbox.fake.frameworks.BActivityManager;
 import top.niunaijun.blackbox.fake.frameworks.BPackageManager;
 import top.niunaijun.blackbox.fake.hook.ClassInvocationStub;
 import top.niunaijun.blackbox.fake.hook.MethodHook;
+import top.niunaijun.blackbox.fake.hook.Patch125BatteryRamHook;
 import top.niunaijun.blackbox.fake.hook.ProxyMethod;
 import top.niunaijun.blackbox.fake.hook.ScanClass;
 import top.niunaijun.blackbox.fake.service.base.PkgMethodProxy;
@@ -902,7 +903,17 @@ public class IActivityManagerProxy extends ClassInvocationStub {
             if (args[getPermissionIndex()] != null) {
                 args[getPermissionIndex()] = null;
             }
-            return method.invoke(who, args);
+            Object result = method.invoke(who, args);
+            // Patch 125: the sticky intent returned at register
+            // time is how most apps read battery state. Scrub a
+            // copy here; live deliveries are scrubbed in
+            // InnerReceiverDelegate. Non battery sticky intents
+            // return unchanged.
+            if (result instanceof Intent) {
+                return Patch125BatteryRamHook.scrubBatteryIntent(
+                        (Intent) result);
+            }
+            return result;
         }
 
         public int getReceiverIndex() {

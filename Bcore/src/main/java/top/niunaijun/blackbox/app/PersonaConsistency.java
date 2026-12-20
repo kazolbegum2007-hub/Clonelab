@@ -1949,6 +1949,14 @@ public final class PersonaConsistency {
         appendName(unverifiedNames, "GAID");
         out.append("REAL — Public IP: no hook changes the egress IP; real when no proxy/VPN is set (see NOT_DONE). Not measured in Diagnostics — Diagnostics cannot see the server-side IP.\n");
         appendName(realNames, "Public IP");
+        // Patch 125: DNS and routes are mixed by design and
+        // must not hide inside a MATCH count. DNS servers stay
+        // real for working resolution, with the profile gateway
+        // appended after the profile loads. Before load the DNS
+        // list is real only. Route destinations stay real with
+        // a profile gateway.
+        out.append("REAL/BY_DESIGN — DNS: dns=real-early before profile load (REAL), dns=real+gw after load (BY_DESIGN, real servers first, profile gateway appended); routes=real destinations with profile gateway (BY_DESIGN). Never MATCH.\n");
+        appendName(realNames, "DNS real servers");
 
         // ---- UNVERIFIED (never MATCH). ----
         out.append("UNVERIFIED — WebView proxy rule order: the {schemeFilter, url} pair order comes from webkit code reading; no read-back getter exists at the boundary (Patch 31 gap). Only a phone egress-IP test proves it.\n");
@@ -1959,8 +1967,13 @@ public final class PersonaConsistency {
         appendName(unverifiedNames, "/proc+sys redirect install");
 
         // ---- Per-user summary. ----
+        // Patch 125: the count is derived only. Most channels
+        // recompute the same effective getters the hooks use,
+        // so MATCH proves internal agreement, not a clone side
+        // read back and not server acceptance.
+        out.append("Persona summary note: the MATCH count below is a derived-only count (same effective getters, not a clone read-back).\n");
         out.append("Persona: ").append(matchCount).append("/").append(totalCount)
-                .append(" MATCH");
+                .append(" MATCH (derived-only)");
         if (mismatchNames.length() > 0) {
             out.append(" — MISMATCH in: ").append(mismatchNames);
         }
