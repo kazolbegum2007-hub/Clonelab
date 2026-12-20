@@ -15,6 +15,7 @@ import com.clonelab.app.app.AppManager
 import com.clonelab.app.util.AppRestart
 import com.clonelab.app.util.LogcatTee
 import com.clonelab.app.util.MemorySampler
+import com.clonelab.app.data.Patch119AutoClean
 import com.clonelab.app.util.toast
 import com.clonelab.app.view.chook.LibcHookActivity
 import com.clonelab.app.view.gms.GmsManagerActivity
@@ -90,6 +91,26 @@ class SettingFragment : PreferenceFragmentCompat() {
         }
         initGms()
 
+        // Patch 120 manual override buttons.
+        findPreference<Preference>("patch120_manual_quarantine")?.setOnPreferenceClickListener {
+            manualCleanFlow("Manual quarantine (.bak)") { pkg, user ->
+                Patch119AutoClean.manualQuarantine(pkg, user)
+            }
+            true
+        }
+        findPreference<Preference>("patch120_manual_clean")?.setOnPreferenceClickListener {
+            manualCleanFlow("Manual clean") { pkg, user ->
+                Patch119AutoClean.manualClean(pkg, user)
+            }
+            true
+        }
+        findPreference<Preference>("patch120_manual_restore")?.setOnPreferenceClickListener {
+            manualCleanFlow("Restore .bak") { pkg, user ->
+                Patch119AutoClean.manualRestore(pkg, user)
+            }
+            true
+        }
+
         findPreference<Preference>("diagnostic_logs")?.setOnPreferenceClickListener {
             startActivity(Intent(requireActivity(), LogsActivity::class.java))
             true
@@ -144,6 +165,65 @@ class SettingFragment : PreferenceFragmentCompat() {
                 toast(R.string.restart_module)
             }
         }
+    }
+
+    /**
+     * Patch 120: pick profile+app, confirm (Stop clone first),
+     * run on a background thread, toast the result. Manual path
+     * bypasses the auto running-check by user design; data
+     * rules inside Patch119AutoClean still apply.
+     */
+    private fun manualCleanFlow(title: String, action: (String, Int) -> String) {
+        val targets = ArrayList<Pair<Int, String>>()
+        try {
+            val userIds = BlackBoxCore.get().getUsers().map { it.id }.sorted()
+                .takeIf { it.isNotEmpty() } ?: listOf(0)
+            for (userId in userIds) {
+                val installed = try {
+                    BlackBoxCore.getBPackageManager().getInstalledPackagesAsUser(userId)
+                } catch (e: Throwable) {
+                    emptyList()
+                }
+                for (pkg in installed) {
+                    val name = pkg.packageName ?: continue
+                    if (name == "com.google.android.webview") continue
+                    targets.add(Pair(userId, name))
+                }
+            }
+        } catch (e: Throwable) {
+        }
+        if (targets.isEmpty()) {
+            toast("কোনো clone app পাওয়া যায়নি")
+            return
+        }
+        val labels = targets.map { "Profile ${it.first} — ${it.second}" }.toTypedArray()
+        android.app.AlertDialog.Builder(requireContext())
+            .setTitle(title)
+            .setItems(labels) { _, which ->
+                val (userId, pkg) = targets[which]
+                android.app.AlertDialog.Builder(requireContext())
+                    .setTitle(title)
+                    .setMessage(
+                        "Profile $userId — $pkg\n\n" +
+                            "আগে এই clone app-টা লাল Stop বোতামে বন্ধ করেছো তো? " +
+                            "চলমান অবস্থায় করলে হিসাব নষ্ট হতে পারে। " +
+                            "Login/chat মোছা হবে না।"
+                    )
+                    .setPositiveButton("হ্যাঁ, করো") { _, _ ->
+                        Thread {
+                            val result = try {
+                                action(pkg, userId)
+                            } catch (e: Throwable) {
+                                "ব্যর্থ: ${e.message}"
+                            }
+                            Handler(Looper.getMainLooper()).post { toast(result) }
+                        }.start()
+                    }
+                    .setNegativeButton("বাতিল", null)
+                    .show()
+            }
+            .setNegativeButton("বাতিল", null)
+            .show()
     }
 
     private fun initGms() {

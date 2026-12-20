@@ -44,6 +44,25 @@
                 app:summary="@string/patch119_autoclean_summary"
                 app:defaultValue="false" />
 
+        <!-- Patch 120 manual override (user design 2026-12-20):
+             manual quarantine/clean/restore per profile+app, so a
+             running-check false positive can never block. Each
+             asks confirm first (Stop clone warning). -->
+        <Preference
+                app:key="patch120_manual_quarantine"
+                app:title="@string/patch120_manual_quarantine_title"
+                app:summary="@string/patch120_manual_quarantine_summary" />
+
+        <Preference
+                app:key="patch120_manual_clean"
+                app:title="@string/patch120_manual_clean_title"
+                app:summary="@string/patch120_manual_clean_summary" />
+
+        <Preference
+                app:key="patch120_manual_restore"
+                app:title="@string/patch120_manual_restore_title"
+                app:summary="@string/patch120_manual_restore_summary" />
+
     </PreferenceCategory>
 
     <PreferenceCategory app:title="@string/other">
