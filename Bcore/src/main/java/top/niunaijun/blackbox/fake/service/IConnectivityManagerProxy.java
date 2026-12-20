@@ -30,6 +30,7 @@ import top.niunaijun.blackbox.fake.hook.MethodHook;
 import top.niunaijun.blackbox.fake.hook.Patch111NetworkCallbackHook;
 import top.niunaijun.blackbox.fake.hook.Patch125Marker;
 import top.niunaijun.blackbox.fake.hook.Patch127Marker;
+import top.niunaijun.blackbox.fake.hook.Patch128Marker;
 import top.niunaijun.blackbox.fake.hook.ProxyMethod;
 import top.niunaijun.blackbox.fake.hook.ProxyMethods;
 import top.niunaijun.blackbox.fake.hook.ScanClass;
@@ -854,18 +855,31 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
             // getConnectionInfo reports (link speed / frequency /
             // RSSI), so transport info cannot contradict it.
             IWifiManagerProxy.applyWifiSignalValues(wifiInfo);
+            // Patch 128: Wi-Fi 7 MLO fields name the real AP
+            // MAC too; set them to the fake BSSID / empty.
+            IWifiManagerProxy.scrubWifiExtraIdentity(wifiInfo, bssid);
             // Audit fix: verify the scrub read back, IP and
             // signal included. A setter or field write that
             // failed silently must not return the real
             // values under a PROFILE marker; any mismatch
             // falls through to the fail-closed path below.
-            if (!profileScrubVerified(wifiInfo, ssid, bssid, mac, ip)) {
+            // Patch 128: the mismatch marker names the exact
+            // fields, so a future field rename is visible in
+            // the log instead of a bare mismatch.
+            String mismatch = profileScrubMismatch(
+                    wifiInfo, ssid, bssid, mac, ip);
+            if (mismatch != null) {
                 HookAudit.recordPine(
                         "IConnectivityManagerProxy.getNetworkCapabilities",
                         "ERROR",
-                        "transport WifiInfo scrub read-back mismatch");
+                        "transport WifiInfo scrub read-back mismatch"
+                                + " fields=" + mismatch);
                 Patch127Marker.mark("TransportWifi.fallback", "EMPTY",
-                        "profile scrub read-back mismatch, fail closed");
+                        "profile scrub read-back mismatch fields="
+                                + mismatch + ", fail closed");
+                Patch128Marker.mark("TransportWifi.fallback", "EMPTY",
+                        "read-back mismatch fields=" + mismatch
+                                + ", fail closed null");
                 return ensureNoRealTransport(caps, wifiInfo);
             }
             HookAudit.recordPine(
@@ -873,6 +887,9 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
                     "PROFILE", "transport WifiInfo scrubbed ssid=" + ssid);
             Patch127Marker.mark("TransportWifi.served", "PROFILE",
                     "ssid=" + ssid + " bssid mac ip signal verified");
+            Patch128Marker.mark("TransportWifi.served", "PROFILE",
+                    "ssid=" + ssid
+                            + " bssid mac ip signal mld verified");
         } catch (Throwable t) {
             Log.w(TAG, "Failed to scrub transport WifiInfo", t);
             HookAudit.recordPine(
@@ -1134,55 +1151,84 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
     }
 
     /**
-     * Read back a profile scrubbed WifiInfo: BSSID, MAC, IP
-     * and every signal field must equal the profile values,
-     * and the SSID field must be present and name the
-     * profile SSID. Any unreadable field answers false.
-     * Never throws.
+     * Patch 128: read back a profile scrubbed WifiInfo and
+     * name every field that does not equal the profile
+     * value. Null means fully verified. The Patch 127
+     * version checked mTxLinkSpeedMbps / mRxLinkSpeedMbps,
+     * field names that do not exist in AOSP (the fields are
+     * mTxLinkSpeed / mRxLinkSpeed; Mbps is only in the
+     * getter names), so verification failed on every call
+     * and the transport info was nulled instead of carrying
+     * the profile SSID. Both spellings are accepted now,
+     * and the public getters are cross-checked where they
+     * exist. Any unreadable field is a mismatch. Never
+     * throws, and never logs a real value, only field names.
      */
-    private static boolean profileScrubVerified(WifiInfo wifiInfo,
-                                                String ssid,
-                                                String bssid,
-                                                String mac,
-                                                String ip) {
+    private static String profileScrubMismatch(WifiInfo wifiInfo,
+                                               String ssid,
+                                               String bssid,
+                                               String mac,
+                                               String ip) {
+        StringBuilder bad = new StringBuilder();
         try {
             Object ssidField = wifiFieldValue(wifiInfo, "mWifiSsid");
-            if (ssidField == null
-                    || !String.valueOf(ssidField).contains(ssid)) {
-                return false;
+            // Field-only check: the getSSID() getter is
+            // hook-served fake, so it cannot verify the field.
+            boolean ssidOk = ssidField != null
+                    && String.valueOf(ssidField).contains(ssid);
+            if (!ssidOk) {
+                bad.append("mWifiSsid,");
             }
             if (!bssid.equals(wifiFieldValue(wifiInfo, "mBSSID"))) {
-                return false;
+                bad.append("mBSSID,");
             }
             Object macField = wifiFieldValue(wifiInfo, "mMacAddress");
             if (!(macField instanceof String)
                     || !mac.equalsIgnoreCase((String) macField)) {
-                return false;
+                bad.append("mMacAddress,");
             }
             Object ipField = wifiFieldValue(wifiInfo, "mIpAddress");
             if (!(ipField instanceof InetAddress)
                     || !ip.equals(((InetAddress) ipField)
                             .getHostAddress())) {
-                return false;
+                bad.append("mIpAddress,");
             }
-            return wifiIntFieldEquals(wifiInfo, "mLinkSpeed",
-                            VirtualUserSettings
-                                    .effectiveWifiLinkSpeedMbps())
-                    && wifiIntFieldEquals(wifiInfo, "mTxLinkSpeedMbps",
-                            VirtualUserSettings
-                                    .effectiveWifiTxLinkSpeedMbps())
-                    && wifiIntFieldEquals(wifiInfo, "mRxLinkSpeedMbps",
-                            VirtualUserSettings
-                                    .effectiveWifiRxLinkSpeedMbps())
-                    && wifiIntFieldEquals(wifiInfo, "mFrequency",
-                            VirtualUserSettings
-                                    .effectiveWifiFrequencyMhz())
-                    && wifiIntFieldEquals(wifiInfo, "mRssi",
-                            VirtualUserSettings
-                                    .effectiveWifiRssiDbm());
+            if (!wifiIntFieldEquals(wifiInfo, "mLinkSpeed",
+                    VirtualUserSettings.effectiveWifiLinkSpeedMbps())) {
+                bad.append("mLinkSpeed,");
+            }
+            if (!IWifiManagerProxy.wifiIntFieldAnyEquals(wifiInfo,
+                    new String[]{"mTxLinkSpeed", "mTxLinkSpeedMbps"},
+                    VirtualUserSettings
+                            .effectiveWifiTxLinkSpeedMbps())) {
+                bad.append("mTxLinkSpeed,");
+            }
+            if (!IWifiManagerProxy.wifiIntFieldAnyEquals(wifiInfo,
+                    new String[]{"mRxLinkSpeed", "mRxLinkSpeedMbps"},
+                    VirtualUserSettings
+                            .effectiveWifiRxLinkSpeedMbps())) {
+                bad.append("mRxLinkSpeed,");
+            }
+            if (!wifiIntFieldEquals(wifiInfo, "mFrequency",
+                    VirtualUserSettings.effectiveWifiFrequencyMhz())) {
+                bad.append("mFrequency,");
+            }
+            if (!wifiIntFieldEquals(wifiInfo, "mRssi",
+                    VirtualUserSettings.effectiveWifiRssiDbm())) {
+                bad.append("mRssi,");
+            }
+            if (!IWifiManagerProxy.wifiExtraIdentityNeutral(
+                    wifiInfo, bssid)) {
+                bad.append("mApMldMacAddress/mAffiliatedMloLinks,");
+            }
         } catch (Throwable ignored) {
-            return false;
+            bad.append("exception,");
         }
+        if (bad.length() == 0) {
+            return null;
+        }
+        bad.setLength(bad.length() - 1);
+        return bad.toString();
     }
 
     private static Object wifiFieldValue(WifiInfo wifiInfo,

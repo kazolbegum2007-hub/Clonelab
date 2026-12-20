@@ -24,6 +24,7 @@ import top.niunaijun.blackbox.fake.hook.BinderInvocationStub;
 import top.niunaijun.blackbox.fake.hook.MethodHook;
 import top.niunaijun.blackbox.fake.hook.Patch126Marker;
 import top.niunaijun.blackbox.fake.hook.Patch127Marker;
+import top.niunaijun.blackbox.fake.hook.Patch128Marker;
 import top.niunaijun.blackbox.fake.hook.ProxyMethod;
 import top.niunaijun.blackbox.utils.compat.ParceledListSliceCompat;
 
@@ -81,14 +82,63 @@ public class IWifiManagerProxy extends BinderInvocationStub {
         }
         setWifiIntField(wifiInfo, "mLinkSpeed",
                 VirtualUserSettings.effectiveWifiLinkSpeedMbps());
-        setWifiIntField(wifiInfo, "mTxLinkSpeedMbps",
+        // Patch 128: the real AOSP field names are
+        // mTxLinkSpeed / mRxLinkSpeed; the Mbps suffix is
+        // only in the public getter names. Writing the
+        // suffixed names silently failed, so the Patch 127
+        // read-back verification always mismatched and the
+        // transport WifiInfo was nulled instead of carrying
+        // the profile values. Write both spellings; whichever
+        // field exists on this Android version lands.
+        setWifiIntFieldAny(wifiInfo,
+                new String[]{"mTxLinkSpeed", "mTxLinkSpeedMbps"},
                 VirtualUserSettings.effectiveWifiTxLinkSpeedMbps());
-        setWifiIntField(wifiInfo, "mRxLinkSpeedMbps",
+        setWifiIntFieldAny(wifiInfo,
+                new String[]{"mRxLinkSpeed", "mRxLinkSpeedMbps"},
                 VirtualUserSettings.effectiveWifiRxLinkSpeedMbps());
         setWifiIntField(wifiInfo, "mFrequency",
                 VirtualUserSettings.effectiveWifiFrequencyMhz());
         setWifiIntField(wifiInfo, "mRssi",
                 VirtualUserSettings.effectiveWifiRssiDbm());
+    }
+
+    /** Patch 128: write the first field spelling that exists. */
+    private static void setWifiIntFieldAny(WifiInfo wifiInfo,
+            String[] names, int value) {
+        for (String name : names) {
+            try {
+                java.lang.reflect.Field field =
+                        WifiInfo.class.getDeclaredField(name);
+                field.setAccessible(true);
+                field.setInt(wifiInfo, value);
+                return;
+            } catch (Throwable ignored) {
+                // Try the next spelling.
+            }
+        }
+    }
+
+    /**
+     * Patch 128: true when any existing field spelling reads
+     * back the wanted value. A spelling that does not exist
+     * is skipped; no spelling existing answers false, so an
+     * unverifiable field is never reported as scrubbed.
+     */
+    static boolean wifiIntFieldAnyEquals(WifiInfo wifiInfo,
+            String[] names, int wanted) {
+        for (String name : names) {
+            try {
+                java.lang.reflect.Field field =
+                        WifiInfo.class.getDeclaredField(name);
+                field.setAccessible(true);
+                return field.getInt(wifiInfo) == wanted;
+            } catch (NoSuchFieldException ignored) {
+                // Try the next spelling.
+            } catch (Throwable ignored) {
+                return false;
+            }
+        }
+        return false;
     }
 
     private static void setWifiIntField(WifiInfo wifiInfo, String name,
@@ -146,20 +196,116 @@ public class IWifiManagerProxy extends BinderInvocationStub {
         } catch (Throwable ignored) {
         }
         setWifiIntField(wifiInfo, "mLinkSpeed", -1);
-        setWifiIntField(wifiInfo, "mTxLinkSpeedMbps", -1);
-        setWifiIntField(wifiInfo, "mRxLinkSpeedMbps", -1);
+        setWifiIntFieldAny(wifiInfo,
+                new String[]{"mTxLinkSpeed", "mTxLinkSpeedMbps"}, -1);
+        setWifiIntFieldAny(wifiInfo,
+                new String[]{"mRxLinkSpeed", "mRxLinkSpeedMbps"}, -1);
         setWifiIntField(wifiInfo, "mFrequency", -1);
         setWifiIntField(wifiInfo, "mRssi", -127);
+        scrubWifiExtraIdentity(wifiInfo, null);
         return wifiFieldIsNeutral(wifiInfo, "mBSSID")
                 && wifiFieldIsNeutral(wifiInfo, "mWifiSsid")
                 && "02:00:00:00:00:00".equals(
                         wifiFieldValue(wifiInfo, "mMacAddress"))
                 && wifiIpIsZero(wifiInfo)
                 && wifiIntFieldEquals(wifiInfo, "mLinkSpeed", -1)
-                && wifiIntFieldEquals(wifiInfo, "mTxLinkSpeedMbps", -1)
-                && wifiIntFieldEquals(wifiInfo, "mRxLinkSpeedMbps", -1)
+                && wifiIntFieldAnyEquals(wifiInfo,
+                        new String[]{"mTxLinkSpeed", "mTxLinkSpeedMbps"}, -1)
+                && wifiIntFieldAnyEquals(wifiInfo,
+                        new String[]{"mRxLinkSpeed", "mRxLinkSpeedMbps"}, -1)
                 && wifiIntFieldEquals(wifiInfo, "mFrequency", -1)
-                && wifiIntFieldEquals(wifiInfo, "mRssi", -127);
+                && wifiIntFieldEquals(wifiInfo, "mRssi", -127)
+                && wifiExtraIdentityNeutral(wifiInfo, null);
+    }
+
+    /**
+     * Patch 128: newer WifiInfo carries extra AP identity
+     * fields (Wi-Fi 7 MLO: mApMldMacAddress and the
+     * affiliated link list, each link naming its AP MAC).
+     * Left alone they would hand back the real AP MAC even
+     * with SSID/BSSID scrubbed. When a fake BSSID is given
+     * the MLD MAC is set to it; otherwise both go empty.
+     * Fields that do not exist on this Android version are
+     * skipped. Never throws.
+     */
+    public static void scrubWifiExtraIdentity(WifiInfo wifiInfo,
+            String fakeBssid) {
+        try {
+            java.lang.reflect.Field mld =
+                    WifiInfo.class.getDeclaredField("mApMldMacAddress");
+            mld.setAccessible(true);
+            Object value = null;
+            if (fakeBssid != null) {
+                try {
+                    Class<?> macClass =
+                            Class.forName("android.net.MacAddress");
+                    Method fromString = macClass.getMethod(
+                            "fromString", String.class);
+                    value = fromString.invoke(null, fakeBssid);
+                } catch (Throwable ignored) {
+                    value = null;
+                }
+            }
+            mld.set(wifiInfo, value);
+        } catch (Throwable ignored) {
+        }
+        try {
+            java.lang.reflect.Field links = WifiInfo.class
+                    .getDeclaredField("mAffiliatedMloLinks");
+            links.setAccessible(true);
+            Object current = links.get(wifiInfo);
+            if (current instanceof List) {
+                try {
+                    ((List<?>) current).clear();
+                } catch (Throwable ignored) {
+                    links.set(wifiInfo, new ArrayList<Object>());
+                }
+            } else if (current != null) {
+                links.set(wifiInfo, null);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /**
+     * Patch 128: true when the extra AP identity fields are
+     * absent, empty, or exactly the fake BSSID given. A
+     * field that exists but cannot be read answers false.
+     */
+    public static boolean wifiExtraIdentityNeutral(WifiInfo wifiInfo,
+            String fakeBssid) {
+        try {
+            java.lang.reflect.Field mld =
+                    WifiInfo.class.getDeclaredField("mApMldMacAddress");
+            mld.setAccessible(true);
+            Object value = mld.get(wifiInfo);
+            if (value != null && (fakeBssid == null
+                    || !fakeBssid.equalsIgnoreCase(
+                            String.valueOf(value)))) {
+                return false;
+            }
+        } catch (NoSuchFieldException ignored) {
+            // Field absent on this version: nothing to leak.
+        } catch (Throwable ignored) {
+            return false;
+        }
+        try {
+            java.lang.reflect.Field links = WifiInfo.class
+                    .getDeclaredField("mAffiliatedMloLinks");
+            links.setAccessible(true);
+            Object current = links.get(wifiInfo);
+            if (current instanceof List
+                    && !((List<?>) current).isEmpty()) {
+                return false;
+            }
+            if (current != null && !(current instanceof List)) {
+                return false;
+            }
+        } catch (NoSuchFieldException ignored) {
+        } catch (Throwable ignored) {
+            return false;
+        }
+        return true;
     }
 
     /** True only when mIpAddress reads back 0.0.0.0. */
@@ -285,6 +431,16 @@ public class IWifiManagerProxy extends BinderInvocationStub {
             // values (the real link speed / frequency / RSSI are
             // per-router fingerprints that contradict the fake AP).
             applyWifiSignalValues(wifiInfo);
+            // Patch 128: MLO fields name the real AP MAC.
+            // Verify too; unverified means null, never real.
+            scrubWifiExtraIdentity(wifiInfo,
+                    VirtualUserSettings.fakeScanBssid(0));
+            if (!wifiExtraIdentityNeutral(wifiInfo,
+                    VirtualUserSettings.fakeScanBssid(0))) {
+                Patch128Marker.mark("EarlyWifi.fallback", "EMPTY",
+                        "getConnectionInfo MLO scrub unverified");
+                return null;
+            }
             // The local IP is not faked by the reflection mirror, so
             // set the field directly. The per-user IP from the profile
             // when set (a random private address), otherwise the fixed
