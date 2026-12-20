@@ -22,6 +22,7 @@ import top.niunaijun.blackbox.core.env.BEnvironment
 import top.niunaijun.blackbox.fake.frameworks.BActivityManager
 import com.clonelab.app.R
 import com.clonelab.app.bean.AppInfo
+import com.clonelab.app.data.Patch119AutoClean
 import com.clonelab.app.databinding.FragmentAppsBinding
 import com.clonelab.app.util.InjectionUtil
 import com.clonelab.app.util.ShortcutUtil
@@ -112,8 +113,10 @@ class AppsFragment : Fragment() {
         viewBinding.stateView.showEmpty()
 
         mAdapter =
-            RVAdapter<AppInfo>(requireContext(), AppsAdapter(runningPackages) { info ->
+            RVAdapter<AppInfo>(requireContext(), AppsAdapter(runningPackages, { info ->
                 stopApkNow(info)
+            }) { info ->
+                confirmManualClean(info)
             }).bind(viewBinding.recyclerView)
 
         viewBinding.recyclerView.adapter = mAdapter
@@ -384,6 +387,48 @@ class AppsFragment : Fragment() {
         }
         updateCallModeBar()
         refreshRunningState()
+    }
+
+    /**
+     * Patch 121: big blue Manual Clean button on every tile
+     * (approved demo 2026-12-20). Confirm first (warn to Stop
+     * the clone), then the Patch 120 manual-clean path for
+     * THIS package/user on a background thread — bypasses the
+     * auto running-check by user design, data rules inside
+     * Patch119AutoClean still apply (never login/chat).
+     * Fail-open: any failure toasts and never breaks launch.
+     */
+    private fun confirmManualClean(info: AppInfo) {
+        try {
+            val pkg = info.packageName
+            val uid = userID
+            android.app.AlertDialog.Builder(requireContext())
+                .setTitle(R.string.patch121_manual_clean_title)
+                .setMessage(getString(R.string.patch121_manual_clean_confirm, info.name, uid))
+                .setPositiveButton(R.string.patch121_manual_clean_do) { _, _ ->
+                    Thread {
+                        val result = try {
+                            Patch119AutoClean.manualClean(pkg, uid)
+                        } catch (e: Throwable) {
+                            "ব্যর্থ: ${e.message}"
+                        }
+                        try {
+                            viewBinding.recyclerView.post {
+                                try {
+                                    requireContext().toast(result)
+                                } catch (ignored: Throwable) {
+                                }
+                                refreshRunningState()
+                            }
+                        } catch (ignored: Throwable) {
+                        }
+                    }.start()
+                }
+                .setNegativeButton(R.string.cancel, null)
+                .show()
+        } catch (e: Throwable) {
+            e.printStackTrace()
+        }
     }
 
     /**

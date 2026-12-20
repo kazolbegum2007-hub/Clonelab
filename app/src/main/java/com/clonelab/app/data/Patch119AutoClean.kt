@@ -3,7 +3,6 @@ package com.clonelab.app.data
 import android.app.ActivityManager
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
-import androidx.preference.PreferenceManager
 import com.clonelab.app.app.App
 import com.clonelab.app.util.AppLogger
 import java.io.File
@@ -11,16 +10,18 @@ import top.niunaijun.blackbox.core.env.BEnvironment
 import top.niunaijun.blackbox.fake.frameworks.BActivityManager
 
 /**
- * Patch 119: pre-launch auto-clean of accumulated WorkManager /
+ * Patch 119/120/121: MANUAL clean of accumulated WorkManager /
  * background_downloader records + cache cap.
  *
  * Evidence: Patch 118 watchdog proved the clone main thread parks on
  * the WorkManager init future inside Mako's background_downloader
  * plugin while WM.task-* reconciles the WorkDatabase. Old profile
  * (accumulated records) cold stall ~42 s; new profile 6-13 s and
- * growing. This clean runs in the HOST process before launch, only
- * when the clone is proven NOT running, and is fail-open: any
- * failure is logged and launch proceeds untouched.
+ * growing. Patch 121 (user instruction 2026-12-20): the
+ * pre-launch AUTO-clean path and its Settings switch are REMOVED
+ * (it kept skipping on a system-revived job slot). Nothing runs
+ * on launch any more; cleaning happens only when the user taps
+ * Manual Clean (tile button or Settings), after a confirm.
  *
  * Hard rules (data-loss zero tolerance):
  * - NEVER touches shared_prefs (login/token), files/,
@@ -44,56 +45,12 @@ import top.niunaijun.blackbox.fake.frameworks.BActivityManager
  */
 object Patch119AutoClean {
     private const val TAG = "PATCH119"
-    // User design 2026-12-20: Settings switch, default OFF.
-    // OFF = rename-only (first-run quarantine .bak, recoverable,
-    // no record/cache deletion). ON = actual clean (ALL terminal
-    // WorkDB prune + cache cap) before launch. User flips it
-    // after log review; both modes ship in this one patch.
-    const val REAL_CLEAN_KEY = "patch119_autoclean_real_clean"
     private const val WORKDB = "androidx.work.workdb"
     private const val MARKER = "patch119-autoclean.marker"
     private const val ONE_HOUR_MS = 60L * 60 * 1000
     private const val TEN_MIN_MS = 10L * 60 * 1000
     private const val CACHE_CAP_BYTES = 20L * 1024 * 1024
-    private const val QUARANTINE_MIN_BYTES = 256L * 1024
-    private const val QUARANTINE_MIN_ROWS = 100
     private const val MAX_SCAN_FILES = 20000
-
-    fun runBeforeLaunch(packageName: String, userId: Int) {
-        try {
-            val stopped = stoppedCheck(packageName, userId)
-            if (!stopped.first) {
-                AppLogger.info(TAG, "skip pkg=$packageName user=$userId reason=${stopped.second}")
-                return
-            }
-            val dataDir = BEnvironment.getDataDir(packageName, userId)
-            if (!dataDir.isDirectory) return
-            val realClean = isRealCleanEnabled()
-            AppLogger.info(
-                TAG,
-                "mode=" + (if (realClean) "real-clean(switch ON)" else "rename-only(switch OFF)") +
-                    " pkg=$packageName user=$userId"
-            )
-            cleanWorkDb(packageName, userId, dataDir, realClean)
-            if (realClean) cleanCache(packageName, userId, dataDir)
-        } catch (e: Throwable) {
-            // Fail-open: clean failure never blocks launch.
-            try {
-                AppLogger.failure(TAG, "auto-clean failed pkg=$packageName user=$userId (launch proceeds)", e as? Exception)
-            } catch (ignored: Throwable) {
-            }
-        }
-    }
-
-    private fun isRealCleanEnabled(): Boolean {
-        return try {
-            if (!App.isAttached()) false
-            else PreferenceManager.getDefaultSharedPreferences(App.getContext())
-                .getBoolean(REAL_CLEAN_KEY, false)
-        } catch (e: Throwable) {
-            false
-        }
-    }
 
     /**
      * Patch 120 running-check: detailed reasons. Target list
@@ -231,57 +188,6 @@ object Patch119AutoClean {
             if (f.isFile) return f
         }
         return null
-    }
-
-    /** Marker state: quarantined/real-clean = consumed; small-observed/absent = not. */
-    private fun markerConsumed(marker: File): Boolean {
-        return try {
-            if (!marker.isFile) false
-            else {
-                val text = marker.readText(Charsets.UTF_8)
-                text.contains("state=quarantined") || text.contains("state=real-clean")
-            }
-        } catch (e: Throwable) {
-            true
-        }
-    }
-
-    private fun cleanWorkDb(packageName: String, userId: Int, dataDir: File, realClean: Boolean) {
-        val dbFile = locateWorkDb(dataDir)
-        if (dbFile == null) {
-            AppLogger.info(TAG, "workdb-not-found pkg=$packageName user=$userId searched=no_backup,databases")
-            return
-        }
-        val dbDir = dbFile.parentFile!!
-        val marker = File(dbDir, MARKER)
-        val counts = workDbCounts(dbFile)
-        val consumed = markerConsumed(marker)
-        if (!realClean) {
-            if (consumed) {
-                AppLogger.info(TAG, "rename-only pkg=$packageName user=$userId rows=${counts?.first ?: -1} (already quarantined/cleaned, no deletion, switch OFF)")
-                return
-            }
-            val big = dbFile.length() >= QUARANTINE_MIN_BYTES ||
-                (counts != null && counts.first >= QUARANTINE_MIN_ROWS)
-            if (!big) {
-                writeMarker(marker, "state=small-observed size=${dbFile.length()} rows=${counts?.first ?: -1}")
-                AppLogger.info(TAG, "rename-only pkg=$packageName user=$userId small WorkDB, no rename, no deletion (switch OFF)")
-                return
-            }
-            if (!isProvenStopped(packageName, userId)) {
-                AppLogger.info(TAG, "quarantine skip pkg=$packageName user=$userId reason=clone-live-recheck")
-                return
-            }
-            quarantine(packageName, userId, dbDir, dbFile, marker, counts)
-            return
-        }
-        if (!isProvenStopped(packageName, userId)) {
-            AppLogger.info(TAG, "prune skip pkg=$packageName user=$userId reason=clone-live-recheck")
-            return
-        }
-        if (prune(packageName, userId, dbFile) && !consumed) {
-            writeMarker(marker, "state=real-clean firstRun=switch-ON")
-        }
     }
 
     private fun quarantine(
@@ -503,7 +409,7 @@ object Patch119AutoClean {
     private fun writeMarker(marker: File, text: String) {
         try {
             marker.parentFile?.mkdirs()
-            marker.writeText("Patch119 auto-clean ${System.currentTimeMillis()} $text\n")
+            marker.writeText("Patch119 manual-clean ${System.currentTimeMillis()} $text\n")
         } catch (ignored: Throwable) {
         }
     }
@@ -517,7 +423,7 @@ object Patch119AutoClean {
         val out = StringBuilder()
         out.append("Patch 119 data inventory (sizes/counts only, no contents). ")
         out.append("WorkDB rows = total WorkSpec / terminal (prune candidates, all ages). ")
-        out.append("Quarantine .patch119.bak present = first-run A/B rename happened; ")
+        out.append("Quarantine .patch119.bak present = manual quarantine rename happened; ")
         out.append("restore = stop clone, delete fresh $WORKDB*, rename .bak back, KEEP marker.\n")
         for (userId in userIds) {
             out.append("--- User ").append(userId).append(" ---\n")

@@ -88,14 +88,15 @@
     <string name="diagnostics_setting">Diagnostics</string>
     <string name="diagnostics_enabled_title">Diagnostics (logcat diary + memory sampler)</string>
     <string name="diagnostics_enabled_summary">Records CloneLab diagnostics in the background while the app runs. Keep it off normally and turn it on only when debugging — mylog still has every log line. When off, the logcat diary and memory sampler do not run; the Diagnostics export still shows hook health, gate and WebView state. Takes effect right away, no restart needed. Default off.</string>
-    <string name="patch119_autoclean_title">Auto-clean: আসল clean (ON) / শুধু নাম বদল (OFF)</string>
-    <string name="patch119_autoclean_summary">OFF (default): clone খোলার আগে জমা download হিসাব শুধু নাম বদলে .bak করে রাখে, কিছু মোছে না — ফেরত আনা যায়। ON: আসল clean হয় — শেষ-হওয়া সব download record (বয়স যাই হোক) আর ১ ঘণ্টার পুরনো cache মোছে। Login/chat কখনো মোছে না।</string>
     <string name="patch120_manual_quarantine_title">Manual quarantine (নাম বদল .bak)</string>
     <string name="patch120_manual_quarantine_summary">নিজে বেছে profile/app-এর জমা download হিসাব নাম বদলে .bak রাখে। কিছু মোছে না, ফেরত আনা যায়। আগে clone Stop করে নাও।</string>
     <string name="patch120_manual_clean_title">Manual clean এখনই</string>
     <string name="patch120_manual_clean_summary">নিজে বেছে profile/app-এর শেষ-হওয়া download record আর পুরনো cache এখনই মোছে। Login/chat মোছে না। আগে clone Stop করে নাও।</string>
     <string name="patch120_manual_restore_title">Restore .bak ফেরত আনো</string>
     <string name="patch120_manual_restore_summary">Quarantine করা .bak হিসাব ফেরত আনে। আগে clone Stop করে নাও।</string>
+    <string name="patch121_manual_clean_title">Manual Clean</string>
+    <string name="patch121_manual_clean_confirm">%1$s (Profile %2$d) — জমা শেষ-হওয়া download record আর পুরনো cache এখনই মোছা হবে। Login/chat মোছা হবে না। আগে এই clone app-টা লাল Stop বোতামে বন্ধ করেছো তো? চলমান অবস্থায় করলে হিসাব নষ্ট হতে পারে।</string>
+    <string name="patch121_manual_clean_do">হ্যাঁ, clean করো</string>
     <string name="tee_disable_during_clone_title">Pause logcat diary while a clone runs</string>
     <string name="tee_disable_during_clone_summary">Stops the continuous logcat recorder while a cloned app is in the foreground, so the host stays quiet and vivo PEM is less likely to stop CloneLab. Your mylog capture still has every log line and more, but start mylog before CloneLab and keep it running. The Diagnostics export still shows hook health, gate and WebView state. Only applies while Diagnostics is on. Default on.</string>
     <string name="daemon_enable">Daemon</string>

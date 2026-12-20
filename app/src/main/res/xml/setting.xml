@@ -32,17 +32,6 @@
                 app:summary="@string/diagnostics_enabled_summary"
                 app:defaultValue="false" />
 
-        <!-- Patch 119 (user design 2026-12-20): auto-clean mode
-             switch. Default OFF = rename-only quarantine (.bak,
-             recoverable, no deletion). ON = actual clean
-             (terminal+7d WorkDB prune + cache cap) before launch.
-             Persists in default SharedPreferences; Patch119AutoClean
-             reads the same key at launch, no restart needed. -->
-        <SwitchPreferenceCompat
-                app:key="patch119_autoclean_real_clean"
-                app:title="@string/patch119_autoclean_title"
-                app:summary="@string/patch119_autoclean_summary"
-                app:defaultValue="false" />
 
         <!-- Patch 120 manual override (user design 2026-12-20):
              manual quarantine/clean/restore per profile+app, so a

@@ -5,24 +5,29 @@
         android:layout_height="wrap_content"
         android:gravity="center"
         android:orientation="vertical"
-        android:padding="12dp"
-        android:layout_margin="4dp"
+        android:padding="2dp"
+        android:layout_margin="2dp"
         android:background="@drawable/bg_app_tile">
 
+    <!-- Patch 121: full-width frame so the two big corner buttons
+         (40dp touch targets; 44dp overlapped on 360dp-wide
+         4-column tiles, audit 2026-12-20) sit at the
+         tile edges without covering the centred icon. -->
     <FrameLayout
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content">
+            android:layout_width="match_parent"
+            android:layout_height="64dp">
 
         <ImageView
                 android:id="@+id/icon"
                 android:layout_width="52dp"
-                android:layout_height="52dp" />
+                android:layout_height="52dp"
+                android:layout_gravity="center" />
 
         <com.othershe.cornerlabelview.CornerLabelView
                 android:id="@+id/cornerLabel"
                 android:layout_width="24dp"
                 android:layout_height="24dp"
-                android:layout_gravity="top|start"
+                android:layout_gravity="bottom|start"
                 android:visibility="invisible"
                 app:bg_color="@color/primary"
                 app:position="left_top"
@@ -31,18 +36,33 @@
                 app:text_color="@color/white"
                 app:text_size="8sp" />
 
-        <!-- Patch 114 item 8: one-tap Stop, top-end corner overlay.
-             GONE unless the clone is running (AppsAdapter binds it);
+        <!-- Patch 121: Manual Clean, top-start corner, always
+             visible. Clickable child, so a tap here never reaches
+             the tile launch listener. 40dp touch target. -->
+        <ImageButton
+                android:id="@+id/cleanButton"
+                android:layout_width="40dp"
+                android:layout_height="40dp"
+                android:layout_gravity="top|start"
+                android:background="@android:color/transparent"
+                android:contentDescription="@string/patch121_manual_clean_title"
+                android:padding="5dp"
+                android:scaleType="fitCenter"
+                android:src="@drawable/ic_clean_button" />
+
+        <!-- Patch 114 item 8 one-tap Stop, enlarged by Patch 121
+             to the same 40dp touch target, top-end corner. GONE
+             unless the clone is running (AppsAdapter binds it);
              clickable child, so a tap here never reaches the tile
-             launch listener. 24dp touch target, 20dp drawn face. -->
+             launch listener. -->
         <ImageButton
                 android:id="@+id/stopButton"
-                android:layout_width="24dp"
-                android:layout_height="24dp"
+                android:layout_width="40dp"
+                android:layout_height="40dp"
                 android:layout_gravity="top|end"
                 android:background="@android:color/transparent"
                 android:contentDescription="@string/app_stop"
-                android:padding="2dp"
+                android:padding="5dp"
                 android:scaleType="fitCenter"
                 android:src="@drawable/ic_stop_button"
                 android:visibility="gone" />

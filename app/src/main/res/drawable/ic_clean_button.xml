@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Patch 121: Manual Clean button face — blue circle, white
+     trash can. Vector (not an emoji glyph) so it renders
+     identically on every font, same approach as ic_stop_button. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+        android:width="32dp"
+        android:height="32dp"
+        android:viewportWidth="24"
+        android:viewportHeight="24">
+    <path
+            android:fillColor="#2563EB"
+            android:pathData="M12,2a10,10 0,1 1,0 20a10,10 0,1 1,0 -20" />
+    <path
+            android:fillColor="#FFFFFFFF"
+            android:pathData="M9,6.5h6v1.2H9zM8.2,9h7.6l-0.7,8.2a1,1 0,0 1,-1 0.9H9.9a1,1 0,0 1,-1 -0.9zM11,10.5v5h1.4v-5z" />
+</vector>

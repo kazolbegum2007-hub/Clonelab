@@ -432,10 +432,8 @@ class AppsRepository {
 
     fun launchApk(packageName: String, userId: Int, launchLiveData: MutableLiveData<Boolean>) {
         try {
-            // Patch 119: pre-launch auto-clean (WorkManager record
-            // prune/quarantine + cache cap), only when the clone is
-            // proven stopped, fail-open — never blocks launch.
-            Patch119AutoClean.runBeforeLaunch(packageName, userId)
+            // Patch 121: no auto-clean on launch (removed per
+            // user instruction); manual clean button only.
             val result = BlackBoxCore.get().launchApk(packageName, userId)
             if (result) AppLogger.success("LAUNCH", "Launch succeeded for $packageName (virtual user $userId)")
             else AppLogger.failure("LAUNCH", "Launch returned false for $packageName (virtual user $userId)")
