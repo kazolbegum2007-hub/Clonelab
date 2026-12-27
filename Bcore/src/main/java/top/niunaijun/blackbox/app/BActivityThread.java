@@ -114,6 +114,7 @@ import top.niunaijun.blackbox.fake.hook.Patch125TelephonyGetterHook;
 import top.niunaijun.blackbox.fake.hook.Patch126IdentityHook;
 import top.niunaijun.blackbox.fake.hook.Patch126Marker;
 import top.niunaijun.blackbox.fake.hook.Patch127Marker;
+import top.niunaijun.blackbox.fake.hook.Patch129Marker;
 import top.niunaijun.blackbox.fake.service.HCallbackProxy;
 import top.niunaijun.blackbox.hotfix.HotfixManager;
 import top.niunaijun.blackbox.xposed.LibXposedLoader;
@@ -646,6 +647,17 @@ public class BActivityThread extends IBActivityThread.Stub {
         }
         assert packageContext != null;
         IOCore.get().enableRedirect(packageContext);
+        // Patch 129: early cpuinfo and cpufreq redirects, right
+        // after enableRedirect and before every other hook
+        // install, so a native read in the bind window already
+        // sees the profile files instead of the real ones. Only
+        // that subset moves; every other fake file keeps its
+        // late install in fakeProcIdentityFiles. Gated inside
+        // on the Patch 127 snapshot seed for this user; without
+        // it nothing installs here and the late path runs
+        // unchanged. Plain file writes and addRedirect only:
+        // no WebView, PackageManager or binder touch.
+        installEarlyCpuIdentityFiles();
         // Patch 39 (HookHealth phase-2 wiring): one recorder call per
         // install site. The fake.* methods are void and swallow their
         // inner failures (an inner Pine install failure is a HookAudit
@@ -5722,10 +5734,112 @@ public class BActivityThread extends IBActivityThread.Stub {
      * redirect these paths: IOCore.addRedirect is first-wins, so
      * a second redirect for the same path would silently no-op.
      */
-    private void fakeProcIdentityFiles() {
+    // Patch 129: early-installed subset flags. Set only when
+    // the early install actually registered the redirect for
+    // this user; the late fakeProcIdentityFiles then skips
+    // exactly that subset (IOCore.addRedirect is first-wins,
+    // and re-reading /proc/cpuinfo late would read the fake
+    // file back). A failed or gated-out early install leaves
+    // the flags false and the late path installs as before.
+    private static volatile boolean sEarlyCpuinfoInstalled = false;
+    private static volatile boolean sEarlyCpuFreqInstalled = false;
+    private static volatile int sEarlyCpuUserId = -1;
+
+    /**
+     * Patch 129 early install: /proc/cpuinfo plus the cpufreq
+     * files only, called right after IOCore.enableRedirect in
+     * handleBindApplication. Runs only when the Patch 127
+     * snapshot seeded the holder for this same user, so the
+     * effective getters answer the profile values the late
+     * install would serve; content generation and values are
+     * the shared redirect methods below, unchanged. Any other
+     * state (no snapshot, corrupt snapshot, holder for another
+     * user) installs nothing here, marks the fallback REAL,
+     * and the late fakeProcIdentityFiles path runs exactly as
+     * before. Never throws into bind.
+     */
+    private void installEarlyCpuIdentityFiles() {
         int userId = getUserId();
         try {
-            redirectProcCpuinfo(userId);
+            if (!VirtualUserSettings.isSnapshotSeeded()) {
+                Patch129Marker.mark("EarlyCpu.fallback", "REAL",
+                        "early=false snapshot not seeded user="
+                                + userId + " late path stands");
+                return;
+            }
+            if (VirtualUserSettings.getCurrentUserId() != userId) {
+                Patch129Marker.mark("EarlyCpu.fallback", "REAL",
+                        "early=false holder user="
+                                + VirtualUserSettings.getCurrentUserId()
+                                + " requested user=" + userId
+                                + " late path stands");
+                return;
+            }
+            sEarlyCpuUserId = userId;
+            try {
+                if (redirectProcCpuinfo(userId, true)) {
+                    sEarlyCpuinfoInstalled = true;
+                    Patch129Marker.mark("EarlyCpuinfo.served",
+                            "PROFILE",
+                            "early=true user=" + userId
+                                    + " file=/proc/cpuinfo");
+                } else {
+                    Patch129Marker.mark("EarlyCpuinfo.fallback",
+                            "REAL",
+                            "early=true user=" + userId
+                                    + " cpuinfo unreadable"
+                                    + " late path stands");
+                }
+            } catch (Throwable e) {
+                Slog.e(TAG, "early fake /proc/cpuinfo failed", e);
+                Patch129Marker.mark("EarlyCpuinfo.fallback", "REAL",
+                        "early=true user=" + userId + " "
+                                + e.getClass().getSimpleName()
+                                + " late path stands");
+            }
+            try {
+                int files = redirectCpuFreqFiles(userId, true, false);
+                if (files > 0) {
+                    sEarlyCpuFreqInstalled = true;
+                    Patch129Marker.mark("EarlyCpufreq.served",
+                            "PROFILE",
+                            "early=true user=" + userId
+                                    + " files=" + files);
+                } else {
+                    Patch129Marker.mark("EarlyCpufreq.fallback",
+                            "REAL",
+                            "early=true user=" + userId
+                                    + " files=0 late path stands");
+                }
+            } catch (Throwable e) {
+                Slog.e(TAG, "early fake cpufreq files failed", e);
+                Patch129Marker.mark("EarlyCpufreq.fallback", "REAL",
+                        "early=true user=" + userId + " "
+                                + e.getClass().getSimpleName()
+                                + " late path stands");
+            }
+        } catch (Throwable e) {
+            Patch129Marker.mark("EarlyCpu.fallback", "REAL",
+                    "early=false user=" + userId + " "
+                            + e.getClass().getSimpleName()
+                            + " late path stands");
+        }
+    }
+
+    private void fakeProcIdentityFiles() {
+        int userId = getUserId();
+        // Patch 129: skip the subset the early install already
+        // registered for this user (addRedirect first-wins).
+        boolean earlyCpuinfo = sEarlyCpuinfoInstalled
+                && sEarlyCpuUserId == userId;
+        boolean earlyCpuFreq = sEarlyCpuFreqInstalled
+                && sEarlyCpuUserId == userId;
+        if (earlyCpuinfo) {
+            Patch129Marker.mark("Cpuinfo.lateSkipped", "BY_DESIGN",
+                    "early=true user=" + userId
+                            + " already installed early");
+        } else try {
+            redirectProcCpuinfo(userId, false);
         } catch (Throwable e) {
             Slog.e(TAG, "fake /proc/cpuinfo failed", e);
             HookAudit.recordPine("IOCore.addRedirect(/proc/cpuinfo)", "ERROR", "install failed: " + e);
@@ -5761,7 +5875,10 @@ public class BActivityThread extends IBActivityThread.Stub {
             HookAudit.recordPine("IOCore.addRedirect(/system/build.prop)", "ERROR", "install failed: " + e);
         }
         try {
-            redirectCpuFreqFiles(userId);
+            // Patch 129: cpufreqOnly=false late; when the early
+            // install registered the cpufreq subset, this call
+            // installs only topology and the global files.
+            redirectCpuFreqFiles(userId, false, earlyCpuFreq);
         } catch (Throwable e) {
             Slog.e(TAG, "fake /sys CPU freq files failed", e);
             HookAudit.recordPine("IOCore.addRedirect(/sys/devices/system/cpu/cpu*/cpufreq/*)", "ERROR", "install failed: " + e);
@@ -5974,7 +6091,7 @@ public class BActivityThread extends IBActivityThread.Stub {
      * because of install order: no rule matching /proc/cpuinfo
      * exists yet when this runs.
      */
-    private void redirectProcCpuinfo(int userId) throws Throwable {
+    private boolean redirectProcCpuinfo(int userId, boolean early) throws Throwable {
         String real = readSmallFile(new File("/proc/cpuinfo"));
         if (real == null || real.isEmpty()) {
             // Patch 39: never return silently — Diagnostics must be
@@ -5983,8 +6100,9 @@ public class BActivityThread extends IBActivityThread.Stub {
             // Xposed.Scope.skip line): the phone genuinely has no
             // readable cpuinfo, so conjuring a fake would be worse.
             HookAudit.recordPine("IOCore.addRedirect(/proc/cpuinfo)", "REAL",
-                    "real /proc/cpuinfo unreadable or empty — no redirect installed");
-            return;
+                    "real /proc/cpuinfo unreadable or empty — no redirect installed"
+                            + (early ? " early=true" : ""));
+            return false;
         }
         String hardware = VirtualUserSettings.effectiveManufacturer()
                 + " " + VirtualUserSettings.effectiveModel();
@@ -6010,7 +6128,8 @@ public class BActivityThread extends IBActivityThread.Stub {
         writeFakeFile(fakeFile, out.toString());
         IOCore.get().addRedirect("/proc/cpuinfo", fakeFile.getAbsolutePath());
         HookAudit.recordPine("IOCore.addRedirect(/proc/cpuinfo)", "PROFILE",
-                "Hardware=" + hardware);
+                "Hardware=" + hardware + (early ? " early=true" : ""));
+        return true;
     }
 
     /**
@@ -6352,17 +6471,31 @@ public class BActivityThread extends IBActivityThread.Stub {
      * conjured. Summary becomes files=48 for 8 CPUs when all
      * present.
      */
-    private void redirectCpuFreqFiles(int userId) throws Throwable {
+    // Patch 129: cpufreqOnly=true is the early subset (the
+    // three cpufreq files per CPU, no topology, no globals).
+    // skipCpufreq=true is the late call after a successful
+    // early install (topology and globals only). Both false
+    // is the original full install. Returns the number of
+    // redirects this call registered.
+    private int redirectCpuFreqFiles(int userId, boolean cpufreqOnly,
+                                     boolean skipCpufreq) throws Throwable {
         int count = VirtualUserSettings.effectiveCpuCount();
         int minFreq = VirtualUserSettings.effectiveCpuMinFreqKHz();
         if (count <= 0 || minFreq < 0) {
             HookAudit.recordPine("IOCore.addRedirect(/sys/devices/system/cpu/cpu*/cpufreq/*)", "REAL",
-                    "no CPU table row for this model — no redirect installed");
-            return;
+                    "no CPU table row for this model — no redirect installed"
+                            + (cpufreqOnly ? " early=true" : ""));
+            return 0;
         }
         int installed = 0;
         int skipped = 0;
         int failed = 0;
+        if (skipCpufreq) {
+            Patch129Marker.mark("Cpufreq.lateSkipped", "BY_DESIGN",
+                    "early=true user=" + userId
+                            + " cpufreq already installed early"
+                            + " topology and globals only");
+        }
         // Patch 59: pass 1 — existence checks + fake-file writes
         // ONLY. No addRedirect call may happen here: a redirect
         // installed for one file can poison the exists() check of
@@ -6374,11 +6507,11 @@ public class BActivityThread extends IBActivityThread.Stub {
         for (int cpu = 0; cpu < count; cpu++) {
             int maxFreq = VirtualUserSettings.effectiveCpuMaxFreqKHz(cpu);
             if (maxFreq < 0) {
-                skipped += 6;
+                skipped += cpufreqOnly || skipCpufreq ? 3 : 6;
                 continue;
             }
             int curFreq = (maxFreq + minFreq) / 2;
-            String[][] files = {
+            String[][] allFiles = {
                 {"cpufreq/scaling_cur_freq", String.valueOf(curFreq) + "\n"},
                 {"cpufreq/cpuinfo_max_freq", String.valueOf(maxFreq) + "\n"},
                 {"cpufreq/cpuinfo_min_freq", String.valueOf(minFreq) + "\n"},
@@ -6386,6 +6519,18 @@ public class BActivityThread extends IBActivityThread.Stub {
                 {"topology/core_siblings_list", String.valueOf(cpu) + "\n"},
                 {"topology/physical_package_id", "0\n"},
             };
+            // Patch 129 subset selection: early takes entries
+            // 0-2 (cpufreq), late-after-early takes 3-5
+            // (topology), the full install takes all six.
+            // Content strings above are unchanged.
+            String[][] files;
+            if (cpufreqOnly) {
+                files = new String[][]{allFiles[0], allFiles[1], allFiles[2]};
+            } else if (skipCpufreq) {
+                files = new String[][]{allFiles[3], allFiles[4], allFiles[5]};
+            } else {
+                files = allFiles;
+            }
             for (int i = 0; i < files.length; i++) {
                 String realPath = "/sys/devices/system/cpu/cpu" + cpu + "/" + files[i][0];
                 try {
@@ -6435,6 +6580,8 @@ public class BActivityThread extends IBActivityThread.Stub {
         // rules: exists-check + write + verify, no addRedirect yet.
         // Content follows the persona CPU count (Pixel 7a: 0-7/0-7/7).
         String cpuRange = count == 1 ? "0" : "0-" + (count - 1);
+        // Patch 129: global files stay late, never early.
+        if (!cpufreqOnly) {
         String[][] globalFiles = {
             {"present", cpuRange + "\n"},
             {"possible", cpuRange + "\n"},
@@ -6468,6 +6615,7 @@ public class BActivityThread extends IBActivityThread.Stub {
                 skipped++;
             }
         }
+        }
         // Patch 59: pass 2 — install every redirect pass 1 proved
         // on disk. installed counts only registered redirects.
         for (String[] entry : pending) {
@@ -6481,7 +6629,10 @@ public class BActivityThread extends IBActivityThread.Stub {
             }
         }
         HookAudit.recordPine("IOCore.addRedirect(/sys/devices/system/cpu/cpu*/cpufreq/*)", "PROFILE",
-                "cpus=" + count + " files=" + installed + " skipped=" + skipped + " failed=" + failed);
+                "cpus=" + count + " files=" + installed + " skipped=" + skipped + " failed=" + failed
+                        + (cpufreqOnly ? " early=true cpufreqOnly=true" : "")
+                        + (skipCpufreq ? " early=true cpufreqSkipped=true" : ""));
+        return installed;
     }
 
     /**

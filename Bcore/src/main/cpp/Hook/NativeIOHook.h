@@ -41,6 +41,10 @@
 // লাইনে dns=N যোগ হয়েছে। Java-স্তরের DNS (InetAddress) এই
 // native hook-এর scope-এর বাইরে — /apex libcore-এর কল GOT
 // patcher দেখে না।
+// Patch 129: 同一 GOT 补丁现也覆盖 read/pread/pread64/fread/fgets
+// （只观察 cpuinfo/cpufreq 已跟踪 fd 的读取结果，bytes + 首行 capped
+// 记入 Patch129.NativeRead marker，rate-limited；结果与 errno 原样
+// 返回）与 close/fclose/dup/dup2/dup3（fd 复用时跟踪表保持诚实）。
 // Patch 72: 同一 GOT 补丁现也覆盖 statvfs()/statvfs64() —
 // profile-based storage totals (Patch 73: randomized per-profile
 // total 128/256 GiB, base free 35–60% + fresh ±1% jitter per read,

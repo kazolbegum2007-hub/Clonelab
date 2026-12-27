@@ -518,6 +518,164 @@ static void traceSensitivePath(const char *api, const char *orig, const char *re
 }
 
 // ---------------------------------------------------------------------------
+// Patch 129: native read capture for cpuinfo and cpufreq.
+//
+// Java cannot see a native read, so this is native by
+// necessity; it reuses the Patch 49 up-call pattern (cached
+// class and method id, thread_local recursion guard, errno
+// saved by every wrapper) but NOT the live-trace flag gate:
+// the marker must land in Diagnostics whether or not live
+// tracing is on, exactly like the Patch 127 and 128 markers.
+// Volume is bounded here, before any JNI: per file kind and
+// source, only the first captured read and counts 10, 50,
+// 100, 500 and every 1000 after that emit a line; every
+// other read of a tracked file costs one array load and one
+// atomic increment, and a read of any untracked fd costs one
+// bounds check and one array load.
+//
+// Tracking: the open-family wrappers tag the returned fd
+// when the requested path is /proc/cpuinfo or a
+// /sys/devices/system/cpu/cpuN/cpufreq file (or the fake
+// file opened directly), PROFILE when a redirect rule
+// rewrote the path, REAL when it did not. close, fclose,
+// dup, dup2 and dup3 wrappers keep the table honest across
+// fd reuse; a successful mundane open clears the slot too,
+// as do successful socket and opendir calls, whose new fd
+// could otherwise inherit a stale tag from a cpuinfo or
+// cpufreq fd closed outside the wrappers.
+// Fail-open everywhere: no marker class, no env, a bad fd
+// or an untracked file simply captures nothing, and the
+// read itself is never altered, delayed beyond the bounded
+// emit, or failed by this code.
+//
+// Content: bytes returned by that one read call, the file
+// kind, and the first line of the buffer capped at 64
+// printable chars. A REAL first line (cpuinfo or cpufreq)
+// is real device data, so it is redacted to
+// <redacted-real> and only the REAL source is shown; only
+// a PROFILE first line, the fake value, is shown.
+static const int kPatch129MaxFd = 4096;
+static std::atomic<unsigned char> s_patch129FdKind[kPatch129MaxFd] = {};
+// Kind codes: 1 cpuinfo REAL, 2 cpuinfo PROFILE,
+// 3 cpufreq REAL, 4 cpufreq PROFILE. Index 0 unused.
+static std::atomic<int> s_patch129ReadCounts[5] = {};
+static jclass g_patch129Class = nullptr;  // global ref, set by initTrace
+static jmethodID g_patch129NativeReadMid = nullptr;
+
+static unsigned char patch129Classify(const char *orig, const char *redir) {
+    if (orig == nullptr) return 0;
+    bool redirected = redir != nullptr && redir != orig;
+    if (strcmp(orig, "/proc/cpuinfo") == 0) {
+        return redirected ? 2 : 1;
+    }
+    if (startsWithStr(orig, "/sys/devices/system/cpu/cpu")
+            && strstr(orig, "/cpufreq/") != nullptr) {
+        return redirected ? 4 : 3;
+    }
+    // The fake file opened by its own blackbox path: served
+    // profile content by construction.
+    size_t len = strlen(orig);
+    const char *cpuinfoSuffix = "/fake_proc_cpuinfo";
+    size_t suffixLen = strlen(cpuinfoSuffix);
+    if (len >= suffixLen
+            && strcmp(orig + len - suffixLen, cpuinfoSuffix) == 0) {
+        return 2;
+    }
+    if (strstr(orig, "/fake_sys_cpu") != nullptr
+            && strstr(orig, "_cpufreq_") != nullptr) {
+        return 4;
+    }
+    return 0;
+}
+
+static void patch129TrackFd(int fd, const char *orig, const char *redir) {
+    if (fd < 0 || fd >= kPatch129MaxFd) return;
+    s_patch129FdKind[fd].store(patch129Classify(orig, redir),
+                               std::memory_order_relaxed);
+}
+
+static void patch129ClearFd(int fd) {
+    if (fd < 0 || fd >= kPatch129MaxFd) return;
+    s_patch129FdKind[fd].store(0, std::memory_order_relaxed);
+}
+
+static void patch129CopyFd(int oldFd, int newFd) {
+    if (newFd < 0 || newFd >= kPatch129MaxFd) return;
+    unsigned char kind = 0;
+    if (oldFd >= 0 && oldFd < kPatch129MaxFd) {
+        kind = s_patch129FdKind[oldFd].load(std::memory_order_relaxed);
+    }
+    s_patch129FdKind[newFd].store(kind, std::memory_order_relaxed);
+}
+
+static void patch129CaptureRead(const char *api, int fd,
+                                const void *buf, ssize_t bytes) {
+    if (bytes <= 0 || buf == nullptr) return;
+    if (fd < 0 || fd >= kPatch129MaxFd) return;
+    if (s_inNativeLog) return;
+    unsigned char kind =
+            s_patch129FdKind[fd].load(std::memory_order_relaxed);
+    if (kind == 0 || kind > 4) return;
+    int count = s_patch129ReadCounts[kind].fetch_add(
+            1, std::memory_order_relaxed) + 1;
+    if (!(count == 1 || count == 10 || count == 50 || count == 100
+            || count == 500 || count % 1000 == 0)) {
+        return;
+    }
+    if (g_patch129Class == nullptr
+            || g_patch129NativeReadMid == nullptr) {
+        return;
+    }
+    bool cpuinfo = kind == 1 || kind == 2;
+    bool profile = kind == 2 || kind == 4;
+    char firstLine[65];
+    if (!profile) {
+        snprintf(firstLine, sizeof(firstLine), "<redacted-real>");
+    } else {
+        const unsigned char *p =
+                static_cast<const unsigned char *>(buf);
+        size_t n = 0;
+        while (n < 64 && n < static_cast<size_t>(bytes)
+                && p[n] != '\n' && p[n] != '\0') {
+            unsigned char c = p[n];
+            firstLine[n] = (c == '\t') ? ' '
+                    : (c >= 0x20 && c < 0x7f)
+                            ? static_cast<char>(c) : '.';
+            n++;
+        }
+        firstLine[n] = '\0';
+    }
+    char event[64];
+    snprintf(event, sizeof(event), "NativeRead.%s.c%d",
+             cpuinfo ? "cpuinfo" : "cpufreq", count);
+    char detail[224];
+    snprintf(detail, sizeof(detail),
+             "api=%s file=%s bytes=%zd count=%d fd=%d firstLine=%s",
+             api,
+             cpuinfo ? "/proc/cpuinfo"
+                     : "/sys/devices/system/cpu/cpu*/cpufreq/*",
+             bytes, count, fd, firstLine);
+    s_inNativeLog = true;
+    JNIEnv *env = getTraceEnv();
+    if (env != nullptr) {
+        jstring jevent = env->NewStringUTF(event);
+        jstring jsource = env->NewStringUTF(profile ? "PROFILE" : "REAL");
+        jstring jdetail = env->NewStringUTF(detail);
+        if (jevent != nullptr && jsource != nullptr
+                && jdetail != nullptr) {
+            env->CallStaticVoidMethod(g_patch129Class,
+                                      g_patch129NativeReadMid,
+                                      jevent, jsource, jdetail);
+        }
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        if (jevent != nullptr) env->DeleteLocalRef(jevent);
+        if (jsource != nullptr) env->DeleteLocalRef(jsource);
+        if (jdetail != nullptr) env->DeleteLocalRef(jdetail);
+    }
+    s_inNativeLog = false;
+}
+
+// ---------------------------------------------------------------------------
 // 真实函数指针与包装函数
 // ---------------------------------------------------------------------------
 
@@ -603,6 +761,20 @@ int (*real_getaddrinfo)(const char *, const char *, const struct addrinfo *,
 // Patch 72 block after my_getaddrinfo for the numbers and scope).
 int (*real_statvfs)(const char *, struct statvfs *);
 int (*real_statvfs64)(const char *, struct statvfs64 *);
+// Patch 129: read capture plus the fd-lifetime calls that
+// keep its table honest (close/fclose/dup family). pread64
+// takes a 64-bit offset; long long spells it without
+// depending on off64_t visibility in the NDK headers.
+ssize_t (*real_read)(int, void *, size_t);
+ssize_t (*real_pread)(int, void *, size_t, off_t);
+ssize_t (*real_pread64)(int, void *, size_t, long long);
+size_t (*real_fread)(void *, size_t, size_t, FILE *);
+char *(*real_fgets)(char *, int, FILE *);
+int (*real_close)(int);
+int (*real_fclose)(FILE *);
+int (*real_dup)(int);
+int (*real_dup2)(int, int);
+int (*real_dup3)(int, int, int);
 
 // redirectPath 命中规则时返回 malloc 的新串，否则原样返回入参
 inline const char *tryRedirect(const char *path) {
@@ -739,6 +911,7 @@ int my_open(const char *path, int flags, ...) {
     int savedErrno = errno;  // Patch 49: logging below may clobber errno
     if (r < 0 && savedErrno == EACCES) logDenied("open", path);
     traceOpen("NativeIO.open", path, redir, r >= 0, savedErrno);
+    if (r >= 0) patch129TrackFd(r, path, redir);
     errno = savedErrno;
     releaseRedirect(path, redir);
     return r;
@@ -770,6 +943,7 @@ int my_openat(int dirfd, const char *path, int flags, ...) {
     int savedErrno = errno;  // Patch 49: logging below may clobber errno
     if (r < 0 && savedErrno == EACCES) logDenied("openat", path);
     traceOpen("NativeIO.openat", effective, redir, r >= 0, savedErrno);
+    if (r >= 0) patch129TrackFd(r, effective, redir);
     errno = savedErrno;
     releaseRedirect(effective, redir);
     free(resolved);
@@ -782,6 +956,7 @@ int my___open_2(const char *path, int flags) {
     int savedErrno = errno;  // Patch 49: logging below may clobber errno
     if (r < 0 && savedErrno == EACCES) logDenied("__open_2", path);
     traceOpen("NativeIO.__open_2", path, redir, r >= 0, savedErrno);
+    if (r >= 0) patch129TrackFd(r, path, redir);
     errno = savedErrno;
     releaseRedirect(path, redir);
     return r;
@@ -800,6 +975,7 @@ int my___openat_2(int dirfd, const char *path, int flags) {
     int savedErrno = errno;  // Patch 49: logging below may clobber errno
     if (r < 0 && savedErrno == EACCES) logDenied("__openat_2", path);
     traceOpen("NativeIO.__openat_2", effective, redir, r >= 0, savedErrno);
+    if (r >= 0) patch129TrackFd(r, effective, redir);
     errno = savedErrno;
     releaseRedirect(effective, redir);
     free(resolved);
@@ -812,6 +988,7 @@ FILE *my_fopen(const char *path, const char *mode) {
     int savedErrno = errno;  // Patch 49: logging below may clobber errno
     if (f == nullptr && savedErrno == EACCES) logDenied("fopen", path);
     traceOpen("NativeIO.fopen", path, redir, f != nullptr, savedErrno);
+    if (f != nullptr) patch129TrackFd(fileno(f), path, redir);
     errno = savedErrno;
     releaseRedirect(path, redir);
     return f;
@@ -1072,7 +1249,14 @@ int my_truncate(const char *path, off_t length) {
 DIR *my_opendir(const char *path) {
     const char *redir = tryRedirect(path);
     DIR *d = real_opendir(redir);
-    if (d == nullptr && errno == EACCES) logDenied("opendir", path);
+    int savedErrno = errno;
+    if (d == nullptr && savedErrno == EACCES) logDenied("opendir", path);
+    // Patch 129: a successful opendir owns a brand-new fd;
+    // clear any stale cpuinfo/cpufreq tag that fd number
+    // carried from an earlier file closed outside the
+    // wrappers, so a later read cannot be mislabelled.
+    if (d != nullptr) patch129ClearFd(dirfd(d));
+    errno = savedErrno;
     releaseRedirect(path, redir);
     return d;
 }
@@ -1192,6 +1376,7 @@ int my___openat(int dirfd, const char *path, int flags, ...) {
     int savedErrno = errno;  // Patch 49: logging below may clobber errno
     if (r < 0 && savedErrno == EACCES) logDenied("__openat", path);
     traceOpen("NativeIO.__openat", effective, redir, r >= 0, savedErrno);
+    if (r >= 0) patch129TrackFd(r, effective, redir);
     errno = savedErrno;
     releaseRedirect(effective, redir);
     free(resolved);
@@ -1218,6 +1403,7 @@ int my___open(const char *path, int flags, ...) {
     int savedErrno = errno;  // Patch 49: logging below may clobber errno
     if (r < 0 && savedErrno == EACCES) logDenied("__open", path);
     traceOpen("NativeIO.__open", path, redir, r >= 0, savedErrno);
+    if (r >= 0) patch129TrackFd(r, path, redir);
     errno = savedErrno;
     releaseRedirect(path, redir);
     return r;
@@ -1236,6 +1422,7 @@ int my_creat(const char *path, mode_t mode) {
     int savedErrno = errno;  // Patch 49: logging below may clobber errno
     if (r < 0 && savedErrno == EACCES) logDenied("creat", path);
     traceOpen("NativeIO.creat", path, redir, r >= 0, savedErrno);
+    if (r >= 0) patch129ClearFd(r);
     errno = savedErrno;
     releaseRedirect(path, redir);
     return r;
@@ -1251,9 +1438,139 @@ FILE *my_freopen(const char *path, const char *mode, FILE *stream) {
     int savedErrno = errno;  // Patch 49: logging below may clobber errno
     if (f == nullptr && savedErrno == EACCES) logDenied("freopen", path);
     traceOpen("NativeIO.freopen", path, redir, f != nullptr, savedErrno);
+    if (f != nullptr) patch129TrackFd(fileno(f), path, redir);
     errno = savedErrno;
     releaseRedirect(path, redir);
     return f;
+}
+
+// Patch 129 wrappers: the real call runs first and its
+// result and errno are returned untouched; capture only
+// observes the buffer the caller already received.
+ssize_t my_read(int fd, void *buf, size_t count) {
+    if (real_read == nullptr) {
+        errno = ENOSYS;
+        return -1;
+    }
+    ssize_t r = real_read(fd, buf, count);
+    int savedErrno = errno;
+    patch129CaptureRead("read", fd, buf, r);
+    errno = savedErrno;
+    return r;
+}
+
+ssize_t my_pread(int fd, void *buf, size_t count, off_t offset) {
+    if (real_pread == nullptr) {
+        errno = ENOSYS;
+        return -1;
+    }
+    ssize_t r = real_pread(fd, buf, count, offset);
+    int savedErrno = errno;
+    patch129CaptureRead("pread", fd, buf, r);
+    errno = savedErrno;
+    return r;
+}
+
+ssize_t my_pread64(int fd, void *buf, size_t count, long long offset) {
+    if (real_pread64 == nullptr) {
+        errno = ENOSYS;
+        return -1;
+    }
+    ssize_t r = real_pread64(fd, buf, count, offset);
+    int savedErrno = errno;
+    patch129CaptureRead("pread64", fd, buf, r);
+    errno = savedErrno;
+    return r;
+}
+
+size_t my_fread(void *ptr, size_t size, size_t nmemb, FILE *stream) {
+    if (real_fread == nullptr) {
+        errno = ENOSYS;
+        return 0;
+    }
+    size_t r = real_fread(ptr, size, nmemb, stream);
+    int savedErrno = errno;
+    if (r > 0 && size > 0 && stream != nullptr) {
+        patch129CaptureRead("fread", fileno(stream), ptr,
+                            static_cast<ssize_t>(r * size));
+    }
+    errno = savedErrno;
+    return r;
+}
+
+char *my_fgets(char *s, int size, FILE *stream) {
+    if (real_fgets == nullptr) {
+        errno = ENOSYS;
+        return nullptr;
+    }
+    char *r = real_fgets(s, size, stream);
+    int savedErrno = errno;
+    if (r != nullptr && stream != nullptr) {
+        patch129CaptureRead("fgets", fileno(stream), r,
+                            static_cast<ssize_t>(strlen(r)));
+    }
+    errno = savedErrno;
+    return r;
+}
+
+int my_close(int fd) {
+    if (real_close == nullptr) {
+        errno = ENOSYS;
+        return -1;
+    }
+    // Clear before the real close: the fd number cannot be
+    // reused until close returns, so this can never clear a
+    // newer open tracking, and a failed close only loses
+    // capture for that fd, never invents it.
+    patch129ClearFd(fd);
+    return real_close(fd);
+}
+
+int my_fclose(FILE *stream) {
+    if (real_fclose == nullptr) {
+        errno = ENOSYS;
+        return EOF;
+    }
+    if (stream != nullptr) {
+        patch129ClearFd(fileno(stream));
+    }
+    return real_fclose(stream);
+}
+
+int my_dup(int oldFd) {
+    if (real_dup == nullptr) {
+        errno = ENOSYS;
+        return -1;
+    }
+    int r = real_dup(oldFd);
+    int savedErrno = errno;
+    if (r >= 0) patch129CopyFd(oldFd, r);
+    errno = savedErrno;
+    return r;
+}
+
+int my_dup2(int oldFd, int newFd) {
+    if (real_dup2 == nullptr) {
+        errno = ENOSYS;
+        return -1;
+    }
+    int r = real_dup2(oldFd, newFd);
+    int savedErrno = errno;
+    if (r >= 0 && oldFd != newFd) patch129CopyFd(oldFd, r);
+    errno = savedErrno;
+    return r;
+}
+
+int my_dup3(int oldFd, int newFd, int flags) {
+    if (real_dup3 == nullptr) {
+        errno = ENOSYS;
+        return -1;
+    }
+    int r = real_dup3(oldFd, newFd, flags);
+    int savedErrno = errno;
+    if (r >= 0 && oldFd != newFd) patch129CopyFd(oldFd, r);
+    errno = savedErrno;
+    return r;
 }
 
 // readlink：路径参数先重定向；返回的链接目标若是宿主真实路径
@@ -1920,9 +2237,16 @@ int my_socket(int domain, int type, int protocol) {
         return -1;
     }
     int r = real_socket(domain, type, protocol);
+    int savedErrno = errno;
+    // Patch 129: a successful socket owns a brand-new fd;
+    // clear any stale cpuinfo/cpufreq tag that fd number
+    // carried from an earlier file closed outside the
+    // wrappers, so a later read cannot be mislabelled.
+    if (r >= 0) patch129ClearFd(r);
     if (r >= 0 && domain == AF_NETLINK && protocol == NETLINK_ROUTE) {
         rememberNetlinkFd(r);
     }
+    errno = savedErrno;
     return r;
 }
 
@@ -2667,6 +2991,19 @@ HookEntry g_entries[] = {
         // carries statvfs=N (both symbols' slot sum).
         {"statvfs",          (void *) my_statvfs,            (void **) &real_statvfs},
         {"statvfs64",        (void *) my_statvfs64,          (void **) &real_statvfs64},
+        // Patch 129: native read capture (cpuinfo/cpufreq)
+        // plus fd-lifetime calls. Log-only; the read result
+        // and errno pass through untouched.
+        {"read",             (void *) my_read,               (void **) &real_read},
+        {"pread",            (void *) my_pread,              (void **) &real_pread},
+        {"pread64",          (void *) my_pread64,            (void **) &real_pread64},
+        {"fread",            (void *) my_fread,              (void **) &real_fread},
+        {"fgets",            (void *) my_fgets,              (void **) &real_fgets},
+        {"close",            (void *) my_close,              (void **) &real_close},
+        {"fclose",           (void *) my_fclose,             (void **) &real_fclose},
+        {"dup",              (void *) my_dup,                (void **) &real_dup},
+        {"dup2",             (void *) my_dup2,               (void **) &real_dup2},
+        {"dup3",             (void *) my_dup3,               (void **) &real_dup3},
 };
 
 // Patch 49: GOT slots rewritten per g_entries symbol, for BoxCore's
@@ -3534,6 +3871,35 @@ void NativeIOHook::setNativeMacProfile(const unsigned char *wlan,
 // tracing off (traceReady()==false) and clones are unaffected.
 void NativeIOHook::initTrace(JNIEnv *env) {
     if (env == nullptr) return;
+    // Patch 129: cache the read-capture marker up-call
+    // first and independently, so a LiveTrace setup failure
+    // below cannot silence the Patch129.NativeRead lines.
+    // Fail-silent: no class or method means no capture
+    // lines, reads are unaffected.
+    if (g_patch129Class == nullptr) {
+        jclass local129 = env->FindClass(
+                "top/niunaijun/blackbox/fake/hook/Patch129Marker");
+        if (local129 == nullptr) {
+            env->ExceptionClear();
+        } else {
+            jmethodID mid129 = env->GetStaticMethodID(local129,
+                    "nativeRead",
+                    "(Ljava/lang/String;Ljava/lang/String;"
+                    "Ljava/lang/String;)V");
+            if (mid129 == nullptr) {
+                env->ExceptionClear();
+            } else {
+                g_patch129Class =
+                        (jclass) env->NewGlobalRef(local129);
+                if (g_patch129Class == nullptr) {
+                    env->ExceptionClear();
+                } else {
+                    g_patch129NativeReadMid = mid129;
+                }
+            }
+            env->DeleteLocalRef(local129);
+        }
+    }
     jclass bbClass = env->FindClass("top/niunaijun/blackbox/BlackBoxCore");
     if (bbClass == nullptr) {
         env->ExceptionClear();
@@ -3662,10 +4028,10 @@ std::string NativeIOHook::coverageStatus(const char *symbol) {
         // 256-byte buf and no 120-char preview cap, so both counts
         // always survive in full in the HookHealth section even
         // when the LiveTrace coverage preview cuts its tail.
-        char buf[256];
+        char buf[320];
         snprintf(buf, sizeof(buf),
                 "installs=%d rescans=%d libs scanned=%d libs newly patched=%d libs skipped=%d; "
-                "slots open=%d openat=%d fopen=%d ioctl=%d getifaddrs=%d netlink=%d connect=%d dns=%d statvfs=%d mkdir=%d fstatat=%d",
+                "slots open=%d openat=%d fopen=%d ioctl=%d getifaddrs=%d netlink=%d connect=%d dns=%d statvfs=%d mkdir=%d fstatat=%d readcapture=%d",
                 installs, rescans, scanned, patched, skipped,
                 patchedCount("open"), patchedCount("openat"), patchedCount("fopen"),
                 patchedCount("ioctl"), patchedCount("getifaddrs"),
@@ -3675,7 +4041,10 @@ std::string NativeIOHook::coverageStatus(const char *symbol) {
                 patchedCount("connect"), patchedCount("getaddrinfo"),
                 patchedCount("statvfs") + patchedCount("statvfs64"),
                 patchedCount("mkdir") + patchedCount("mkdirat"),
-                patchedCount("fstatat") + patchedCount("fstatat64"));
+                patchedCount("fstatat") + patchedCount("fstatat64"),
+                patchedCount("read") + patchedCount("pread") +
+                patchedCount("pread64") + patchedCount("fread") +
+                patchedCount("fgets"));
         return std::string(buf);
     }
     if (!isRealResolved(symbol)) return "NOT_RESOLVED";
