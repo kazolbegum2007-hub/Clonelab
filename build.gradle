@@ -2,12 +2,22 @@
 buildscript {
     ext.kotlin_version = "1.4.31"
     repositories {
-        maven { url 'https://maven.aliyun.com/repository/public' }
-        maven { url 'https://maven.aliyun.com/repository/google' }
-        maven { url 'https://maven.aliyun.com/repository/gradle-plugin' }
+        // Patch 130 build fix: google/mavenCentral/jitpack first.
+        // Aliyun public returns 502 (not 404) for com.github.* artifacts
+        // and Gradle treats that as fatal instead of trying jitpack.
+        // Aliyun stays last, only as JCenter mirror for deps that are not
+        // on mavenCentral (free_reflection, catloadinglibrary, floatingview),
+        // and is barred from com.github/com.gitee groups entirely.
         google()
         mavenCentral()
         maven { url 'https://jitpack.io' }
+        maven {
+            url 'https://maven.aliyun.com/repository/public'
+            content {
+                excludeGroupByRegex 'com\\.github\\..*'
+                excludeGroupByRegex 'com\\.gitee\\..*'
+            }
+        }
 //        maven { url 'https://dl.bintray.com/umsdk/release' }
     }
     dependencies {
@@ -18,12 +28,22 @@ buildscript {
 
 allprojects {
     repositories {
-        maven { url 'https://maven.aliyun.com/repository/public' }
-        maven { url 'https://maven.aliyun.com/repository/google' }
-        maven { url 'https://maven.aliyun.com/repository/gradle-plugin' }
+        // Patch 130 build fix: google/mavenCentral/jitpack first.
+        // Aliyun public returns 502 (not 404) for com.github.* artifacts
+        // and Gradle treats that as fatal instead of trying jitpack.
+        // Aliyun stays last, only as JCenter mirror for deps that are not
+        // on mavenCentral (free_reflection, catloadinglibrary, floatingview),
+        // and is barred from com.github/com.gitee groups entirely.
         google()
         mavenCentral()
         maven { url 'https://jitpack.io' }
+        maven {
+            url 'https://maven.aliyun.com/repository/public'
+            content {
+                excludeGroupByRegex 'com\\.github\\..*'
+                excludeGroupByRegex 'com\\.gitee\\..*'
+            }
+        }
 //        maven { url 'https://dl.bintray.com/umsdk/release' }
     }
 }
