@@ -1,7 +1,6 @@
 package top.niunaijun.blackbox.core.system.location;
 
 import android.os.IBinder;
-import android.os.IInterface;
 import android.os.Parcel;
 import android.os.RemoteException;
 import android.util.AtomicFile;
@@ -17,8 +16,6 @@ import java.util.Map;
 import java.util.concurrent.Executor;
 import java.util.concurrent.Executors;
 
-import black.android.location.BRILocationListener;
-import black.android.location.BRILocationListenerStub;
 import top.niunaijun.blackbox.BlackBoxCore;
 import top.niunaijun.blackbox.core.env.BEnvironment;
 import top.niunaijun.blackbox.core.system.ISystemService;
@@ -249,13 +246,19 @@ public class BLocationManagerService extends IBLocationManagerService.Stub imple
             BLocation lastLocation = null;
             long l = System.currentTimeMillis();
             while (locationListener.pingBinder()) {
-                IInterface iInterface = BRILocationListenerStub.get().asInterface(locationListener);
                 LocationRecord locationRecord = mLocationListeners.get(locationListener);
-                if (locationRecord == null)
+                if (locationRecord == null) {
+                    // Patch 131: was a bare continue — a tight
+                    // spin burning a host thread while the
+                    // record / fix was absent.
+                    sleepQuietly(1000);
                     continue;
+                }
                 BLocation location = getLocation(locationRecord.userId, locationRecord.packageName);
-                if (location == null)
+                if (location == null) {
+                    sleepQuietly(1000);
                     continue;
+                }
                 if (location.equals(lastLocation) && (System.currentTimeMillis() - l) < 3000) {
                     try {
                         Thread.sleep(1000);
@@ -265,9 +268,27 @@ public class BLocationManagerService extends IBLocationManagerService.Stub imple
                 }
                 lastLocation = location;
                 l = System.currentTimeMillis();
-                BlackBoxCore.get().getHandler().post(() -> BRILocationListener.get(iInterface).onLocationChanged(location.convert2SystemLocation()));
+                // Patch 131: deliver through the callback
+                // shape this release actually has
+                // (onLocationChanged(List) on Android 12+);
+                // the old mirror call only knew the
+                // single-Location shape and threw / never
+                // delivered there. deliverLocation never
+                // throws, so the host handler stays alive.
+                final BLocation fix = location;
+                BlackBoxCore.get().getHandler().post(
+                        () -> BLocationManager.deliverLocation(
+                                locationListener,
+                                fix.convert2SystemLocation()));
             }
         });
+    }
+
+    private static void sleepQuietly(long millis) {
+        try {
+            Thread.sleep(millis);
+        } catch (InterruptedException ignored) {
+        }
     }
 
     public void save() {

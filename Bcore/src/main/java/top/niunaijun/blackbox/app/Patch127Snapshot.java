@@ -24,6 +24,7 @@ import java.util.TreeMap;
 import top.niunaijun.blackbox.BlackBoxCore;
 import top.niunaijun.blackbox.core.env.BEnvironment;
 import top.niunaijun.blackbox.fake.hook.Patch127Marker;
+import top.niunaijun.blackbox.fake.hook.Patch131Marker;
 
 /**
  * Patch 127 early profile snapshot.
@@ -162,12 +163,32 @@ public final class Patch127Snapshot {
      * window serves. Never throws; a failure leaves the
      * previous snapshot (or none) and the guest falls back.
      */
-    public static void writeFromHostPrefs(Context context, int userId) {
+    public static boolean writeFromHostPrefs(Context context, int userId) {
+        return writeFromHostPrefs(context, userId, "host-launch");
+    }
+
+    /**
+     * Patch 131: same host write with a named source. The
+     * profile-save screen calls this with "profile-save" right
+     * after the prefs commit, so the snapshot on disk already
+     * carries the saved profile before that user clones are
+     * stopped and long before the next launch write. Returns
+     * true only when the snapshot file was actually written;
+     * never throws.
+     */
+    public static boolean writeFromHostPrefs(Context context, int userId,
+                                             String source) {
+        String safeSource = source == null || source.trim().isEmpty()
+                ? "host-launch" : source.trim();
         try {
             if (context == null || userId < 0) {
                 Patch127Marker.mark("Snapshot.write.fallback", "REAL",
                         "host write no context user=" + userId);
-                return;
+                if ("profile-save".equals(safeSource)) {
+                    Patch131Marker.mark("ProfileSave.snapshot.fallback",
+                            "REAL", "no context user=" + userId);
+                }
+                return false;
             }
             SharedPreferences prefs = context.getSharedPreferences(
                     PREFS_NAME, Context.MODE_PRIVATE);
@@ -187,16 +208,95 @@ public final class Patch127Snapshot {
             }
             values.put("configured", String.valueOf(
                     prefs.getBoolean(prefix + "configured", false)));
-            boolean ok = writeSnapshot(userId, values, "host-launch");
+            boolean ok = writeSnapshot(userId, values, safeSource);
             Patch127Marker.mark(
                     ok ? "Snapshot.write.served" : "Snapshot.write.fallback",
                     ok ? "PROFILE" : "REAL",
-                    "host-launch user=" + userId
+                    safeSource + " user=" + userId
                             + " tz=" + values.get("timezone")
                             + " fields=" + values.size());
+            if ("profile-save".equals(safeSource)) {
+                Patch131Marker.mark(
+                        ok ? "ProfileSave.snapshot.served"
+                                : "ProfileSave.snapshot.fallback",
+                        ok ? "PROFILE" : "REAL",
+                        "user=" + userId
+                                + " tz=" + values.get("timezone")
+                                + " fields=" + values.size());
+            }
+            return ok;
         } catch (Throwable e) {
             Patch127Marker.mark("Snapshot.write.fallback", "REAL",
-                    "host-launch " + e.getClass().getSimpleName());
+                    safeSource + " " + e.getClass().getSimpleName());
+            if ("profile-save".equals(safeSource)) {
+                Patch131Marker.mark("ProfileSave.snapshot.fallback",
+                        "REAL", "user=" + userId + " "
+                                + e.getClass().getSimpleName());
+            }
+            return false;
+        }
+    }
+
+    /**
+     * Patch 131: delete this user early snapshot (and any
+     * orphan temp file from an interrupted write of it).
+     * Called from BUserManagerService.deleteUser, the single
+     * user-deletion point: the snapshot lives in the system
+     * dir, not the user dir, so deleting the user dirs alone
+     * left it behind and a reused user id would preload the
+     * deleted user profile. Only this user files are touched
+     * (exact name, plus the writer temp shape
+     * "<name>.<pid>.tmp"); a missing file is already the
+     * wanted state and counts as served. Never throws;
+     * returns false only when a file that exists could not
+     * be deleted, so the caller marker can say so instead of
+     * claiming a clean delete.
+     */
+    public static boolean deleteSnapshot(int userId) {
+        try {
+            if (userId < 0) {
+                Patch131Marker.mark("SnapshotDelete.fallback", "REAL",
+                        "bad user id=" + userId);
+                return false;
+            }
+            if (BlackBoxCore.getContext() == null) {
+                // BEnvironment static init needs the host
+                // context; without it, do not touch the class
+                // at all (same guard as preloadGuest).
+                Patch131Marker.mark("SnapshotDelete.fallback", "REAL",
+                        "no host context user=" + userId);
+                return false;
+            }
+            File target = snapshotFile(userId);
+            boolean existed = target.exists();
+            boolean ok = !existed || target.delete();
+            int tmpDeleted = 0;
+            File dir = target.getParentFile();
+            File[] siblings = dir == null ? null : dir.listFiles();
+            if (siblings != null) {
+                String tmpPrefix = target.getName() + ".";
+                for (File sibling : siblings) {
+                    String name = sibling.getName();
+                    if (name.startsWith(tmpPrefix)
+                            && name.endsWith(".tmp")
+                            && sibling.isFile()
+                            && sibling.delete()) {
+                        tmpDeleted++;
+                    }
+                }
+            }
+            Patch131Marker.mark(
+                    ok ? "SnapshotDelete.served"
+                            : "SnapshotDelete.fallback",
+                    ok ? "BY_DESIGN" : "ERROR",
+                    "user=" + userId + " existed=" + existed
+                            + " tmpDeleted=" + tmpDeleted);
+            return ok;
+        } catch (Throwable e) {
+            Patch131Marker.mark("SnapshotDelete.fallback", "ERROR",
+                    "user=" + userId + " "
+                            + e.getClass().getSimpleName());
+            return false;
         }
     }
 

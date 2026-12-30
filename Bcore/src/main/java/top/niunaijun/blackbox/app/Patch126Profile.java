@@ -1,7 +1,12 @@
 package top.niunaijun.blackbox.app;
 
+import android.app.Application;
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.content.res.Configuration;
+import android.content.res.Resources;
+import android.os.Build;
+import android.os.LocaleList;
 import android.os.Process;
 import android.os.UserHandle;
 import android.view.Display;
@@ -15,6 +20,7 @@ import java.util.TimeZone;
 import java.util.UUID;
 
 import top.niunaijun.blackbox.BlackBoxCore;
+import top.niunaijun.blackbox.fake.hook.Patch131Marker;
 
 /**
  * Patch 126 light profile snapshot plus derived helpers.
@@ -441,6 +447,173 @@ public final class Patch126Profile {
             sCaptured = false;
             sCaptureIsProfile = false;
             restoreHostZone();
+            return null;
+        }
+    }
+
+    /**
+     * Patch 131: re-apply the captured profile timezone and
+     * locale after the host moved them under a running
+     * clone. A host configuration change (language, region,
+     * font scale, rotation with a locale-affecting config)
+     * makes the framework rewrite the Java locale default
+     * and the Resources configuration from the HOST config,
+     * and a host timezone change broadcasts
+     * ACTION_TIMEZONE_CHANGED while the system zone moves;
+     * without this, the clone silently starts answering the
+     * host locale (and, on builds that reset the Java zone
+     * default on that broadcast, the host zone) while every
+     * hook still answers the profile values, so the channels
+     * disagree inside one process.
+     *
+     * Only channels captureDefaults actually captured from
+     * the profile are touched: a profile with no timezone
+     * or no language keeps following the host on that
+     * channel, exactly as at bind. The locale re-apply
+     * mirrors the loader channels (Locale.setDefault plus
+     * the Application Resources configuration locale, copied
+     * from the CURRENT configuration so orientation, density
+     * and font scale from the host change are preserved);
+     * per-activity Resources are the framework own and are
+     * not rewritten here, same scope as the loader. Values
+     * are read back before the marker claims PROFILE; a
+     * channel that does not read back is marked REAL, never
+     * served. Idempotent and never throws, so rotation
+     * config changes that moved nothing are a cheap no-op.
+     */
+    public static void reapplyCapturedDefaults(String trigger,
+                                               Application application) {
+        String safeTrigger = trigger == null ? "unknown" : trigger;
+        try {
+            String zone = sCaptured && sCaptureIsProfile
+                    ? sTimezoneId : null;
+            String tag = sCaptured && sCaptureIsProfile
+                    ? sLocaleTag : null;
+            if (zone == null && tag == null) {
+                Patch131Marker.mark("TzLocale.skipped", "BY_DESIGN",
+                        "trigger=" + safeTrigger
+                                + " no profile timezone or locale");
+                return;
+            }
+            boolean zoneMoved = false;
+            boolean zoneOk = true;
+            String zoneBefore = currentZoneId();
+            if (zone != null && !zone.equals(zoneBefore)) {
+                try {
+                    TimeZone.setDefault(TimeZone.getTimeZone(zone));
+                } catch (Throwable ignored) {
+                }
+                zoneMoved = true;
+                zoneOk = zone.equals(currentZoneId());
+            }
+            boolean localeMoved = false;
+            boolean localeOk = true;
+            String localeBefore = null;
+            String resourcesBefore = null;
+            if (tag != null) {
+                Locale wanted = Locale.forLanguageTag(tag);
+                Locale current = Locale.getDefault();
+                localeBefore = current == null
+                        ? null : current.toLanguageTag();
+                Resources resources = null;
+                Configuration config = null;
+                try {
+                    if (application != null) {
+                        resources = application.getResources();
+                        if (resources != null) {
+                            config = resources.getConfiguration();
+                        }
+                    }
+                } catch (Throwable ignored) {
+                    resources = null;
+                    config = null;
+                }
+                if (config != null) {
+                    Locale configLocale = configLocale(config);
+                    resourcesBefore = configLocale == null
+                            ? null : configLocale.toLanguageTag();
+                }
+                boolean defaultMoved = !wanted.equals(current);
+                boolean resourcesMoved = config != null
+                        && !wanted.equals(configLocale(config));
+                if (defaultMoved) {
+                    try {
+                        Locale.setDefault(wanted);
+                    } catch (Throwable ignored) {
+                    }
+                    if (Build.VERSION.SDK_INT >= 24) {
+                        try {
+                            LocaleList.setDefault(
+                                    new LocaleList(wanted));
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                }
+                if (resourcesMoved) {
+                    try {
+                        Configuration updated =
+                                new Configuration(config);
+                        updated.setLocale(wanted);
+                        if (Build.VERSION.SDK_INT >= 24) {
+                            updated.setLocales(
+                                    new LocaleList(wanted));
+                        }
+                        // Same deprecated call the loader uses
+                        // in applyLocaleToResources.
+                        resources.updateConfiguration(updated,
+                                resources.getDisplayMetrics());
+                    } catch (Throwable ignored) {
+                    }
+                }
+                localeMoved = defaultMoved || resourcesMoved;
+                localeOk = wanted.equals(Locale.getDefault());
+                if (localeOk && resources != null) {
+                    try {
+                        Configuration after =
+                                resources.getConfiguration();
+                        localeOk = after != null
+                                && wanted.equals(configLocale(after));
+                    } catch (Throwable ignored) {
+                        localeOk = false;
+                    }
+                }
+            }
+            if (!zoneMoved && !localeMoved) {
+                Patch131Marker.mark("TzLocale.skipped", "BY_DESIGN",
+                        "trigger=" + safeTrigger
+                                + " already profile tz=" + zone
+                                + " locale=" + tag);
+                return;
+            }
+            boolean ok = zoneOk && localeOk;
+            Patch131Marker.mark(
+                    ok ? "TzLocale.reapplied.served"
+                            : "TzLocale.reapplied.fallback",
+                    ok ? "PROFILE" : "REAL",
+                    "trigger=" + safeTrigger
+                            + " tz=" + zoneBefore + "->" + zone
+                            + " locale=" + localeBefore + "->" + tag
+                            + " resources=" + resourcesBefore
+                            + " zoneOk=" + zoneOk
+                            + " localeOk=" + localeOk);
+        } catch (Throwable e) {
+            Patch131Marker.mark("TzLocale.reapplied.fallback", "REAL",
+                    "trigger=" + safeTrigger + " "
+                            + e.getClass().getSimpleName());
+        }
+    }
+
+    private static Locale configLocale(Configuration config) {
+        try {
+            if (Build.VERSION.SDK_INT >= 24) {
+                LocaleList locales = config.getLocales();
+                if (locales != null && !locales.isEmpty()) {
+                    return locales.get(0);
+                }
+                return null;
+            }
+            return config.locale;
+        } catch (Throwable ignored) {
             return null;
         }
     }

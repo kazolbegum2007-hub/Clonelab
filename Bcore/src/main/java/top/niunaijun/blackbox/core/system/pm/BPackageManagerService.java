@@ -759,6 +759,14 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
         BProcessManagerService.get().killPackageAsUser(packageName, userId);
     }
 
+    // Patch 131: profile-save stop of that user clones only.
+    // The user scoping and the negative-id refusal live in
+    // BProcessManagerService.killAllByUserId.
+    @Override
+    public int stopAllPackagesAsUser(int userId) {
+        return BProcessManagerService.get().killAllByUserId(userId);
+    }
+
     @Override
     public void deleteUser(int userId) throws RemoteException {
         synchronized (mPackages) {

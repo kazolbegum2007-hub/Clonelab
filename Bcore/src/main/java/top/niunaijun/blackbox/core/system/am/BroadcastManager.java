@@ -17,6 +17,7 @@ import top.niunaijun.blackbox.core.system.pm.BPackageSettings;
 import top.niunaijun.blackbox.core.system.pm.PackageMonitor;
 import top.niunaijun.blackbox.entity.am.PendingResultData;
 import top.niunaijun.blackbox.proxy.ProxyBroadcastReceiver;
+import top.niunaijun.blackbox.utils.ComponentUtils;
 import top.niunaijun.blackbox.utils.Slog;
 
 /**
@@ -85,17 +86,29 @@ public class BroadcastManager implements PackageMonitor {
                 List<BPackage.ActivityIntentInfo> intents = receiver.intents;
                 for (BPackage.ActivityIntentInfo intent : intents) {
                     ProxyBroadcastReceiver proxyBroadcastReceiver = new ProxyBroadcastReceiver();
-                    // Patch 130: gate dynamic stub receivers behind a
-                    // signature permission so other apps cannot inject
-                    // fake broadcasts into clones. Own UID (holds the
-                    // permission) and system broadcasts still deliver.
+                    // Patch 130/131: gate manifest stub receivers so
+                    // other apps cannot inject fake broadcasts into
+                    // clones. Keep the receiver's declared permission
+                    // ONLY if it is a protected system/GMS permission
+                    // (e.g. c2dm SEND — GMS cannot hold our signature
+                    // permission, so gating that would break push);
+                    // gate everything else behind the host signature
+                    // permission. Own UID and system still deliver.
+                    String declaredPerm = receiver.info != null ? receiver.info.permission : null;
+                    String gatePerm = ComponentUtils.resolveReceiverPermission(
+                            BlackBoxCore.getContext(), declaredPerm, BlackBoxCore.getHostPkg());
+                    if (declaredPerm != null && !declaredPerm.equals(gatePerm)) {
+                        Slog.d(TAG, "Patch131 manifest receiver permission gated: " + declaredPerm);
+                    }
                     try {
                         BlackBoxCore.getContext().registerReceiver(proxyBroadcastReceiver, intent.intentFilter,
-                                BlackBoxCore.getHostPkg() + ".permission.STUB_BROADCAST", null);
+                                gatePerm, null);
                     } catch (Throwable e) {
                         // Patch 130: fail closed. A plain fallback would
-                        // silently reopen the injection hole.
-                        Slog.w(TAG, "Patch130 broadcast permission register failed, receiver not registered: " + e);
+                        // silently reopen the injection hole. Also do
+                        // not track a receiver that never registered.
+                        Slog.w(TAG, "Patch131 broadcast permission register failed, receiver not registered: " + e);
+                        continue;
                     }
                     addReceiver(bPackage.packageName, proxyBroadcastReceiver);
                 }

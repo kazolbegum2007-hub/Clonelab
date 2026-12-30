@@ -304,6 +304,24 @@ public class BPackageManager extends BlackManager<IBPackageManagerService> {
         }
     }
 
+    /**
+     * Patch 131: stop every running clone of one user.
+     * Returns how many packages a stop was issued for, or
+     * -1 when the server call itself failed, so the caller
+     * can tell "nothing was running" (0) apart from "the
+     * stop never reached the server" (-1).
+     */
+    public int stopAllPackagesAsUser(int userId) {
+        try {
+            return getService().stopAllPackagesAsUser(userId);
+        } catch (RemoteException e) {
+            e.printStackTrace();
+        } catch (RuntimeException e) {
+            e.printStackTrace();
+        }
+        return -1;
+    }
+
     public void uninstallPackageAsUser(String packageName, int userId) {
         try {
             getService().uninstallPackageAsUser(packageName, userId);

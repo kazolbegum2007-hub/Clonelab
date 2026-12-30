@@ -49,6 +49,7 @@ import top.niunaijun.blackbox.fake.service.context.providers.ContentProviderStub
 import top.niunaijun.blackbox.proxy.ProxyManifest;
 import top.niunaijun.blackbox.proxy.record.ProxyBroadcastRecord;
 import top.niunaijun.blackbox.proxy.record.ProxyPendingRecord;
+import top.niunaijun.blackbox.utils.ComponentUtils;
 import top.niunaijun.blackbox.utils.MethodParameterUtils;
 import top.niunaijun.blackbox.utils.Reflector;
 import top.niunaijun.blackbox.utils.Slog;
@@ -1047,15 +1048,27 @@ public class IActivityManagerProxy extends ClassInvocationStub {
 
                 args[receiverIndex] = proxy;
             }
-            // Patch 130: previously the receiver permission was nulled,
-            // letting any app broadcast into clones. Keep system
-            // permissions as-is; replace unknown/custom or missing
-            // permission with the host signature permission so only
-            // own UID and system can deliver.
-            Object permObj = args[getPermissionIndex()];
-            String perm = permObj instanceof String ? (String) permObj : null;
-            if (perm == null || !(perm.startsWith("android.") || perm.startsWith("com.android."))) {
-                args[getPermissionIndex()] = BlackBoxCore.getHostPkg() + ".permission.STUB_BROADCAST";
+            // Patch 130/131: previously the receiver permission was
+            // nulled, letting any app broadcast into clones. Patch
+            // 130 kept any android.*/com.android.* permission, but
+            // normal/dangerous ones (INTERNET, BLUETOOTH_CONNECT,
+            // ...) are holdable by any sender. Keep the original
+            // ONLY if it is a protected system/GMS permission;
+            // gate missing/custom/normal/dangerous/unknown behind
+            // the host signature permission (own UID + system).
+            // Bounds-checked: a short args array must not crash
+            // registerReceiver, and if the slot is absent we leave
+            // the call untouched rather than guess.
+            int permIndex = getPermissionIndex();
+            if (permIndex >= 0 && permIndex < args.length) {
+                Object permObj = args[permIndex];
+                String perm = permObj instanceof String ? (String) permObj : null;
+                String gatePerm = ComponentUtils.resolveReceiverPermission(
+                        BlackBoxCore.getContext(), perm, BlackBoxCore.getHostPkg());
+                if (perm != null && !perm.equals(gatePerm)) {
+                    Slog.d(TAG, "Patch131 dynamic receiver permission gated: " + perm);
+                }
+                args[permIndex] = gatePerm;
             }
             Object result = method.invoke(who, args);
             // Patch 125: the sticky intent returned at register

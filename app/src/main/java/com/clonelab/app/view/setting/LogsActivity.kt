@@ -1264,7 +1264,7 @@ class LogsActivity : AppCompatActivity() {
             } else {
                 systemResult.text
             }
-            val text = "$identity\n=== PERSONA CHECK ===\n$persona\n\n=== HOOK HEALTH ===\n$hookHealth\n=== HOOK AUDIT ===\n$hookAudit\n\n=== PROFILE FAKE CHECK ===\n$profileFakeCheck\n=== LIVE TRACE ===\n$liveTrace\n\n=== MEMORY ===\n$memory\n\n=== PATCH118 ANR WATCHDOG (extends PATCH117: all-thread stall dumps, waitKind/candidates, cold stages, PSS samples; file patch117-anr.log) ===\n$patch117\n\n=== WEBVIEW RENDERER STATE ===\n$webviewRendererState\n\n=== PATCH119 DATA INVENTORY / MANUAL CLEAN ===\n$patch119Inventory\n\n=== CLONELAB APP LOG ===\n$appLog\n\n=== LOGCAT DIARY (continuous, from app open — survives crashes) ===\n$logcatDiary\n\n=== SYSTEM LOGCAT (this app's UID only — recent ring-buffer tail) ===\n$systemLog\n"
+            val text = "=== Patch131 diagnostics export ===\n$identity\n=== PERSONA CHECK ===\n$persona\n\n=== HOOK HEALTH ===\n$hookHealth\n=== HOOK AUDIT ===\n$hookAudit\n\n=== PROFILE FAKE CHECK ===\n$profileFakeCheck\n=== LIVE TRACE ===\n$liveTrace\n\n=== MEMORY ===\n$memory\n\n=== PATCH118 ANR WATCHDOG (extends PATCH117: all-thread stall dumps, waitKind/candidates, cold stages, PSS samples; file patch117-anr.log) ===\n$patch117\n\n=== WEBVIEW RENDERER STATE ===\n$webviewRendererState\n\n=== PATCH119 DATA INVENTORY / MANUAL CLEAN ===\n$patch119Inventory\n\n=== CLONELAB APP LOG ===\n$appLog\n\n=== LOGCAT DIARY (continuous, from app open — survives crashes) ===\n$logcatDiary\n\n=== SYSTEM LOGCAT (this app's UID only — recent ring-buffer tail) ===\n$systemLog\n"
             runOnUiThread {
                 pendingExportText = text
                 val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {

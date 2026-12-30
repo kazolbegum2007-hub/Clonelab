@@ -74,6 +74,12 @@ class FakeLocationRepository {
      * default. An OWN app holding a location when there was no
      * previous default must have been given it per-app by the user,
      * so it is left alone.
+     *
+     * Patch 131: returns true when the re-apply pass ran
+     * (including nothing-to-do: no new default, or unchanged
+     * with nothing still CLOSE), false when it threw, so the
+     * profile-save marker never claims a location re-apply
+     * that did not happen.
      */
     fun applyDefaultLocationToUser(
         userId: Int,
@@ -81,8 +87,8 @@ class FakeLocationRepository {
         oldLongitude: Double?,
         newLatitude: Double?,
         newLongitude: Double?
-    ) {
-        if (newLatitude == null || newLongitude == null) return
+    ): Boolean {
+        if (newLatitude == null || newLongitude == null) return true
         val unchanged = oldLatitude != null && oldLongitude != null
             && oldLatitude == newLatitude && oldLongitude == newLongitude
         try {
@@ -93,7 +99,7 @@ class FakeLocationRepository {
             // Skip the pass only when nothing is still CLOSE.
             if (unchanged && installed.none { app ->
                 BLocationManager.get().getPattern(userId, app.packageName) == BLocationManager.CLOSE_MODE
-            }) return
+            }) return true
             for (app in installed) {
                 val pkg = app.packageName
                 val pattern = BLocationManager.get().getPattern(userId, pkg)
@@ -120,8 +126,10 @@ class FakeLocationRepository {
                     BLocationManager.get().setLocation(userId, pkg, BLocation(newLatitude, newLongitude))
                 }
             }
+            return true
         } catch (e: Exception) {
             Log.w(TAG, "Could not re-apply default location for user $userId", e)
+            return false
         }
     }
 

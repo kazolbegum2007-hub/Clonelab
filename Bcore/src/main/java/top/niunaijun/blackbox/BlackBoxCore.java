@@ -344,6 +344,16 @@ public class BlackBoxCore extends ClientConfiguration {
         BPackageManager.get().stopPackage(packageName, userId);
     }
 
+    /**
+     * Patch 131: stop every running clone of one user and
+     * no other user (profile save). Returns the package
+     * count a stop was issued for, 0 when nothing of that
+     * user was running, -1 when the server call failed.
+     */
+    public int stopAllPackagesAsUser(int userId) {
+        return BPackageManager.get().stopAllPackagesAsUser(userId);
+    }
+
     public List<BUserInfo> getUsers() {
         return BUserManager.get().getUsers();
     }

@@ -1120,6 +1120,19 @@ public class BActivityThread extends IBActivityThread.Stub {
             BRActivityThread.get(BlackBoxCore.mainThread())._set_mInitialApplication(mInitialApplication);
             ContextCompat.fix((Context) BRActivityThread.get(BlackBoxCore.mainThread()).getSystemContext());
             ContextCompat.fix(mInitialApplication);
+            // Patch 131: timezone/locale re-apply guard. The
+            // profile values were captured above
+            // (captureDefaults); a later host config or
+            // timezone change rewrites the Java defaults and
+            // Resources locale from the host, so install the
+            // config callback and system broadcast receiver
+            // that put the profile values back. After the
+            // Application exists, before providers and
+            // Application.onCreate. Fail-open inside.
+            try {
+                Patch131ConfigGuard.install(mInitialApplication);
+            } catch (Throwable ignored) {
+            }
             installProviders(mInitialApplication, bindData.processName, bindData.providers);
             Patch117Watchdog.mark("providers-installed");
 

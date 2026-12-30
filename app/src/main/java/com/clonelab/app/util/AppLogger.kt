@@ -119,7 +119,7 @@ object AppLogger {
 
     /** Patch 99 (d): the new session's boundary line (main process only). */
     private fun writeSessionStart() {
-        write("INFO", "SESSION", "=== new session pid=${pid()} ===", null)
+        write("INFO", "SESSION", "=== new session pid=${pid()} Patch131 ===", null)
     }
 
     /**
@@ -182,7 +182,12 @@ object AppLogger {
             }
             val time = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US).format(Date())
             val safeMessage = redact(message)
-            val stack = error?.let { "\n${Log.getStackTraceString(it)}" } ?: ""
+            // Patch 131: the stack string carries the exception
+            // message and every cause message, which can embed the
+            // same secrets redact() strips from the message itself
+            // (URLs with userinfo, auth headers, JSON bodies). It
+            // was appended raw before; redact it as a whole.
+            val stack = error?.let { "\n" + redact(Log.getStackTraceString(it)) } ?: ""
             // Patch 99 (d): pid on every line, so a process death can be
             // matched to the process that wrote the lines before it.
             // appendText opens, writes and CLOSES the file on every call:
@@ -192,9 +197,13 @@ object AppLogger {
             // that survives any process death; only a kernel panic or a
             // power cut could lose it, and neither is a CloneLab crash.)
             file.appendText("[$time] [pid=${pid()}] [$level] [$category] $safeMessage$stack\n\n", Charsets.UTF_8)
+            // Patch 131: do NOT pass the Throwable to Log.e/w — the
+            // framework would print its message/causes unredacted to
+            // logcat (which the tee then records). The redacted stack
+            // string above carries the same frames safely.
             when (level) {
-                "FAILURE" -> Log.e(TAG, "$category: $safeMessage", error)
-                "WARNING" -> Log.w(TAG, "$category: $safeMessage", error)
+                "FAILURE" -> Log.e(TAG, "$category: $safeMessage$stack")
+                "WARNING" -> Log.w(TAG, "$category: $safeMessage$stack")
                 else -> Log.i(TAG, "$category: $safeMessage")
             }
         } catch (ignored: Exception) {
@@ -202,13 +211,55 @@ object AppLogger {
         }
     }
 
-    // Patch 130: Bearer first, otherwise the generic authorization
-    // pattern eats the word Bearer and leaves the real token behind.
-    internal fun redact(value: String): String = value
-        .replace(Regex("(?i)Bearer\\s+[^\\s,;]+"), "Bearer [REDACTED]")
-        .replace(Regex("(?i)\"(token|access_token|refresh_token|id_token|password|secret|client_secret|api[_-]?key|authorization)\"\\s*:\\s*\"[^\"]*\""), "\"${'$'}1\":\"[REDACTED]\"")
-        .replace(Regex("(?i)(Cookie|Set-Cookie)\\s*:\\s*[^\\n]+"), "${'$'}1: [REDACTED]")
-        .replace(Regex("(?i)(password|passwd|token|authorization|api[_-]?key)\\s*[:=]\\s*[^\\s,;]+"), "${'$'}1=[REDACTED]")
+    // Patch 131: redaction keys. [_-]? between word parts also
+    // matches the camelCase spellings under (?i): access[_-]?token
+    // matches accessToken / access_token / access-token, likewise
+    // sessionId, clientSecret, apiKey, refreshToken, idToken.
+    private const val REDACT_KEYS =
+        "access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|" +
+        "session[_-]?id|session[_-]?token|client[_-]?secret|api[_-]?key|" +
+        "private[_-]?key|set-cookie|cookie|authorization|password|passwd|" +
+        "secret|token|credential"
+
+    // Patch 131: precompiled — LogcatTee calls redact() per kept
+    // logcat line, so building Regex objects per call was waste.
+    // Order matters:
+    //  1. URL userinfo first, so https://user:pass@host loses the
+    //     credentials before any key pattern can mangle the URL.
+    //  2. Bearer/Basic before the generic authorization pattern,
+    //     otherwise it eats the scheme word and leaves the token
+    //     (Patch 130) — Basic <base64> was not covered at all.
+    //  3. Escaped JSON (\"key\":\"value\", as embedded in a logged
+    //     JSON string) before plain JSON, then plain JSON.
+    //  4. Cookie/Set-Cookie headers (whole rest of line: cookie
+    //     values contain '=' and ';' the generic pattern would
+    //     only partly eat).
+    //  5. Generic key=value / key: value — covers cookie=,
+    //     client_secret=, accessToken=, sessionId=, etc. Value
+    //     stops at whitespace/comma/semicolon/ampersand so query
+    //     strings keep their other parameters.
+    //  6. Space-separated sensitive keys (sessionId abc123).
+    private val REDACT_PATTERNS: List<Pair<Regex, String>> = listOf(
+        Regex("(?i)([a-z][a-z0-9+.-]*://)[^/@\\s:]+:[^/@\\s]+@") to "${'$'}1[REDACTED]@",
+        Regex("(?i)\\bBearer\\s+[^\\s,;]+") to "Bearer [REDACTED]",
+        Regex("(?i)(Authorization\\s*:\\s*Basic)\\s+[^\\s,;]+") to "${'$'}1 [REDACTED]",
+        Regex("(?i)\\bBasic\\s+(?=[A-Za-z0-9+/=_-]*[0-9+/=])[A-Za-z0-9+/=_-]{8,}") to "Basic [REDACTED]",
+        Regex("(?i)\\\\\"($REDACT_KEYS)\\\\\"\\s*:\\s*\\\\\"(?:\\\\(?!\\\\\").|[^\"\\\\])*\\\\\"") to "\\\\\"${'$'}1\\\\\":\\\\\"[REDACTED]\\\\\"",
+        Regex("(?i)\\\\\"($REDACT_KEYS)\\\\\"\\s*:\\s*(?!\\\\\")[^,\\s}\\]]+") to "\\\\\"${'$'}1\\\\\":[REDACTED]",
+        Regex("(?i)\"($REDACT_KEYS)\"\\s*:\\s*\"(?:\\\\.|[^\"\\\\])*\"") to "\"${'$'}1\":\"[REDACTED]\"",
+        Regex("(?i)\"($REDACT_KEYS)\"\\s*:\\s*[^,\\s}\\]\"]+") to "\"${'$'}1\":[REDACTED]",
+        Regex("(?i)\\b(Set-Cookie|Cookie)\\s*:\\s*[^\\n]+") to "${'$'}1: [REDACTED]",
+        Regex("(?i)\\b($REDACT_KEYS)\\s*[:=]\\s*(?!(?:Bearer|Basic)\\b|\\[REDACTED\\])(?:\"[^\"]*\"|'[^']*'|[^\\s,;&]+)") to "${'$'}1=[REDACTED]",
+        Regex("(?i)\\b(access[_-]?token|refresh[_-]?token|session[_-]?id|client[_-]?secret)\\s+[^\\s,;]+") to "${'$'}1 [REDACTED]"
+    )
+
+    internal fun redact(value: String): String {
+        var out = value
+        for ((pattern, replacement) in REDACT_PATTERNS) {
+            out = pattern.replace(out, replacement)
+        }
+        return out
+    }
 
     fun read(context: Context): String {
         val dir = File(context.filesDir, "diagnostics")
@@ -226,7 +277,11 @@ object AppLogger {
         }
     }
 
-    fun exportText(context: Context): String = read(context)
+    // Patch 131: redact again on export — lines already on disk
+    // were written under older, narrower patterns, and the export
+    // is the copy that leaves the phone.
+    fun exportText(context: Context): String =
+        "=== Patch131 diagnostics (AppLogger redaction v2) ===\n" + redact(read(context))
     fun clear(context: Context) {
         val dir = File(context.filesDir, "diagnostics")
         File(dir, FILE_NAME).delete()

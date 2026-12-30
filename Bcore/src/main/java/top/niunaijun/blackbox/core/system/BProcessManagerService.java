@@ -28,6 +28,7 @@ import top.niunaijun.blackbox.core.system.notification.BNotificationManagerServi
 import top.niunaijun.blackbox.core.system.pm.BPackageManagerService;
 import top.niunaijun.blackbox.core.system.user.BUserHandle;
 import top.niunaijun.blackbox.entity.AppConfig;
+import top.niunaijun.blackbox.fake.hook.Patch131Marker;
 import top.niunaijun.blackbox.proxy.ProxyManifest;
 import top.niunaijun.blackbox.utils.FileUtils;
 import top.niunaijun.blackbox.utils.Slog;
@@ -310,6 +311,61 @@ public class BProcessManagerService implements ISystemService {
             }
         }
         return false;
+    }
+
+    /**
+     * Patch 131: stop every clone process of ONE virtual
+     * user, and no other user. Profile save calls this (via
+     * BPackageManagerService.stopAllPackagesAsUser) after
+     * the new profile and its early snapshot are on disk: a
+     * running clone holds the old profile in memory and
+     * would keep serving it until it happened to restart.
+     *
+     * The package set comes from the live process records
+     * themselves, so infrastructure clones of this user
+     * (GMS, WebView) that the installed-apps list hides are
+     * stopped too; the host main and server processes are
+     * never in mPidsSelfLocked, so they cannot be stopped
+     * here. Each package goes through killPackageAsUser,
+     * keeping the Patch 115 intentional-stop stub handling.
+     * A negative user id (USER_ALL, USER_XPOSED, ...) is
+     * refused: this must never widen into kill-everything.
+     * One package failing never skips the rest. Returns the
+     * number of packages a stop was issued for (0 when that
+     * user had nothing running, which is a clean result,
+     * not a failure).
+     */
+    public int killAllByUserId(int userId) {
+        if (userId < 0) {
+            Patch131Marker.mark("StopUserClones.fallback", "REAL",
+                    "refused negative user=" + userId);
+            return 0;
+        }
+        Set<String> packages = new HashSet<String>();
+        synchronized (mProcessLock) {
+            for (ProcessRecord record : mPidsSelfLocked) {
+                if (record.userId == userId
+                        && record.info != null
+                        && record.info.packageName != null) {
+                    packages.add(record.info.packageName);
+                }
+            }
+        }
+        int stopped = 0;
+        for (String packageName : packages) {
+            try {
+                killPackageAsUser(packageName, userId);
+                stopped++;
+            } catch (Throwable e) {
+                Patch131Marker.mark("StopUserClones.fallback", "ERROR",
+                        "user=" + userId + " pkg=" + packageName
+                                + " " + e.getClass().getSimpleName());
+            }
+        }
+        Patch131Marker.mark("StopUserClones.served", "BY_DESIGN",
+                "user=" + userId + " packages=" + stopped
+                        + " of=" + packages.size());
+        return stopped;
     }
 
     /**

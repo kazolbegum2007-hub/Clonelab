@@ -49,4 +49,8 @@ interface IBPackageManagerService {
     // Patch 125: appended at the END only, so every existing
     // transaction code keeps its old value.
     List<ResolveInfo> queryIntentContentProviders(in Intent intent, int flags, String resolvedType, int userId);
+    // Patch 131: appended at the END only, same rule. Stops
+    // every running clone of one user (profile save); returns
+    // how many packages a stop was issued for.
+    int stopAllPackagesAsUser(int userId);
 }

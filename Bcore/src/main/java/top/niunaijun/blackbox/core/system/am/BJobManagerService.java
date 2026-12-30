@@ -20,6 +20,7 @@ import top.niunaijun.blackbox.core.system.ISystemService;
 import top.niunaijun.blackbox.core.system.ProcessRecord;
 import top.niunaijun.blackbox.core.system.pm.BPackageManagerService;
 import top.niunaijun.blackbox.entity.JobRecord;
+import top.niunaijun.blackbox.fake.hook.Patch131Marker;
 import top.niunaijun.blackbox.proxy.ProxyManifest;
 
 /**
@@ -33,7 +34,14 @@ import top.niunaijun.blackbox.proxy.ProxyManifest;
 public class BJobManagerService extends IBJobManagerService.Stub implements ISystemService {
     private static final BJobManagerService sService = new BJobManagerService();
 
-    // process_jobId
+    // Patch 131: userId_process_jobId. The old
+    // process_jobId key collided across virtual users: the
+    // same app cloned into two users shares process name and
+    // usually job ids, so the second user schedule overwrote
+    // the first user record and a query for either user
+    // answered the last writer record. Guarded by
+    // synchronized (mJobRecords): schedule, query and
+    // cancelAll arrive on binder threads.
     private final Map<String, JobRecord> mJobRecords = new HashMap<>();
 
     public static BJobManagerService get() {
@@ -86,7 +94,9 @@ public class BJobManagerService extends IBJobManagerService.Stub implements ISys
 
     @Override
     public JobRecord queryJobRecord(String processName, int jobId, int userId) throws RemoteException {
-        return mJobRecords.get(formatKey(processName, jobId));
+        synchronized (mJobRecords) {
+            return mJobRecords.get(formatKey(userId, processName, jobId));
+        }
     }
 
     public JobInfo scheduleJob(ProcessRecord processRecord, JobInfo info, ServiceInfo serviceInfo) {
@@ -94,7 +104,17 @@ public class BJobManagerService extends IBJobManagerService.Stub implements ISys
         jobRecord.mJobInfo = info;
         jobRecord.mServiceInfo = serviceInfo;
 
-        mJobRecords.put(formatKey(processRecord.processName, info.getId()), jobRecord);
+        // Patch 131: the user id comes from the process record
+        // the server itself created for this schedule, never
+        // from the guest supplied JobInfo.
+        synchronized (mJobRecords) {
+            mJobRecords.put(formatKey(processRecord.userId,
+                    processRecord.processName, info.getId()), jobRecord);
+        }
+        Patch131Marker.mark("JobKey.served", "BY_DESIGN",
+                "user=" + processRecord.userId
+                        + " process=" + processRecord.processName
+                        + " jobId=" + info.getId());
         BRJobInfo.get(info)._set_service(new ComponentName(BlackBoxCore.getHostPkg(), ProxyManifest.getProxyJobService(processRecord.bpid)));
         return info;
     }
@@ -102,12 +122,22 @@ public class BJobManagerService extends IBJobManagerService.Stub implements ISys
     @Override
     public void cancelAll(String processName, int userId) throws RemoteException {
         if (TextUtils.isEmpty(processName)) return;
-        for (String key : mJobRecords.keySet()) {
-            if (key.startsWith(processName + "_")) {
-                JobRecord jobRecord = mJobRecords.get(key);
-                // todo
+        int matched = 0;
+        synchronized (mJobRecords) {
+            for (String key : mJobRecords.keySet()) {
+                // Patch 131: only this user records match; the
+                // old process prefix also matched every other
+                // user clone of the same app.
+                if (key.startsWith(userId + "_" + processName + "_")) {
+                    JobRecord jobRecord = mJobRecords.get(key);
+                    matched++;
+                    // todo
+                }
             }
         }
+        Patch131Marker.mark("JobKey.cancelAll", "BY_DESIGN",
+                "user=" + userId + " process=" + processName
+                        + " matched=" + matched);
     }
 
     @Override
@@ -115,8 +145,8 @@ public class BJobManagerService extends IBJobManagerService.Stub implements ISys
         return jobId;
     }
 
-    private String formatKey(String processName, int jobId) {
-        return processName + "_" + jobId;
+    private String formatKey(int userId, String processName, int jobId) {
+        return userId + "_" + processName + "_" + jobId;
     }
 
     @Override

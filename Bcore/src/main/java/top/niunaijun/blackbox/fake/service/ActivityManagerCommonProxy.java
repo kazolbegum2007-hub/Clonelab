@@ -42,18 +42,27 @@ public class ActivityManagerCommonProxy {
             MethodParameterUtils.replaceFirstAppPkg(args);
             Intent intent = getIntent(args);
             Slog.d(TAG, "Hook in : " + intent);
-            assert intent != null;
-            if (intent.getParcelableExtra("_B_|_target_") != null) {
+            if (intent == null) {
                 return method.invoke(who, args);
             }
+            // Patch 131: install check FIRST, before the internal
+            // _B_|_target_ pass-through — a guest could otherwise
+            // set that extra itself and forward an install intent
+            // straight to the real system. Internal proxy intents
+            // are not install intents, so this cannot break them.
+            // Detection covers ACTION_INSTALL_PACKAGE etc., not
+            // just the APK MIME type (Patch 130 gap).
             if (ComponentUtils.isRequestInstall(intent)) {
                 // Patch 130: do not forward clone APK installs to the
                 // real installer. Forwarding needed a host FileProvider
                 // exposing the whole filesystem (root-path), which let
                 // other apps reach clone data. Install apps from
                 // CloneLab itself instead.
-                Slog.w(TAG, "Patch130 clone APK install forwarding blocked");
+                Slog.w(TAG, "Patch131 clone APK install forwarding blocked action=" + intent.getAction());
                 return 0;
+            }
+            if (intent.getParcelableExtra("_B_|_target_") != null) {
+                return method.invoke(who, args);
             }
             String dataString = intent.getDataString();
             if (dataString != null && dataString.equals("package:" + BActivityThread.getAppPackageName())) {
@@ -159,6 +168,19 @@ public class ActivityManagerCommonProxy {
             String[] resolvedTypes = (String[]) args[index++];
             IBinder resultTo = (IBinder) args[index++];
             Bundle options = (Bundle) args[index];
+            // Patch 131: startActivities had no install check at
+            // all — one install intent in the array forwarded to
+            // the real installer. Block the whole batch (partial
+            // launch would desync the caller's back-stack intent).
+            if (intents != null) {
+                for (Intent intent : intents) {
+                    if (ComponentUtils.isRequestInstall(intent)) {
+                        Slog.w(TAG, "Patch131 clone APK install forwarding blocked (startActivities) action="
+                                + (intent != null ? intent.getAction() : null));
+                        return 0;
+                    }
+                }
+            }
             // todo ??
             if (!ComponentUtils.isSelf(intents)) {
                 return method.invoke(who, args);

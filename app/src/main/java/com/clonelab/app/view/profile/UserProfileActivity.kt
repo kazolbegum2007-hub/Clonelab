@@ -21,7 +21,10 @@ import com.clonelab.app.util.inflate
 import com.clonelab.app.util.toast
 import com.clonelab.app.view.base.LoadingActivity
 import com.clonelab.app.view.fake.FollowMyLocationOverlay
+import top.niunaijun.blackbox.BlackBoxCore
+import top.niunaijun.blackbox.app.Patch127Snapshot
 import top.niunaijun.blackbox.app.VirtualUserSettings
+import top.niunaijun.blackbox.fake.hook.Patch131Marker
 import java.util.TimeZone
 
 /**
@@ -39,10 +42,14 @@ import java.util.TimeZone
  * profile, and editing the profile changes it for all of them.
  * Language/timezone/country/Android ID/MAC/proxy/IMEI/MEID/IMSI/phone
  * number/SSID/local IP are applied when the clone's process starts
- * (BlackBoxLoader), so a running clone picks them up the next time it
- * starts; the default location is applied at install time
- * (AppsRepository) and, when it changes, re-applied to apps still on
- * the old default (FakeLocationRepository).
+ * (BlackBoxLoader). Patch 131: saving stops that user's running
+ * clones (only that user), after rewriting the early profile
+ * snapshot from the just-saved prefs and re-applying the default
+ * location, so no clone keeps serving the old profile from memory
+ * and the next start preloads the saved values; the default
+ * location is also applied at install time (AppsRepository) and,
+ * when it changes, re-applied to apps still on the old default
+ * (FakeLocationRepository).
  * Picking a country fills the country-specific fields for it
  * (language, timezone, phone number, IMSI, operator name, default
  * location) and generates any identity field still empty — Android ID,
@@ -2246,13 +2253,57 @@ class UserProfileActivity : LoadingActivity() {
         // the new one below. Read before saving, when it is still old.
         val oldSettings = VirtualProfileStore.getSettings(this, currentUserID())
         if (VirtualProfileStore.saveSettings(this, settings)) {
+            val userId = currentUserID()
+            // Patch 131, order matters. The prefs commit above
+            // is synchronous, so first rewrite the early
+            // profile snapshot from the just-saved prefs: a
+            // clone that starts from here on preloads the new
+            // profile, never the old snapshot. Then re-apply
+            // the default location (below, as before). Stop
+            // this user's running clones LAST: a clone that
+            // started during the steps above is still stopped,
+            // and anything started after the stop reads the
+            // new snapshot and prefs. Each step is fail-open
+            // on its own — one failing must not skip the
+            // others or lose the saved profile — and the
+            // marker says which steps actually landed.
+            var snapshotOk = false
+            try {
+                snapshotOk = Patch127Snapshot.writeFromHostPrefs(
+                    this, userId, "profile-save")
+            } catch (e: Throwable) {
+                snapshotOk = false
+            }
             // A changed default location reaches apps already installed
             // in this user, not just apps installed later. Apps with
             // their own location, or with location off, are untouched.
-            FakeLocationRepository().applyDefaultLocationToUser(
-                currentUserID(),
-                oldSettings.locationLatitude, oldSettings.locationLongitude,
-                settings.locationLatitude, settings.locationLongitude
+            var locationOk = false
+            try {
+                locationOk = FakeLocationRepository().applyDefaultLocationToUser(
+                    userId,
+                    oldSettings.locationLatitude, oldSettings.locationLongitude,
+                    settings.locationLatitude, settings.locationLongitude
+                )
+            } catch (e: Throwable) {
+                locationOk = false
+            }
+            // Stop only this user's clones: a running clone
+            // holds the old profile in memory and would keep
+            // serving it. Other users, the host and the server
+            // are untouched (server-side scoping in
+            // BProcessManagerService.killAllByUserId).
+            var stopped = -1
+            try {
+                stopped = BlackBoxCore.get().stopAllPackagesAsUser(userId)
+            } catch (e: Throwable) {
+                stopped = -1
+            }
+            val saveOk = snapshotOk && locationOk && stopped >= 0
+            Patch131Marker.mark(
+                if (saveOk) "ProfileSave.served" else "ProfileSave.fallback",
+                if (saveOk) "BY_DESIGN" else "REAL",
+                "user=$userId snapshot=$snapshotOk " +
+                    "location=$locationOk stopped=$stopped"
             )
             toast(R.string.user_profile_saved)
             val result = Intent().putExtra(EXTRA_USER_ID, currentUserID())

@@ -14,6 +14,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 
+import top.niunaijun.blackbox.app.Patch127Snapshot;
 import top.niunaijun.blackbox.core.env.BEnvironment;
 import top.niunaijun.blackbox.core.system.BlackBoxSystem;
 import top.niunaijun.blackbox.core.system.ISystemService;
@@ -150,6 +151,21 @@ public class BUserManagerService extends IBUserManagerService.Stub implements IS
                 // the single deletion point — NOT RemoveUserExecutor,
                 // which also runs on clear-data of a single app.
                 BAccountManagerService.get().deleteUserAccounts(userId);
+                // Patch 131: the deleted user early profile
+                // snapshot (system/profile-snapshot-<userId>.txt)
+                // must go too, for the same reused-id reason as
+                // the accounts file above: it lives in the
+                // system dir, so the user-dir deletes above do
+                // not reach it, and a recreated user with this
+                // id would preload the deleted profile before
+                // bind. Runs after BPackageManagerService
+                // .deleteUser above, which stops that user
+                // clones, so no running guest can refresh the
+                // snapshot back after this delete. Fail-open
+                // inside (Patch131.SnapshotDelete marker): a
+                // failed snapshot delete must not abort a user
+                // deletion whose packages are already gone.
+                Patch127Snapshot.deleteSnapshot(userId);
             }
         }
     }

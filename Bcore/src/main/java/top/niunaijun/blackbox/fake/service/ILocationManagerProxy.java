@@ -11,8 +11,6 @@ import java.lang.reflect.Method;
 import java.util.Arrays;
 import java.util.Objects;
 
-import black.android.location.BRILocationListener;
-import black.android.location.BRILocationListenerStub;
 import black.android.location.BRILocationManagerStub;
 import black.android.location.provider.BRProviderProperties;
 import black.android.location.provider.ProviderProperties;
@@ -23,6 +21,7 @@ import top.niunaijun.blackbox.fake.frameworks.BLocationManager;
 import top.niunaijun.blackbox.fake.hook.BinderInvocationStub;
 import top.niunaijun.blackbox.fake.hook.MethodHook;
 import top.niunaijun.blackbox.fake.hook.Patch125Marker;
+import top.niunaijun.blackbox.fake.hook.Patch131Marker;
 import top.niunaijun.blackbox.fake.hook.ProxyMethods;
 import top.niunaijun.blackbox.fake.hook.ProxyMethod;
 import top.niunaijun.blackbox.utils.MethodParameterUtils;
@@ -94,10 +93,143 @@ public class ILocationManagerProxy extends BinderInvocationStub {
 
     private static boolean isLocationListener(IBinder binder) {
         try {
-            return "android.location.ILocationListener".equals(binder.getInterfaceDescriptor());
+            String descriptor = binder.getInterfaceDescriptor();
+            // Patch 131: getCurrentLocation's callback is an
+            // ILocationListener on Android 12 and an
+            // ILocationCallback on newer releases; both are
+            // the one callback argument of these calls.
+            return "android.location.ILocationListener".equals(descriptor)
+                    || "android.location.ILocationCallback".equals(descriptor);
         } catch (Throwable ignored) {
             return false;
         }
+    }
+
+    /**
+     * Patch 131: listener by descriptor, else the only
+     * IInterface argument (the LocationRequest / provider /
+     * package arguments are never IInterfaces), else null.
+     */
+    private static IBinder findListenerOrFallback(Object[] args) {
+        IBinder listener = findLocationListener(args);
+        if (listener != null || args == null) {
+            return listener;
+        }
+        for (Object arg : args) {
+            if (arg instanceof IInterface) {
+                try {
+                    return ((IInterface) arg).asBinder();
+                } catch (Throwable ignored) {
+                    return null;
+                }
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Patch 131: the fail-closed return for the method shape
+     * that actually arrived (void / boolean / numeric / object
+     * such as getCurrentLocation's ICancellationSignal, which
+     * answers null = nothing to cancel). Read from the method
+     * itself, never guessed per version.
+     */
+    private static Object defaultReturn(Method method) {
+        Class<?> type = method.getReturnType();
+        if (type == boolean.class) {
+            return Boolean.FALSE;
+        }
+        if (type == int.class || type == short.class || type == byte.class) {
+            return Integer.valueOf(0);
+        }
+        if (type == long.class) {
+            return Long.valueOf(0L);
+        }
+        if (type == float.class) {
+            return Float.valueOf(0f);
+        }
+        if (type == double.class) {
+            return Double.valueOf(0d);
+        }
+        if (type == char.class) {
+            return Character.valueOf('\0');
+        }
+        return null;
+    }
+
+    /**
+     * Patch 131 shared fake registration for
+     * requestLocationUpdates (pre-Android-12 name) and
+     * registerLocationListener (Android 12+ name): route the
+     * listener to the fake service, never to real GPS. When
+     * the fake service cannot be the delivery path (pattern
+     * UNKNOWN, or the seed-gap write did not stick), deliver
+     * the resolved fake fix once, directly. With no listener
+     * (PendingIntent-only or unrecognised args) swallow: the
+     * fake service has no PendingIntent delivery path and
+     * delegating would hand the request to real GPS. Never
+     * throws — a throw here makes ClassInvocationStub retry
+     * the REAL registration.
+     */
+    private static Object fakeRegister(Method method, Object[] args) {
+        try {
+            BLocationManager.seedProfileLocationIfGap();
+            IBinder listener = findListenerOrFallback(args);
+            if (listener == null) {
+                Patch131Marker.mark("Location.register.swallowNoListener",
+                        "FAKE", method.getName()
+                                + (findPendingIntent(args) != null
+                                ? " pendingIntent" : " unrecognisedArgs"));
+                return defaultReturn(method);
+            }
+            BLocationManager.get().requestLocationUpdates(listener);
+            int pattern = BLocationManager.get().getPatternOrUnknown(
+                    BActivityThread.getUserId(),
+                    BActivityThread.getAppPackageName());
+            if (pattern == BLocationManager.CLOSE_MODE
+                    || pattern == BLocationManager.UNKNOWN_MODE) {
+                // The fake service loop reads getLocation()
+                // under the pattern and would never deliver;
+                // one direct fake fix instead of silence.
+                BLocation location = BLocationManager.resolvedFakeLocation();
+                boolean delivered = location != null
+                        && BLocationManager.deliverLocation(
+                        listener, location.convert2SystemLocation());
+                Patch131Marker.mark("Location.register.directFix",
+                        delivered ? "PROFILE" : "FAKE",
+                        method.getName() + " pattern=" + pattern
+                                + " delivered=" + delivered);
+            } else {
+                Patch131Marker.mark("Location.register.fakeService",
+                        "PROFILE", method.getName());
+            }
+        } catch (Throwable t) {
+            Patch131Marker.mark("Location.register.error", "FAKE",
+                    method.getName() + " "
+                            + t.getClass().getSimpleName());
+        }
+        return defaultReturn(method);
+    }
+
+    /**
+     * Patch 131 shared fake unregistration: remove from the
+     * fake service (best effort) and swallow. Never throws.
+     */
+    private static Object fakeUnregister(Method method, Object[] args) {
+        try {
+            IBinder listener = findListenerOrFallback(args);
+            if (listener != null) {
+                BLocationManager.get().removeUpdates(listener);
+            }
+            Patch131Marker.mark("Location.unregister.fake", "FAKE",
+                    method.getName() + (listener != null
+                            ? " listener" : " pendingIntentOrUnknown"));
+        } catch (Throwable t) {
+            Patch131Marker.mark("Location.unregister.error", "FAKE",
+                    method.getName() + " "
+                            + t.getClass().getSimpleName());
+        }
+        return defaultReturn(method);
     }
 
     /**
@@ -236,11 +368,27 @@ public class ILocationManagerProxy extends BinderInvocationStub {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             if (BLocationManager.isFakeLocationEnable()) {
-                // No stored location means "no last known location",
-                // not a crash: convert2SystemLocation() on null NPEs.
-                BLocation location = BLocationManager.get().getLocation(BActivityThread.getUserId(), BActivityThread.getAppPackageName());
-                return location == null ? null : location.convert2SystemLocation();
+                // Patch 131: resolved fake (pattern, else
+                // profile, else stored); no fake fix means
+                // "no last known location" (null), never real
+                // and never a throw into the dispatcher's
+                // real-call fallback.
+                try {
+                    BLocationManager.seedProfileLocationIfGap();
+                    BLocation location = BLocationManager.resolvedFakeLocation();
+                    Patch131Marker.mark("Location.getLast",
+                            location == null ? "FAKE" : "PROFILE",
+                            location == null ? "no fake fix, null" : "fake fix");
+                    return location == null ? null
+                            : location.convert2SystemLocation();
+                } catch (Throwable t) {
+                    Patch131Marker.mark("Location.getLast.error", "FAKE",
+                            t.getClass().getSimpleName());
+                    return null;
+                }
             }
+            Patch131Marker.mark("Location.getLast.delegate", "REAL",
+                    "fake off, no profile seed gap");
             return method.invoke(who, args);
         }
     }
@@ -251,26 +399,152 @@ public class ILocationManagerProxy extends BinderInvocationStub {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             if (BLocationManager.isFakeLocationEnable()) {
-                // One-shot request (API 30+): never let it reach the
-                // real GPS while fake location is on. Deliver the
-                // stored fake location through the ILocationListener
-                // argument; with no stored location there is no
-                // answer at all (and still no call to the real service).
-                BLocation location = BLocationManager.get().getLocation(BActivityThread.getUserId(), BActivityThread.getAppPackageName());
-                if (location != null) {
-                    IBinder listener = findLocationListener(args);
-                    if (listener != null) {
-                        try {
-                            IInterface listenerInterface = BRILocationListenerStub.get().asInterface(listener);
-                            BRILocationListener.get(listenerInterface).onLocationChanged(location.convert2SystemLocation());
-                        } catch (Throwable ignored) {
+                // One-shot request (API 30+): never let it reach
+                // the real GPS while the gate is on. Patch 131:
+                // deliver the resolved fake fix through
+                // whichever callback shape arrived
+                // (onLocationChanged(List) on Android 12+,
+                // onLocationChanged(Location) older,
+                // onLocation(Location) newer) — the old mirror
+                // call only knew the single-Location shape, so
+                // Android 12+ callers got no answer at all.
+                // With no fake fix, deliver the empty answer
+                // (empty list / null) so the caller's consumer
+                // completes with null instead of hanging, and
+                // still never call the real service.
+                try {
+                    BLocationManager.seedProfileLocationIfGap();
+                    BLocation location = BLocationManager.resolvedFakeLocation();
+                    IBinder listener = findListenerOrFallback(args);
+                    boolean delivered = listener != null
+                            && BLocationManager.deliverLocation(listener,
+                            location == null ? null
+                                    : location.convert2SystemLocation());
+                    Patch131Marker.mark("Location.getCurrent",
+                            location == null ? "FAKE" : "PROFILE",
+                            "fix=" + (location != null)
+                                    + " delivered=" + delivered);
+                } catch (Throwable t) {
+                    Patch131Marker.mark("Location.getCurrent.error", "FAKE",
+                            t.getClass().getSimpleName());
+                }
+                // Void on older shapes, ICancellationSignal
+                // (null = nothing to cancel) on newer ones.
+                return defaultReturn(method);
+            }
+            Patch131Marker.mark("Location.getCurrent.delegate", "REAL",
+                    "fake off, no profile seed gap");
+            return method.invoke(who, args);
+        }
+    }
+
+    // Patch 131: Android 12 renamed the registration surface.
+    // requestLocationUpdates / removeUpdates below are the
+    // pre-12 binder names; on Android 12+ LocationManager
+    // calls registerLocationListener /
+    // registerLocationPendingIntent instead, which had NO
+    // hook — ClassInvocationStub delegated them to the real
+    // service, so a clone with fake location ON still
+    // registered with real GPS and received real fixes.
+    // These hooks close that: gate on = fake service /
+    // swallow, gate off (deliberate OFF or no profile
+    // location) = real registration, exactly like the old
+    // names. Unregister counterparts follow the same gate,
+    // with a best-effort fake removal before a real
+    // unregister so a gate flip mid-registration cannot
+    // strand a fake listener.
+    @ProxyMethods({
+            "registerLocationListener",
+            "registerLocationPendingIntent"
+    })
+    public static class RegisterLocation extends MethodHook {
+
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            if (BLocationManager.isFakeLocationEnable()) {
+                return fakeRegister(method, args);
+            }
+            Patch131Marker.mark("Location.register.delegate", "REAL",
+                    method.getName());
+            return method.invoke(who, args);
+        }
+    }
+
+    @ProxyMethods({
+            "unregisterLocationListener",
+            "unregisterLocationPendingIntent"
+    })
+    public static class UnregisterLocation extends MethodHook {
+
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            if (BLocationManager.isFakeLocationEnable()) {
+                return fakeUnregister(method, args);
+            }
+            try {
+                IBinder listener = findListenerOrFallback(args);
+                if (listener != null) {
+                    BLocationManager.get().removeUpdates(listener);
+                }
+            } catch (Throwable ignored) {
+            }
+            Patch131Marker.mark("Location.unregister.delegate", "REAL",
+                    method.getName());
+            return method.invoke(who, args);
+        }
+    }
+
+    // Patch 131: flush against a fake registration must not
+    // reach the real service (it holds no such registration)
+    // and must not hang the caller: answer onFlushComplete
+    // when a listener + request code can be found.
+    @ProxyMethods({
+            "requestListenerFlush",
+            "requestPendingIntentFlush"
+    })
+    public static class RequestFlush extends MethodHook {
+
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            if (!BLocationManager.isFakeLocationEnable()) {
+                return method.invoke(who, args);
+            }
+            try {
+                IBinder listener = findListenerOrFallback(args);
+                int requestCode = 0;
+                if (args != null) {
+                    for (Object arg : args) {
+                        if (arg instanceof Integer) {
+                            requestCode = ((Integer) arg).intValue();
                         }
                     }
                 }
-                // getCurrentLocation returns void.
-                return null;
+                boolean delivered = false;
+                if (listener != null) {
+                    try {
+                        IInterface iface = black.android.location
+                                .BRILocationListenerStub.get()
+                                .asInterface(listener);
+                        Object target = iface != null
+                                ? (Object) iface : (Object) listener;
+                        Method flush = target.getClass().getMethod(
+                                "onFlushComplete", int.class);
+                        try {
+                            flush.setAccessible(true);
+                        } catch (Throwable ignored) {
+                        }
+                        flush.invoke(target, Integer.valueOf(requestCode));
+                        delivered = true;
+                    } catch (Throwable ignored) {
+                    }
+                }
+                Patch131Marker.mark("Location.flush.fake", "FAKE",
+                        method.getName() + " delivered=" + delivered);
+            } catch (Throwable t) {
+                Patch131Marker.mark("Location.flush.error", "FAKE",
+                        t.getClass().getSimpleName());
             }
-            return method.invoke(who, args);
+            return defaultReturn(method);
         }
     }
 
@@ -280,36 +554,13 @@ public class ILocationManagerProxy extends BinderInvocationStub {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             if (BLocationManager.isFakeLocationEnable()) {
-                // S3-D14: scan args by type instead of assuming the
-                // listener is args[1] — API 34+ overloads shifted the
-                // indices, so PendingIntent-only callers fell through
-                // to real GPS. Descriptor match first; any binder arg
-                // as fallback (the only IInterface in these overloads
-                // is the listener).
-                IBinder listener = findLocationListener(args);
-                if (listener == null && args != null) {
-                    for (Object arg : args) {
-                        if (arg instanceof IInterface) {
-                            listener = ((IInterface) arg).asBinder();
-                            break;
-                        }
-                    }
-                }
-                if (listener != null) {
-                    BLocationManager.get().requestLocationUpdates(listener);
-                    return 0;
-                }
-                if (findPendingIntent(args) != null) {
-                    // PendingIntent-only while fake is on: swallow.
-                    // The fake service has no PendingIntent delivery
-                    // path, and delegating would hand the request to
-                    // real GPS.
-                    return 0;
-                }
-                // Unrecognised args while fake is on: never delegate
-                // to real GPS.
-                return 0;
+                // S3-D14 arg scanning lives in fakeRegister
+                // (Patch 131), shared with the Android 12+
+                // registerLocationListener name.
+                return fakeRegister(method, args);
             }
+            Patch131Marker.mark("Location.register.delegate", "REAL",
+                    method.getName());
             return method.invoke(who, args);
         }
     }
@@ -320,24 +571,20 @@ public class ILocationManagerProxy extends BinderInvocationStub {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             if (BLocationManager.isFakeLocationEnable()) {
-                // S3-D9: the fake path only when fake is on — the
-                // listener lives in the fake service, so remove it
-                // there. With fake off the real service owns the
-                // registration; removing only from the fake service
-                // would leave real updates flowing.
-                if (args != null) {
-                    for (Object arg : args) {
-                        if (arg instanceof IInterface) {
-                            BLocationManager.get().removeUpdates(((IInterface) arg).asBinder());
-                            return 0;
-                        }
-                    }
+                // S3-D9: the listener lives in the fake
+                // service, so remove it there. Patch 131:
+                // shared with unregisterLocationListener.
+                return fakeUnregister(method, args);
+            }
+            // Gate off: the real service owns the registration.
+            // Best-effort fake removal first (gate-flip strand
+            // guard, as in UnregisterLocation), then delegate.
+            try {
+                IBinder listener = findListenerOrFallback(args);
+                if (listener != null) {
+                    BLocationManager.get().removeUpdates(listener);
                 }
-                // PendingIntent-based removal, or unrecognised args:
-                // nothing is registered in the fake service for it,
-                // and the real service never received the request
-                // while fake is on, so there is nothing to remove.
-                return 0;
+            } catch (Throwable ignored) {
             }
             return method.invoke(who, args);
         }
@@ -348,11 +595,32 @@ public class ILocationManagerProxy extends BinderInvocationStub {
 
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            Object providerProperties = method.invoke(who, args);
-            if (BLocationManager.isFakeLocationEnable()) {
-                BRProviderProperties.get(providerProperties)._set_mHasNetworkRequirement(false);
-                if (BLocationManager.get().getCell(BActivityThread.getUserId(), BActivityThread.getAppPackageName()) == null) {
-                    BRProviderProperties.get(providerProperties)._set_mHasCellRequirement(false);
+            // Patch 131: provider properties are capabilities,
+            // not a fix, so the real object is still the base
+            // (mutated under the gate). But a null result or a
+            // mirror failure must not throw into the
+            // dispatcher's real-call retry.
+            Object providerProperties;
+            try {
+                providerProperties = method.invoke(who, args);
+            } catch (Throwable t) {
+                if (BLocationManager.isFakeLocationEnable()) {
+                    Patch131Marker.mark("Location.providerProperties.error",
+                            "FAKE", t.getClass().getSimpleName());
+                    return null;
+                }
+                throw t;
+            }
+            if (providerProperties != null
+                    && BLocationManager.isFakeLocationEnable()) {
+                try {
+                    BRProviderProperties.get(providerProperties)._set_mHasNetworkRequirement(false);
+                    if (BLocationManager.get().getCell(BActivityThread.getUserId(), BActivityThread.getAppPackageName()) == null) {
+                        BRProviderProperties.get(providerProperties)._set_mHasCellRequirement(false);
+                    }
+                } catch (Throwable t) {
+                    Patch131Marker.mark("Location.providerProperties.mutateError",
+                            "FAKE", t.getClass().getSimpleName());
                 }
             }
             // Return the mutated object, not a second fresh call —
@@ -410,7 +678,18 @@ public class ILocationManagerProxy extends BinderInvocationStub {
             if (!BLocationManager.isFakeLocationEnable()) {
                 return method.invoke(who, args);
             }
-            String provider = (String) args[0];
+            // Patch 131: first String argument, not a blind
+            // args[0] cast — a shape change must not throw
+            // into the dispatcher's real-call fallback.
+            String provider = null;
+            if (args != null) {
+                for (Object arg : args) {
+                    if (arg instanceof String) {
+                        provider = (String) arg;
+                        break;
+                    }
+                }
+            }
             return Objects.equals(provider, LocationManager.GPS_PROVIDER);
         }
     }

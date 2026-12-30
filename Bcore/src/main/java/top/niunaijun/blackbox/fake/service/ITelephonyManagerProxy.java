@@ -14,6 +14,7 @@ import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 
 import black.android.os.BRServiceManager;
@@ -25,6 +26,7 @@ import top.niunaijun.blackbox.entity.location.BCell;
 import top.niunaijun.blackbox.fake.frameworks.BLocationManager;
 import top.niunaijun.blackbox.fake.hook.BinderInvocationStub;
 import top.niunaijun.blackbox.fake.hook.MethodHook;
+import top.niunaijun.blackbox.fake.hook.Patch131Marker;
 import top.niunaijun.blackbox.fake.hook.ProxyMethod;
 
 /**
@@ -342,15 +344,32 @@ public class ITelephonyManagerProxy extends BinderInvocationStub {
     public static class GetCellLocation extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            Log.d(TAG, "getCellLocation");
             if (BLocationManager.isFakeLocationEnable()) {
-                // Fake is on: never return null — TelephonyManager
-                // dereferences the result with no null check (caller
-                // NPE on Android 16) — and never fall through to the
-                // real cell.
-                BCell cell = BLocationManager.get().getCell(BActivityThread.getUserId(), BActivityThread.getAppPackageName());
-                return fakeCellIdentity(cell);
+                // Gate on (Patch 131 fail-closed gate, incl.
+                // profile seed gap / unreadable pattern):
+                // never fall through to the real cell, and
+                // never throw — ClassInvocationStub would
+                // retry the REAL call. Empty identity when no
+                // fake cell is stored.
+                try {
+                    BCell cell = BLocationManager.get().getCell(BActivityThread.getUserId(), BActivityThread.getAppPackageName());
+                    Object identity = fakeCellIdentity(cell);
+                    Patch131Marker.mark("TelephonyCell.getCellLocation",
+                            cell == null ? "FAKE" : "PROFILE",
+                            "identity=" + (identity != null));
+                    return identity;
+                } catch (Throwable t) {
+                    Patch131Marker.mark("TelephonyCell.getCellLocation.error",
+                            "FAKE", t.getClass().getSimpleName());
+                    try {
+                        return fakeCellIdentity(null);
+                    } catch (Throwable ignored) {
+                        return null;
+                    }
+                }
             }
+            Patch131Marker.mark("TelephonyCell.getCellLocation.delegate",
+                    "REAL", "fake off, no profile seed gap");
             return method.invoke(who, args);
         }
     }
@@ -360,15 +379,16 @@ public class ITelephonyManagerProxy extends BinderInvocationStub {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             if (BLocationManager.isFakeLocationEnable()) {
-                List<BCell> cells = BLocationManager.get().getAllCell(BActivityThread.getUserId(), BActivityThread.getAppPackageName());
-                if (cells != null && !cells.isEmpty()) {
-                    // The caller expects List<CellInfo>; returning the
-                    // stored List<BCell> throws ClassCastException on
-                    // first access. An empty list is a normal
-                    // "no cells visible" answer.
-                    return new ArrayList<CellInfo>();
-                }
-                return null;
+                // Patch 131: always the empty list under the
+                // gate (was null when no fake cells stored).
+                // The caller expects List<CellInfo>; returning
+                // the stored List<BCell> would throw
+                // ClassCastException on first access, and an
+                // empty list is the normal "no cells visible"
+                // answer. Never throws into the real retry.
+                Patch131Marker.mark("TelephonyCell.getAllCellInfo",
+                        "FAKE", "empty list");
+                return new ArrayList<CellInfo>();
             }
             try {
                 return method.invoke(who, args);
@@ -785,13 +805,76 @@ public class ITelephonyManagerProxy extends BinderInvocationStub {
     public static class GetNeighboringCellInfo extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            Log.d(TAG, "getNeighboringCellInfo");
             if (BLocationManager.isFakeLocationEnable()) {
-                List<BCell> cell = BLocationManager.get().getNeighboringCell(BActivityThread.getUserId(), BActivityThread.getAppPackageName());
-                // TODO Transfer BCell to CdmaCellLocation/GsmCellLocation
-                return null;
+                // Patch 131: empty list under the gate, never
+                // the real neighbouring cells, never a throw.
+                Patch131Marker.mark("TelephonyCell.getNeighboringCellInfo",
+                        "FAKE", "empty list");
+                return new ArrayList<Object>();
             }
             return method.invoke(who, args);
+        }
+    }
+
+    // Patch 131: TelephonyManager.requestCellInfoUpdate
+    // reaches ITelephony.requestCellInfoUpdate with an
+    // ICellInfoCallback; unhooked, the real service answered
+    // onCellInfo(List<CellInfo>) with the real cells — the
+    // callback twin of getAllCellInfo. Under the gate the
+    // callback gets the empty list (resolved by reflection
+    // on the callback object, no guessed AIDL shape) and
+    // the real service is never asked. Gate off delegates.
+    @ProxyMethod("requestCellInfoUpdate")
+    public static class RequestCellInfoUpdate extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            if (!BLocationManager.isFakeLocationEnable()) {
+                Patch131Marker.mark("TelephonyCell.requestCellInfoUpdate.delegate",
+                        "REAL", "fake off, no profile seed gap");
+                return method.invoke(who, args);
+            }
+            boolean delivered = false;
+            try {
+                if (args != null) {
+                    for (Object arg : args) {
+                        if (arg instanceof android.os.IInterface
+                                || arg instanceof android.os.IBinder) {
+                            Object target = arg;
+                            for (Method m : target.getClass().getMethods()) {
+                                if ("onCellInfo".equals(m.getName())
+                                        && m.getParameterTypes().length == 1
+                                        && List.class.isAssignableFrom(
+                                                m.getParameterTypes()[0])) {
+                                    try {
+                                        m.setAccessible(true);
+                                    } catch (Throwable ignored) {
+                                    }
+                                    m.invoke(target, Collections.emptyList());
+                                    delivered = true;
+                                    break;
+                                }
+                            }
+                            break;
+                        }
+                    }
+                }
+            } catch (Throwable t) {
+                Patch131Marker.mark("TelephonyCell.requestCellInfoUpdate.error",
+                        "FAKE", t.getClass().getSimpleName());
+            }
+            Patch131Marker.mark("TelephonyCell.requestCellInfoUpdate",
+                    "FAKE", "empty list delivered=" + delivered);
+            Class<?> type = method.getReturnType();
+            if (type == boolean.class) {
+                return Boolean.FALSE;
+            }
+            if (type == int.class) {
+                return Integer.valueOf(0);
+            }
+            if (type == long.class) {
+                return Long.valueOf(0L);
+            }
+            return null;
         }
     }
 }
