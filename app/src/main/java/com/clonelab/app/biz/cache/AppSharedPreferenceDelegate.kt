@@ -3,6 +3,7 @@ package com.clonelab.app.biz.cache
 import android.content.Context
 import android.text.TextUtils
 import androidx.core.content.edit
+import top.niunaijun.blackbox.utils.GuestSafePrefs
 import kotlin.properties.ReadWriteProperty
 import kotlin.reflect.KProperty
 
@@ -21,7 +22,7 @@ open class AppSharedPreferenceDelegate<Data>(context: Context, private val defau
         } else {
             spName
         }
-        return@lazy context.getSharedPreferences(tmpCacheName, Context.MODE_PRIVATE)
+        return@lazy GuestSafePrefs.get(context, tmpCacheName)
     }
 
     override fun getValue(thisRef: Any, property: KProperty<*>): Data {

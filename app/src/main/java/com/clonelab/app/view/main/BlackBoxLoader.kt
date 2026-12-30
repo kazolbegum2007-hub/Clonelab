@@ -17,6 +17,7 @@ import top.niunaijun.blackbox.app.configuration.ClientConfiguration
 import top.niunaijun.blackbox.core.IOCore
 import top.niunaijun.blackbox.core.NativeCore
 import top.niunaijun.blackbox.core.env.BEnvironment
+import top.niunaijun.blackbox.utils.GuestSafePrefs
 import com.clonelab.app.app.App
 import com.clonelab.app.app.rocker.RockerManager
 import com.clonelab.app.biz.cache.AppSharedPreferenceDelegate
@@ -575,6 +576,19 @@ class BlackBoxLoader {
     }
 
     fun attachBaseContext(context: Context) {
+        // Patch 142: migrate settings + profile prefs to
+        // device-protected storage while this process can still
+        // read the credential-encrypted copies (host). Guest
+        // processes cannot read credential prefs at all
+        // (Diagnostics #17 crash), so migration must happen here,
+        // before any guest starts. No-op once migrated; in a
+        // guest process the locked read is caught inside.
+        try {
+            GuestSafePrefs.get(context, "AppSharedPreferenceDelegate")
+            GuestSafePrefs.get(context, "virtual_profile_store")
+        } catch (e: Throwable) {
+            Log.w(TAG, "GuestSafePrefs warm-up failed", e)
+        }
         BlackBoxCore.get().doAttachBaseContext(context, object : ClientConfiguration() {
             override fun getHostPackageName(): String {
                 return context.packageName

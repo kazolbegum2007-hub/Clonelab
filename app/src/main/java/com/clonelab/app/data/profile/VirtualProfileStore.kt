@@ -3,6 +3,7 @@ package com.clonelab.app.data.profile
 import android.content.Context
 import java.util.UUID
 import top.niunaijun.blackbox.app.VirtualUserSettings
+import top.niunaijun.blackbox.utils.GuestSafePrefs
 
 /**
  * Stores one stable identity per virtual user. The profileId is not a
@@ -153,7 +154,7 @@ object VirtualProfileStore {
      * to call from a virtual-app process (same UID, same prefs file). */
     @Synchronized
     fun getSettings(context: Context, userId: Int): Settings {
-        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val prefs = GuestSafePrefs.get(context, PREFS)
         val key = "user_$userId"
         // The two coordinates are returned only together, and only
         // when both parse to finite numbers: a stored NaN, Infinity
@@ -328,7 +329,7 @@ object VirtualProfileStore {
     @Synchronized
     fun regenerateCommonPackages(context: Context, userId: Int): List<String> {
         val defaults = VirtualUserSettings.defaultCommonPackages()
-        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val prefs = GuestSafePrefs.get(context, PREFS)
         prefs.edit()
             .putString("user_${userId}_common_packages", defaults.joinToString(", "))
             .commit()
@@ -337,7 +338,7 @@ object VirtualProfileStore {
 
     @Synchronized
     fun saveSettings(context: Context, settings: Settings): Boolean {
-        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val prefs = GuestSafePrefs.get(context, PREFS)
         val key = "user_${settings.userId}"
         val edit = prefs.edit()
             .putBoolean("${key}_configured", settings.configured)
@@ -469,7 +470,7 @@ object VirtualProfileStore {
 
     @Synchronized
     fun getOrCreate(context: Context, userId: Int): Profile {
-        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val prefs = GuestSafePrefs.get(context, PREFS)
         val key = "user_$userId"
         val profileId = prefs.getString("${key}_profile_id", null) ?: UUID.randomUUID().toString()
         val created = prefs.getLong("${key}_created_at", 0L).let { if (it == 0L) System.currentTimeMillis() else it }
@@ -484,7 +485,7 @@ object VirtualProfileStore {
 
     @Synchronized
     fun createFresh(context: Context, userId: Int): Profile {
-        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val prefs = GuestSafePrefs.get(context, PREFS)
         val key = "user_$userId"
         val now = System.currentTimeMillis()
         val profile = Profile(userId, UUID.randomUUID().toString(), now)

@@ -273,8 +273,8 @@ public final class Patch126Profile {
             if (context == null) {
                 return result;
             }
-            SharedPreferences prefs = context.getSharedPreferences(
-                    "virtual_profile_store", Context.MODE_PRIVATE);
+            SharedPreferences prefs = top.niunaijun.blackbox.utils.GuestSafePrefs.get(
+                    context, "virtual_profile_store");
             String prefix = "user_"
                     + VirtualUserSettings.getCurrentUserId() + "_";
             String stored = blankToNull(

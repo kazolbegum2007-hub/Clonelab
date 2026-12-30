@@ -4695,3 +4695,8 @@ XML পার্সার এটা ধরে না, AAPT ধরে। আব�
 - Diagnostics #16: Gate.passed but Mako exits on splash; FATAL Unable to makeApplication, Application.onCreate NPE on null. BRLoadedApk.makeApplication returned null silently, root exception absent from log.
 - Fix: direct reflective LoadedApk.makeApplication, unwrap InvocationTargetException, log root to logcat + HookAudit (BActivityThread.makeApplication ERROR), rethrow wrapped; null result also logged + thrown. Stage mark makeApplication-done on success. No behaviour change on success path; failure now diagnosable instead of NPE cascade.
 - Not done: root instantiation failure itself (next test log names it); compile/phone owed.
+
+## Patch 142 — guest-safe prefs (2026-12-30)
+- Root (Diagnostics #17): guest process getSharedPreferences throws credential-encrypted locked; killed Mako Application instantiation via isHideXposed prefs read, and applyUserProfile failed in guest.
+- Fix: new Bcore GuestSafePrefs — settings + virtual_profile_store live in device-protected storage, one-time migration from credential prefs in host (BlackBoxLoader.attachBaseContext warm-up), guest reads migrated real values, never throws for locked case. Wired: AppSharedPreferenceDelegate, VirtualProfileStore (5 sites), Patch126Profile, Patch127Snapshot.
+- Residual: guest before any host warm-up after update sees defaults until host runs once; UserRemark + Xposed module prefs unchanged (host/module scope). Compile/phone owed.

@@ -190,8 +190,8 @@ public final class Patch127Snapshot {
                 }
                 return false;
             }
-            SharedPreferences prefs = context.getSharedPreferences(
-                    PREFS_NAME, Context.MODE_PRIVATE);
+            SharedPreferences prefs = top.niunaijun.blackbox.utils.GuestSafePrefs.get(
+                    context, PREFS_NAME);
             String prefix = "user_" + userId + "_";
             Map<String, String> values = new TreeMap<String, String>();
             for (String[] field : STRING_FIELDS) {
