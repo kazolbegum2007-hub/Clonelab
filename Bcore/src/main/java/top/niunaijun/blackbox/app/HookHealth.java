@@ -8,7 +8,9 @@ import java.io.FileWriter;
 import java.lang.reflect.Method;
 import java.text.SimpleDateFormat;
 import java.util.Date;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 
@@ -442,6 +444,24 @@ public final class HookHealth {
     private static final Object sLock = new Object();
     private static final LinkedHashMap<String, Entry> sResults = new LinkedHashMap<String, Entry>();
     private static boolean sBegun = false;
+    /** Patch 132: renderer/infra process suppression. */
+    private static volatile boolean sSuppressed = false;
+
+    public static void suppressForThisProcess() { sSuppressed = true; }
+    public static boolean isSuppressed() { return sSuppressed; }
+
+    /** Patch 132: snapshot of FAILED keys for the launch gate. */
+    public static List<String> failedKeys() {
+        List<String> out = new ArrayList<String>();
+        try {
+            synchronized (sLock) {
+                for (Map.Entry<String, Entry> e : sResults.entrySet()) {
+                    if (STATUS_FAILED.equals(e.getValue().status)) out.add(e.getKey());
+                }
+            }
+        } catch (Throwable ignored) {}
+        return out;
+    }
     private static int sUserId = -1;
     private static String sPackageName = null;
     private static String sStartedAt = null;
@@ -520,6 +540,18 @@ public final class HookHealth {
      * reused process are dropped at the next start's init.
      */
     public static void begin(int userId, String packageName) {
+        // Patch 132: suppressed (renderer) still seeds in memory
+        // so the launch gate can read FAILED keys; only the file
+        // write is suppressed, never the recording itself.
+        if (sSuppressed) {
+            try {
+                synchronized (sLock) {
+                    beginLocked(userId, null, true);
+                }
+            } catch (Throwable ignored) {
+            }
+            return;
+        }
         try {
             synchronized (sLock) {
                 beginLocked(userId, packageName, packageName != null);
@@ -531,6 +563,15 @@ public final class HookHealth {
 
     /** One install result. Never throws. Writes the file through when begun. */
     public static void record(String key, String status, String reason) {
+        if (sSuppressed) {
+            try {
+                synchronized (sLock) {
+                    putLocked(key, status, reason);
+                }
+            } catch (Throwable ignored) {
+            }
+            return;
+        }
         try {
             if (key == null || status == null) {
                 return;

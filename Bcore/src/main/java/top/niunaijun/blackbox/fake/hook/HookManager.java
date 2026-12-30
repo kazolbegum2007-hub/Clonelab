@@ -218,7 +218,9 @@ public class HookManager {
                 // Patch 46: same SKIPPED-respecting guard as injectAll()
                 // (see skippedByInjectHook()) — a re-inject that only
                 // recorded SKIPPED must not be rewritten as OK.
-                if (!skippedByInjectHook(iInjectHook)) {
+                if (!skippedByInjectHook(iInjectHook)
+                        && !HookHealth.failedKeys().contains(
+                                "proxy." + iInjectHook.getClass().getSimpleName())) {
                     HookHealth.recordOk("proxy." + iInjectHook.getClass().getSimpleName(),
                             "re-injected (bad env) — injectHook() returned");
                 }
@@ -236,7 +238,9 @@ public class HookManager {
                 try {
                     iInjectHook.injectHook();
                     // Patch 46: same SKIPPED-respecting guard as injectAll().
-                    if (!skippedByInjectHook(iInjectHook)) {
+                    if (!skippedByInjectHook(iInjectHook)
+                            && !HookHealth.failedKeys().contains(
+                                    "proxy." + iInjectHook.getClass().getSimpleName())) {
                         HookHealth.recordOk("proxy." + iInjectHook.getClass().getSimpleName(),
                                 "re-injected (bad env) — injectHook() returned");
                     }
@@ -301,7 +305,10 @@ public class HookManager {
                 // injectHook() with OK — the proxy was never
                 // registered, so OK would be a lie. A throw still
                 // records FAILED below, exactly as before.
-                if (!skippedByInjectHook(value)) {
+                // Patch 132: never overwrite a FAILED recorded
+                // inside injectHook (annotation instantiation).
+                if (!skippedByInjectHook(value)
+                        && !HookHealth.failedKeys().contains(key)) {
                     HookHealth.recordOk(key,
                             "injectHook() returned (binder proxy registered; calls are audited in Hook audit)");
                 }

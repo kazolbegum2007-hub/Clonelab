@@ -91,6 +91,7 @@ import top.niunaijun.blackbox.core.IBActivityThread;
 import top.niunaijun.blackbox.core.IOCore;
 import top.niunaijun.blackbox.core.LibcHookConfig;
 import top.niunaijun.blackbox.core.NativeCore;
+import top.niunaijun.blackbox.core.env.AppSystemEnv;
 import top.niunaijun.blackbox.core.env.BEnvironment;
 import top.niunaijun.blackbox.core.env.VirtualRuntime;
 import top.niunaijun.blackbox.core.system.pm.PackageManagerCompat;
@@ -534,6 +535,23 @@ public class BActivityThread extends IBActivityThread.Stub {
     public synchronized void handleBindApplication(String packageName, String processName) {
         if (isInit())
             return;
+        // Patch 132: WebView renderer/infra bind. This process
+        // binds as the WebView package in a sandboxed process;
+        // its HookHealth begin() used to overwrite the guest
+        // process's health file (per-user file) and its DataPath
+        // probe recorded 35 FAILED rows every start. Suppress
+        // health recording here and skip DataPath presentation
+        // hooks below — Chromium in the renderer has no guest
+        // Context path consumer. A guest :background process is
+        // NOT matched (real guest code, needs DataPath), and a
+        // user-cloned WebView main process is not matched either
+        // (processName == packageName).
+        final boolean patch132Renderer = AppSystemEnv.isWebViewPackage(packageName)
+                && processName != null
+                && !processName.equals(packageName);
+        if (patch132Renderer) {
+            HookHealth.suppressForThisProcess();
+        }
         // Patch 39 (HookHealth phase-2 wiring): start of a clone start —
         // overwrite the per-user health file and re-seed every expected
         // key as SKIPPED, so a stale file from an older clone start
@@ -800,7 +818,9 @@ public class BActivityThread extends IBActivityThread.Stub {
         // this install (same MethodHook as the P72 path swap — see
         // hookPatch72FileMethod), not a second Pine.hook.
         try {
-            installPatch72DataPathHooks(packageName, applicationInfo.dataDir);
+            if (!patch132Renderer) {
+                installPatch72DataPathHooks(packageName, applicationInfo.dataDir);
+            }
         } catch (Throwable e) {
             Slog.e(TAG, "Patch 72: installPatch72DataPathHooks threw", e);
             HookAudit.recordPine("Patch72.DataPath.install", "ERROR", "threw: " + e);
@@ -1114,6 +1134,12 @@ public class BActivityThread extends IBActivityThread.Stub {
                 // এখানেই ধরা পড়া দরকার।
                 Slog.w(TAG, "handleBindApplication: waitForNativeLibs failed for " + packageName, ignored);
             }
+            // Patch 132 launch gate, BLOCK mode: a critical
+            // identity hook FAILED means this start would serve
+            // real values mixed into the profile. Do not start
+            // the clone at all; the gate marks, toasts and
+            // kills this process. SKIPPED never blocks.
+            Patch132Gate.checkOrBlock(packageName, processName);
             Patch117Watchdog.mark("makeApplication-start");
             application = BRLoadedApk.get(loadedApk).makeApplication(false, null);
             mInitialApplication = application;
@@ -3178,8 +3204,9 @@ public class BActivityThread extends IBActivityThread.Stub {
         String probeFake = paths.fakeDataDir + "/probe";
         String probeReal = IOCore.get().redirectPath(probeFake);
         if (!((paths.realDataDir + "/probe").equals(probeReal))) {
-            String reason = "reverse redirect missing: " + probeFake + " did not map to "
-                    + paths.realDataDir + "/probe (IOCore.enableRedirect must run first)";
+            String reason = "reverse redirect missing: " + probeFake + " mapped to "
+                    + probeReal + " instead of " + paths.realDataDir
+                    + "/probe (IOCore.enableRedirect must run first)";
             recordPatch72FailedAll(reason);
             HookAudit.recordPine("Patch72.DataPath.probe", "ERROR", reason);
             return;

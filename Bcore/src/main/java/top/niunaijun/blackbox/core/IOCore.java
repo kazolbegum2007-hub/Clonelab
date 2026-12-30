@@ -336,6 +336,10 @@ public class IOCore {
             rule.put(String.format("/data/app/%s/", packageName),
                     BEnvironment.getAppDir(packageName).getAbsolutePath() + "/");
 
+            // Patch 132: external/hideRoot/proc are isolated
+            // below so a failure there cannot discard the core
+            // data-dir reverse redirect already accumulated.
+            try {
             if (BlackBoxCore.getContext().getExternalCacheDir() != null && context.getExternalCacheDir() != null) {
                 File external = BEnvironment.getExternalUserDir(BActivityThread.getUserId());
 
@@ -358,12 +362,39 @@ public class IOCore {
                 blackRule.add("/sdcard/Pictures");
                 blackRule.add(String.format("/storage/emulated/%d/Pictures", systemUserId));
             }
-            if (BlackBoxCore.get().isHideRoot()) {
-                hideRoot(rule);
+            } catch (Exception e) {
+                e.printStackTrace();
+                try {
+                    top.niunaijun.blackbox.app.HookAudit.recordPine(
+                            "Patch132.IOCore.enableRedirect", "ERROR",
+                            "external rules failed, core rules kept: " + e);
+                } catch (Throwable ignored) {
+                }
             }
-            proc(rule);
+            try {
+                if (BlackBoxCore.get().isHideRoot()) {
+                    hideRoot(rule);
+                }
+                proc(rule);
+            } catch (Exception e) {
+                e.printStackTrace();
+                try {
+                    top.niunaijun.blackbox.app.HookAudit.recordPine(
+                            "Patch132.IOCore.enableRedirect", "ERROR",
+                            "hideRoot/proc rules failed, core rules kept: " + e);
+                } catch (Throwable ignored) {
+                }
+            }
         } catch (Exception e) {
             e.printStackTrace();
+            try {
+                top.niunaijun.blackbox.app.HookAudit.recordPine(
+                        "Patch132.IOCore.enableRedirect", "ERROR",
+                        "core rules failed: " + e);
+                top.niunaijun.blackbox.app.HookHealth.recordFailed(
+                        "fake.IOCore.enableRedirect", e);
+            } catch (Throwable ignored) {
+            }
         }
         for (String key : rule.keySet()) {
             get().addRedirect(key, rule.get(key));

@@ -5,7 +5,10 @@ import android.text.TextUtils;
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 
 import top.niunaijun.blackbox.app.HookAudit;
@@ -111,6 +114,11 @@ public abstract class ClassInvocationStub implements InvocationHandler, IInjectH
                     addMethodHook(name, (MethodHook) clazz.newInstance());
                 } catch (Throwable t) {
                     t.printStackTrace();
+                    // Patch 132: a hook class that cannot be
+                    // instantiated is a FAILED proxy, not a silent
+                    // pass — the launch gate must see it.
+                    HookHealth.recordFailed(
+                            "proxy." + getClass().getSimpleName(), t);
                 }
             }
         }
@@ -122,6 +130,8 @@ public abstract class ClassInvocationStub implements InvocationHandler, IInjectH
                     addMethodHook(name, (MethodHook) clazz.newInstance());
                 } catch (Throwable t) {
                     t.printStackTrace();
+                    HookHealth.recordFailed(
+                            "proxy." + getClass().getSimpleName(), t);
                 }
             }
         }
@@ -143,6 +153,16 @@ public abstract class ClassInvocationStub implements InvocationHandler, IInjectH
         Throwable error = null;
         try {
             if (methodHook == null || !methodHook.isEnable()) {
+                // Patch 132: an identity getter with no hook
+                // instance (instantiation failed, renamed, or
+                // disabled) must not reach the real service.
+                if (isIdentityMethod(getClass().getSimpleName(), method.getName())) {
+                    Patch132Marker.mark("IdentityFailClosed", "FAKE",
+                            getClass().getSimpleName() + "." + method.getName()
+                                    + " no-hook");
+                    result = emptyValue(method.getReturnType());
+                    return result;
+                }
                 try {
                     result = method.invoke(mBase, args);
                     return result;
@@ -169,6 +189,22 @@ public abstract class ClassInvocationStub implements InvocationHandler, IInjectH
                 // and fall back to the real call instead, so the app
                 // keeps running (with the real value, which the hook
                 // audit below will classify as a REAL return).
+                // Patch 132: identity getters fail CLOSED. A hook
+                // exception on an identity method must not fall
+                // back to the real call — that is exactly the
+                // sudden real-value moment. Return an empty/null
+                // answer of the right shape instead and mark it.
+                // Functional methods keep the real-call fallback
+                // below so calls, network and launch do not break.
+                if (isIdentityMethod(getClass().getSimpleName(), method.getName())) {
+                    Slog.e(TAG, "Patch132 identity hook failed for "
+                            + method.getName()
+                            + ", returning empty (fail-closed)", hookError);
+                    Patch132Marker.mark("IdentityFailClosed", "FAKE",
+                            getClass().getSimpleName() + "." + method.getName());
+                    result = emptyValue(method.getReturnType());
+                    return result;
+                }
                 Slog.e(TAG, "Hook failed for " + method.getName()
                         + ", falling back to real call", hookError);
                 try {
@@ -189,5 +225,233 @@ public abstract class ClassInvocationStub implements InvocationHandler, IInjectH
             } catch (Throwable ignored) {
             }
         }
+    }
+
+    // Patch 132: identity getter methods per proxy class. Only
+    // read-only identity answers are listed; anything functional
+    // (startActivity, checkPermission, resolve*, getPackageInfo,
+    // connect paths) is deliberately absent so its failure still
+    // falls back to the real call and the app keeps working.
+    private static final HashSet<String> IDENTITY_METHODS = new HashSet<String>();
+
+    static {
+        String[] telephony = {
+                "getDeviceId", "getDeviceIdWithFeature", "getImeiForSlot",
+                "getMeidForSlot", "getSubscriberId", "getLine1NumberForDisplay",
+                "getSimSerialNumber", "getSimCountryIso", "getSimCountryIsoForPhone",
+                "getNetworkCountryIso", "getNetworkCountryIsoForPhone",
+                "getNetworkOperator", "getSimOperator", "getSimOperatorName",
+                "getNetworkOperatorName", "getCellLocation", "getAllCellInfo",
+                "getNeighboringCellInfo", "getServiceState",
+                "getServiceStateForSubscriber", "getSignalStrength",
+                "getSignalStrengthForSubscriber",
+        };
+        for (String m : telephony) {
+            IDENTITY_METHODS.add("ITelephonyManagerProxy." + m);
+            IDENTITY_METHODS.add("IPhoneSubInfoProxy." + m);
+        }
+        String[] pm = {
+                "getInstalledApplications", "getInstalledPackages",
+                "getPackagesForUid", "getInstallerPackageName",
+                "getInstallSourceInfo", "queryIntentActivities",
+                "queryIntentServices", "queryIntentReceivers",
+                "queryIntentContentProviders", "queryContentProviders",
+        };
+        for (String m : pm) {
+            IDENTITY_METHODS.add("IPackageManagerProxy." + m);
+        }
+        String[] wifi = {
+                "getConnectionInfo", "getScanResults", "getConfiguredNetworks",
+                "getPrivilegedConfiguredNetworks",
+        };
+        for (String m : wifi) {
+            IDENTITY_METHODS.add("IWifiManagerProxy." + m);
+        }
+        String[] conn = {
+                "getLinkProperties", "getNetworkCapabilities",
+                "getActiveNetworkInfo", "getNetworkInfo",
+        };
+        for (String m : conn) {
+            IDENTITY_METHODS.add("IConnectivityManagerProxy." + m);
+        }
+        String[] loc = {"getLastLocation", "getCurrentLocation"};
+        for (String m : loc) {
+            IDENTITY_METHODS.add("ILocationManagerProxy." + m);
+        }
+        String[] acct = {
+                "getAccounts", "getAccountsAsUser", "getAccountsByType",
+                "getAccountsByTypeAsUser", "getCurrentSyncs",
+                "getCurrentSyncsAsUser", "getSyncAdapterTypes",
+        };
+        for (String m : acct) {
+            IDENTITY_METHODS.add("IAccountManagerProxy." + m);
+        }
+        String[] sub = {
+                "getActiveSubscriptionInfoList", "getActiveSubscriptionInfo",
+                "getDefaultSubscriptionId", "getDefaultVoiceSubscriptionId",
+                "getDefaultDataSubscriptionId", "getDefaultSmsSubscriptionId",
+        };
+        for (String m : sub) {
+            IDENTITY_METHODS.add("ISubProxy." + m);
+        }
+        String[] bt = {"getBondedDevices", "getAddress", "getName"};
+        for (String m : bt) {
+            IDENTITY_METHODS.add("IBluetoothProxy." + m);
+            IDENTITY_METHODS.add("IBluetoothManagerProxy." + m);
+        }
+
+        String[] phoneSub = {
+                "getLine1NumberForSubscriber", "getSubscriberIdForSubscriber",
+                "getIccSerialNumberForSubscriber", "getMsisdnForSubscriber",
+                "getDeviceIdForSubscriber", "getImeiForSubscriber",
+                "getMeidForSubscriber", "getIccSerialNumber", "getLine1Number",
+                "getVoiceMailNumber", "getVoiceMailAlphaTag",
+                "getVoiceMailNumberForSubscriber", "getVoiceMailAlphaTagForSubscriber",
+        };
+        for (String m : phoneSub) {
+            IDENTITY_METHODS.add("IPhoneSubInfoProxy." + m);
+        }
+        String[] subActual = {
+                "getAllSubInfoList", "getAccessibleSubscriptionInfoList",
+                "getActiveSubscriptionInfoForSimSlotIndex", "getActiveSubIdList",
+                "getSubscriptionId", "getDefaultSubId", "getDefaultDataSubId",
+                "getDefaultSmsSubId", "getDefaultVoiceSubId",
+                "getAvailableSubscriptionInfoList", "getActiveSubscriptionInfoForIccId",
+                "getSlotIndex", "getSubId", "getPhoneId",
+        };
+        for (String m : subActual) {
+            IDENTITY_METHODS.add("ISubProxy." + m);
+        }
+        String[] wifiActual = {
+                "getSingleScanResults", "getFactoryMacAddresses", "getDhcpInfo",
+                "getPrivilegedConnectedNetwork",
+        };
+        for (String m : wifiActual) {
+            IDENTITY_METHODS.add("IWifiManagerProxy." + m);
+        }
+        IDENTITY_METHODS.add("IConnectivityManagerProxy.getAllNetworkInfo");
+        String[] acctActual = {
+                "getAccountsForPackage", "getAccountsByTypeForPackage",
+                "getAccountByTypeAndFeatures", "getAccountsByFeatures",
+                "getAuthenticatorTypes",
+        };
+        for (String m : acctActual) {
+            IDENTITY_METHODS.add("IAccountManagerProxy." + m);
+        }
+        String[] btActual = {"getRemoteName", "getRemoteAlias", "getRemoteAliasWithAttribution"};
+        for (String m : btActual) {
+            IDENTITY_METHODS.add("IBluetoothProxy." + m);
+        }
+
+        String[] extra = {
+                "IDeviceIdentifiersPolicyProxy.getSerialForPackage",
+                "IAccountManagerProxy.getPassword",
+                "IAccountManagerProxy.peekAuthToken",
+                "IAccountManagerProxy.getAuthToken",
+                "IAccountManagerProxy.getUserData",
+                "IAccountManagerProxy.getAccountsAndVisibilityForPackage",
+                "IAccountManagerProxy.getPackagesAndVisibilityForAccount",
+                "IAccountManagerProxy.getAccountVisibility",
+                "IDisplayManagerProxy.getDisplayInfo",
+                "ILocaleManagerProxy.getSystemLocales",
+                "IUserManagerProxy.getUsers",
+                "IUserManagerProxy.getProfileParent",
+                "IStorageManagerProxy.getVolumeList",
+                "IClipboardProxy.getPrimaryClip",
+                "ContentServiceStub.getCurrentSyncs",
+                "ContentServiceStub.getCurrentSyncsAsUser",
+                "ContentServiceStub.getSyncAdapterTypes",
+                "ContentServiceStub.getSyncAdapterTypesAsUser",
+                "IActivityManagerProxy.getRunningAppProcesses",
+                "IActivityManagerProxy.getServices",
+                "ISubProxy.getActiveDataSubscriptionId",
+                "ISubProxy.getOpportunisticSubscriptions",
+                "ISubProxy.getSimStateForSubscriber",
+                "ISubProxy.isActiveSubId",
+        };
+        for (String m : extra) {
+            IDENTITY_METHODS.add(m);
+        }
+        String[] telExtra = {
+                "getNetworkType", "getNetworkTypeForSubscriber",
+                "getDataNetworkType", "getDataNetworkTypeForSubscriber",
+                "getVoiceNetworkTypeForSubscriber", "isNetworkRoaming",
+                "isNetworkRoamingForSubscriber", "getDataState",
+                "getPhoneCount", "getSimCount", "getActiveModemCount",
+        };
+        for (String m : telExtra) {
+            IDENTITY_METHODS.add("ITelephonyManagerProxy." + m);
+        }
+        IDENTITY_METHODS.add("ILauncherAppsProxy.getActivityList");
+        IDENTITY_METHODS.add("ILauncherAppsProxy.getProfiles");
+        IDENTITY_METHODS.add("IAccessibilityManagerProxy.getInstalledAccessibilityServiceList");
+        IDENTITY_METHODS.add("IAccessibilityManagerProxy.getEnabledAccessibilityServiceList");
+    }
+
+    private static boolean isIdentityMethod(String proxyClass, String methodName) {
+        return IDENTITY_METHODS.contains(proxyClass + "." + methodName);
+    }
+
+    /** Empty answer of the right shape; never the real value. */
+    private static Object emptyValue(Class<?> type) {
+        if (type == null || type == Void.TYPE) {
+            return null;
+        }
+        if (type == String.class) {
+            return "";
+        }
+        if (type == Boolean.TYPE || type == Boolean.class) {
+            return Boolean.FALSE;
+        }
+        if (type == Integer.TYPE || type == Integer.class) {
+            return Integer.valueOf(0);
+        }
+        if (type == Long.TYPE || type == Long.class) {
+            return Long.valueOf(0L);
+        }
+        if (type == Short.TYPE || type == Short.class) {
+            return Short.valueOf((short) 0);
+        }
+        if (type == Byte.TYPE || type == Byte.class) {
+            return Byte.valueOf((byte) 0);
+        }
+        if (type == Float.TYPE || type == Float.class) {
+            return Float.valueOf(0f);
+        }
+        if (type == Double.TYPE || type == Double.class) {
+            return Double.valueOf(0d);
+        }
+        if (List.class.isAssignableFrom(type)) {
+            return new ArrayList<Object>();
+        }
+        if (java.util.Set.class.isAssignableFrom(type)) {
+            return new HashSet<Object>();
+        }
+        if (Map.class.isAssignableFrom(type)) {
+            return new HashMap<Object, Object>();
+        }
+        if ("android.content.pm.ParceledListSlice".equals(type.getName())) {
+            try {
+                return top.niunaijun.blackbox.utils.compat.ParceledListSliceCompat
+                        .create(new ArrayList<Object>());
+            } catch (Throwable ignored) {
+            }
+        }
+        // Telephony state objects: an empty instance is safer
+        // than null for callers that dereference immediately.
+        try {
+            if ("android.telephony.ServiceState".equals(type.getName())
+                    || "android.telephony.SignalStrength".equals(type.getName())
+                    || "android.telephony.CellLocation".equals(type.getName())) {
+                java.lang.reflect.Constructor<?> c = type.getDeclaredConstructor();
+                c.setAccessible(true);
+                return c.newInstance();
+            }
+        } catch (Throwable ignored) {
+        }
+        if (type.isArray()) {
+            return java.lang.reflect.Array.newInstance(type.getComponentType(), 0);
+        }
+        return null;
     }
 }
