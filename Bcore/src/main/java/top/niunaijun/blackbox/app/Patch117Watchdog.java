@@ -101,6 +101,17 @@ public final class Patch117Watchdog {
     private static final long CHECK_MS = 500L;
     private static final long DUMP1_MS = 2000L;
     private static final long DUMP2_MS = 4000L;
+    // Patch 138 stage-progress watchdog: dump when no NEW cold
+    // stage arrives for this long, heartbeat or not. 3 s is past
+    // normal bind/hook-install stage gaps on the test phone yet
+    // far before the ~30 s startup ANR kill; 8 s second dump
+    // shows whether the same thread is still stuck. At most 2
+    // dumps per stage episode; a new stage resets the episode.
+    private static final long STAGE_DUMP1_MS = 3000L;
+    private static final long STAGE_DUMP2_MS = 8000L;
+    private static final String TERMINAL_STAGE = "app-onCreate-done";
+    private static final int MAX_LOGCAT_THREADS = 80;
+    private static final int MAX_LOGCAT_FRAMES = 8;
     private static final long SAMPLE_MS = 60_000L;
     private static final long FLAG_POLL_MS = 10_000L;
     private static final int MAX_FRAMES_FILE = 80;
@@ -119,6 +130,14 @@ public final class Patch117Watchdog {
     private static volatile long sFirstMarkMs = 0L;
     private static volatile String sPkg = "?";
     private static volatile String sProcess = "?";
+    // Patch 138: last cold stage + when it arrived. Updated at
+    // the very start of mark(), before its log/file work, so a
+    // stall INSIDE mark() itself (Patch 137 phone test: log had
+    // watchdog-start but never the next mark) still ages from
+    // that stage. Terminal stage disarms the stage watch.
+    private static volatile String sLastStage = null;
+    private static volatile long sLastStageMs = 0L;
+    private static volatile boolean sStageTerminal = false;
     // Top main frame of this episode's first dump, for the 2s/4s
     // same-stack comparison. Watchdog thread only.
     private static String sEpisodeMainTop = null;
@@ -190,6 +209,17 @@ public final class Patch117Watchdog {
             // and the file write was sunk. The file append
             // below stays Diagnostics-gated.
             long now = SystemClock.elapsedRealtime();
+            // Patch 138: record stage progress FIRST, before
+            // any log/file work that could itself stall. Marks
+            // after the terminal stage (launch-swap etc.) do
+            // not revive the stage watch.
+            if (!sStageTerminal && stage != null) {
+                sLastStage = stage;
+                sLastStageMs = now;
+                if (TERMINAL_STAGE.equals(stage)) {
+                    sStageTerminal = true;
+                }
+            }
             if (sFirstMarkMs == 0L) {
                 sFirstMarkMs = now;
             }
@@ -218,6 +248,11 @@ public final class Patch117Watchdog {
         int fullEpisodes = 0;
         long lastSampleMs = SystemClock.elapsedRealtime();
         long lastCpuTicks = cpuTicks();
+        // Patch 138 stage-episode state (watchdog thread only).
+        boolean stageDumped1 = false;
+        boolean stageDumped2 = false;
+        long stageEpisodeMs = 0L;
+        long stageCpuTicksStart = -1L;
         while (true) {
             try {
                 Thread.sleep(CHECK_MS);
@@ -227,6 +262,48 @@ public final class Patch117Watchdog {
                     sEnabled = readFlag();
                 }
                 long age = now - sLastBeatMs;
+                // Patch 138 stage-progress watch: independent
+                // of the heartbeat. The Patch 137 ANR had a
+                // live main looper (heartbeat beating) while
+                // the binder/bind thread never advanced a
+                // stage, so the heartbeat dump never fired.
+                if (sStageTerminal || sLastStageMs == 0L) {
+                    stageDumped1 = false;
+                    stageDumped2 = false;
+                    stageEpisodeMs = 0L;
+                    stageCpuTicksStart = -1L;
+                } else {
+                    if (sLastStageMs != stageEpisodeMs) {
+                        if ((stageDumped1 || stageDumped2)
+                                && stageEpisodeMs != 0L) {
+                            Log.e(TAG, "Patch138 STAGE-WATCHDOG"
+                                    + " recovered stage=" + sLastStage
+                                    + " pid=" + Process.myPid()
+                                    + " pkg=" + sPkg
+                                    + " process=" + sProcess
+                                    + " wallMs="
+                                    + System.currentTimeMillis());
+                        }
+                        stageEpisodeMs = sLastStageMs;
+                        sEpisodeMainTop = null;
+                        stageCpuTicksStart = cpuTicks();
+                        stageDumped1 = false;
+                        stageDumped2 = false;
+                    }
+                    long stageAge = now - sLastStageMs;
+                    if (!stageDumped1 && stageAge >= STAGE_DUMP1_MS) {
+                        stageDumped1 = true;
+                        dumpStall("stage-3s", stageAge, true,
+                                stageCpuTicksStart, "stage",
+                                sLastStage, stageAge, age);
+                    }
+                    if (!stageDumped2 && stageAge >= STAGE_DUMP2_MS) {
+                        stageDumped2 = true;
+                        dumpStall("stage-8s", stageAge, true,
+                                stageCpuTicksStart, "stage",
+                                sLastStage, stageAge, age);
+                    }
+                }
                 if (age >= DUMP1_MS) {
                     if (stallStartBeatMs == 0L) {
                         stallStartBeatMs = sLastBeatMs;
@@ -264,7 +341,7 @@ public final class Patch117Watchdog {
                                 + " wallMs=" + System.currentTimeMillis()
                                 + " Patch118 fullDump=" + (episodeFull ? "1" : "0");
                         Log.e(TAG, line);
-                        appendLine(line, true);
+                        appendLine(line, false); // Patch138 B1: never park watchdog on file lock
                     }
                     dumped1 = false;
                     dumped2 = false;
@@ -279,7 +356,7 @@ public final class Patch117Watchdog {
                             ? ticks - lastCpuTicks : -1L;
                     lastCpuTicks = ticks;
                     lastSampleMs = now;
-                    appendLine(sampleLine("SAMPLE", tickDelta, ticks, -1), true);
+                    appendLine(sampleLine("SAMPLE", tickDelta, ticks, -1), false); // Patch138 B1
                 }
             } catch (Throwable ignored) {
                 // The watchdog must outlive its own failures; the
@@ -296,6 +373,17 @@ public final class Patch117Watchdog {
      */
     private static void dumpStall(String stage, long ageMs, boolean full,
                                   long stallCpuTicksStart) {
+        dumpStall(stage, ageMs, full, stallCpuTicksStart,
+                "heartbeat", sLastStage,
+                sLastStageMs == 0L ? -1L
+                        : SystemClock.elapsedRealtime() - sLastStageMs,
+                ageMs);
+    }
+
+    private static void dumpStall(String stage, long ageMs, boolean full,
+                                  long stallCpuTicksStart, String kind,
+                                  String lastStage, long stageAgeMs,
+                                  long heartbeatAgeMs) {
         try {
             Thread main = Looper.getMainLooper().getThread();
             long ticksNow = cpuTicks();
@@ -327,7 +415,14 @@ public final class Patch117Watchdog {
             int threadCount = all != null ? all.size() : -1;
 
             StringBuilder sb = new StringBuilder();
-            sb.append("Patch118 ANR-WATCHDOG stage=").append(stage)
+            sb.append("stage".equals(kind)
+                            ? "Patch138 STAGE-WATCHDOG stage="
+                            : "Patch118 ANR-WATCHDOG stage=")
+                    .append(stage)
+                    .append(" kind=").append(kind)
+                    .append(" lastStage=").append(lastStage)
+                    .append(" stageAgeMs=").append(stageAgeMs)
+                    .append(" heartbeatAgeMs=").append(heartbeatAgeMs)
                     .append(" stallAgeMs=").append(ageMs)
                     .append(" pid=").append(Process.myPid())
                     .append(" pkg=").append(sPkg)
@@ -377,11 +472,19 @@ public final class Patch117Watchdog {
             sb.append("Patch118 END stage=").append(stage)
                     .append(" wallMs=").append(System.currentTimeMillis())
                     .append('\n');
-            appendLine(sb.toString(), true);
-            // Logcat copy: header + sample + candidates + main top
-            // frames only. The full all-thread dump is file-only so
-            // logd load cannot deepen the freeze.
-            Log.e(TAG, logcatSummary(sb.toString(), mainFrames));
+            // Patch 138: logcat FIRST, file append after. If
+            // the stuck thread holds the file lock inside
+            // mark()/appendLine, a file-first dump would block
+            // the watchdog and the evidence would never reach
+            // logcat -- exactly the failure being measured.
+            if ("stage".equals(kind) && all != null) {
+                logcatAllThreads(sb.toString(), main, all, ordered);
+            } else {
+                // Heartbeat dump logcat copy: header + sample +
+                // candidates + main top frames only.
+                Log.e(TAG, logcatSummary(sb.toString(), mainFrames));
+            }
+            appendLine(sb.toString(), false); // Patch138 B1: logcat is primary, file copy may drop
         } catch (Throwable ignored) {
             // Fail-open.
         }
@@ -409,6 +512,68 @@ public final class Patch117Watchdog {
         }
         logSb.append("\nPatch118 full all-thread dump in patch117-anr.log");
         return logSb.toString();
+    }
+
+    /**
+     * Patch 138: all-thread dump to logcat, chunked one thread
+     * per Log.e call (a single huge message is truncated by
+     * logd). Bounded: MAX_LOGCAT_THREADS threads, main first
+     * then candidates, MAX_LOGCAT_FRAMES frames each (main 12).
+     * The full dump still goes to the file afterwards.
+     */
+    private static void logcatAllThreads(String block, Thread main,
+                                         Map<Thread, StackTraceElement[]> all,
+                                         List<Thread> ordered) {
+        String[] lines = block.split("\n");
+        StringBuilder head = new StringBuilder();
+        int headLines = Math.min(lines.length,
+                2 + MAX_CANDIDATES_LISTED + 1);
+        for (int i = 0; i < headLines; i++) {
+            if (lines[i].startsWith("-- thread") && i >= 2) {
+                break;
+            }
+            if (head.length() > 0) {
+                head.append('\n');
+            }
+            head.append(lines[i]);
+        }
+        Log.e(TAG, head.toString());
+        int written = 0;
+        for (int i = 0; i < ordered.size(); i++) {
+            Thread t = ordered.get(i);
+            if (written >= MAX_LOGCAT_THREADS) {
+                Log.e(TAG, "Patch138 logcat threads truncated,"
+                        + " omitted=" + (ordered.size() - written)
+                        + " (full dump in patch117-anr.log)");
+                break;
+            }
+            written++;
+            StackTraceElement[] frames = all.get(t);
+            StringBuilder tb = new StringBuilder();
+            tb.append("Patch138 thread name=\"")
+                    .append(safeName(t.getName())).append('"')
+                    .append(" id=").append(t.getId())
+                    .append(" state=").append(t.getState())
+                    .append(t == main ? " MAIN" : "")
+                    .append(" frames=")
+                    .append(frames != null ? frames.length : 0);
+            if (t == Thread.currentThread()) {
+                tb.append("\n    (watchdog self, frames omitted)");
+            } else if (frames != null) {
+                int cap = t == main ? 12 : MAX_LOGCAT_FRAMES;
+                int n = Math.min(frames.length, cap);
+                for (int f = 0; f < n; f++) {
+                    tb.append("\n    at ").append(frames[f]);
+                }
+                if (frames.length > n) {
+                    tb.append("\n    ... ").append(frames.length - n)
+                            .append(" more frames");
+                }
+            }
+            Log.e(TAG, tb.toString());
+        }
+        Log.e(TAG, "Patch138 STAGE-WATCHDOG logcat dump end"
+                + " threadsWritten=" + written);
     }
 
     private static void appendThread(StringBuilder sb, Thread t,
@@ -503,6 +668,16 @@ public final class Patch117Watchdog {
             }
             if (s.contains("androidx.room") || s.contains("sqlite")) {
                 return "room-sqlite-frame";
+            }
+            // Patch 138: the suspected stall is a binder/bind
+            // thread inside CloneLab host code, so those frames
+            // make a thread a listed candidate too.
+            if (s.contains("top.niunaijun.blackbox")
+                    || s.contains("com.clonelab")) {
+                return "blackbox-frame";
+            }
+            if (s.contains("binder") || s.contains("transact")) {
+                return "binder-frame";
             }
         }
         return null;

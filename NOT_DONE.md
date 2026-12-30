@@ -1172,3 +1172,12 @@ Hook audit-এ ইচ্ছা করে নেওয়া হয়নি:
 - **SharedPreferences load thread নাম-নির্ভর exemption** residual।
 - **NativeIOHook arch SKIPPED** (x86/emulator) gate block করবে — fail-closed ইচ্ছাকৃত।
 - **HookHealth পুরনো per-process ফাইল** মোছা হয় না, stale FAILED জমতে পারে।
+
+## Patch 138 — NOT_DONE (2026-12-30)
+- **Compile/ফোন প্রমাণ নেই।** Android SDK নেই; প্রমাণ সবুজ GitHub Actions + ফোন run। ফোনে দেখতে হবে: Mako খুললে logcat-এ Patch138 STAGE-WATCHDOG dump (3s/8s) আসে কিনা, lastStage কোনটা, binder thread কোন frame-এ আটকে।
+- **ANR ঠিক হয়নি** — এটা শুধু প্রমাণ ধরার ব্যবস্থা। Exact stall line dump না আসা পর্যন্ত অপ্রমাণিত।
+- **Watchdog thread নিজেই আটকালে** dump আসবে না (একটাই watchdog thread)। Mark-এর file append-এ binder thread আটকালে stage dump ধরবে, কিন্তু watchdog thread আটকালে ধরবে না — সীমা রয়ে গেল।
+- **ধীর startup-এ অপ্রয়োজনীয় dump হতে পারে** (stage gap 3s-এর বেশি হলে): প্রতি episode সর্বোচ্চ 2, bounded, clone আটকায় না — ইচ্ছাকৃত trade-off, প্রমাণের জন্য।
+- **Zip দেওয়া হয়নি** — ব্যবহারকারী বললে তবেই।
+
+- **Patch138 audit residual:** stage dump Diagnostics gate/rate-limit bypass করে (ইচ্ছাকৃত, উপরে নথিভুক্ত); একাধিক stage ধীর হলে মোট dump 2-এর বেশি হতে পারে (প্রতি episode 2); waitForNativeLibs/Application.onCreate-এর বৈধ ধীর gap-এ অযথা dump সম্ভব; process reuse-এ দ্বিতীয় bind-এ stage watch re-arm হয় না; logd আটকালে Log.e block করতে পারে (inherent)।
