@@ -173,6 +173,19 @@ public class BActivityThread extends IBActivityThread.Stub {
     private final List<ProviderInfo> mProviders = new ArrayList<>();
     private final Handler mH = BlackBoxCore.get().getHandler();
     private static final Object mConfigLock = new Object();
+    // Patch 139 step 2: serializes initProcess calls against
+    // each other ONLY. The init tail (watchdog start, stage
+    // mark append, snapshot preload file read, HookAudit
+    // marker, linkToDeath) used to run under mConfigLock, so
+    // one stalled file operation there parked every
+    // getAppConfig() caller -- main thread, watchdog, every
+    // OsStub scope decision -- for the whole stall (Patch
+    // 137/138 phone ANR: watchdog-start, then silence).
+    // mConfigLock is now held only to check/publish identity.
+    // Lock order: mInitLock -> mConfigLock (briefly, in
+    // getAppConfig/publish); nothing holding mConfigLock ever
+    // takes mInitLock, so no cycle.
+    private final Object mInitLock = new Object();
 
     /**
      * Patch 136 step 4: inner install failures of the fake.*
@@ -333,25 +346,28 @@ public class BActivityThread extends IBActivityThread.Stub {
     }
 
     public void initProcess(AppConfig appConfig) {
-        synchronized (mConfigLock) {
-            if (this.mAppConfig != null && !this.mAppConfig.packageName.equals(appConfig.packageName)) {
-                // 该进程已被attach
-                throw new RuntimeException("reject init process: " + appConfig.processName + ", this process is : " + this.mAppConfig.processName);
+        // Patch 139 step 2: whole init serialized on mInitLock
+        // (concurrent init calls keep their old order), but
+        // mConfigLock is held only for the reject check and
+        // the identity publish. The tail's file IO runs with
+        // mConfigLock free, so a stall there no longer parks
+        // main/watchdog/OsStub callers behind it -- and the
+        // Patch 139 watchdog can dump the stuck binder stack.
+        synchronized (mInitLock) {
+            synchronized (mConfigLock) {
+                if (this.mAppConfig != null && !this.mAppConfig.packageName.equals(appConfig.packageName)) {
+                    // 该进程已被attach
+                    throw new RuntimeException("reject init process: " + appConfig.processName + ", this process is : " + this.mAppConfig.processName);
+                }
             }
-            this.mAppConfig = appConfig;
-            // Patch 72 (R28): cache the fake UID eagerly, the
-            // moment the identity is known — before bindApplication
-            // and before any clone code runs. AppConfig.buid is the
-            // appId, cached as-is deliberately: it is the value
-            // getBAppId() and ApplicationInfo.uid carry, so
-            // Process.myUid(), getPackageUid() and
-            // ApplicationInfo.uid agree for every user. (The full
-            // per-user UID BUserHandle.getUid(userId, buid) would be
-            // the Android-correct value but would disagree with
-            // ApplicationInfo.uid for user > 0.) One recordPine line,
-            // once per process, so the phone export proves the cache
-            // was set.
-            sFakeUid = appConfig.buid;
+            // Watchdog + stage mark + snapshot preload BEFORE
+            // publishing identity: their file IO (flag read,
+            // COLD append, snapshot read) then runs while the
+            // OsStub scope is still dormant (own package not
+            // yet known), instead of through the scope/alias
+            // decision under mConfigLock, and the profile
+            // snapshot is seeded before any other thread can
+            // observe the identity and ask for profile values.
             // Patch 117: arm the ANR watchdog at the earliest
             // identity point, before bindApplication, so a stall
             // during bind/hook-install is captured too. Idempotent,
@@ -374,6 +390,28 @@ public class BActivityThread extends IBActivityThread.Stub {
                 Patch127Marker.mark("Snapshot.preload.fallback", "REAL",
                         "initProcess " + e.getClass().getSimpleName());
             }
+            synchronized (mConfigLock) {
+                if (this.mAppConfig != null && !this.mAppConfig.packageName.equals(appConfig.packageName)) {
+                    // Another init published a different
+                    // package while this tail ran (only
+                    // possible if mInitLock was bypassed);
+                    // never overwrite a live identity.
+                    throw new RuntimeException("reject init process: " + appConfig.processName + ", this process is : " + this.mAppConfig.processName);
+                }
+                this.mAppConfig = appConfig;
+                // Patch 72 (R28): cache the fake UID eagerly, the
+                // moment the identity is known -- before bindApplication
+                // and before any clone code runs. AppConfig.buid is the
+                // appId, cached as-is deliberately: it is the value
+                // getBAppId() and ApplicationInfo.uid carry, so
+                // Process.myUid(), getPackageUid() and ApplicationInfo.uid
+                // agree for every user. (The full per-user UID
+                // userId * 100000 + appId would be the Android-correct value,
+                // but it would disagree with ApplicationInfo.uid for user > 0.)
+                // One recordPine line, once per process, so the phone
+                // export proves the cache was set.
+                sFakeUid = appConfig.buid;
+            }
             try {
                 HookAudit.recordPine("BActivityThread.initProcess", "FAKE",
                         "fakeUid=" + sFakeUid);
@@ -381,6 +419,7 @@ public class BActivityThread extends IBActivityThread.Stub {
                 // Never throw out of init (recordPine itself never
                 // throws; this is belt-and-braces).
             }
+            final AppConfig initConfig = appConfig;
             IBinder iBinder = asBinder();
             try {
                 iBinder.linkToDeath(new DeathRecipient() {
@@ -395,7 +434,14 @@ public class BActivityThread extends IBActivityThread.Stub {
                                 // আসবে না, সেটা নীরবে হারানো যাবে না।
                                 Slog.e(TAG, "initProcess: re-linkToDeath failed in binderDied", ignored);
                             }
-                            mAppConfig = null;
+                            // Patch 139 step 2: linkToDeath now
+                            // runs outside mConfigLock, so a death
+                            // notice can arrive while a later init
+                            // is publishing; only clear the
+                            // identity this recipient was for.
+                            if (mAppConfig == initConfig) {
+                                mAppConfig = null;
+                            }
                         }
                     }
                 }, 0);

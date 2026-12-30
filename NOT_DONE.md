@@ -1181,3 +1181,15 @@ Hook audit-এ ইচ্ছা করে নেওয়া হয়নি:
 - **Zip দেওয়া হয়নি** — ব্যবহারকারী বললে তবেই।
 
 - **Patch138 audit residual:** stage dump Diagnostics gate/rate-limit bypass করে (ইচ্ছাকৃত, উপরে নথিভুক্ত); একাধিক stage ধীর হলে মোট dump 2-এর বেশি হতে পারে (প্রতি episode 2); waitForNativeLibs/Application.onCreate-এর বৈধ ধীর gap-এ অযথা dump সম্ভব; process reuse-এ দ্বিতীয় bind-এ stage watch re-arm হয় না; logd আটকালে Log.e block করতে পারে (inherent)।
+
+## Patch 139 ধাপ ১ — NOT_DONE (2026-12-30)
+- **Compile/ফোন প্রমাণ নেই।** Android SDK/JDK নেই; প্রমাণ সবুজ GitHub Actions + ফোন run: Patch139 dump-begin + stage-3s/8s stack dump logcat-এ (mylov দিয়ে ধরতে হবে, export-এ নাও থাকতে পারে)।
+- **ANR ঠিক হয়নি** — শুধু প্রমাণ-যন্ত্র মুক্ত হয়েছে। Exact stall line dump আসা পর্যন্ত অপ্রমাণিত।
+- **Residual:** mark() direct append + start() readFlag() caller thread-এ (ধাপ ২); Debug.getPss()/getAllStackTraces()/Log.e watchdog loop-এ inherent block হতে পারে (mConfigLock পথ নয়, header-first প্রমাণ থাকবে); cpuTicks মান এখন CPU ms (আগে tick, delta ~10x); file append async বলে file-এ ক্রম সামান্য বদলাতে পারে; IO thread park থাকলে sEnabled stale (stage dump flag-gated নয়)।
+- **Zip দেওয়া হয়নি** — ব্যবহারকারী বললে তবেই।
+
+## Patch 139 ধাপ ২ — NOT_DONE (2026-12-30)
+- **Compile/ফোন প্রমাণ নেই।** প্রমাণ সবুজ GitHub Actions + ফোন run (mark/Gate/HookHealth/Mako open, নয়তো Patch139 dump stack)।
+- **Exact stall sub-call অপ্রমাণিত** — ধাপ ১+২ stall-এর lock-পরিণতি সরায় ও প্রমাণ ধরার ব্যবস্থা করে, মূল block-point dump না আসা পর্যন্ত জানা নয়।
+- **Residual:** identity publish দেরির dormant-scope জানালা, recycled same-package mismatch জানালা, preload marker attribution লেবেল।
+- **Zip দেওয়া হয়নি** — ব্যবহারকারী বললে তবেই (ধাপ ১+২ cumulative হবে)।

@@ -1,6 +1,7 @@
 package top.niunaijun.blackbox.app;
 
 import android.content.Context;
+import android.os.Build;
 import android.os.Debug;
 import android.os.Handler;
 import android.os.Looper;
@@ -8,11 +9,9 @@ import android.os.Process;
 import android.os.SystemClock;
 import android.util.Log;
 
-import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
-import java.io.FileReader;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
@@ -20,6 +19,7 @@ import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.locks.ReentrantLock;
 
 import top.niunaijun.blackbox.BlackBoxCore;
@@ -123,7 +123,22 @@ public final class Patch117Watchdog {
     private static final int MAX_FULL_EPISODES = 20;
 
     private static final ReentrantLock sFileLock = new ReentrantLock();
+    // Patch 139 (step 1): every file operation the watchdog
+    // thread used to do itself (cpuTicks /proc read, flag poll,
+    // dump/sample/recovered append) goes through the OsStub
+    // scope decision, which takes BActivityThread.mConfigLock.
+    // The Patch 138 phone test stall holds exactly that lock on
+    // the initProcess binder thread, so the watchdog parked
+    // inside cpuTicks() before its first stage check and no
+    // dump ever fired. Now: cpu time is a native call (no file
+    // IO), and all watchdog file IO runs on this bounded IO
+    // thread. If that thread parks on the suspect lock, the
+    // queue fills and later file copies drop (logcat stays
+    // primary); the watchdog loop itself never touches a file.
+    private static final ArrayBlockingQueue<Runnable> sIoQueue =
+            new ArrayBlockingQueue<Runnable>(16);
     private static volatile boolean sStarted = false;
+    private static volatile boolean sStartClaimed = false;
     private static volatile boolean sEnabled = true;
     private static volatile long sFlagReadMs = 0L;
     private static volatile long sLastBeatMs = 0L;
@@ -158,10 +173,14 @@ public final class Patch117Watchdog {
                 return;
             }
             synchronized (Patch117Watchdog.class) {
-                if (sStarted) {
+                if (sStarted || sStartClaimed) {
                     return;
                 }
-                sStarted = true;
+                // Claim only: sStarted is set after the thread
+                // really starts (Patch 139), so a failed start
+                // can be retried by the next start() call
+                // instead of silently never arming.
+                sStartClaimed = true;
             }
             sEnabled = readFlag();
             sFlagReadMs = SystemClock.elapsedRealtime();
@@ -188,11 +207,79 @@ public final class Patch117Watchdog {
             }, "Patch117Watchdog");
             t.setDaemon(true);
             t.setPriority(Math.max(Thread.MIN_PRIORITY, Thread.NORM_PRIORITY - 2));
+            startIoThread();
             t.start();
+            sStarted = true;
             mark("watchdog-start");
-        } catch (Throwable ignored) {
-            // Fail-open: no watchdog is better than a broken clone.
+        } catch (Throwable e) {
+            // Fail-open: no watchdog is better than a broken
+            // clone. Patch 139: say so in logcat and release
+            // the claim so a later start() can retry.
+            sStartClaimed = false;
+            try {
+                Log.e(TAG, "Patch139 watchdog start failed"
+                        + " pid=" + Process.myPid()
+                        + " pkg=" + sPkg + " process=" + sProcess
+                        + " error=" + e.getClass().getSimpleName());
+            } catch (Throwable ignored) {
+            }
         }
+    }
+
+    /** Patch 139: bounded IO thread; see sIoQueue comment. */
+    private static void startIoThread() {
+        Thread io = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                while (true) {
+                    try {
+                        sIoQueue.take().run();
+                    } catch (Throwable ignored) {
+                        // One failed/parked-then-failed IO task
+                        // must not kill the IO thread.
+                    }
+                }
+            }
+        }, "Patch117WatchdogIO");
+        io.setDaemon(true);
+        io.setPriority(Math.max(Thread.MIN_PRIORITY,
+                Thread.NORM_PRIORITY - 2));
+        io.start();
+    }
+
+    /**
+     * Patch 139: queue a file append for the IO thread. The
+     * watchdog thread never appends directly, so a file write
+     * parked on the suspect mConfigLock cannot stop stage or
+     * heartbeat dumps. Queue full = file copy dropped, said
+     * once per dropped dump block in logcat.
+     */
+    private static void appendLineAsync(final String text) {
+        boolean queued = sIoQueue.offer(new Runnable() {
+            @Override
+            public void run() {
+                appendLine(text, false);
+            }
+        });
+        if (!queued && text != null
+                && (text.startsWith("Patch138")
+                    || text.startsWith("Patch118"))) {
+            try {
+                Log.e(TAG, "Patch139 watchdog file copy dropped"
+                        + " (IO queue full) pid=" + Process.myPid());
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    /** Patch 139: flag poll on the IO thread, never the loop. */
+    private static void pollFlagAsync() {
+        sIoQueue.offer(new Runnable() {
+            @Override
+            public void run() {
+                sEnabled = readFlag();
+            }
+        });
     }
 
     /**
@@ -253,13 +340,23 @@ public final class Patch117Watchdog {
         boolean stageDumped2 = false;
         long stageEpisodeMs = 0L;
         long stageCpuTicksStart = -1L;
+        // Patch 139: dump attempts per episode; a failed dump
+        // retries on later ticks (bounded), it no longer eats
+        // the episode silently.
+        int stageAttempts1 = 0;
+        int stageAttempts2 = 0;
+        int heartbeatAttempts1 = 0;
+        int heartbeatAttempts2 = 0;
         while (true) {
             try {
                 Thread.sleep(CHECK_MS);
                 long now = SystemClock.elapsedRealtime();
                 if (now - sFlagReadMs >= FLAG_POLL_MS) {
                     sFlagReadMs = now;
-                    sEnabled = readFlag();
+                    // Patch 139: never read the flag file on
+                    // the watchdog thread (OsStub scope ->
+                    // mConfigLock); poll on the IO thread.
+                    pollFlagAsync();
                 }
                 long age = now - sLastBeatMs;
                 // Patch 138 stage-progress watch: independent
@@ -270,6 +367,8 @@ public final class Patch117Watchdog {
                 if (sStageTerminal || sLastStageMs == 0L) {
                     stageDumped1 = false;
                     stageDumped2 = false;
+                    stageAttempts1 = 0;
+                    stageAttempts2 = 0;
                     stageEpisodeMs = 0L;
                     stageCpuTicksStart = -1L;
                 } else {
@@ -289,19 +388,31 @@ public final class Patch117Watchdog {
                         stageCpuTicksStart = cpuTicks();
                         stageDumped1 = false;
                         stageDumped2 = false;
+                        stageAttempts1 = 0;
+                        stageAttempts2 = 0;
                     }
                     long stageAge = now - sLastStageMs;
+                    // Patch 139: flag set AFTER the dump, and
+                    // only on success (or 3 attempts), so a
+                    // dump that fails mid-build is retried
+                    // instead of eating the episode.
                     if (!stageDumped1 && stageAge >= STAGE_DUMP1_MS) {
-                        stageDumped1 = true;
-                        dumpStall("stage-3s", stageAge, true,
+                        stageAttempts1++;
+                        if (dumpStall("stage-3s", stageAge, true,
                                 stageCpuTicksStart, "stage",
-                                sLastStage, stageAge, age);
+                                sLastStage, stageAge, age)
+                                || stageAttempts1 >= 3) {
+                            stageDumped1 = true;
+                        }
                     }
                     if (!stageDumped2 && stageAge >= STAGE_DUMP2_MS) {
-                        stageDumped2 = true;
-                        dumpStall("stage-8s", stageAge, true,
+                        stageAttempts2++;
+                        if (dumpStall("stage-8s", stageAge, true,
                                 stageCpuTicksStart, "stage",
-                                sLastStage, stageAge, age);
+                                sLastStage, stageAge, age)
+                                || stageAttempts2 >= 3) {
+                            stageDumped2 = true;
+                        }
                     }
                 }
                 if (age >= DUMP1_MS) {
@@ -325,12 +436,20 @@ public final class Patch117Watchdog {
                     // (main-only then; full all-thread dump
                     // stays Diagnostics-gated via episodeFull).
                     if (!dumped1) {
-                        dumped1 = true;
-                        dumpStall("2s", age, episodeFull, stallCpuTicksStart);
+                        heartbeatAttempts1++;
+                        if (dumpStall("2s", age, episodeFull,
+                                stallCpuTicksStart)
+                                || heartbeatAttempts1 >= 3) {
+                            dumped1 = true;
+                        }
                     }
                     if (!dumped2 && age >= DUMP2_MS) {
-                        dumped2 = true;
-                        dumpStall("4s", age, episodeFull, stallCpuTicksStart);
+                        heartbeatAttempts2++;
+                        if (dumpStall("4s", age, episodeFull,
+                                stallCpuTicksStart)
+                                || heartbeatAttempts2 >= 3) {
+                            dumped2 = true;
+                        }
                     }
                 } else {
                     if (stallStartBeatMs != 0L && (dumped1 || dumped2)) {
@@ -341,10 +460,12 @@ public final class Patch117Watchdog {
                                 + " wallMs=" + System.currentTimeMillis()
                                 + " Patch118 fullDump=" + (episodeFull ? "1" : "0");
                         Log.e(TAG, line);
-                        appendLine(line, false); // Patch138 B1: never park watchdog on file lock
+                        appendLineAsync(line); // Patch139: IO thread, never park watchdog
                     }
                     dumped1 = false;
                     dumped2 = false;
+                    heartbeatAttempts1 = 0;
+                    heartbeatAttempts2 = 0;
                     episodeFull = false;
                     stallStartBeatMs = 0L;
                     stallCpuTicksStart = -1L;
@@ -356,7 +477,7 @@ public final class Patch117Watchdog {
                             ? ticks - lastCpuTicks : -1L;
                     lastCpuTicks = ticks;
                     lastSampleMs = now;
-                    appendLine(sampleLine("SAMPLE", tickDelta, ticks, -1), false); // Patch138 B1
+                    appendLineAsync(sampleLine("SAMPLE", tickDelta, ticks, -1)); // Patch139
                 }
             } catch (Throwable ignored) {
                 // The watchdog must outlive its own failures; the
@@ -371,19 +492,37 @@ public final class Patch117Watchdog {
      * (rate-limited episode): Patch 117 main-only behaviour, labelled.
      * Built lock-free on the watchdog thread; one append at the end.
      */
-    private static void dumpStall(String stage, long ageMs, boolean full,
+    private static boolean dumpStall(String stage, long ageMs, boolean full,
                                   long stallCpuTicksStart) {
-        dumpStall(stage, ageMs, full, stallCpuTicksStart,
+        return dumpStall(stage, ageMs, full, stallCpuTicksStart,
                 "heartbeat", sLastStage,
                 sLastStageMs == 0L ? -1L
                         : SystemClock.elapsedRealtime() - sLastStageMs,
                 ageMs);
     }
 
-    private static void dumpStall(String stage, long ageMs, boolean full,
+    private static boolean dumpStall(String stage, long ageMs, boolean full,
                                   long stallCpuTicksStart, String kind,
                                   String lastStage, long stageAgeMs,
                                   long heartbeatAgeMs) {
+        // Patch 139: header to logcat FIRST, before building
+        // the block. If getAllStackTraces/block-building stalls
+        // or throws, this line still proves the dump began,
+        // with the stage it was measuring.
+        try {
+            Log.e(TAG, ("stage".equals(kind)
+                            ? "Patch139 STAGE-WATCHDOG dump-begin stage="
+                            : "Patch139 ANR-WATCHDOG dump-begin stage=")
+                    + stage
+                    + " kind=" + kind
+                    + " lastStage=" + lastStage
+                    + " stageAgeMs=" + stageAgeMs
+                    + " heartbeatAgeMs=" + heartbeatAgeMs
+                    + " pid=" + Process.myPid()
+                    + " pkg=" + sPkg + " process=" + sProcess
+                    + " wallMs=" + System.currentTimeMillis());
+        } catch (Throwable ignored) {
+        }
         try {
             Thread main = Looper.getMainLooper().getThread();
             long ticksNow = cpuTicks();
@@ -484,9 +623,20 @@ public final class Patch117Watchdog {
                 // candidates + main top frames only.
                 Log.e(TAG, logcatSummary(sb.toString(), mainFrames));
             }
-            appendLine(sb.toString(), false); // Patch138 B1: logcat is primary, file copy may drop
-        } catch (Throwable ignored) {
-            // Fail-open.
+            appendLineAsync(sb.toString()); // Patch139: logcat primary, file copy on IO thread
+            return true;
+        } catch (Throwable e) {
+            // Patch 139: a failed dump says so in logcat; the
+            // caller retries (bounded) instead of the episode
+            // being silently eaten.
+            try {
+                Log.e(TAG, "Patch139 watchdog dump failed stage="
+                        + stage + " kind=" + kind
+                        + " pid=" + Process.myPid()
+                        + " error=" + e.getClass().getSimpleName());
+            } catch (Throwable ignored) {
+            }
+            return false;
         }
     }
 
@@ -870,36 +1020,26 @@ public final class Patch117Watchdog {
                 + " Patch118 cpuTicksAbs=" + cpuTicksAbs;
     }
 
-    /** utime+stime from /proc/self/stat, or -1. Own process only. */
+    /**
+     * Process CPU time in ms, or -1. Patch 139: native
+     * Process.getElapsedCpuTime (API 24+, clock_gettime
+     * CLOCK_PROCESS_CPUTIME_ID) instead of reading
+     * /proc/self/stat -- that FileReader went through the
+     * OsStub scope decision into mConfigLock, the exact lock
+     * the Patch 138 stall holds, and parked the watchdog
+     * before its first stage check. No file IO here, ever.
+     * Values are CPU ms since Patch 139 (were /proc ticks);
+     * the sampleLine labels are kept for export compatibility.
+     */
     private static long cpuTicks() {
-        BufferedReader br = null;
         try {
-            br = new BufferedReader(new FileReader("/proc/self/stat"));
-            String line = br.readLine();
-            if (line == null) {
+            if (Build.VERSION.SDK_INT < 24) {
                 return -1L;
             }
-            int close = line.lastIndexOf(')');
-            if (close < 0 || close + 2 >= line.length()) {
-                return -1L;
-            }
-            // Fields after comm: state is field 3, so utime (14)
-            // and stime (15) are indexes 11 and 12 of the remainder.
-            String[] f = line.substring(close + 2).split(" ");
-            if (f.length <= 12) {
-                return -1L;
-            }
-            return Long.parseLong(f[11]) + Long.parseLong(f[12]);
+            long ms = Process.getElapsedCpuTime();
+            return ms >= 0L ? ms : -1L;
         } catch (Throwable ignored) {
             return -1L;
-        } finally {
-            if (br != null) {
-                try {
-                    br.close();
-                } catch (Throwable ignored) {
-                    // Nothing to do.
-                }
-            }
         }
     }
 
@@ -940,6 +1080,18 @@ public final class Patch117Watchdog {
             locked = sFileLock.tryLock();
         }
         if (!locked) {
+            // Patch 139: a dropped dump file copy is said in
+            // logcat (COLD marks stay silent, they are few and
+            // their logcat line already went out).
+            if (text != null && (text.startsWith("Patch138")
+                    || text.startsWith("Patch118"))) {
+                try {
+                    Log.e(TAG, "Patch139 watchdog file copy dropped"
+                            + " (file lock held) pid="
+                            + Process.myPid());
+                } catch (Throwable ignored) {
+                }
+            }
             return;
         }
         try {
