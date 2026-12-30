@@ -2334,7 +2334,7 @@ class UserProfileActivity : LoadingActivity() {
         // Patch136 gap4: country-only change triggers the
         // wipe confirm (case/space-insensitive compare).
         fun country(value: String?): String? =
-            value?.trim()?.uppercase()?.ifEmpty { null }
+            value?.trim()?.toUpperCase()?.ifEmpty { null }
         if (country(old.countryCode) != country(new.countryCode)) {
             return true
         }
