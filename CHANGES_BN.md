@@ -4690,3 +4690,8 @@ XML পার্সার এটা ধরে না, AAPT ধরে। আব�
 - এখন: (1) startPipeline existence probe — absent হলে SKIPPED + expected=7 (channel-ই নেই), present হলে hook বাধ্যতামূলক expected=8। (2) cmdline unreadable/empty হলে profile token (serial/bootloader/hardware) দিয়ে synthetic redirect, marker Cmdline.synthetic PROFILE; write ব্যর্থ হলে আগের মতোই FAILED/block।
 - ফাইল: Patch136GetpropExecHook.java, BActivityThread.java (+ এই ডক দুটো)। vcam ছোঁয়া হয়নি, zip দেওয়া হয়নি।
 - যাচাই: স্বাধীন read-only audit PASS। Compile/ফোন টেস্ট হয়নি — Actions green + ফোনে Gate.passed, Mako খোলে, login/Task/call + re-call-ই প্রমাণ। PickerUriHook 5/7 আর DataPath FAILED সারি gate-critical নয় (diag15 প্রমাণ), এই ধাপে ছোঁয়া হয়নি।
+
+## Patch 141 — makeApplication root cause (2026-12-30)
+- Diagnostics #16: Gate.passed but Mako exits on splash; FATAL Unable to makeApplication, Application.onCreate NPE on null. BRLoadedApk.makeApplication returned null silently, root exception absent from log.
+- Fix: direct reflective LoadedApk.makeApplication, unwrap InvocationTargetException, log root to logcat + HookAudit (BActivityThread.makeApplication ERROR), rethrow wrapped; null result also logged + thrown. Stage mark makeApplication-done on success. No behaviour change on success path; failure now diagnosable instead of NPE cascade.
+- Not done: root instantiation failure itself (next test log names it); compile/phone owed.

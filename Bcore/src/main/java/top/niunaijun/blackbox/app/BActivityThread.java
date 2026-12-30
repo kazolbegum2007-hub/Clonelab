@@ -46,6 +46,7 @@ import java.io.FileWriter;
 import java.io.InputStreamReader;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
+import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
@@ -634,6 +635,55 @@ public class BActivityThread extends IBActivityThread.Stub {
             conditionVariable.block();
         } else {
             handleBindApplication(packageName, processName);
+        }
+    }
+
+    // Patch 141: LoadedApk.makeApplication via direct reflection
+    // so the guest Application instantiation failure keeps its
+    // root cause. Never returns null: a null result or a thrown
+    // cause is logged (logcat + HookAudit) and rethrown wrapped,
+    // instead of the old silent-null NPE cascade.
+    private static Application makeApplicationOrThrow(Object loadedApk,
+                                                      String packageName,
+                                                      String appClassName) {
+        try {
+            Method m = loadedApk.getClass().getDeclaredMethod(
+                    "makeApplication", boolean.class, Instrumentation.class);
+            m.setAccessible(true);
+            Object app = m.invoke(loadedApk, false, null);
+            if (app == null) {
+                IllegalStateException e = new IllegalStateException(
+                        "LoadedApk.makeApplication returned null for "
+                                + packageName + " appClass=" + appClassName);
+                Slog.e(TAG, "makeApplication returned null: pkg=" + packageName
+                        + " appClass=" + appClassName, e);
+                HookAudit.recordPine("BActivityThread.makeApplication", "ERROR",
+                        "returned null pkg=" + packageName
+                                + " appClass=" + appClassName);
+                throw e;
+            }
+            return (Application) app;
+        } catch (InvocationTargetException ite) {
+            Throwable cause = ite.getTargetException() != null
+                    ? ite.getTargetException() : ite;
+            Slog.e(TAG, "makeApplication failed: pkg=" + packageName
+                    + " appClass=" + appClassName
+                    + " root=" + cause, cause);
+            HookAudit.recordPine("BActivityThread.makeApplication", "ERROR",
+                    "failed pkg=" + packageName + " appClass=" + appClassName
+                            + " root=" + cause);
+            throw new RuntimeException("Unable to instantiate application "
+                    + appClassName + " (" + packageName + "): " + cause, cause);
+        } catch (RuntimeException e) {
+            throw e;
+        } catch (Exception e) {
+            Slog.e(TAG, "makeApplication reflection failed: pkg=" + packageName
+                    + " appClass=" + appClassName, e);
+            HookAudit.recordPine("BActivityThread.makeApplication", "ERROR",
+                    "reflection failed pkg=" + packageName
+                            + " appClass=" + appClassName + " root=" + e);
+            throw new RuntimeException("Unable to instantiate application "
+                    + appClassName + " (" + packageName + "): " + e, e);
         }
     }
 
@@ -1319,7 +1369,17 @@ public class BActivityThread extends IBActivityThread.Stub {
             // and non-critical FAILED never block.
             Patch132Gate.checkOrBlock(packageName, processName, getUserId());
             Patch117Watchdog.mark("makeApplication-start");
-            application = BRLoadedApk.get(loadedApk).makeApplication(false, null);
+            // Patch 141: direct reflective call instead of the
+            // BlackReflection wrapper. The wrapper swallowed the
+            // real instantiation exception and returned null
+            // (Diagnostics #16: Mako splash exit, FATAL Unable to
+            // makeApplication, root cause absent from every log),
+            // and the null then cascaded into ContextCompat /
+            // providers / onCreate NPEs. Unwrap and log the root
+            // cause, fail honestly with it attached.
+            application = makeApplicationOrThrow(loadedApk, packageName,
+                    applicationInfo != null ? applicationInfo.className : null);
+            Patch117Watchdog.mark("makeApplication-done");
             mInitialApplication = application;
             BRActivityThread.get(BlackBoxCore.mainThread())._set_mInitialApplication(mInitialApplication);
             ContextCompat.fix((Context) BRActivityThread.get(BlackBoxCore.mainThread()).getSystemContext());

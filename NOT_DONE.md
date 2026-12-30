@@ -1198,3 +1198,7 @@ Hook audit-এ ইচ্ছা করে নেওয়া হয়নি:
 - **Compile/ফোন প্রমাণ নেই।** প্রমাণ Actions green + ফোনে Gate.passed/Mako open/login/Task/call।
 - **Residual:** PickerUriHook 5/7 (দুটো method এই Android-এ নেই, warning-only), DataPath reverse-redirect FAILED সারি (warning-only, পুরনো), child-process exec residual অপরিবর্তিত।
 - **Zip দেওয়া হয়নি** — ব্যবহারকারী বললে Patch139+140 cumulative।
+
+## Patch 141 open
+- Mako Application instantiation root cause unknown until Patch141 phone log; fix that root next, small step.
+- PickerUri 5/7 + DataPath FAILED warnings remain.
