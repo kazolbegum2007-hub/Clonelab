@@ -202,8 +202,12 @@ object AppLogger {
         }
     }
 
-    // Avoid accidentally persisting common credentials/tokens in diagnostic messages.
+    // Patch 130: Bearer first, otherwise the generic authorization
+    // pattern eats the word Bearer and leaves the real token behind.
     internal fun redact(value: String): String = value
+        .replace(Regex("(?i)Bearer\\s+[^\\s,;]+"), "Bearer [REDACTED]")
+        .replace(Regex("(?i)\"(token|access_token|refresh_token|id_token|password|secret|client_secret|api[_-]?key|authorization)\"\\s*:\\s*\"[^\"]*\""), "\"${'$'}1\":\"[REDACTED]\"")
+        .replace(Regex("(?i)(Cookie|Set-Cookie)\\s*:\\s*[^\\n]+"), "${'$'}1: [REDACTED]")
         .replace(Regex("(?i)(password|passwd|token|authorization|api[_-]?key)\\s*[:=]\\s*[^\\s,;]+"), "${'$'}1=[REDACTED]")
 
     fun read(context: Context): String {

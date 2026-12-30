@@ -1047,9 +1047,15 @@ public class IActivityManagerProxy extends ClassInvocationStub {
 
                 args[receiverIndex] = proxy;
             }
-            // ignore permission
-            if (args[getPermissionIndex()] != null) {
-                args[getPermissionIndex()] = null;
+            // Patch 130: previously the receiver permission was nulled,
+            // letting any app broadcast into clones. Keep system
+            // permissions as-is; replace unknown/custom or missing
+            // permission with the host signature permission so only
+            // own UID and system can deliver.
+            Object permObj = args[getPermissionIndex()];
+            String perm = permObj instanceof String ? (String) permObj : null;
+            if (perm == null || !(perm.startsWith("android.") || perm.startsWith("com.android."))) {
+                args[getPermissionIndex()] = BlackBoxCore.getHostPkg() + ".permission.STUB_BROADCAST";
             }
             Object result = method.invoke(who, args);
             // Patch 125: the sticky intent returned at register

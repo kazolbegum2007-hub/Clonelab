@@ -59,7 +59,12 @@ public class BStorageManagerService extends IBStorageManagerService.Stub impleme
 
     @Override
     public Uri getUriForFile(String file) throws RemoteException {
-        return FileProvider.getUriForFile(BlackBoxCore.getContext(), ProxyManifest.getProxyFileProvider(), new File(file));
+        // Patch 130: filepath.xml is empty now; never throw into callers.
+        try {
+            return FileProvider.getUriForFile(BlackBoxCore.getContext(), ProxyManifest.getProxyFileProvider(), new File(file));
+        } catch (Throwable e) {
+            return null;
+        }
     }
 
     @Override

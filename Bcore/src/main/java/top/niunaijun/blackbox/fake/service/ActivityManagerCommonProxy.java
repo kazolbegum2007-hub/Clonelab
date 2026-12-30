@@ -47,12 +47,13 @@ public class ActivityManagerCommonProxy {
                 return method.invoke(who, args);
             }
             if (ComponentUtils.isRequestInstall(intent)) {
-                File file = FileProviderHandler.convertFile(BActivityThread.getApplication(), intent.getData());
-                if (BlackBoxCore.get().requestInstallPackage(file, BActivityThread.getUserId())) {
-                    return 0;
-                }
-                intent.setData(FileProviderHandler.convertFileUri(BActivityThread.getApplication(), intent.getData()));
-                return method.invoke(who, args);
+                // Patch 130: do not forward clone APK installs to the
+                // real installer. Forwarding needed a host FileProvider
+                // exposing the whole filesystem (root-path), which let
+                // other apps reach clone data. Install apps from
+                // CloneLab itself instead.
+                Slog.w(TAG, "Patch130 clone APK install forwarding blocked");
+                return 0;
             }
             String dataString = intent.getDataString();
             if (dataString != null && dataString.equals("package:" + BActivityThread.getAppPackageName())) {

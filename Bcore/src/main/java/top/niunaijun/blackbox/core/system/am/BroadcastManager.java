@@ -85,7 +85,18 @@ public class BroadcastManager implements PackageMonitor {
                 List<BPackage.ActivityIntentInfo> intents = receiver.intents;
                 for (BPackage.ActivityIntentInfo intent : intents) {
                     ProxyBroadcastReceiver proxyBroadcastReceiver = new ProxyBroadcastReceiver();
-                    BlackBoxCore.getContext().registerReceiver(proxyBroadcastReceiver, intent.intentFilter);
+                    // Patch 130: gate dynamic stub receivers behind a
+                    // signature permission so other apps cannot inject
+                    // fake broadcasts into clones. Own UID (holds the
+                    // permission) and system broadcasts still deliver.
+                    try {
+                        BlackBoxCore.getContext().registerReceiver(proxyBroadcastReceiver, intent.intentFilter,
+                                BlackBoxCore.getHostPkg() + ".permission.STUB_BROADCAST", null);
+                    } catch (Throwable e) {
+                        // Patch 130: fail closed. A plain fallback would
+                        // silently reopen the injection hole.
+                        Slog.w(TAG, "Patch130 broadcast permission register failed, receiver not registered: " + e);
+                    }
                     addReceiver(bPackage.packageName, proxyBroadcastReceiver);
                 }
             }
