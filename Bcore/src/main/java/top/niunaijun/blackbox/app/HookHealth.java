@@ -410,6 +410,13 @@ public final class HookHealth {
             {"Mako gate", "mako.Gate.MAIN-AFTER-CRYPTO", "not attempted yet"},
             {"Mako gate", "mako.Gate.MAIN-AFTER-MKSTORE", "not attempted yet"},
             {"Mako gate", "mako.Gate.MAIN-RUNAPP", "not attempted yet"},
+            // Patch 134: critical gate keys that previously had
+            // no seeded row, so "never attempted" was invisible
+            // to the gate. Seeded SKIPPED; a real install record
+            // overwrites them.
+            {"Other", "fake.IOCore.enableRedirect", "not attempted yet"},
+            {"Other", "fake.Patch126IdentityHook.install", "not attempted yet"},
+            {"Other", "fake.ScreenMetrics", "not attempted yet"},
             {"Mako gate", "mako.Gate.SPLASH-BUILD", "not attempted yet"},
             {"Mako gate", "mako.Gate.GSTOR-DIR-OK", "not attempted yet"},
             {"Mako gate", "mako.Gate.GSTOR-CREATE-PATH", "not attempted yet"},
@@ -457,6 +464,23 @@ public final class HookHealth {
             synchronized (sLock) {
                 for (Map.Entry<String, Entry> e : sResults.entrySet()) {
                     if (STATUS_FAILED.equals(e.getValue().status)) out.add(e.getKey());
+                }
+            }
+        } catch (Throwable ignored) {}
+        return out;
+    }
+    /** Patch 134: snapshot key -> "STATUS\treason" for the
+     *  launch gate, so a critical SKIPPED (or a critical key
+     *  missing entirely = never attempted) can block, while an
+     *  explicit SDK N/A reason does not. */
+    public static java.util.Map<String, String> statusSnapshot() {
+        java.util.Map<String, String> out =
+                new java.util.LinkedHashMap<String, String>();
+        try {
+            synchronized (sLock) {
+                for (Map.Entry<String, Entry> e : sResults.entrySet()) {
+                    out.put(e.getKey(), e.getValue().status + "\t"
+                            + (e.getValue().reason == null ? "" : e.getValue().reason));
                 }
             }
         } catch (Throwable ignored) {}

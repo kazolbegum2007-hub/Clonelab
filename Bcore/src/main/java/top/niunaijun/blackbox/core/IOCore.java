@@ -403,6 +403,30 @@ public class IOCore {
             get().addBlackRedirect(s);
         }
         NativeCore.enableIO();
+        // Patch 134: this critical key previously recorded only
+        // FAILED, never OK, so the gate could not distinguish
+        // "ran fine" from "never attempted". Record the result:
+        // core data-dir rules present = OK, none = FAILED.
+        try {
+            String prior = top.niunaijun.blackbox.app.HookHealth
+                    .statusSnapshot().get("fake.IOCore.enableRedirect");
+            if (prior != null && prior.startsWith(
+                    top.niunaijun.blackbox.app.HookHealth.STATUS_FAILED)) {
+                // Patch 134 audit fix: a core-rules failure already
+                // recorded FAILED must not be overwritten by OK
+                // just because some rules were built.
+            } else if (rule.isEmpty()) {
+                top.niunaijun.blackbox.app.HookHealth.record(
+                        "fake.IOCore.enableRedirect",
+                        top.niunaijun.blackbox.app.HookHealth.STATUS_FAILED,
+                        "no redirect rules built");
+            } else {
+                top.niunaijun.blackbox.app.HookHealth.recordOk(
+                        "fake.IOCore.enableRedirect",
+                        rule.size() + " redirect rules installed");
+            }
+        } catch (Throwable ignored) {
+        }
     }
 
     private void hideRoot(Map<String, String> rule) {

@@ -1,0 +1,46 @@
+package top.niunaijun.blackbox.fake.hook;
+
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import top.niunaijun.blackbox.app.HookAudit;
+
+/** Patch 134 marker, same count gating as Patch 133. Never throws. */
+public final class Patch134Marker {
+    private static final ConcurrentHashMap<String, AtomicInteger> sCounts =
+            new ConcurrentHashMap<String, AtomicInteger>();
+
+    private Patch134Marker() {
+    }
+
+    public static void mark(String event, String source, String detail) {
+        try {
+            String safeDetail = detail == null ? "" : detail;
+            if (safeDetail.length() > 160) {
+                safeDetail = safeDetail.substring(0, 160);
+            }
+            String keyDetail = safeDetail.length() > 64
+                    ? safeDetail.substring(0, 64) : safeDetail;
+            String key = event + "|" + source + "|" + keyDetail;
+            if (!sCounts.containsKey(key) && sCounts.size() >= 512) {
+                key = event + "|" + source + "|#overflow";
+            }
+            AtomicInteger counter = sCounts.get(key);
+            if (counter == null) {
+                counter = new AtomicInteger();
+                AtomicInteger prev = sCounts.putIfAbsent(key, counter);
+                if (prev != null) {
+                    counter = prev;
+                }
+            }
+            int count = counter.incrementAndGet();
+            if (count == 1 || count == 10 || count == 50 || count == 100
+                    || count == 500 || count % 1000 == 0) {
+                HookAudit.recordPine("Patch134." + event + ".c" + count,
+                        source == null ? "FAKE" : source,
+                        "count=" + count + " " + safeDetail);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+}

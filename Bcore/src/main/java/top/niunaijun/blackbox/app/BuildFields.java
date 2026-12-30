@@ -154,7 +154,7 @@ public final class BuildFields {
                     // No value for this field (e.g. BOARD for a
                     // hand-typed model outside the table): leave the
                     // real value, never invent one.
-                    record(results, spec.name, "REAL", "no value (unknown model)");
+                    record(results, spec.name, "REAL", "NO_VALUE unknown model - real field remains");
                     continue;
                 }
                 writeField(results, spec);
@@ -258,7 +258,7 @@ public final class BuildFields {
     private static void writeField(LinkedHashMap<String, String> results, Spec spec) {
         if (spec.isInt() && spec.intValue.intValue() == -1) {
             // Unknown SDK level — leave the real SDK_INT.
-            record(results, spec.name, "REAL", "no value (unknown version)");
+            record(results, spec.name, "REAL", "NO_VALUE unknown version - real field remains");
             return;
         }
         try {
@@ -273,7 +273,18 @@ public final class BuildFields {
             } else {
                 field.set(null, spec.stringValue);
             }
-            record(results, spec.name, "PROFILE", spec.displayValue());
+            if (verifyWritten(spec)) {
+                record(results, spec.name, "PROFILE", spec.displayValue());
+                return;
+            }
+            Log.w(TAG, "Build." + spec.name + " write readback mismatch, trying JNI");
+        } catch (NoSuchFieldException absent) {
+            // Patch 134: field does not exist on this Android
+            // (e.g. SOC_MODEL before API 31). Guest code cannot
+            // read a field that is not there, so this is N/A,
+            // not a leak and not a write failure.
+            record(results, spec.name, "NA_SDK",
+                    "field absent on this Android - nothing served");
             return;
         } catch (Throwable reflectionError) {
             // Fall through to the JNI fallback below.
@@ -292,7 +303,7 @@ public final class BuildFields {
             } else {
                 written = NativeCore.setBuildField(spec.name, spec.stringValue);
             }
-            if (written) {
+            if (written && verifyWritten(spec)) {
                 record(results, spec.name, "PROFILE", spec.displayValue());
                 return;
             }
@@ -300,6 +311,35 @@ public final class BuildFields {
             // Native lib missing / native method absent — fail open.
         }
         record(results, spec.name, "REAL", realValuePreview(spec));
+    }
+
+    /** Patch 134 result verification: read the field back and
+     *  compare with the intended profile value. Install/write
+     *  returning is not proof; only the readback is. */
+    private static boolean verifyWritten(Spec spec) {
+        try {
+            Field field = spec.owner.getDeclaredField(spec.name);
+            field.setAccessible(true);
+            Object current = field.get(null);
+            if (spec.isInt()) {
+                return current instanceof Integer
+                        && ((Integer) current).intValue() == spec.intValue.intValue();
+            }
+            if (spec.objectValue instanceof String[]) {
+                if (!(current instanceof String[])) return false;
+                String[] a = (String[]) current;
+                String[] b = (String[]) spec.objectValue;
+                if (a.length != b.length) return false;
+                for (int i = 0; i < a.length; i++) {
+                    if (a[i] == null ? b[i] != null : !a[i].equals(b[i])) return false;
+                }
+                return true;
+            }
+            Object want = spec.objectValue != null ? spec.objectValue : spec.stringValue;
+            return want == null ? current == null : want.equals(current);
+        } catch (Throwable ignored) {
+            return false;
+        }
     }
 
     /** The value the field still holds (the real phone value), for the REAL audit line. */

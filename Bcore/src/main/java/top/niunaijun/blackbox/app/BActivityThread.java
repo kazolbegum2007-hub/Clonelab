@@ -1050,7 +1050,14 @@ public class BActivityThread extends IBActivityThread.Stub {
                 Map<String, String> buildResults = BuildFields.getFieldResults();
                 StringBuilder realFields = new StringBuilder();
                 int realCount = 0;
+                int naCount = 0;
                 for (Map.Entry<String, String> entry : buildResults.entrySet()) {
+                    if ("NA_SDK".equals(entry.getValue())) {
+                        // Patch 134: field absent on this Android
+                        // (e.g. SOC_MODEL < API 31) serves nothing;
+                        // N/A is not REAL and must not block.
+                        naCount++;
+                    }
                     if ("REAL".equals(entry.getValue())) {
                         if (realFields.length() > 0) {
                             realFields.append(", ");
@@ -1059,9 +1066,16 @@ public class BActivityThread extends IBActivityThread.Stub {
                         realCount++;
                     }
                 }
-                if (realCount == 0) {
+                if (buildResults.isEmpty()) {
+                    // Patch 134: specs() threw before any field
+                    // was recorded — empty is failure, not OK.
+                    HookHealth.record("build.BuildFields.apply",
+                            HookHealth.STATUS_FAILED,
+                            "no field results (specs failed)");
+                } else if (realCount == 0) {
                     HookHealth.recordOk("build.BuildFields.apply",
-                            buildResults.size() + " fields, all PROFILE");
+                            buildResults.size() + " fields, PROFILE readback-verified"
+                                    + (naCount > 0 ? ", " + naCount + " NA_SDK" : ""));
                 } else {
                     HookHealth.record("build.BuildFields.apply",
                             HookHealth.STATUS_FAILED,
@@ -1143,7 +1157,7 @@ public class BActivityThread extends IBActivityThread.Stub {
             // killed here — warning marker only (Patch 132 killed
             // those binds too, which hung the splash). SKIPPED
             // and non-critical FAILED never block.
-            Patch132Gate.checkOrBlock(packageName, processName);
+            Patch132Gate.checkOrBlock(packageName, processName, getUserId());
             Patch117Watchdog.mark("makeApplication-start");
             application = BRLoadedApk.get(loadedApk).makeApplication(false, null);
             mInitialApplication = application;

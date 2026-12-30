@@ -486,6 +486,7 @@ class LogsActivity : AppCompatActivity() {
             }
             var profile = 0
             var real = 0
+            var naSdk = 0
             var first = true
             for ((key, value) in results) {
                 if (!first) out.append(", ")
@@ -494,13 +495,16 @@ class LogsActivity : AppCompatActivity() {
                 val status = value.toString()
                 out.append(name).append(" ").append(status)
                 if (status == "REAL") {
-                    out.append(" (write failed)")
+                    out.append(" (write failed or no profile value)")
                     real++
+                } else if (status == "NA_SDK") {
+                    // Patch 134: field absent on this Android.
+                    naSdk++
                 } else {
                     profile++
                 }
             }
-            out.append(" (").append(profile).append(" PROFILE / ").append(real).append(" REAL)")
+            out.append(" (").append(profile).append(" PROFILE / ").append(naSdk).append(" NA_SDK / ").append(real).append(" REAL)")
         } catch (e: Throwable) {
             out.append("(BuildFields module not present — Patch 34 not installed)")
         }
@@ -1264,7 +1268,7 @@ class LogsActivity : AppCompatActivity() {
             } else {
                 systemResult.text
             }
-            val text = "=== Patch131 diagnostics export ===\n$identity\n=== PERSONA CHECK ===\n$persona\n\n=== HOOK HEALTH ===\n$hookHealth\n=== HOOK AUDIT ===\n$hookAudit\n\n=== PROFILE FAKE CHECK ===\n$profileFakeCheck\n=== LIVE TRACE ===\n$liveTrace\n\n=== MEMORY ===\n$memory\n\n=== PATCH118 ANR WATCHDOG (extends PATCH117: all-thread stall dumps, waitKind/candidates, cold stages, PSS samples; file patch117-anr.log) ===\n$patch117\n\n=== WEBVIEW RENDERER STATE ===\n$webviewRendererState\n\n=== PATCH119 DATA INVENTORY / MANUAL CLEAN ===\n$patch119Inventory\n\n=== CLONELAB APP LOG ===\n$appLog\n\n=== LOGCAT DIARY (continuous, from app open — survives crashes) ===\n$logcatDiary\n\n=== SYSTEM LOGCAT (this app's UID only — recent ring-buffer tail) ===\n$systemLog\n"
+            val text = "=== Patch134 diagnostics export ===\n$identity\n=== PERSONA CHECK ===\n$persona\n\n=== HOOK HEALTH ===\n$hookHealth\n=== HOOK AUDIT ===\n$hookAudit\n\n=== PROFILE FAKE CHECK ===\n$profileFakeCheck\n=== LIVE TRACE ===\n$liveTrace\n\n=== MEMORY ===\n$memory\n\n=== PATCH118 ANR WATCHDOG (extends PATCH117: all-thread stall dumps, waitKind/candidates, cold stages, PSS samples; file patch117-anr.log) ===\n$patch117\n\n=== WEBVIEW RENDERER STATE ===\n$webviewRendererState\n\n=== PATCH119 DATA INVENTORY / MANUAL CLEAN ===\n$patch119Inventory\n\n=== CLONELAB APP LOG ===\n$appLog\n\n=== LOGCAT DIARY (continuous, from app open — survives crashes) ===\n$logcatDiary\n\n=== SYSTEM LOGCAT (this app's UID only — recent ring-buffer tail) ===\n$systemLog\n"
             runOnUiThread {
                 pendingExportText = text
                 val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
