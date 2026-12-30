@@ -1134,11 +1134,15 @@ public class BActivityThread extends IBActivityThread.Stub {
                 // এখানেই ধরা পড়া দরকার।
                 Slog.w(TAG, "handleBindApplication: waitForNativeLibs failed for " + packageName, ignored);
             }
-            // Patch 132 launch gate, BLOCK mode: a critical
-            // identity hook FAILED means this start would serve
-            // real values mixed into the profile. Do not start
-            // the clone at all; the gate marks, toasts and
-            // kills this process. SKIPPED never blocks.
+            // Patch 132 launch gate, narrowed by Patch 133: the
+            // gate itself decides eligibility and may BLOCK only
+            // the guest MAIN process (processName == packageName
+            // in a BAppClient slot) when a CORE identity hook
+            // FAILED. Host main, :black, WebView renderer/
+            // sandboxed and secondary guest processes are never
+            // killed here — warning marker only (Patch 132 killed
+            // those binds too, which hung the splash). SKIPPED
+            // and non-critical FAILED never block.
             Patch132Gate.checkOrBlock(packageName, processName);
             Patch117Watchdog.mark("makeApplication-start");
             application = BRLoadedApk.get(loadedApk).makeApplication(false, null);
