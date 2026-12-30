@@ -60,6 +60,30 @@ public class IUserManagerProxy extends BinderInvocationStub {
         }
     }
 
+    // Patch 143: the virtual user is unlocked. Without these
+    // hooks the Patch 137 unknown-getter fail-closed returned
+    // false for isUserUnlocked/isUserUnlockingOrUnlocked, so
+    // ContextImpl.getSharedPreferences threw credential-locked
+    // for every guest app (Diagnostics #18: Mako App.onCreate
+    // died on its own prefs). Boolean lifecycle state only --
+    // no identity value; a running clone's user is unlocked
+    // by definition.
+    @ProxyMethod("isUserUnlocked")
+    public static class IsUserUnlocked extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            return Boolean.TRUE;
+        }
+    }
+
+    @ProxyMethod("isUserUnlockingOrUnlocked")
+    public static class IsUserUnlockingOrUnlocked extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            return Boolean.TRUE;
+        }
+    }
+
     @ProxyMethod("getUsers")
     public static class getUsers extends MethodHook {
         @Override

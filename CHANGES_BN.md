@@ -4700,3 +4700,7 @@ XML পার্সার এটা ধরে না, AAPT ধরে। আব�
 - Root (Diagnostics #17): guest process getSharedPreferences throws credential-encrypted locked; killed Mako Application instantiation via isHideXposed prefs read, and applyUserProfile failed in guest.
 - Fix: new Bcore GuestSafePrefs — settings + virtual_profile_store live in device-protected storage, one-time migration from credential prefs in host (BlackBoxLoader.attachBaseContext warm-up), guest reads migrated real values, never throws for locked case. Wired: AppSharedPreferenceDelegate, VirtualProfileStore (5 sites), Patch126Profile, Patch127Snapshot.
 - Residual: guest before any host warm-up after update sees defaults until host runs once; UserRemark + Xposed module prefs unchanged (host/module scope). Compile/phone owed.
+
+## Patch 143 — virtual user unlocked (2026-12-31)
+- Diagnostics #18: Patch142 worked (makeApplication-done, our prefs fixed) but Mako App.onCreate died on its own getSharedPreferences, same credential-locked throw. Root: Patch137 unknown-getter fail-closed returned false for IUserManager.isUserUnlocked/isUserUnlockingOrUnlocked (marker lines in diag18), so ContextImpl deemed user locked.
+- Fix: explicit IUserManagerProxy hooks returning true (virtual user unlocked; boolean lifecycle, no identity). Compile/phone owed.

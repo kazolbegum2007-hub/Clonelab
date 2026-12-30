@@ -1205,3 +1205,6 @@ Hook audit-এ ইচ্ছা করে নেওয়া হয়নি:
 
 ## Patch 142 open
 - Phone proof: Mako Application creates, login/Task/call + re-call, profile applied in guest (no applyUserProfile failure), hide settings honoured.
+
+## Patch 143 open
+- Phone: Mako onCreate prefs pass, login/Task/call. Other unknown-getter fail-closed booleans may surface next; read marker lines before guessing.
