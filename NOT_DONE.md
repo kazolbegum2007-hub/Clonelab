@@ -1193,3 +1193,8 @@ Hook audit-এ ইচ্ছা করে নেওয়া হয়নি:
 - **Exact stall sub-call অপ্রমাণিত** — ধাপ ১+২ stall-এর lock-পরিণতি সরায় ও প্রমাণ ধরার ব্যবস্থা করে, মূল block-point dump না আসা পর্যন্ত জানা নয়।
 - **Residual:** identity publish দেরির dormant-scope জানালা, recycled same-package mismatch জানালা, preload marker attribution লেবেল।
 - **Zip দেওয়া হয়নি** — ব্যবহারকারী বললে তবেই (ধাপ ১+২ cumulative হবে)।
+
+## Patch 140 — NOT_DONE (2026-12-30)
+- **Compile/ফোন প্রমাণ নেই।** প্রমাণ Actions green + ফোনে Gate.passed/Mako open/login/Task/call।
+- **Residual:** PickerUriHook 5/7 (দুটো method এই Android-এ নেই, warning-only), DataPath reverse-redirect FAILED সারি (warning-only, পুরনো), child-process exec residual অপরিবর্তিত।
+- **Zip দেওয়া হয়নি** — ব্যবহারকারী বললে Patch139+140 cumulative।

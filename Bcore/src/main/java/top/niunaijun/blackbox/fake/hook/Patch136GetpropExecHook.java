@@ -125,6 +125,28 @@ public final class Patch136GetpropExecHook {
         }
         sInstalled = true;
         int installed = 0;
+        // Patch 140: ProcessBuilder.startPipeline is a desktop
+        // Java 9 API with no Android implementation (phone
+        // proof 2026-12-30, Android 15: NoSuchMethodException).
+        // A method that does not exist cannot be called by
+        // guest code, reflection included, so its absence is
+        // not an open getprop channel and must not block the
+        // gate. Probe existence: present (future Android) ->
+        // hook required; absent -> SKIPPED, expected stays 7.
+        boolean startPipelineExists;
+        try {
+            ProcessBuilder.class.getMethod("startPipeline",
+                    List.class);
+            startPipelineExists = true;
+        } catch (Throwable absent) {
+            startPipelineExists = false;
+            HookHealth.recordSkipped(
+                    "fake.Patch136GetpropExecHook.processBuilderStartPipeline",
+                    "ProcessBuilder.startPipeline does not exist on Android; channel absent, nothing to hook");
+            Patch136Marker.mark(
+                    "getprop.processBuilderStartPipeline.absent",
+                    "EMPTY", "no such method on Android");
+        }
         installed += hookOne("processBuilderStart",
                 ProcessBuilder.class, "start", new Class<?>[0],
                 new MethodHook() {
@@ -146,7 +168,7 @@ public final class Patch136GetpropExecHook {
                         }
                     }
                 });
-        installed += hookOne("processBuilderStartPipeline",
+        if (startPipelineExists) installed += hookOne("processBuilderStartPipeline",
                 ProcessBuilder.class, "startPipeline",
                 new Class<?>[]{List.class},
                 new MethodHook() {
@@ -239,11 +261,11 @@ public final class Patch136GetpropExecHook {
                 new Class<?>[]{String[].class, String[].class,
                         File.class},
                 runtimeHook);
-        // Patch 137 step 4 audit fix: startPipeline is
-        // API 26+; on older Android it does not exist, so
-        // 7/7 is complete there (minSdk 21 must not block
-        // every clone at the gate).
-        int expected = android.os.Build.VERSION.SDK_INT >= 26 ? 8 : 7;
+        // Patch 140: expected counts only channels that exist
+        // on this Android (see probe above). The old SDK>=26
+        // assumption was wrong -- startPipeline is absent on
+        // Android 15 too, so every clone blocked at the gate.
+        int expected = startPipelineExists ? 8 : 7;
         sInstallOk = installed == expected;
         if (installed == expected) {
             HookHealth.recordOk(

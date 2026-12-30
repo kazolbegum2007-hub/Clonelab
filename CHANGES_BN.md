@@ -4683,3 +4683,10 @@ XML পার্সার এটা ধরে না, AAPT ধরে। আব�
 - ফাইল: BActivityThread.java (+ এই ডক দুটো)। vcam ছোঁয়া হয়নি, zip দেওয়া হয়নি।
 - যাচাই: স্বাধীন read-only audit PASS (blocker নেই) — tail-এর কোনো ধাপ mAppConfig-এর উপর নির্ভর করে না, অন্য package reject-এ tail চলে না, publish সবসময় পৌঁছায়। Compile/ফোন টেস্ট হয়নি — Actions green + ফোন run-ই প্রমাণ: initProcess/bind-start/hooks-installed mark, Gate.passed, HookHealth data, Mako খোলে; stall থাকলে Patch139 dump-এ binder stack।
 - Residual: fresh process-এ identity publish tail-এর IO সময়টুকু দেরি (scope dormant জানালা process শুরু থেকেই ছিল, guest তখনো bound নয়); recycled same-package অন্য user-এ tail চলাকালে পুরনো config + নতুন holder mismatch জানালা (bound হলে preload skip); preload marker attribution user=0/pkg=- হতে পারে (শুধু diagnostics লেবেল)। ANR ঠিক হওয়ার দাবি নেই।
+
+## Patch 140 — gate-এর দুই critical FAILED fix (2026-12-30)
+- ফোন প্রমাণ (Diagnostics #15, Patch139): ANR stall গেছে — Mako bind 23:25:12, gate সিদ্ধান্ত 23:25:13, HookHealth data আছে। Gate block করেছে দুটো critical FAILED-এ: Patch136GetpropExecHook.install 7/8 আর fakeProcIdentityFiles (/proc/cmdline unreadable)।
+- আগে: (1) startPipeline API 26+ ধরে expected=8, কিন্তু method-টা Android-এই নেই (Java 9 API, Android 15-এও NoSuchMethod ফোন-প্রমাণিত) — guest ডাকতেই পারে না, তবু FAILED। (2) /proc/cmdline unreadable হলে redirect বসত না, inner skip = FAILED।
+- এখন: (1) startPipeline existence probe — absent হলে SKIPPED + expected=7 (channel-ই নেই), present হলে hook বাধ্যতামূলক expected=8। (2) cmdline unreadable/empty হলে profile token (serial/bootloader/hardware) দিয়ে synthetic redirect, marker Cmdline.synthetic PROFILE; write ব্যর্থ হলে আগের মতোই FAILED/block।
+- ফাইল: Patch136GetpropExecHook.java, BActivityThread.java (+ এই ডক দুটো)। vcam ছোঁয়া হয়নি, zip দেওয়া হয়নি।
+- যাচাই: স্বাধীন read-only audit PASS। Compile/ফোন টেস্ট হয়নি — Actions green + ফোনে Gate.passed, Mako খোলে, login/Task/call + re-call-ই প্রমাণ। PickerUriHook 5/7 আর DataPath FAILED সারি gate-critical নয় (diag15 প্রমাণ), এই ধাপে ছোঁয়া হয়নি।

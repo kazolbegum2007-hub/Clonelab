@@ -6237,14 +6237,48 @@ public class BActivityThread extends IBActivityThread.Stub {
      * tokens. The real file is read before any redirect
      * exists for it, identity token values are replaced with
      * the profile values, SKU tokens are dropped, and every
-     * other token stays verbatim. Unreadable means no
-     * redirect, the denial or real file stands.
+     * other token stays verbatim. Patch 140: unreadable
+     * installs a synthetic profile-only cmdline redirect
+     * instead of leaving the channel to the denial.
      */
     private void redirectProcCmdline(int userId) throws Throwable {
         String real = readSmallFile(new File("/proc/cmdline"));
         if (real == null || real.trim().isEmpty()) {
-            Patch126Marker.mark("Cmdline.fallback", "REAL",
-                    "unreadable or empty"); noteInnerSkip("/proc/cmdline", "unreadable or empty");
+            // Patch 140: /proc/cmdline is unreadable to apps on
+            // modern Android (SELinux; phone proof 2026-12-30,
+            // Android 15). Guest code runs with the same
+            // credentials, so it cannot read the real file
+            // either -- but instead of leaving the channel to
+            // that denial (and failing the gate as an inner
+            // skip), install a synthetic redirect carrying
+            // only profile tokens. The channel is then closed
+            // by construction, readable or not.
+            StringBuilder synth = new StringBuilder();
+            String synthSerial = VirtualUserSettings.effectiveSerial();
+            String synthBootloader =
+                    VirtualUserSettings.effectiveBootloader();
+            String synthHardware =
+                    VirtualUserSettings.effectiveHardware();
+            if (synthSerial != null && !synthSerial.isEmpty()) {
+                synth.append("androidboot.serialno=")
+                        .append(synthSerial).append(' ');
+            }
+            if (synthBootloader != null && !synthBootloader.isEmpty()) {
+                synth.append("androidboot.bootloader=")
+                        .append(synthBootloader).append(' ');
+            }
+            if (synthHardware != null && !synthHardware.isEmpty()) {
+                synth.append("androidboot.hardware=")
+                        .append(synthHardware).append(' ');
+            }
+            synth.append('\n');
+            File synthFile = new File(BEnvironment.getUserDir(userId),
+                    "fake_proc_cmdline");
+            writeFakeFile(synthFile, synth.toString());
+            IOCore.get().addRedirect("/proc/cmdline",
+                    synthFile.getAbsolutePath());
+            Patch126Marker.mark("Cmdline.synthetic", "PROFILE",
+                    "real unreadable; synthetic profile cmdline installed");
             return;
         }
         String serial = VirtualUserSettings.effectiveSerial();
