@@ -339,11 +339,22 @@ public class FileUtils {
     }
 
     public static void mkdirs(File path) {
+        // Patch 135: null guard. Callers pass roots that Android may
+        // legitimately return as null (e.g. getExternalFilesDir when
+        // external storage is unavailable); that must never NPE the
+        // host at startup. Creating nothing is the safe outcome —
+        // the caller that owns the root decides on a fallback.
+        if (path == null) {
+            return;
+        }
         if (!path.exists())
             path.mkdirs();
     }
 
     public static void mkdirs(String path) {
+        if (path == null || path.isEmpty()) {
+            return;
+        }
         mkdirs(new File(path));
     }
 

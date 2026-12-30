@@ -255,6 +255,7 @@ object LogcatTee {
         "CloneLabDiagnostics",
         "BlackBox",
         "BlackBoxLoader",
+        "Patch135",
         "MakoGate",
         "MAKO",
         "cr_",

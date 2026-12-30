@@ -6,6 +6,7 @@ import java.util.Locale;
 import top.niunaijun.blackbox.BlackBoxCore;
 import top.niunaijun.blackbox.app.BActivityThread;
 import top.niunaijun.blackbox.utils.FileUtils;
+import top.niunaijun.blackbox.utils.Slog;
 
 /**
  * Created by Milk on 4/22/21.
@@ -16,15 +17,31 @@ import top.niunaijun.blackbox.utils.FileUtils;
  * 此处无Bug
  */
 public class BEnvironment {
+    private static final String TAG = "BEnvironment";
     private static final File sVirtualRoot = new File(BlackBoxCore.getContext().getCacheDir().getParent(), "blackbox");
-    private static final File sExternalVirtualRoot = BlackBoxCore.getContext().getExternalFilesDir("blackbox");
+
+    // Patch 135: the external root is resolved lazily, once per
+    // process, instead of in a static initializer. Android may
+    // return null from getExternalFilesDir (external storage not
+    // mounted / not yet ready at early startup); the old code froze
+    // that null forever, FileUtils.mkdirs(null) NPE'd in load(), and
+    // new File(null, child) NPE'd in getExternalUserDir — the host
+    // could fail to open at all. Now: retry the external root a few
+    // times at first use; if it is still unavailable, fall back to
+    // an internal root under sVirtualRoot for this process only
+    // (next process launch retries external again) and log a clear
+    // Patch135 marker so diagnostics show which root served.
+    // Sticky per process on purpose: switching roots mid-process
+    // would split one session's external data across two trees.
+    private static volatile File sExternalVirtualRoot;
+    private static volatile boolean sExternalFallback;
 
     public static File JUNIT_JAR = new File(getCacheDir(), "junit.apk");
     public static File EMPTY_JAR = new File(getCacheDir(), "empty.apk");
 
     public static void load() {
         FileUtils.mkdirs(sVirtualRoot);
-        FileUtils.mkdirs(sExternalVirtualRoot);
+        FileUtils.mkdirs(getExternalVirtualRoot());
         FileUtils.mkdirs(getSystemDir());
         FileUtils.mkdirs(getCacheDir());
         FileUtils.mkdirs(getProcDir());
@@ -35,7 +52,45 @@ public class BEnvironment {
     }
 
     public static File getExternalVirtualRoot() {
-        return sExternalVirtualRoot;
+        File root = sExternalVirtualRoot;
+        if (root != null) {
+            return root;
+        }
+        synchronized (BEnvironment.class) {
+            root = sExternalVirtualRoot;
+            if (root != null) {
+                return root;
+            }
+            File external = null;
+            Throwable failure = null;
+            for (int attempt = 1; attempt <= 3 && external == null; attempt++) {
+                try {
+                    external = BlackBoxCore.getContext().getExternalFilesDir("blackbox");
+                } catch (Throwable t) {
+                    failure = t;
+                }
+            }
+            if (external != null) {
+                sExternalFallback = false;
+                sExternalVirtualRoot = external;
+                Slog.i(TAG, "Patch135.ExternalRoot.served external=" + external.getAbsolutePath());
+            } else {
+                File fallback = new File(sVirtualRoot, "external");
+                FileUtils.mkdirs(fallback);
+                sExternalFallback = true;
+                sExternalVirtualRoot = fallback;
+                Slog.w(TAG, "Patch135.ExternalRoot.fallback internal=" + fallback.getAbsolutePath()
+                        + " reason=getExternalFilesDir null after retries"
+                        + (failure == null ? "" : " error=" + failure));
+            }
+            return sExternalVirtualRoot;
+        }
+    }
+
+    /** Patch 135: true when this process is on the internal fallback root. */
+    public static boolean isExternalFallback() {
+        getExternalVirtualRoot();
+        return sExternalFallback;
     }
 
     public static File getSystemDir() {
@@ -127,7 +182,7 @@ public class BEnvironment {
     }
 
     public static File getExternalUserDir(int userId) {
-        return new File(sExternalVirtualRoot, String.format(Locale.CHINA, "storage/emulated/%d/", userId));
+        return new File(getExternalVirtualRoot(), String.format(Locale.CHINA, "storage/emulated/%d/", userId));
     }
 
     public static File getUserDir(int userId) {
