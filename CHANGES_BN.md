@@ -4639,3 +4639,24 @@ XML পার্সার এটা ধরে না, AAPT ধরে। আব�
 6. GMS নেই এমন ফোনে GMS Manager ট্যাপ করলে ব্যাখ্যার ডায়ালগ আসে কিনা।
 7. Beta 64-bit বিল্ড করলে আইকন আর গোল না হয়ে সঠিক Beta আইকন
    দেখায় কিনা (শুধু Beta ফ্লেভার বিল্ড করলে)।
+
+## Patch 137 ধাপ ১ — host-code exemption + un-creatable sink (2026-12-30)
+- আগে: Patch136 scope sink guest process-এ CloneLab host-code-এর নিজের লেখাও (diagnostics/HookHealth/Gate marker/audit/watchdog) আটকাত; sink guest data dir-এর ভেতরে থাকায় mkdirs সেটাকে directory বানিয়ে ফেলত, তারপর সব blocked পথে exists()=true (chook_disable মিথ্যা true হয়ে libc/native hook বন্ধ) আর FileWriter নীরবে ব্যর্থ হত।
+- এখন: (1) sink-bound পথে stack check — প্রথম non-framework caller trusted CloneLab frame (top.niunaijun.blackbox.* / com.clonelab.app.*) হলে original path, guest/Xposed caller হলে sink-ই। Path whitelist নেই। (2) sink /dev/null/.patch137-blocked — mkdir/open/stat সব ব্যর্থ, exists কখনো true নয়; native mirror-এ একই string setIOScope দিয়ে যায়। পুরনো .patch136-blocked/ directory ফোনে থেকে যেতে পারে, এখন inert। (3) HookHealth/HookAudit লেখা ব্যর্থ হলে process-এ একবার logcat লাইন।
+- ফাইল: IOCore.java, HookHealth.java, HookAudit.java (+ এই ডক দুটো)। vcam ছোঁয়া হয়নি। ANR fix-এর দাবি নেই — exact stall line অপ্রমাণিত, পরের ধাপে stack dump।
+- যাচাই: extracted logic test PASS (guest direct/FileUtils exemption পায় না, host পায়, sink exists/mkdir/mkdirs false)। Full compile হয়নি (Android SDK নেই) — GitHub Actions green-ই compile প্রমাণ।
+
+## Patch 137 ধাপ ২–৭ (2026-12-30)
+- ধাপ ২ ANR নির্ণয়: Patch117 stage marker (initProcess/bind-start/hooks-installed ইত্যাদি) এখন Diagnostics OFF থাকলেও logcat-এ যায়, file append gated-ই; main-thread stall dump (2s/4s) logcat-এ main-only, full dump gated। Gate.entered/eligible/passed logcat-এ একবার করে। Flood নয়।
+- ধাপ ৩ Unknown Binder: identity proxy-তে unknown getter-like method (get/is/has/query/list/find/read/peek) fail-closed empty answer; publishContentProviders-সহ lifecycle delegate (কারণ code-এ নথিভুক্ত), অন্য non-getter unknown REAL marker-সহ delegate (residual)।
+- ধাপ ৪ Gate critical: GetpropExec/GpuRenderer/KeyStoreAlias/NativeIOHook.install CRITICAL; NativeIOHook SKIPPED শুধু ব্যবহারকারীর explicit libc-disable-এ warning, অন্য SKIPPED/FAILED block।
+- ধাপ ৫ Symlink/early pass-through: নিরাপদ ছোট fix নেই — per-open realpath race/launch ঝুঁকি, identity-আগের framework pass-through সংকীর্ণ করলে bind ভাঙতে পারে। সীমা নথিভুক্ত, code বদল হয়নি।
+- ধাপ ৬: HookHealth per-process ফাইল (hook-health-<user>-<process>.txt), Diagnostics সব per-process + legacy ফাইল পড়ে; gate verification Build.DEVICE/MANUFACTURER/PRODUCT/ID + ro.product.brand/device/manufacturer + ro.build.fingerprint পর্যন্ত বাড়ানো।
+- ধাপ ৭ Wipe: virtual external user dir-এর Android/-এর বাইরের shared ফাইল (Download/DCIM/Documents) identity wipe-এ মোছা হয়, verified। Legacy unprefixed KeyStore alias মোছা হয়নি — owner চেনা যায় না, মুছলে অন্য profile/host-এর key যাবে (সীমা)।
+- ধাপ ১ audit blocker fix: $Proxy frame skip, trust-এ host classloader যাচাই, generic util transparent, SharedPreferences load thread exemption।
+
+## Patch 137 final audit blocker fix (2026-12-30)
+- ধাপ৩: functional getter allowlist (hasSystemFeature, getActiveNetwork, isWifiEnabled, getDisplayIds ইত্যাদি) delegate — launch/call ভাঙবে না।
+- ধাপ৪: GetpropExec প্রত্যাশিত সংখ্যা API<26-এ 7/7 (startPipeline নেই); NativePropertyHook SKIPPED-ও explicit libc-disable-এ warning।
+- ধাপ৭: external root unreadable হলে wipe FAIL; Android/-এর non-package residue মোছা; symlink শুধু link মোছা, target নয়।
+- ধাপ২ দাবি সংশোধন: stall/recovered file append Diagnostics OFF-এও হয় (logcat-এর পাশাপাশি)।

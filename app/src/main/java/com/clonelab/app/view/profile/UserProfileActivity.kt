@@ -2454,6 +2454,20 @@ class UserProfileActivity : LoadingActivity() {
     }
 
     /**
+     * Patch 137 step 7 audit fix: delete a wipe entry without
+     * following symlinks -- a guest-planted symlink to another
+     * profile/host storage must lose only the link, never the
+     * target.
+     */
+    private fun deleteWipeEntry(entry: File) {
+        if (java.nio.file.Files.isSymbolicLink(entry.toPath())) {
+            entry.delete()
+        } else {
+            entry.deleteRecursively()
+        }
+    }
+
+    /**
      * Patch136 gap4: verified clear of one package. The
      * engine clear reports success even when a delete
      * silently failed (RemoveUserExecutor always returns
@@ -2535,6 +2549,86 @@ class UserProfileActivity : LoadingActivity() {
                                     pkg, userId, repo)) {
                                 ok = false
                             }
+                        }
+                    }
+                    // Patch 137 step 7: shared external files
+                    // of THIS virtual user outside Android/
+                    // (Download, DCIM, Documents, ...) survived
+                    // the per-package wipe and carry the old
+                    // identity. The external user dir is
+                    // per-user, so clearing its non-Android
+                    // children cannot touch another profile.
+                    // Android/ itself is handled per package
+                    // above. Legacy unprefixed KeyStore aliases
+                    // are NOT deleted here: they cannot be
+                    // attributed to a user/package, and deleting
+                    // them would destroy other profiles' and
+                    // the host's keys (documented limit).
+                    if (ok) {
+                        try {
+                            val extRoot = BEnvironment
+                                .getExternalUserDir(userId)
+                            // Audit fix: unreadable root is a
+                            // wipe FAILURE, never verified.
+                            val children = if (extRoot.exists()) {
+                                extRoot.listFiles()
+                            } else {
+                                emptyArray<File>()
+                            }
+                            if (children == null) {
+                                ok = false
+                            } else {
+                                for (child in children) {
+                                    if (child.name == "Android") {
+                                        // Non-package residue
+                                        // inside Android/ (the
+                                        // per-package wipe only
+                                        // clears package dirs).
+                                        val androidChildren =
+                                            child.listFiles()
+                                        if (androidChildren == null) {
+                                            ok = false
+                                            continue
+                                        }
+                                        for (sub in androidChildren) {
+                                            if (sub.name == "data"
+                                                || sub.name == "media"
+                                                || sub.name == "obb") {
+                                                val inner =
+                                                    sub.listFiles()
+                                                if (inner == null) {
+                                                    ok = false
+                                                    continue
+                                                }
+                                                for (entry in inner) {
+                                                    val pkgShape2 = Regex(
+                                                        "[A-Za-z][A-Za-z0-9_]*"
+                                                            + "(\\.[A-Za-z0-9_]+)+")
+                                                    if (!pkgShape2.matches(
+                                                            entry.name)) {
+                                                        deleteWipeEntry(entry)
+                                                        if (dirHasFile(entry)) {
+                                                            ok = false
+                                                        }
+                                                    }
+                                                }
+                                            } else {
+                                                deleteWipeEntry(sub)
+                                                if (dirHasFile(sub)) {
+                                                    ok = false
+                                                }
+                                            }
+                                        }
+                                        continue
+                                    }
+                                    deleteWipeEntry(child)
+                                    if (dirHasFile(child)) {
+                                        ok = false
+                                    }
+                                }
+                            }
+                        } catch (e: Throwable) {
+                            ok = false
                         }
                     }
                     // Nothing may have restarted mid-wipe.

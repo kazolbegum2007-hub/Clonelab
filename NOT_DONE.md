@@ -1149,3 +1149,26 @@ Hook audit-এ ইচ্ছা করে নেওয়া হয়নি:
 - **Session-age আসল process start time নয়** — এই স্ক্রিন প্রথম running দেখার সময় থেকে lower bound; CloneLab UI process recreate হলে বয়স কম দেখাবে। Warning শুধু Apps স্ক্রিনের bar-এ, background alert/auto-kill নেই।
 - **Cross-process LiveTrace flush নেই।** Clone থামিয়ে একই সেকেন্ডে export করলে শেষ queued লাইন বাদ পড়তে পারে; stop/start toggle-এর মাঝে clone queue-তে থাকা লাইন নতুন trace ফাইলে আসতে পারে।
 - **ANR-র মূল কারণ (Mako/Flutter/Agora RAM+CPU) fix হয়নি** — নিজের কোডের বোঝা কমানো হয়েছে মাত্র, freeze বন্ধের গ্যারান্টি নেই। vcam বোঝা Fix 22-র scope, আলাদা zip।
+
+## Patch 137 ধাপ ১ — NOT_DONE (2026-12-30)
+- **Compile হয়নি:** Android SDK নেই (JDK 17 আছে)। AGP 4.0.1 / Kotlin 1.4.31 / Bcore compileSdk 28 / Java 8 মেনে নতুন language API ব্যবহার হয়নি, কিন্তু unresolved reference শুধু compilation-ই ধরে। প্রমাণ পরের সবুজ GitHub Actions বিল্ড।
+- **ফোন প্রমাণ নেই:** HookHealth data আসা, Gate marker আসা, native hook SKIPPED না হওয়া, .patch136-blocked নতুন করে তৈরি না হওয়া — ফোনে দেখতে হবে। পুরনো .patch136-blocked/ directory থেকে যেতে পারে (inert)।
+- **ANR fix দাবি নেই:** exact main-thread stall line অপ্রমাণিত। ধাপ ১-এর পর ANR থাকলে logcat stage marker + stack dump পরের ধাপ।
+- **Exemption সীমা:** guest reflection দিয়ে এমন host method ডাকলে যা নিজে guest-দেওয়া path খোলে, host first-caller দেখাবে। FileUtils transparent রাখা হয়েছে যাতে সরাসরি guest FileUtils call sink হয়। Native guest access sink-ই থাকে; libblackbox-এর direct native লেখা GOT-patched নয় বলে sink-এ যায় না।
+- **Zip দেওয়া হয়নি** — ব্যবহারকারী বললে তবেই।
+
+## Patch 137 ধাপ ২–৮ — NOT_DONE (2026-12-30)
+- **Compile/ফোন প্রমাণ নেই** কোনো ধাপেরই; Android SDK নেই। প্রমাণ সবুজ GitHub Actions + ফোন run: stage marker logcat-এ, Gate.entered/passed, HookHealth per-process data, native hook SKIPPED নয়, .patch136-blocked নতুন তৈরি নয়, ANR থাকলে 2s/4s main stack।
+- **ANR মূল কারণ এখনো অপ্রমাণিত** — ধাপ ২ শুধু প্রমাণ ধরার ব্যবস্থা।
+- **Unknown non-getter Binder method** এখনো REAL delegate (marker আছে) — method-by-method classification বাকি।
+- **Symlink escape + identity-আগের pass-through** সীমা রয়ে গেছে (ধাপ ৫ unsafe বলে বাদ)।
+- **Legacy unprefixed KeyStore alias** wipe-এ মোছা হয় না (owner অজানা) — পুরনো key নতুন identity-তে থেকে যেতে পারে, listing-এ দেখা যাবে।
+- **Exemption residual:** guest reflection দিয়ে host method ডাকলে যা নিজে guest-path খোলে; HookHealth/HookAudit guest সরাসরি ডাকলে জাল diagnostics line লিখতে পারে (identity leak নয়, প্রমাণ দূষণ)। Native delete/rename host পথে ফোনে যাচাই বাকি।
+- **জানা REAL সীমা অপরিবর্তিত:** public IP, DNS real server, camera/mic/sensor-এর কিছু channel, /proc/self/maps-এ BlackBox library।
+- **Zip দেওয়া হয়নি** — ব্যবহারকারী বললে তবেই।
+
+## Patch 137 audit residual (2026-12-30)
+- **Exemption same-FQCN জাল:** guest dex-এ হুবহু host class-এর নামে class বানালে stack frame নাম trusted দেখাবে, host classloader-এ নাম resolve-ও হবে — crafted guest exemption পেতে পারে। StackTraceElement classloader বলে না; পূর্ণ সমাধানে caller-ভিত্তিক IPC লাগবে। সাধারণ guest অ্যাপে ঘটে না, কিন্তু দাবি করা যাবে না জাল অসম্ভব।
+- **SharedPreferences load thread নাম-নির্ভর exemption** residual।
+- **NativeIOHook arch SKIPPED** (x86/emulator) gate block করবে — fail-closed ইচ্ছাকৃত।
+- **HookHealth পুরনো per-process ফাইল** মোছা হয় না, stale FAILED জমতে পারে।

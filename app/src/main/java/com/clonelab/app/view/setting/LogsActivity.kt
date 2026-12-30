@@ -368,20 +368,41 @@ class LogsActivity : AppCompatActivity() {
         return out.toString()
     }
 
-    /** One user's health file as written by HookHealth, or null when there is none. */
+    /**
+     * One user's health files as written by HookHealth, or null
+     * when there are none. Patch 137 step 6: per-process files
+     * (hook-health-<userId>-<process>.txt) plus the legacy
+     * per-user file, concatenated in name order so a secondary
+     * process no longer overwrites the main process's evidence.
+     */
     private fun readHookHealthFile(userId: Int): String? {
-        val file = try {
-            HookHealth.healthFile(this, userId)
+        val dir = File(filesDir, "diagnostics")
+        val prefix = HookHealth.FILE_PREFIX + userId
+        val files = try {
+            dir.listFiles()
         } catch (e: Throwable) {
             null
         } ?: return null
-        if (!file.exists()) return null
-        val text = try {
-            file.readText(Charsets.UTF_8)
-        } catch (e: Exception) {
-            return null
+        val matched = files.filter {
+            it.isFile && it.name.startsWith(prefix)
+                && it.name.endsWith(HookHealth.FILE_SUFFIX)
+                && (it.name.length == prefix.length + HookHealth.FILE_SUFFIX.length
+                    || it.name[prefix.length] == '-')
+        }.sortedBy { it.name }
+        if (matched.isEmpty()) return null
+        val out = StringBuilder()
+        for (file in matched) {
+            val text = try {
+                file.readText(Charsets.UTF_8)
+            } catch (e: Exception) {
+                continue
+            }
+            if (text.isNotBlank()) {
+                if (out.isNotEmpty()) out.append("\n")
+                out.append(text)
+            }
         }
-        return text.takeIf { it.isNotBlank() }
+        return out.toString().takeIf { it.isNotBlank() }
     }
 
     /**

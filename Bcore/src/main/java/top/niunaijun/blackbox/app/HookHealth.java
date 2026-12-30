@@ -1,6 +1,7 @@
 package top.niunaijun.blackbox.app;
 
 import android.content.Context;
+import android.util.Log;
 
 import java.io.BufferedWriter;
 import java.io.File;
@@ -90,6 +91,13 @@ public final class HookHealth {
     public static final String STATUS_SKIPPED = "SKIPPED";
 
     /** File name is "hook-health-" + userId + ".txt", next to hook-audit.log. */
+    // Patch 137 step 1: one logcat line per process when the
+    // health file cannot be written (was fully silent, which
+    // hid the Patch 136 sink breakage).
+    private static final java.util.concurrent.atomic.AtomicBoolean
+            sWriteFailureLogged =
+            new java.util.concurrent.atomic.AtomicBoolean(false);
+
     public static final String FILE_PREFIX = "hook-health-";
     public static final String FILE_SUFFIX = ".txt";
 
@@ -699,6 +707,46 @@ public final class HookHealth {
         }
     }
 
+    /**
+     * Patch 137 step 6: per-process health file. The per-user
+     * file meant a secondary guest process (:push) starting
+     * after the main process overwrote the main process's
+     * evidence. Writers now use
+     * hook-health-&lt;userId&gt;-&lt;process&gt;.txt; Diagnostics
+     * reads every hook-health-&lt;userId&gt;*.txt (legacy file
+     * included). Process name is sanitised to [A-Za-z0-9._-].
+     */
+    public static File healthFileForThisProcess(int userId) {
+        try {
+            Context ctx = BlackBoxCore.getContext();
+            if (ctx == null) {
+                return null;
+            }
+            String process = null;
+            try {
+                process = BActivityThread.getAppProcessName();
+            } catch (Throwable ignored) {
+            }
+            if (process == null || process.isEmpty()) {
+                process = "unknown";
+            }
+            StringBuilder safe = new StringBuilder();
+            for (int i = 0; i < process.length(); i++) {
+                char c = process.charAt(i);
+                boolean ok = (c >= 'a' && c <= 'z')
+                        || (c >= 'A' && c <= 'Z')
+                        || (c >= '0' && c <= '9')
+                        || c == '.' || c == '_' || c == '-';
+                safe.append(ok ? c : '_');
+            }
+            return new File(new File(ctx.getFilesDir(), "diagnostics"),
+                    FILE_PREFIX + userId + "-" + safe.toString()
+                            + FILE_SUFFIX);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
     // ------------------------------------------------------------------
     // Internals — caller holds sLock, never throws out.
     // ------------------------------------------------------------------
@@ -799,7 +847,7 @@ public final class HookHealth {
         refreshNativeIOHookLocked();
         File file = null;
         try {
-            file = healthFile(sUserId);
+            file = healthFileForThisProcess(sUserId);
         } catch (Throwable ignored) {
             return;
         }
@@ -862,7 +910,13 @@ public final class HookHealth {
                 }
             }
         } catch (Throwable ignored) {
-            // Any file failure -> skip silently.
+            // Patch 137 step 1: never silent again -- one
+            // logcat line per process, no flood.
+            if (sWriteFailureLogged.compareAndSet(false, true)) {
+                Log.w("HookHealth", "Patch137 health file write"
+                        + " failed: "
+                        + ignored.getClass().getSimpleName());
+            }
         }
     }
 

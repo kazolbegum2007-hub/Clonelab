@@ -7,6 +7,7 @@ import android.content.pm.Signature;
 import android.net.DhcpInfo;
 import android.net.LinkAddress;
 import android.net.LinkProperties;
+import android.util.Log;
 
 import java.io.BufferedWriter;
 import java.io.File;
@@ -74,6 +75,12 @@ import top.niunaijun.blackbox.utils.compat.ParceledListSliceCompat;
 public class HookAudit {
 
     public static final String FILE_NAME = "hook-audit.log";
+
+    // Patch 137 step 1: one logcat line per process when the
+    // audit file cannot be written (was fully silent).
+    private static final java.util.concurrent.atomic.AtomicBoolean
+            sWriteFailureLogged =
+            new java.util.concurrent.atomic.AtomicBoolean(false);
 
     private static final String ROTATED_NAME = FILE_NAME + ".1";
     private static final long MAX_BYTES = 2 * 1024 * 1024L;
@@ -1348,7 +1355,13 @@ public class HookAudit {
                 }
             }
         } catch (Throwable ignored) {
-            // Any file failure → skip silently.
+            // Patch 137 step 1: never silent again -- one
+            // logcat line per process, no flood.
+            if (sWriteFailureLogged.compareAndSet(false, true)) {
+                Log.w("HookAudit", "Patch137 audit file write"
+                        + " failed: "
+                        + ignored.getClass().getSimpleName());
+            }
         }
     }
 }

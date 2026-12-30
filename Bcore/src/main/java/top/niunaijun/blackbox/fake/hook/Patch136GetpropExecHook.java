@@ -239,11 +239,18 @@ public final class Patch136GetpropExecHook {
                 new Class<?>[]{String[].class, String[].class,
                         File.class},
                 runtimeHook);
-        sInstallOk = installed == 8;
-        if (installed == 8) {
+        // Patch 137 step 4 audit fix: startPipeline is
+        // API 26+; on older Android it does not exist, so
+        // 7/7 is complete there (minSdk 21 must not block
+        // every clone at the gate).
+        int expected = android.os.Build.VERSION.SDK_INT >= 26 ? 8 : 7;
+        sInstallOk = installed == expected;
+        if (installed == expected) {
             HookHealth.recordOk(
                     "fake.Patch136GetpropExecHook.install",
-                    "8/8 exec hooks installed (ProcessBuilder.start"
+                    expected + "/" + expected
+                            + " exec hooks installed"
+                            + " (ProcessBuilder.start"
                             + " + Runtime.exec x6); non-getprop exec"
                             + " passes through untouched");
         } else {
@@ -252,7 +259,8 @@ public final class Patch136GetpropExecHook {
             HookHealth.recordFailed(
                     "fake.Patch136GetpropExecHook.install",
                     new IllegalStateException(installed
-                            + "/8 exec hooks installed; getprop"
+                            + "/" + expected
+                            + " exec hooks installed; getprop"
                             + " channel only partly closed"));
         }
     }

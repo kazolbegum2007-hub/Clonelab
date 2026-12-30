@@ -315,13 +315,138 @@ public class IOCore {
         }
     }
 
+    // Patch 137 step 1: the sink must be UN-CREATABLE. The
+    // Patch 136 sink lived inside the guest data dir, so a
+    // mkdirs() on a blocked path CREATED it as a directory;
+    // from then on exists() on every blocked path returned
+    // true (chook_disable read as "libc hook disabled") and
+    // FileWriter on it failed silently (HookHealth/Gate
+    // evidence invisible). A child of /dev/null can never
+    // exist: stat/open/mkdir all fail ENOTDIR, exists() is
+    // always false. The same string is published to the
+    // native mirror via NativeCore.setIOScope in
+    // enableRedirect, so Java and native sink identically.
+    // An old .patch136-blocked/ directory may remain in the
+    // guest data dir on phones that ran Patch 136; it is
+    // inert now (nothing resolves to it) and wipe removes it.
+    private static final String BLOCKED_SINK =
+            "/dev/null/.patch137-blocked";
+
     private static String blockedSink(String ownPkg, int userId) {
+        return BLOCKED_SINK;
+    }
+
+    /**
+     * Patch 137 step 1: host-code caller exemption. CloneLab's
+     * own code runs inside the guest process with the HOST
+     * context, so its diagnostics/HookHealth/audit/watchdog/
+     * gate-diary/profile-prefs/LibcHookConfig file IO spells
+     * host paths that the Patch 136 scope decision sinks --
+     * the evidence system blinded itself. When (and only
+     * when) a path is sink-bound, walk the Java stack: skip
+     * the redirect machinery itself, generic file utilities
+     * and framework frames; the FIRST remaining caller
+     * decides. A trusted CloneLab frame
+     * (top.niunaijun.blackbox.* / com.clonelab.app.*) gets
+     * the original path back; anything else (guest code,
+     * Xposed module code) stays sunk. No path whitelist:
+     * guest code opening the host diagnostics path directly
+     * has a guest first-caller and remains blocked. Known
+     * limit: guest code that reflectively invokes a host
+     * method which itself opens a guest-supplied path would
+     * present a host first-caller; generic utilities
+     * (utils.*, PackageManagerCompat, LibcHookConfig,
+     * BEnvironment, BlackBoxCore) are transparent for
+     * exactly that reason, so a direct guest call into them
+     * still sinks and the NEXT caller decides. Dynamic
+     * proxy frames ($ProxyN, from OsStub itself) and
+     * androidx/kotlinx frames are transparent too -- without
+     * that, the proxy frame above OsStub would be the first
+     * caller and every host FileWriter would sink again
+     * (independent audit blocker, fixed here). Trust also
+     * requires the named class to exist in the HOST
+     * classloader, so a guest dex class merely named
+     * top.niunaijun.blackbox.evil.X is not trusted.
+     * SharedPreferencesImpl loads prefs on its own
+     * background thread with no host frame; that thread
+     * (framework frames only) is exempt, while a guest
+     * thread always carries a guest frame and stays sunk.
+     */
+    private static boolean isHostCodeCaller() {
         try {
-            return BEnvironment.getDataDir(ownPkg, userId)
-                    .getAbsolutePath() + "/.patch136-blocked";
-        } catch (Throwable e) {
-            return "/data/local/tmp/.patch136-blocked";
+            StackTraceElement[] frames =
+                    Thread.currentThread().getStackTrace();
+            for (int i = 0; i < frames.length; i++) {
+                String cls = frames[i].getClassName();
+                if (cls == null
+                        || cls.equals("java.lang.Thread")
+                        || cls.equals(
+                                "top.niunaijun.blackbox.core.IOCore")
+                        || cls.equals(
+                                "top.niunaijun.blackbox.core.NativeCore")
+                        || cls.equals("top.niunaijun.blackbox"
+                                + ".BlackBoxCore")
+                        || cls.equals("top.niunaijun.blackbox.core"
+                                + ".LibcHookConfig")
+                        || cls.equals("top.niunaijun.blackbox.core"
+                                + ".env.BEnvironment")
+                        || cls.equals("top.niunaijun.blackbox.core"
+                                + ".system.pm.PackageManagerCompat")
+                        || cls.equals("top.niunaijun.blackbox.fake"
+                                + ".service.libcore.OsStub")
+                        || cls.startsWith("top.niunaijun.blackbox"
+                                + ".utils.")
+                        || cls.equals("top.niunaijun.blackbox.fake"
+                                + ".hook.Patch126Marker")
+                        || cls.startsWith("top.canyie.pine.")
+                        || cls.startsWith("com.sun.proxy.")
+                        || cls.contains("$Proxy")
+                        || cls.startsWith("java.")
+                        || cls.startsWith("javax.")
+                        || cls.startsWith("android.")
+                        || cls.startsWith("androidx.")
+                        || cls.startsWith("com.android.")
+                        || cls.startsWith("libcore.")
+                        || cls.startsWith("dalvik.")
+                        || cls.startsWith("sun.")
+                        || cls.startsWith("jdk.")
+                        || cls.startsWith("kotlin.")
+                        || cls.startsWith("kotlinx.")) {
+                    continue;
+                }
+                if (!cls.startsWith("top.niunaijun.blackbox.")
+                        && !cls.startsWith("com.clonelab.app.")) {
+                    return false;
+                }
+                // The name alone is not trust: the class must
+                // resolve in the host classloader.
+                try {
+                    Class<?> hostClass = Class.forName(cls, false,
+                            IOCore.class.getClassLoader());
+                    return hostClass.getClassLoader()
+                            == IOCore.class.getClassLoader();
+                } catch (Throwable notHost) {
+                    return false;
+                }
+            }
+            // No non-framework caller at all: only the
+            // SharedPreferencesImpl background load thread
+            // (host profile prefs) is exempt.
+            String threadName = Thread.currentThread().getName();
+            return threadName != null && threadName.startsWith(
+                    "SharedPreferencesImpl-load");
+        } catch (Throwable ignored) {
+            // Fail closed: no exemption on any doubt.
         }
+        return false;
+    }
+
+    /** Sink, unless trusted host code is the caller. */
+    private static String sinkOrHostExempt(String originalPath,
+            String ownPkg, int userId) {
+        return isHostCodeCaller()
+                ? originalPath
+                : blockedSink(ownPkg, userId);
     }
 
     /**
@@ -991,6 +1116,9 @@ public class IOCore {
             }
             if (resolved.equals(blockedSink(ownPkg, userId))) {
                 holder[0] = current;
+                // Count-gated marker; no second stack walk
+                // here (the exemption decision in
+                // redirectCanonical walks once).
                 Patch126Marker.mark("BlackboxScope.blocked",
                         "EMPTY", "alias root user=" + userId);
                 return resolved;
@@ -1031,7 +1159,7 @@ public class IOCore {
                         || path.startsWith("../")
                         || path.contains("/../")
                         || path.endsWith("/..")) {
-                    return blockedSink(ownPkg, userId);
+                    return sinkOrHostExempt(path, ownPkg, userId);
                 }
                 return path;
             }
@@ -1057,7 +1185,14 @@ public class IOCore {
                     canonical, ownPkg, userId, holder);
             canonical = holder[0];
             if (decided != null) {
-                if (!decided.equals(canonical)) {
+                if (decided.equals(blockedSink(ownPkg, userId))) {
+                    // Patch 137 step 1: trusted host code gets
+                    // its original spelling back (diagnostics,
+                    // HookHealth, chook_disable, profile prefs);
+                    // guest code stays sunk and is marked.
+                    if (isHostCodeCaller()) {
+                        return path;
+                    }
                     Patch126Marker.mark(
                             "BlackboxScope.blocked", "EMPTY",
                             "user=" + userId);
@@ -1087,6 +1222,10 @@ public class IOCore {
                 String decided = scopeAliasDecision(
                         result, ownPkg, userId, holder);
                 if (decided != null) {
+                    // No host exemption here: a redirect RULE
+                    // whose target lands out of scope is a
+                    // configuration error and stays fail-closed
+                    // for every caller (Patch 137 step 1).
                     return decided;
                 }
                 result = holder[0];
@@ -1142,7 +1281,7 @@ public class IOCore {
             if (path.equals("..") || path.startsWith("../")
                     || path.contains("/../")
                     || path.endsWith("/..")) {
-                return blockedSink(ownPkg, userId);
+                return sinkOrHostExempt(path, ownPkg, userId);
             }
             return path;
         }

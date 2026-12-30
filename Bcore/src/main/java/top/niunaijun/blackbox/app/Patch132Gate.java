@@ -173,6 +173,19 @@ public final class Patch132Gate {
         // method could be hooked — a real failure, so it
         // blocks; the framework class always exists.
         CRITICAL.add("fake.SystemFeatures");
+        // Patch 137 step 4: getprop-exec / GPU renderer /
+        // KeyStore listing hooks join CRITICAL. Their install
+        // sites record honest OK/FAILED (partial = FAILED, no
+        // SKIPPED path; framework classes always exist), so a
+        // failure means that identity channel is real and the
+        // clone must not start. NativeIOHook.install joins
+        // too: SKIPPED only passes for the user's explicit
+        // per-app libc-disable (warning, see checkOrBlock);
+        // any other SKIPPED/FAILED blocks.
+        CRITICAL.add("fake.Patch136GetpropExecHook.install");
+        CRITICAL.add("fake.Patch136GpuRendererHook.install");
+        CRITICAL.add("fake.Patch136KeyStoreAliasHook.install");
+        CRITICAL.add("native.NativeIOHook.install");
 
         // Patch 136 step 8: conditional expansion (see
         // CRITICAL_IF_PRESENT). Each of these is SKIPPED in a
@@ -228,24 +241,10 @@ public final class Patch132Gate {
         //   rides on proxy.IWifiManagerProxy above.
         // - fake.fakeStorageManagerStatus: functional
         //   (isExternalStorageManager), not identity.
-        // - fake.Patch136GetpropExecHook.* (step 13): Java
-        //   getprop exec block, not yet phone-proven; blocking
-        //   bind on it would risk every clone for one channel.
-        //   It can join CRITICAL after a phone run proves the
-        //   7/7 install and non-getprop exec passthrough.
-        // - fake.Patch136GpuRendererHook.* (step 14): Java
-        //   GLES glGetString neutralisation, not yet
-        //   phone-proven; blocking bind on it would risk
-        //   every clone for one identity string. It can join
-        //   CRITICAL after a phone run proves 2/2 install
-        //   and unchanged rendering.
-        // - fake.Patch136KeyStoreAliasHook.* (step 11 partial):
-        //   listing-only filter on final KeyStore methods, not
-        //   yet phone-proven; blocking bind on it would risk
-        //   every clone for a partial isolation gain. It can
-        //   join CRITICAL only with the full prefix step.
-        // - native.NativeIOHook.*: legitimately off when the
-        //   user disables the libc hook for an app.
+        // - Patch 137 step 4 moved GetpropExec/GpuRenderer/
+        //   KeyStoreAlias/NativeIOHook.install into CRITICAL
+        //   above (honest FAILED recording; NativeIOHook
+        //   SKIPPED passes only on explicit user libc-disable).
         // - fake.DataPath.* / fake.FileSpace.*: dozens of
         //   per-method keys, several legitimately SKIPPED
         //   when a method is absent on this Android; the
@@ -407,6 +406,14 @@ public final class Patch132Gate {
         boolean eligible = isGateEligible(packageName, processName);
         boolean secondaryGuest = !eligible
                 && isSecondaryGuestProcess(packageName, processName);
+        // Patch 137 step 2: gate stage evidence in logcat
+        // unconditionally (once per bind, no flood), so a
+        // missing Gate.passed/blocked marker can be told
+        // apart from "gate never entered".
+        Slog.i(TAG, "Patch137 Gate.entered pkg=" + packageName
+                + " process=" + processName + " user=" + userId
+                + " eligible=" + eligible
+                + " secondaryGuest=" + secondaryGuest);
         List<String> criticalFailed = new ArrayList<String>();
         List<String> warningFailed = new ArrayList<String>();
         try {
@@ -433,7 +440,19 @@ public final class Patch132Gate {
                     // (the thing does not exist on this Android,
                     // so nothing real can be served through it)
                     // may pass.
-                    criticalFailed.add(e.getKey() + "(SKIPPED)");
+                    if (("native.NativeIOHook.install".equals(e.getKey())
+                            || "native.NativePropertyHook.install"
+                                    .equals(e.getKey()))
+                            && reason.contains(
+                                    "disabled for this app")) {
+                        // Patch 137 step 4: the user's explicit
+                        // per-app libc-disable is a warning,
+                        // never a block.
+                        warningFailed.add(e.getKey()
+                                + "(SKIPPED user libc-disable)");
+                    } else {
+                        criticalFailed.add(e.getKey() + "(SKIPPED)");
+                    }
                 } else if (HookHealth.STATUS_SKIPPED.equals(status)
                         && CRITICAL_IF_PRESENT.contains(e.getKey())
                         && !isAbsentInGuest(reason)) {
@@ -504,6 +523,8 @@ public final class Patch132Gate {
             return;
         }
         if (criticalFailed.isEmpty()) {
+            Slog.i(TAG, "Patch137 Gate.passed pkg=" + packageName
+                    + " process=" + processName);
             Patch134Marker.mark("Gate.passed", "PROFILE",
                     "pkg=" + packageName
                             + " core hooks OK/SDK-NA, results verified");
@@ -600,13 +621,39 @@ public final class Patch132Gate {
                 Build.BRAND, VirtualUserSettings.effectiveBrand());
         checkField(criticalFailed, "verify:Build.FINGERPRINT",
                 Build.FINGERPRINT, VirtualUserSettings.effectiveFingerprint());
+        // Patch 137 step 6: verify more identity fields, not
+        // just model/brand/fingerprint.
+        checkField(criticalFailed, "verify:Build.DEVICE",
+                Build.DEVICE, VirtualUserSettings.effectiveDevice());
+        checkField(criticalFailed, "verify:Build.MANUFACTURER",
+                Build.MANUFACTURER,
+                VirtualUserSettings.effectiveManufacturer());
+        checkField(criticalFailed, "verify:Build.PRODUCT",
+                Build.PRODUCT,
+                VirtualUserSettings.effectiveProductName());
+        checkField(criticalFailed, "verify:Build.ID",
+                Build.ID, VirtualUserSettings.effectiveBuildId());
         try {
             Class<?> sp = Class.forName("android.os.SystemProperties");
-            Object value = sp.getMethod("get", String.class)
-                    .invoke(null, "ro.product.model");
-            checkField(criticalFailed, "verify:ro.product.model",
-                    value == null ? null : String.valueOf(value),
-                    VirtualUserSettings.effectiveModel());
+            String[][] props = {
+                    {"ro.product.model",
+                            VirtualUserSettings.effectiveModel()},
+                    {"ro.product.brand",
+                            VirtualUserSettings.effectiveBrand()},
+                    {"ro.product.device",
+                            VirtualUserSettings.effectiveDevice()},
+                    {"ro.product.manufacturer",
+                            VirtualUserSettings.effectiveManufacturer()},
+                    {"ro.build.fingerprint",
+                            VirtualUserSettings.effectiveFingerprint()},
+            };
+            for (int i = 0; i < props.length; i++) {
+                Object value = sp.getMethod("get", String.class)
+                        .invoke(null, props[i][0]);
+                checkField(criticalFailed, "verify:" + props[i][0],
+                        value == null ? null : String.valueOf(value),
+                        props[i][1]);
+            }
         } catch (Throwable ignored) {
             // Reflection path unavailable: fakeSystemProperties
             // status above is the verdict for that hook.

@@ -163,21 +163,22 @@ public abstract class ClassInvocationStub implements InvocationHandler, IInjectH
                     result = emptyValue(method.getReturnType());
                     return result;
                 }
-                // Patch 136 step 12 (log-only): an identity proxy
-                // method with NO registered hook and NOT on the
-                // fail-closed identity list above is unknown
-                // coverage. Mark interface+method only — never
-                // argument or return values — then still delegate
-                // to the real service exactly as before. This phase
-                // changes no answer; it only makes the uncovered
-                // surface visible in the marker log so a later step
-                // can classify each method before any fail-closed
-                // widening. Object/IInterface/IBinder plumbing
-                // (toString, asBinder, ...) is not identity surface
-                // and is not marked. A registered-but-disabled hook
-                // is known coverage, not unknown, so it is not
-                // marked here either. Patch132Marker is count-gated
-                // per interface+method and never throws.
+                // Patch 137 step 3: unknown-method classification
+                // on identity proxies (was Patch 136 log-only).
+                // Getter-like unknown methods (get/is/has/query/
+                // list/find/read/peek) are identity-bearing by
+                // shape: fail closed with an empty answer of the
+                // right return type, never the real service.
+                // Lifecycle/action methods still delegate --
+                // publishContentProviders is the documented case:
+                // it publishes the slot process's own providers
+                // to AMS during bind; blocking it breaks guest
+                // provider lifecycle and it returns no identity
+                // value to the caller. Other non-getter unknowns
+                // delegate with a REAL marker (residual, listed
+                // in NOT_DONE) rather than blind-blocking calls
+                // launch/call may depend on. Object/IInterface/
+                // IBinder plumbing is not identity surface.
                 if (methodHook == null
                         && isIdentityProxy(getClass().getSimpleName())) {
                     Class<?> declaring = method.getDeclaringClass();
@@ -186,6 +187,15 @@ public abstract class ClassInvocationStub implements InvocationHandler, IInjectH
                     if (!"java.lang.Object".equals(declaringName)
                             && !"android.os.IInterface".equals(declaringName)
                             && !"android.os.IBinder".equals(declaringName)) {
+                        if (isGetterLike(method.getName())
+                                && !isFunctionalGetter(method.getName())) {
+                            Patch132Marker.mark(
+                                    "Patch137UnknownGetterFailClosed",
+                                    "FAKE",
+                                    declaringName + "."
+                                            + method.getName());
+                            return emptyValue(method.getReturnType());
+                        }
                         Patch132Marker.mark("Patch136UnknownMethod", "REAL",
                                 declaringName + "." + method.getName());
                     }
@@ -436,6 +446,35 @@ public abstract class ClassInvocationStub implements InvocationHandler, IInjectH
 
     private static boolean isIdentityProxy(String proxyClass) {
         return IDENTITY_PROXIES.contains(proxyClass);
+    }
+
+    /**
+     * Patch 137 step 3 audit fix: functional getters with no
+     * hook that launch/call/network depend on and that carry
+     * no identity value -- delegate (REAL marker still fires).
+     * hasSystemFeature/getSystemAvailableFeatures are
+     * profile-filtered by the Pine afterCall hook on top of
+     * the real answer, so the original must run.
+     */
+    private static boolean isFunctionalGetter(String name) {
+        return "hasSystemFeature".equals(name)
+                || "getSystemAvailableFeatures".equals(name)
+                || "getPermissionInfo".equals(name)
+                || "getAllNetworks".equals(name)
+                || "getActiveNetwork".equals(name)
+                || "isActiveNetworkMetered".equals(name)
+                || "isWifiEnabled".equals(name)
+                || "getWifiState".equals(name)
+                || "getDisplayIds".equals(name)
+                || "getSystemService".equals(name);
+    }
+
+    /** Patch 137 step 3: getter-shaped method name. */
+    private static boolean isGetterLike(String name) {
+        return name.startsWith("get") || name.startsWith("is")
+                || name.startsWith("has") || name.startsWith("query")
+                || name.startsWith("list") || name.startsWith("find")
+                || name.startsWith("read") || name.startsWith("peek");
     }
 
     /** Empty answer of the right shape; never the real value. */

@@ -183,9 +183,12 @@ public final class Patch117Watchdog {
      */
     public static void mark(String stage) {
         try {
-            if (!sEnabled) {
-                return;
-            }
+            // Patch 137 step 2: stage marks ALWAYS reach
+            // logcat (few per launch, no flood), even with
+            // Diagnostics off -- the Patch 136 ANR had no
+            // stage evidence because marks were flag-gated
+            // and the file write was sunk. The file append
+            // below stays Diagnostics-gated.
             long now = SystemClock.elapsedRealtime();
             if (sFirstMarkMs == 0L) {
                 sFirstMarkMs = now;
@@ -197,7 +200,9 @@ public final class Patch117Watchdog {
                     + " deltaFromFirstMs=" + (now - sFirstMarkMs)
                     + " wallMs=" + System.currentTimeMillis();
             Log.i(TAG, line);
-            appendLine(line, false);
+            if (sEnabled) {
+                appendLine(line, false);
+            }
         } catch (Throwable ignored) {
             // Never throw out of instrumentation.
         }
@@ -238,11 +243,15 @@ public final class Patch117Watchdog {
                             lastFullEpisodeMs = now;
                         }
                     }
-                    if (sEnabled && !dumped1) {
+                    // Patch 137 step 2: main-thread stall dump
+                    // reaches logcat even with Diagnostics off
+                    // (main-only then; full all-thread dump
+                    // stays Diagnostics-gated via episodeFull).
+                    if (!dumped1) {
                         dumped1 = true;
                         dumpStall("2s", age, episodeFull, stallCpuTicksStart);
                     }
-                    if (sEnabled && !dumped2 && age >= DUMP2_MS) {
+                    if (!dumped2 && age >= DUMP2_MS) {
                         dumped2 = true;
                         dumpStall("4s", age, episodeFull, stallCpuTicksStart);
                     }
