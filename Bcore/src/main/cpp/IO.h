@@ -37,6 +37,28 @@ public:
 
     static void addRule(const char *targetPath, const char *relocatePath);
 
+    // Patch136 gap3: publish this guest process's blackbox
+    // scope (see IOCore gap3). Strings are copied.
+    // Fail-closed: returns true only when the scope is
+    // actually set (virtualRoot, ownPackage and blockedSink
+    // all non-empty). On false every scope field is cleared
+    // first, so a reused slot process can never keep the
+    // previous guest's scope; the Java caller then fails
+    // the critical enableRedirect key and the launch gate
+    // blocks the clone.
+    static bool setScope(const char *virtualRoot,
+                         const char *externalRoot, int userId,
+                         const char *ownPackage,
+                         const char *const *extraPackages,
+                         int extraCount, const char *blockedSink,
+                         int appPid, int hostUserId,
+                         const char *hostPackage);
+
+    // Patch136 gap3: malloc'd copy of the blocked sink, or
+    // nullptr before scope is published. NativeIOHook uses
+    // it when a dirfd-relative escape cannot be resolved.
+    static char *blockedSinkPath();
+
     static jstring redirectPath(JNIEnv *env, jstring path);
 
     static jobject redirectPath(JNIEnv *env, jobject path);

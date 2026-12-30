@@ -369,6 +369,29 @@ public class BProcessManagerService implements ISystemService {
     }
 
     /**
+     * Patch136 gap4: distinct running packages of one
+     * user (the profile wipe's stop verification). -1 for
+     * a negative user id, never a widened count.
+     */
+    public int countRunningPackagesByUserId(int userId) {
+        if (userId < 0) {
+            return -1;
+        }
+        java.util.Set<String> packages =
+                new java.util.HashSet<String>();
+        synchronized (mProcessLock) {
+            for (ProcessRecord record : mPidsSelfLocked) {
+                if (record.userId == userId
+                        && record.info != null
+                        && record.info.packageName != null) {
+                    packages.add(record.info.packageName);
+                }
+            }
+        }
+        return packages.size();
+    }
+
+    /**
      * Patch 115 (item 1): stopService for one stub slot.
      * Component-only intent: AMS matches the service record by
      * component; a non-matching stop returns false and changes

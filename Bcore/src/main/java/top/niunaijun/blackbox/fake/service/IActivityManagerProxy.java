@@ -249,7 +249,15 @@ public class IActivityManagerProxy extends ClassInvocationStub {
                     args[1] = BlackBoxCore.getHostPkg();
                 }
 
-                if (auth.equals("settings") || auth.equals("media") || auth.equals("telephony") || auth.equals("com.android.providers.media.documents") || auth.equals("com.android.externalstorage.documents") || auth.equals("com.android.providers.downloads.documents")) {
+                if (ContentProviderStub.isIdentityAuthority((String) auth)) {
+                    // Patch136 audit fix: GAID/OAID/GSF provider
+                    // never acquired, host pass-through included;
+                    // call() on it handed back the host id.
+                    Patch126Marker.mark("GaidPaths.blocked", "EMPTY",
+                            auth + " getContentProvider denied");
+                    return null;
+                }
+                if (auth.equals("settings") || auth.equals("media") || auth.equals("downloads") || auth.equals("telephony") || auth.equals("com.android.providers.media.documents") || auth.equals("com.android.externalstorage.documents") || auth.equals("com.android.providers.downloads.documents")) {
                     content = method.invoke(who, args);
                     ContentProviderDelegate.update(content, (String) auth);
                     return content;
@@ -309,7 +317,7 @@ public class IActivityManagerProxy extends ClassInvocationStub {
                     // enforceCaller denied the query (#13).
                     Reflector.with(content)
                             .field("provider")
-                            .set(new ContentProviderStub().wrapper(BRContentProviderNative.get().asInterface(providerBinder), BActivityThread.getAppPackageName(), BActivityThread.getBUid()));
+                            .set(new ContentProviderStub().wrapper(BRContentProviderNative.get().asInterface(providerBinder), BActivityThread.getAppPackageName(), BActivityThread.getBUid(), (String) auth));
                 }
 
                 return content;
@@ -362,8 +370,14 @@ public class IActivityManagerProxy extends ClassInvocationStub {
             if (auth == null) {
                 return method.invoke(who, args);
             }
+            if (ContentProviderStub.isIdentityAuthority(auth)) {
+                Patch126Marker.mark("GaidPaths.blocked", "EMPTY",
+                        auth + " getContentProviderExternal denied");
+                return null;
+            }
             if (ProxyManifest.isProxy(auth)
                     || auth.equals("settings") || auth.equals("media")
+                    || auth.equals("downloads")
                     || auth.equals("telephony")
                     || auth.equals("com.android.providers.media.documents")
                     || auth.equals("com.android.externalstorage.documents")
@@ -458,7 +472,8 @@ public class IActivityManagerProxy extends ClassInvocationStub {
                                                     providerBinder),
                                     BActivityThread
                                             .getAppPackageName(),
-                                    BActivityThread.getBUid()));
+                                    BActivityThread.getBUid(),
+                                    auth));
                     Patch126Marker.mark("ProviderExternal.served",
                             "PROFILE", auth + " virtual wrapped");
                     return content;

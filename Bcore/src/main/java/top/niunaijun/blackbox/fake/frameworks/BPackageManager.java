@@ -322,6 +322,21 @@ public class BPackageManager extends BlackManager<IBPackageManagerService> {
         return -1;
     }
 
+    /**
+     * Patch136 gap4: running package count of one user,
+     * -1 when the server call failed (never read as 0).
+     */
+    public int countRunningPackagesAsUser(int userId) {
+        try {
+            return getService().countRunningPackagesAsUser(userId);
+        } catch (RemoteException e) {
+            e.printStackTrace();
+        } catch (RuntimeException e) {
+            e.printStackTrace();
+        }
+        return -1;
+    }
+
     public void uninstallPackageAsUser(String packageName, int userId) {
         try {
             getService().uninstallPackageAsUser(packageName, userId);

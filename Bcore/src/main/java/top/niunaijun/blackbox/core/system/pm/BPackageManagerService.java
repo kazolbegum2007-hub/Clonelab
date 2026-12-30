@@ -767,6 +767,13 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
         return BProcessManagerService.get().killAllByUserId(userId);
     }
 
+    // Patch136 gap4: stop verification for the profile wipe.
+    @Override
+    public int countRunningPackagesAsUser(int userId) {
+        return BProcessManagerService.get()
+                .countRunningPackagesByUserId(userId);
+    }
+
     @Override
     public void deleteUser(int userId) throws RemoteException {
         synchronized (mPackages) {

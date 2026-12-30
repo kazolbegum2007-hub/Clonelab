@@ -222,6 +222,8 @@ public final class HookHealth {
             {"System properties / native", "native.NativeIOHook.patchlib", "not attempted yet"},
             {"System properties / native", "native.NativePropertyHook.install", "not attempted yet"},
             {"System properties / native", "fake.fakeSystemProperties", "phase-2 wiring pending (BActivityThread.handleBindApplication)"},
+            {"System properties / native", "fake.Patch136GetpropExecHook.install", "not attempted yet"},
+            {"Other", "fake.Patch136PickerUriHook.install", "not attempted yet"},
             {"System properties / native", "fake.fakeWlanMac", "phase-2 wiring pending (BActivityThread.handleBindApplication)"},
             {"System properties / native", "fake.fakeProcIdentityFiles", "phase-2 wiring pending (BActivityThread.handleBindApplication)"},
             // Patch 71 FIX: the GAID hook — Pine MethodReplacement
@@ -417,6 +419,15 @@ public final class HookHealth {
             {"Other", "fake.IOCore.enableRedirect", "not attempted yet"},
             {"Other", "fake.Patch126IdentityHook.install", "not attempted yet"},
             {"Other", "fake.ScreenMetrics", "not attempted yet"},
+            // Patch 136 step 8: SystemFeatures joined the gate's
+            // strict critical list; seed its row so a never-
+            // attempted install is visible instead of absent.
+            {"Other", "fake.SystemFeatures", "not attempted yet"},
+            // Patch 136 step 14: Java GLES glGetString GPU
+            // strings (neutral renderer/vendor, version level
+            // preserved). Seeded so never-attempted is visible;
+            // install() records its own per-hook lines.
+            {"Other", "fake.Patch136GpuRendererHook.install", "not attempted yet"},
             {"Mako gate", "mako.Gate.SPLASH-BUILD", "not attempted yet"},
             {"Mako gate", "mako.Gate.GSTOR-DIR-OK", "not attempted yet"},
             {"Mako gate", "mako.Gate.GSTOR-CREATE-PATH", "not attempted yet"},

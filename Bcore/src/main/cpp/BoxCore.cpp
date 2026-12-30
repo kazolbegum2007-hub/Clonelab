@@ -181,6 +181,154 @@ void addIORule(JNIEnv *env, jclass clazz, jstring target_path,
     if (relocateChars != nullptr) env->ReleaseStringUTFChars(relocate_path, relocateChars);
 }
 
+// Patch136 gap3: JNI entry for NativeCore.setIOScope.
+// Copies every string into IO::setScope storage before
+// releasing the JNI buffers (same ownership rule as
+// addIORule / Patch 79).
+//
+// Patch136 scope-publish fail-closed: returns JNI_TRUE only
+// when IO::setScope actually set the scope. Any failure --
+// a required string null/empty, a GetStringUTFChars /
+// array extraction failure (null chars for a non-null
+// jstring, or a pending JNI exception), or a C++
+// allocation failure -- clears the native scope (no stale
+// previous-guest scope in a reused slot), clears any
+// pending JNI exception so Java sees the false verdict
+// instead of a throw it might swallow, and returns
+// JNI_FALSE. The Java caller records the critical
+// fake.IOCore.enableRedirect key FAILED, so the launch
+// gate blocks the clone; it never launches with native IO
+// scope-unchecked.
+jboolean setIOScope(JNIEnv *env, jclass clazz,
+                jstring virtual_root, jstring external_root,
+                jint user_id, jstring own_package,
+                jobjectArray extra_packages,
+                jstring blocked_sink, jint app_pid,
+                jint host_user_id, jstring host_package) {
+    const char *virtualChars = nullptr;
+    const char *externalChars = nullptr;
+    const char *ownChars = nullptr;
+    const char *sinkChars = nullptr;
+    const char *hostChars = nullptr;
+    jsize extraCount = 0;
+    const char **extraChars = nullptr;
+    jstring *extraStrings = nullptr;
+    bool ok = true;
+    try {
+        // Extract one string; a non-null jstring yielding
+        // null chars (or a pending exception) is a publish
+        // failure, not an empty value. Stop extracting
+        // after the first failure: with a pending exception
+        // only the release/clear calls below are safe.
+        struct Extract {
+            JNIEnv *env;
+            bool *ok;
+            const char *get(jstring value) {
+                if (!*ok || value == nullptr) {
+                    return nullptr;
+                }
+                const char *chars = env->GetStringUTFChars(
+                        value, JNI_FALSE);
+                if (chars == nullptr || env->ExceptionCheck()) {
+                    *ok = false;
+                    return nullptr;
+                }
+                return chars;
+            }
+        };
+        Extract extract = {env, &ok};
+        virtualChars = extract.get(virtual_root);
+        externalChars = extract.get(external_root);
+        ownChars = extract.get(own_package);
+        sinkChars = extract.get(blocked_sink);
+        hostChars = extract.get(host_package);
+        if (ok && extra_packages != nullptr) {
+            extraCount = env->GetArrayLength(extra_packages);
+            if (extraCount < 0 || env->ExceptionCheck()) {
+                ok = false;
+                extraCount = 0;
+            }
+        }
+        if (ok && extraCount > 0) {
+            // Value-initialised: the cleanup below reads
+            // every slot even when extraction stops early.
+            extraChars = new const char *[extraCount]();
+            extraStrings = new jstring[extraCount]();
+            for (jsize i = 0; ok && i < extraCount; i++) {
+                extraStrings[i] = (jstring)
+                        env->GetObjectArrayElement(
+                                extra_packages, i);
+                if (env->ExceptionCheck()) {
+                    ok = false;
+                    break;
+                }
+                // A null element stays null here and
+                // IO::setScope rejects the whole publish.
+                extraChars[i] = extract.get(extraStrings[i]);
+            }
+        }
+        if (ok) {
+            ok = IO::setScope(virtualChars, externalChars,
+                              user_id, ownChars, extraChars,
+                              (int) extraCount, sinkChars,
+                              app_pid, host_user_id, hostChars);
+        }
+    } catch (...) {
+        // Allocation failure in new[]/std::string: never let
+        // a C++ exception cross JNI (that crashes the slot
+        // with no marker); fall through to the clear below.
+        ok = false;
+    }
+    if (!ok) {
+        // Clear any partial/stale scope so native IO cannot
+        // run under the previous guest's scope while the
+        // gate stops this clone. Empty required fields make
+        // setScope clear-and-false by contract.
+        try {
+            IO::setScope(nullptr, nullptr, 0, nullptr, nullptr,
+                         0, nullptr, -1, 0, nullptr);
+        } catch (...) {
+        }
+    }
+    for (jsize i = 0; i < extraCount; i++) {
+        if (extraChars != nullptr && extraChars[i] != nullptr
+                && extraStrings != nullptr
+                && extraStrings[i] != nullptr) {
+            env->ReleaseStringUTFChars(extraStrings[i],
+                                       extraChars[i]);
+        }
+        if (extraStrings != nullptr
+                && extraStrings[i] != nullptr) {
+            env->DeleteLocalRef(extraStrings[i]);
+        }
+    }
+    delete[] extraChars;
+    delete[] extraStrings;
+    if (virtualChars != nullptr) {
+        env->ReleaseStringUTFChars(virtual_root, virtualChars);
+    }
+    if (externalChars != nullptr) {
+        env->ReleaseStringUTFChars(external_root, externalChars);
+    }
+    if (ownChars != nullptr) {
+        env->ReleaseStringUTFChars(own_package, ownChars);
+    }
+    if (sinkChars != nullptr) {
+        env->ReleaseStringUTFChars(blocked_sink, sinkChars);
+    }
+    if (hostChars != nullptr) {
+        env->ReleaseStringUTFChars(host_package, hostChars);
+    }
+    if (env->ExceptionCheck()) {
+        // The false return is the verdict Java must see;
+        // a leftover pending exception would turn it into a
+        // throw at the call site instead.
+        env->ExceptionClear();
+        ok = false;
+    }
+    return ok ? JNI_TRUE : JNI_FALSE;
+}
+
 // 部分应用的反作弊会扫描 GOT/PLT 里被改写的 libc 导入项，
 // 按应用禁用后跳过 NativeIOHook（Java 层重定向与 JniHook 不受影响）
 static bool g_libc_hook_enabled = true;
@@ -721,6 +869,7 @@ void setNativeMacProfile(JNIEnv *env, jclass clazz, jbyteArray wlan,
 static JNINativeMethod gMethods[] = {
         {"hideXposed", "()V",                                     (void *) hideXposed},
         {"addIORule",  "(Ljava/lang/String;Ljava/lang/String;)V", (void *) addIORule},
+        {"setIOScope", "(Ljava/lang/String;Ljava/lang/String;ILjava/lang/String;[Ljava/lang/String;Ljava/lang/String;IILjava/lang/String;)Z", (void *) setIOScope},
         {"enableLibcHook", "(Z)V",                                (void *) enableLibcHook},
         {"enableIO",   "()V",                                     (void *) enableIO},
         {"installMakoGateHook", "()V",                             (void *) installMakoGateHook},

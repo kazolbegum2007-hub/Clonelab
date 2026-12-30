@@ -160,6 +160,10 @@
     <string name="user_profile_reset">Reset to system defaults</string>
     <string name="user_profile_saved">Profile saved</string>
     <string name="user_profile_save_failed">Could not save profile</string>
+    <string name="user_profile_identity_wipe_title">Identity changed — wipe login and data?</string>
+    <string name="user_profile_identity_wipe_message">You changed identity fields for profile %1$d. Saving will first stop this profile\'s clones, then permanently delete the app data and accounts/logins of all %2$d clone app(s) in this profile, and only then save the new identity. This cannot be undone. Cancel keeps the old profile — nothing is saved or deleted.</string>
+    <string name="user_profile_identity_wipe_confirm">Wipe and save</string>
+    <string name="user_profile_identity_wipe_failed">Could not wipe this profile\'s data, so the new identity was not saved.</string>
     <string name="user_profile_android_id">Android ID</string>
     <string name="user_profile_android_id_hint">16 hex characters. Empty means the phone\'s real Android ID.</string>
     <string name="user_profile_android_id_hint_short">e.g. 9f3ac21b7e5d4086</string>

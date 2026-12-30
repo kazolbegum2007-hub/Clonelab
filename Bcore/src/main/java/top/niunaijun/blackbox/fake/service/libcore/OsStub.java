@@ -118,6 +118,94 @@ public class OsStub extends ClassInvocationStub {
         }
     }
 
+
+    /**
+     * Patch136 gap3: libcore Os path-argument positions.
+     * invoke() used to redirect only absolute String args,
+     * so a relative Os.open("Android/data/<other>/x") or
+     * Os.openat(dirfd, "../<other>/x") reached the real
+     * file untouched. Returns the dirfd governing arg i
+     * (AT_FDCWD for a plain relative path), or null when
+     * arg i is not a path argument of this method (setenv
+     * names/values, hostnames etc. are never rewritten).
+     */
+    private static Integer pathArgDirfd(String methodName,
+            Object[] args, int i) {
+        if (methodName == null) {
+            return null;
+        }
+        // *at family: (dirfd, path, ...) and the two-dirfd
+        // forms linkat/renameat/renameat2
+        // (olddirfd, old, newdirfd, new, ...), symlinkat
+        // (old, newdirfd, new).
+        if ("faccessat".equals(methodName)
+                || "fchmodat".equals(methodName)
+                || "fchownat".equals(methodName)
+                || "mkdirat".equals(methodName)
+                || "mknodat".equals(methodName)
+                || "openat".equals(methodName)
+                || "readlinkat".equals(methodName)
+                || "unlinkat".equals(methodName)
+                || "utimensat".equals(methodName)
+                || "fstatat".equals(methodName)
+                || "statat".equals(methodName)) {
+            return i == 1 && args[0] instanceof Integer
+                    ? (Integer) args[0] : null;
+        }
+        if ("linkat".equals(methodName)
+                || "renameat".equals(methodName)
+                || "renameat2".equals(methodName)) {
+            if (i == 1 && args[0] instanceof Integer) {
+                return (Integer) args[0];
+            }
+            if (i == 3 && args[2] instanceof Integer) {
+                return (Integer) args[2];
+            }
+            return null;
+        }
+        if ("symlinkat".equals(methodName)) {
+            // Arg 0 is the link target text, relative to
+            // the link's own directory, not the cwd: a
+            // relative target is left alone (the documented
+            // own-scope symlink limit); an absolute target
+            // is still redirected by the caller.
+            return i == 2 && args[1] instanceof Integer
+                    ? (Integer) args[1] : null;
+        }
+        // Plain path methods: path at 0, second path at 1
+        // for the two-path forms.
+        if ("access".equals(methodName)
+                || "chmod".equals(methodName)
+                || "chown".equals(methodName)
+                || "lchown".equals(methodName)
+                || "execv".equals(methodName)
+                || "execve".equals(methodName)
+                || "lstat".equals(methodName)
+                || "mkdir".equals(methodName)
+                || "mkfifo".equals(methodName)
+                || "mknod".equals(methodName)
+                || "open".equals(methodName)
+                || "readlink".equals(methodName)
+                || "realpath".equals(methodName)
+                || "remove".equals(methodName)
+                || "stat".equals(methodName)
+                || "statvfs".equals(methodName)
+                || "truncate".equals(methodName)
+                || "unlink".equals(methodName)
+                || "rmdir".equals(methodName)) {
+            return i == 0 ? Integer.valueOf(-100) : null;
+        }
+        if ("link".equals(methodName)
+                || "rename".equals(methodName)) {
+            return i == 0 || i == 1
+                    ? Integer.valueOf(-100) : null;
+        }
+        if ("symlink".equals(methodName)) {
+            return i == 1 ? Integer.valueOf(-100) : null;
+        }
+        return null;
+    }
+
     public OsStub() {
         mBase = BRLibcore.get().os();
     }
@@ -150,7 +238,10 @@ public class OsStub extends ClassInvocationStub {
             for (int i = 0; i < args.length; i++) {
                 if (args[i] == null)
                     continue;
-                if (args[i] instanceof String && ((String) args[i]).startsWith("/")) {
+                if (args[i] instanceof String
+                        && (((String) args[i]).startsWith("/")
+                                || pathArgDirfd(method.getName(),
+                                        args, i) != null)) {
                     String orig = (String) args[i];
                     // Patch 41: remember the ORIGINAL path for stat,
                     // so a failed stat can log what the app actually
@@ -170,7 +261,13 @@ public class OsStub extends ClassInvocationStub {
                         }
                         sharedPaths.add(orig);
                     }
-                    args[i] = IOCore.get().redirectPath(orig);
+                    Integer dirfd = orig.startsWith("/")
+                            ? null : pathArgDirfd(
+                                    method.getName(), args, i);
+                    args[i] = dirfd == null
+                            ? IOCore.get().redirectPath(orig)
+                            : IOCore.get().redirectPathAt(
+                                    dirfd.intValue(), orig);
 //                    if (!ObjectsCompat.equals(orig, args[i])) {
 //                        Log.d(TAG, "redirectPath: " + orig + "  => " + args[i]);
 //                    }

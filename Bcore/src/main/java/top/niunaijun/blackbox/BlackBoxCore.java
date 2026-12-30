@@ -44,6 +44,7 @@ import top.niunaijun.blackbox.entity.pm.InstallOption;
 import top.niunaijun.blackbox.entity.pm.InstallResult;
 import top.niunaijun.blackbox.entity.pm.InstalledModule;
 import top.niunaijun.blackbox.fake.delegate.ContentProviderDelegate;
+import top.niunaijun.blackbox.fake.frameworks.BAccountManager;
 import top.niunaijun.blackbox.fake.frameworks.BActivityManager;
 import top.niunaijun.blackbox.fake.frameworks.BJobManager;
 import top.niunaijun.blackbox.fake.frameworks.BPackageManager;
@@ -352,6 +353,25 @@ public class BlackBoxCore extends ClientConfiguration {
      */
     public int stopAllPackagesAsUser(int userId) {
         return BPackageManager.get().stopAllPackagesAsUser(userId);
+    }
+
+    /**
+     * Patch 136 step 10: wipe every account of one virtual user
+     * (profile identity change, after stopAllPackagesAsUser and
+     * per-package clearPackage). False when the account service
+     * is unreachable or refused the userId.
+     */
+    /**
+     * Patch136 gap4: running package count of one user
+     * (-1 = server call failed), for wipe verification.
+     */
+    public int countRunningPackagesAsUser(int userId) {
+        return BPackageManager.get()
+                .countRunningPackagesAsUser(userId);
+    }
+
+    public boolean wipeUserAccounts(int userId) {
+        return BAccountManager.get().wipeUserAccountsAsUser(userId);
     }
 
     public List<BUserInfo> getUsers() {

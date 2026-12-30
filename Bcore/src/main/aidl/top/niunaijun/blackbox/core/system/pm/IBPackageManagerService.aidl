@@ -53,4 +53,8 @@ interface IBPackageManagerService {
     // every running clone of one user (profile save); returns
     // how many packages a stop was issued for.
     int stopAllPackagesAsUser(int userId);
+    // Patch136 gap4: appended at the END only. Running
+    // package count of one user, so the profile wipe can
+    // verify the stop actually landed before deleting.
+    int countRunningPackagesAsUser(int userId);
 }

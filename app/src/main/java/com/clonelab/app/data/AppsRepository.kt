@@ -470,7 +470,10 @@ class AppsRepository {
      * old account back in. Delete exactly those app-named folders
      * (nothing shared with other apps). Never fails the clear.
      */
-    private fun deleteSharedAppFolders(packageName: String, userId: Int) {
+    // Patch 136 step 10: public so the profile identity-change
+    // wipe deletes the same shared folders per package as the
+    // single-app clear above — one implementation, no copy.
+    fun deleteSharedAppFolders(packageName: String, userId: Int): Boolean {
         try {
             val externalRoot = BEnvironment.getExternalUserDir(userId)
             for (relative in listOf(
@@ -479,14 +482,20 @@ class AppsRepository {
                 packageName
             )) {
                 val dir = File(externalRoot, relative)
-                if (dir.isDirectory) {
+                // Patch136 gap4: a regular FILE at the app
+                // folder path counts too -- isDirectory alone
+                // left it behind and reported success.
+                if (dir.exists()) {
                     dir.deleteRecursively()
+                    if (dir.exists()) return false
                     AppLogger.info("CLEAR_DATA", "Deleted shared folder $relative for $packageName (virtual user $userId)")
                 }
             }
         } catch (e: Exception) {
             AppLogger.failure("CLEAR_DATA", "Could not delete shared folders for $packageName (virtual user $userId)", e)
+            return false
         }
+        return true
     }
 
     /**

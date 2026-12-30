@@ -844,10 +844,28 @@ char *resolveAtPath(int dirfd, const char *path) {
     char base[PATH_MAX];
     ssize_t n = real_readlink(fdLink, base, sizeof(base) - 1);
     if (n <= 0) {
+        // Same fail-closed rule as the deleted-dir case
+        // below: an unresolvable .. escape is sunk.
+        if (strcmp(path, "..") == 0
+                || strncmp(path, "../", 3) == 0
+                || strstr(path, "/../") != nullptr) {
+            return IO::blockedSinkPath();
+        }
         return nullptr;
     }
     base[n] = '\0';
     if (strstr(base, " (deleted)") != nullptr) {
+        // Patch136 gap3: a .. escape from a deleted dirfd
+        // cannot be scope-checked (the base is gone), so
+        // it fails closed to the sink instead of resolving
+        // through the deleted dir's parent unchecked. A
+        // plain child of the held dirfd keeps the old
+        // pass-through (kernel resolves it via the fd).
+        if (strcmp(path, "..") == 0
+                || strncmp(path, "../", 3) == 0
+                || strstr(path, "/../") != nullptr) {
+            return IO::blockedSinkPath();
+        }
         return nullptr;
     }
     size_t baseLen = strlen(base);

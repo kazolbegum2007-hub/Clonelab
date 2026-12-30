@@ -114,6 +114,10 @@ import top.niunaijun.blackbox.fake.hook.Patch125BatteryRamHook;
 import top.niunaijun.blackbox.fake.hook.Patch125TelephonyGetterHook;
 import top.niunaijun.blackbox.fake.hook.Patch126IdentityHook;
 import top.niunaijun.blackbox.fake.hook.Patch126Marker;
+import top.niunaijun.blackbox.fake.hook.Patch136KeyStoreAliasHook;
+import top.niunaijun.blackbox.fake.hook.Patch136GetpropExecHook;
+import top.niunaijun.blackbox.fake.hook.Patch136GpuRendererHook;
+import top.niunaijun.blackbox.fake.hook.Patch136PickerUriHook;
 import top.niunaijun.blackbox.fake.hook.Patch127Marker;
 import top.niunaijun.blackbox.fake.hook.Patch129Marker;
 import top.niunaijun.blackbox.fake.service.HCallbackProxy;
@@ -169,6 +173,61 @@ public class BActivityThread extends IBActivityThread.Stub {
     private final List<ProviderInfo> mProviders = new ArrayList<>();
     private final Handler mH = BlackBoxCore.get().getHandler();
     private static final Object mConfigLock = new Object();
+
+    /**
+     * Patch 136 step 4: inner install failures of the fake.*
+     * install sites below. Those methods catch each inner Pine
+     * hook / redirect failure themselves (one failure must not
+     * take the others down), so the outer site used to record
+     * OK merely because the method returned — a false OK the
+     * launch gate then trusted. Now every inner catch notes
+     * its failure here, and the outer site records FAILED
+     * (naming the inner hooks) when this list is non-empty.
+     * Install sites run sequentially on the bind thread; the
+     * list is cleared by recordInnerHookResult and by every
+     * outer catch, so one site can never contaminate the next.
+     */
+    private final List<String> mInnerHookFailures = new ArrayList<>();
+
+    private void noteInnerHookFailure(String name, Throwable e) {
+        try {
+            mInnerHookFailures.add(name + " ("
+                    + (e == null ? "unknown"
+                            : e.getClass().getSimpleName()) + ")");
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** Patch 136 step 5: a helper that silently skips its
+     * redirect (no table row / no profile value, REAL file
+     * stays) is a failure, not a success — note it so the
+     * outer site records FAILED instead of a false OK.
+     * BY_DESIGN skips (path absent on this phone, early
+     * install already served) do not call this. */
+    private void noteInnerSkip(String name, String reason) {
+        try {
+            mInnerHookFailures.add(name + " skipped: " + reason);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** Record the honest result of one fake.* install site. */
+    private void recordInnerHookResult(String key, String okReason) {
+        if (mInnerHookFailures.isEmpty()) {
+            HookHealth.recordOk(key, okReason);
+        } else {
+            StringBuilder names = new StringBuilder();
+            for (String failure : mInnerHookFailures) {
+                if (names.length() > 0) {
+                    names.append(", ");
+                }
+                names.append(failure);
+            }
+            HookHealth.recordFailed(key, new IllegalStateException(
+                    "inner install failed: " + names));
+        }
+        mInnerHookFailures.clear();
+    }
 
     public static boolean isThreadInit() {
         return sBActivityThread != null;
@@ -687,25 +746,22 @@ public class BActivityThread extends IBActivityThread.Stub {
         } else {
             try {
                 fakeStorageManagerStatus();
-                HookHealth.recordOk("fake.fakeStorageManagerStatus",
-                        "returned (inner Pine failure, if any, is a HookAudit ERROR line)");
+                recordInnerHookResult("fake.fakeStorageManagerStatus", "inner Pine hook installed");
             } catch (Throwable e) {
-                HookHealth.recordFailed("fake.fakeStorageManagerStatus", e);
+                mInnerHookFailures.clear(); HookHealth.recordFailed("fake.fakeStorageManagerStatus", e);
             }
         }
         try {
             fakeWidevineDeviceId();
-            HookHealth.recordOk("fake.fakeWidevineDeviceId",
-                    "returned (covers the two MediaDrm Pine hooks inside; inner failure, if any, is a HookAudit ERROR line)");
+            recordInnerHookResult("fake.fakeWidevineDeviceId", "both MediaDrm Pine hooks installed");
         } catch (Throwable e) {
-            HookHealth.recordFailed("fake.fakeWidevineDeviceId", e);
+            mInnerHookFailures.clear(); HookHealth.recordFailed("fake.fakeWidevineDeviceId", e);
         }
         try {
             fakeWlanMac();
-            HookHealth.recordOk("fake.fakeWlanMac",
-                    "returned (covers the NetworkInterface Pine hooks inside; inner failure, if any, is a HookAudit ERROR line)");
+            recordInnerHookResult("fake.fakeWlanMac", "both NetworkInterface Pine hooks installed");
         } catch (Throwable e) {
-            HookHealth.recordFailed("fake.fakeWlanMac", e);
+            mInnerHookFailures.clear(); HookHealth.recordFailed("fake.fakeWlanMac", e);
         }
         // Patch 55 (measurement only — log-only diagnostics for the
         // Machat "Network not stable" toast; no hook, fake or feature
@@ -827,10 +883,9 @@ public class BActivityThread extends IBActivityThread.Stub {
         }
         try {
             fakeSystemProperties();
-            HookHealth.recordOk("fake.fakeSystemProperties",
-                    "returned (covers the SystemProperties.get/getInt/getLong/getBoolean Pine hooks; inner failure, if any, is a HookAudit ERROR line)");
+            recordInnerHookResult("fake.fakeSystemProperties", "all SystemProperties Pine hooks installed");
         } catch (Throwable e) {
-            HookHealth.recordFailed("fake.fakeSystemProperties", e);
+            mInnerHookFailures.clear(); HookHealth.recordFailed("fake.fakeSystemProperties", e);
         }
         // Patch 24 (Audit 8 §1): fake WebView User-Agent per user.
         // Must run after WebView.setDataDirectorySuffix above
@@ -951,6 +1006,66 @@ public class BActivityThread extends IBActivityThread.Stub {
         } catch (Throwable e) {
             HookHealth.recordFailed(
                     "fake.Patch126IdentityHook.install", e);
+        }
+
+        // Patch 136 step 11 (partial): AndroidKeyStore alias
+        // listing isolation only — aliases()/size()/
+        // getCertificateAlias() afterCall filtering of the
+        // reserved cl136:u<user>:<pkg>: namespace. The full
+        // per-user+package prefix on get/generate is unsafe in
+        // a small step (generation bypasses KeyStore via
+        // KeyGenParameterSpec; existing unprefixed keys must
+        // keep working), so those paths are untouched and a
+        // failure here cannot break bind, login or calls.
+        // install() records its own per-hook HookHealth lines.
+        try {
+            Patch136KeyStoreAliasHook.install();
+        } catch (Throwable e) {
+            HookHealth.recordFailed(
+                    "fake.Patch136KeyStoreAliasHook.install", e);
+        }
+
+        // Patch 136 step 13: Java getprop exec channel.
+        // ProcessBuilder.start + all Runtime.exec overloads:
+        // a getprop command (direct or sh -c) is answered from
+        // the same profile resolver as SystemProperties.get,
+        // or blocked empty; every other exec passes through
+        // untouched. install() records its own per-hook
+        // HookHealth lines; a failure cannot break bind,
+        // login or calls.
+        try {
+            Patch136GetpropExecHook.install();
+        } catch (Throwable e) {
+            HookHealth.recordFailed(
+                    "fake.Patch136GetpropExecHook.install", e);
+        }
+
+        // Patch 136 step 14: Java GLES glGetString GPU
+        // strings. The profile has no GPU field, so
+        // GL_RENDERER/GL_VENDOR answer a neutral generic
+        // pair and GL_VERSION keeps the real context's ES
+        // level with the driver suffix dropped; afterCall
+        // only, GL_EXTENSIONS untouched, so rendering is
+        // not altered. install() records its own per-hook
+        // HookHealth lines; a failure cannot break bind,
+        // login or calls.
+        try {
+            Patch136GpuRendererHook.install();
+        } catch (Throwable e) {
+            HookHealth.recordFailed(
+                    "fake.Patch136GpuRendererHook.install", e);
+        }
+
+        // Patch136 gap2: picker/share Uri recording for the
+        // shared-storage guard. BeforeCall only, records
+        // nothing without a verified system grant; a
+        // failure leaves picker files blocked fail-safe
+        // and cannot break bind, launch or calls.
+        try {
+            Patch136PickerUriHook.install();
+        } catch (Throwable e) {
+            HookHealth.recordFailed(
+                    "fake.Patch136PickerUriHook.install", e);
         }
 
         Patch117Watchdog.mark("hooks-installed");
@@ -1097,10 +1212,9 @@ public class BActivityThread extends IBActivityThread.Stub {
             // "returned without throwing" — the reason says so.
             try {
                 fakeProcIdentityFiles();
-                HookHealth.recordOk("fake.fakeProcIdentityFiles",
-                        "returned (per-file failure, if any, is a HookAudit ERROR line)");
+                recordInnerHookResult("fake.fakeProcIdentityFiles", "all proc/sys redirects installed");
             } catch (Throwable e) {
-                HookHealth.recordFailed("fake.fakeProcIdentityFiles", e);
+                mInnerHookFailures.clear(); HookHealth.recordFailed("fake.fakeProcIdentityFiles", e);
             }
             // Patch 54: prove the fakes work in THIS clone process —
             // read the redirected files back and query the faked
@@ -1257,7 +1371,7 @@ public class BActivityThread extends IBActivityThread.Stub {
             });
         } catch (Throwable e) {
             Slog.e(TAG, "fake isExternalStorageManager failed", e);
-            HookAudit.recordPine("Pine.Environment.isExternalStorageManager", "ERROR", "install failed: " + e);
+            HookAudit.recordPine("Pine.Environment.isExternalStorageManager", "ERROR", "install failed: " + e); noteInnerHookFailure("Environment.isExternalStorageManager", e);
         }
     }
 
@@ -1361,7 +1475,7 @@ public class BActivityThread extends IBActivityThread.Stub {
             });
         } catch (Throwable e) {
             Slog.e(TAG, "fake Widevine device ID failed", e);
-            HookAudit.recordPine("Pine.MediaDrm.getPropertyByteArray", "ERROR", "install failed: " + e);
+            HookAudit.recordPine("Pine.MediaDrm.getPropertyByteArray", "ERROR", "install failed: " + e); noteInnerHookFailure("MediaDrm.getPropertyByteArray", e);
         }
         try {
             Method stringMethod = android.media.MediaDrm.class.getMethod(
@@ -1431,7 +1545,7 @@ public class BActivityThread extends IBActivityThread.Stub {
             });
         } catch (Throwable e) {
             Slog.e(TAG, "fake Widevine systemId failed", e);
-            HookAudit.recordPine("Pine.MediaDrm.getPropertyString", "ERROR", "install failed: " + e);
+            HookAudit.recordPine("Pine.MediaDrm.getPropertyString", "ERROR", "install failed: " + e); noteInnerHookFailure("MediaDrm.getPropertyString", e);
         }
     }
 
@@ -1496,7 +1610,7 @@ public class BActivityThread extends IBActivityThread.Stub {
             });
         } catch (Throwable e) {
             Slog.e(TAG, "fake wlan MAC failed", e);
-            HookAudit.recordPine("Pine.NetworkInterface.getHardwareAddress", "ERROR", "install failed: " + e);
+            HookAudit.recordPine("Pine.NetworkInterface.getHardwareAddress", "ERROR", "install failed: " + e); noteInnerHookFailure("NetworkInterface.getHardwareAddress", e);
         }
         // S6-G-3 (Patch 21): NetworkInterface.getInetAddresses()
         // would otherwise hand out the phone's real local IP even
@@ -1544,7 +1658,7 @@ public class BActivityThread extends IBActivityThread.Stub {
             });
         } catch (Throwable e) {
             Slog.e(TAG, "fake wlan inet addresses failed", e);
-            HookAudit.recordPine("Pine.NetworkInterface.getInetAddresses", "ERROR", "install failed: " + e);
+            HookAudit.recordPine("Pine.NetworkInterface.getInetAddresses", "ERROR", "install failed: " + e); noteInnerHookFailure("NetworkInterface.getInetAddresses", e);
         }
     }
 
@@ -5031,13 +5145,13 @@ public class BActivityThread extends IBActivityThread.Stub {
                 Pine.hook(get, hook);
             } catch (Throwable e) {
                 Slog.e(TAG, "fake system properties failed (get)", e);
-                HookAudit.recordPine("Pine.SystemProperties.get", "ERROR", "install failed: " + e);
+                HookAudit.recordPine("Pine.SystemProperties.get", "ERROR", "install failed: " + e); noteInnerHookFailure("SystemProperties.get", e);
             }
             try {
                 Pine.hook(getWithDefault, hook);
             } catch (Throwable e) {
                 Slog.e(TAG, "fake system properties failed (get with default)", e);
-                HookAudit.recordPine("Pine.SystemProperties.get-with-default", "ERROR", "install failed: " + e);
+                HookAudit.recordPine("Pine.SystemProperties.get-with-default", "ERROR", "install failed: " + e); noteInnerHookFailure("SystemProperties.get-with-default", e);
             }
             // Patch 113: typed overloads, each installed in its
             // own try so one missing/failing method cannot take
@@ -5051,7 +5165,7 @@ public class BActivityThread extends IBActivityThread.Stub {
                         typedSystemPropertyHook(0));
             } catch (Throwable e) {
                 Slog.e(TAG, "fake system properties failed (getInt)", e);
-                HookAudit.recordPine("Pine.SystemProperties.getInt", "ERROR", "install failed: " + e);
+                HookAudit.recordPine("Pine.SystemProperties.getInt", "ERROR", "install failed: " + e); noteInnerHookFailure("SystemProperties.getInt", e);
             }
             try {
                 Pine.hook(systemProperties.getMethod(
@@ -5059,7 +5173,7 @@ public class BActivityThread extends IBActivityThread.Stub {
                         typedSystemPropertyHook(1));
             } catch (Throwable e) {
                 Slog.e(TAG, "fake system properties failed (getLong)", e);
-                HookAudit.recordPine("Pine.SystemProperties.getLong", "ERROR", "install failed: " + e);
+                HookAudit.recordPine("Pine.SystemProperties.getLong", "ERROR", "install failed: " + e); noteInnerHookFailure("SystemProperties.getLong", e);
             }
             try {
                 Pine.hook(systemProperties.getMethod(
@@ -5067,11 +5181,11 @@ public class BActivityThread extends IBActivityThread.Stub {
                         typedSystemPropertyHook(2));
             } catch (Throwable e) {
                 Slog.e(TAG, "fake system properties failed (getBoolean)", e);
-                HookAudit.recordPine("Pine.SystemProperties.getBoolean", "ERROR", "install failed: " + e);
+                HookAudit.recordPine("Pine.SystemProperties.getBoolean", "ERROR", "install failed: " + e); noteInnerHookFailure("SystemProperties.getBoolean", e);
             }
         } catch (Throwable e) {
             Slog.e(TAG, "fake system properties failed", e);
-            HookAudit.recordPine("Pine.SystemProperties", "ERROR", "install failed: " + e);
+            HookAudit.recordPine("Pine.SystemProperties", "ERROR", "install failed: " + e); noteInnerHookFailure("SystemProperties class", e);
         }
     }
 
@@ -5881,10 +5995,18 @@ public class BActivityThread extends IBActivityThread.Stub {
                     "early=false user=" + userId + " "
                             + e.getClass().getSimpleName()
                             + " late path stands");
+        } finally {
+            // Audit fix: early notes must not contaminate the
+            // next outer site (storage/Widevine/...); the late
+            // fakeProcIdentityFiles re-notes what still skips.
+            mInnerHookFailures.clear();
         }
     }
 
     private void fakeProcIdentityFiles() {
+        // Step 5: drop any notes the early install left; the
+        // late path below re-notes whatever still skips.
+        mInnerHookFailures.clear();
         int userId = getUserId();
         // Patch 129: skip the subset the early install already
         // registered for this user (addRedirect first-wins).
@@ -5900,13 +6022,13 @@ public class BActivityThread extends IBActivityThread.Stub {
             redirectProcCpuinfo(userId, false);
         } catch (Throwable e) {
             Slog.e(TAG, "fake /proc/cpuinfo failed", e);
-            HookAudit.recordPine("IOCore.addRedirect(/proc/cpuinfo)", "ERROR", "install failed: " + e);
+            HookAudit.recordPine("IOCore.addRedirect(/proc/cpuinfo)", "ERROR", "install failed: " + e); noteInnerHookFailure("/proc/cpuinfo", e);
         }
         try {
             redirectProcVersion(userId);
         } catch (Throwable e) {
             Slog.e(TAG, "fake /proc/version failed", e);
-            HookAudit.recordPine("IOCore.addRedirect(/proc/version)", "ERROR", "install failed: " + e);
+            HookAudit.recordPine("IOCore.addRedirect(/proc/version)", "ERROR", "install failed: " + e); noteInnerHookFailure("/proc/version", e);
         }
         // Patch 53: the remaining real/empty file surfaces from the
         // second-phone export — /proc/meminfo, /proc/net/tcp,
@@ -5918,19 +6040,19 @@ public class BActivityThread extends IBActivityThread.Stub {
             redirectProcMeminfo(userId);
         } catch (Throwable e) {
             Slog.e(TAG, "fake /proc/meminfo failed", e);
-            HookAudit.recordPine("IOCore.addRedirect(/proc/meminfo)", "ERROR", "install failed: " + e);
+            HookAudit.recordPine("IOCore.addRedirect(/proc/meminfo)", "ERROR", "install failed: " + e); noteInnerHookFailure("/proc/meminfo", e);
         }
         try {
             redirectProcNetTcp(userId);
         } catch (Throwable e) {
             Slog.e(TAG, "fake /proc/net/tcp failed", e);
-            HookAudit.recordPine("IOCore.addRedirect(/proc/net/tcp)", "ERROR", "install failed: " + e);
+            HookAudit.recordPine("IOCore.addRedirect(/proc/net/tcp)", "ERROR", "install failed: " + e); noteInnerHookFailure("/proc/net/tcp", e);
         }
         try {
             redirectSystemBuildProp(userId);
         } catch (Throwable e) {
             Slog.e(TAG, "fake /system/build.prop failed", e);
-            HookAudit.recordPine("IOCore.addRedirect(/system/build.prop)", "ERROR", "install failed: " + e);
+            HookAudit.recordPine("IOCore.addRedirect(/system/build.prop)", "ERROR", "install failed: " + e); noteInnerHookFailure("/system/build.prop", e);
         }
         try {
             // Patch 129: cpufreqOnly=false late; when the early
@@ -5939,7 +6061,7 @@ public class BActivityThread extends IBActivityThread.Stub {
             redirectCpuFreqFiles(userId, false, earlyCpuFreq);
         } catch (Throwable e) {
             Slog.e(TAG, "fake /sys CPU freq files failed", e);
-            HookAudit.recordPine("IOCore.addRedirect(/sys/devices/system/cpu/cpu*/cpufreq/*)", "ERROR", "install failed: " + e);
+            HookAudit.recordPine("IOCore.addRedirect(/sys/devices/system/cpu/cpu*/cpufreq/*)", "ERROR", "install failed: " + e); noteInnerHookFailure("cpufreq files", e);
         }
         // Patch 126 items 1.15 and 1.16: partition build.prop
         // files and the kernel command line.
@@ -5949,6 +6071,7 @@ public class BActivityThread extends IBActivityThread.Stub {
             Slog.e(TAG, "fake partition build.prop failed", e);
             Patch126Marker.mark("BuildProp.fallback", "REAL",
                     e.getClass().getSimpleName());
+            noteInnerHookFailure("partition build.prop", e);
         }
         try {
             redirectProcCmdline(userId);
@@ -5956,13 +6079,14 @@ public class BActivityThread extends IBActivityThread.Stub {
             Slog.e(TAG, "fake /proc/cmdline failed", e);
             Patch126Marker.mark("Cmdline.fallback", "REAL",
                     e.getClass().getSimpleName());
+            noteInnerHookFailure("/proc/cmdline", e);
         }
         for (String sysPath : SYS_SERIAL_PATHS) {
             try {
                 redirectSysSerial(userId, sysPath);
             } catch (Throwable e) {
                 Slog.e(TAG, "fake " + sysPath + " failed", e);
-                HookAudit.recordPine("IOCore.addRedirect(" + sysPath + ")", "ERROR", "install failed: " + e);
+                HookAudit.recordPine("IOCore.addRedirect(" + sysPath + ")", "ERROR", "install failed: " + e); noteInnerHookFailure(sysPath, e);
             }
         }
     }
@@ -5981,7 +6105,7 @@ public class BActivityThread extends IBActivityThread.Stub {
                 VirtualUserSettings.effectiveFingerprint();
         if (fingerprint == null || fingerprint.isEmpty()) {
             Patch126Marker.mark("BuildProp.fallback", "REAL",
-                    "no fingerprint");
+                    "no fingerprint"); noteInnerSkip("partition build.prop", "no fingerprint");
             return;
         }
         String[][] partitions = {
@@ -6074,7 +6198,7 @@ public class BActivityThread extends IBActivityThread.Stub {
         String real = readSmallFile(new File("/proc/cmdline"));
         if (real == null || real.trim().isEmpty()) {
             Patch126Marker.mark("Cmdline.fallback", "REAL",
-                    "unreadable or empty");
+                    "unreadable or empty"); noteInnerSkip("/proc/cmdline", "unreadable or empty");
             return;
         }
         String serial = VirtualUserSettings.effectiveSerial();
@@ -6159,7 +6283,7 @@ public class BActivityThread extends IBActivityThread.Stub {
             // readable cpuinfo, so conjuring a fake would be worse.
             HookAudit.recordPine("IOCore.addRedirect(/proc/cpuinfo)", "REAL",
                     "real /proc/cpuinfo unreadable or empty — no redirect installed"
-                            + (early ? " early=true" : ""));
+                            + (early ? " early=true" : "")); noteInnerSkip("/proc/cpuinfo", "real unreadable or empty");
             return false;
         }
         String hardware = VirtualUserSettings.effectiveManufacturer()
@@ -6215,7 +6339,7 @@ public class BActivityThread extends IBActivityThread.Stub {
             if (kernel == null || kernel.isEmpty()) {
                 // Patch 39: record the skip (see redirectProcCpuinfo).
                 HookAudit.recordPine("IOCore.addRedirect(/proc/version)", "REAL",
-                        "real /proc/version unreadable and no kernel for this model — no redirect installed");
+                        "real /proc/version unreadable and no kernel for this model — no redirect installed"); noteInnerSkip("/proc/version", "unreadable, no kernel");
                 return;
             }
             String fake = "Linux version " + kernel
@@ -6236,7 +6360,7 @@ public class BActivityThread extends IBActivityThread.Stub {
             if (kernel == null || kernel.isEmpty()) {
                 // Patch 39: record the skip (see redirectProcCpuinfo).
                 HookAudit.recordPine("IOCore.addRedirect(/proc/version)", "REAL",
-                        "unexpected /proc/version format (no 'Linux version ' prefix) and no kernel for this model — no redirect installed");
+                        "unexpected /proc/version format (no 'Linux version ' prefix) and no kernel for this model — no redirect installed"); noteInnerSkip("/proc/version", "unexpected format, no kernel");
                 return;
             }
             String fake = "Linux version " + kernel
@@ -6274,9 +6398,9 @@ public class BActivityThread extends IBActivityThread.Stub {
     private void redirectProcMeminfo(int userId) throws Throwable {
         int totalMB = VirtualUserSettings.effectiveTotalRamMB();
         if (totalMB <= 0) {
-            HookAudit.recordPine("IOCore.addRedirect(/proc/meminfo)", "REAL",
-                    "no RAM for this model — no redirect installed");
-            return;
+            // Audit fix: custom model gets a generic profile
+            // RAM instead of leaving the real file / blocking.
+            totalMB = 6144;
         }
         // 256 MB kept back for the kernel/firmware carve-out, so
         // the served total is the usable RAM, not the chip size.
@@ -6354,7 +6478,7 @@ public class BActivityThread extends IBActivityThread.Stub {
         String localIp = VirtualUserSettings.effectiveLocalIp();
         if (localIp == null || localIp.isEmpty()) {
             HookAudit.recordPine("IOCore.addRedirect(/proc/net/tcp)", "REAL",
-                    "no profile local IP — no redirect installed");
+                    "no profile local IP — no redirect installed"); noteInnerSkip("/proc/net/tcp", "no profile local IP");
             return;
         }
         String gatewayIp = gatewayIpFor(localIp);
@@ -6434,7 +6558,7 @@ public class BActivityThread extends IBActivityThread.Stub {
         String fingerprint = VirtualUserSettings.effectiveFingerprint();
         if (fingerprint == null || fingerprint.isEmpty()) {
             HookAudit.recordPine("IOCore.addRedirect(/system/build.prop)", "REAL",
-                    "no fingerprint for this profile — no redirect installed");
+                    "no fingerprint for this profile — no redirect installed"); noteInnerSkip("/system/build.prop", "no fingerprint");
             return;
         }
         String content = buildPropContent();
@@ -6539,12 +6663,10 @@ public class BActivityThread extends IBActivityThread.Stub {
                                      boolean skipCpufreq) throws Throwable {
         int count = VirtualUserSettings.effectiveCpuCount();
         int minFreq = VirtualUserSettings.effectiveCpuMinFreqKHz();
-        if (count <= 0 || minFreq < 0) {
-            HookAudit.recordPine("IOCore.addRedirect(/sys/devices/system/cpu/cpu*/cpufreq/*)", "REAL",
-                    "no CPU table row for this model — no redirect installed"
-                            + (cpufreqOnly ? " early=true" : ""));
-            return 0;
-        }
+        // Audit fix: custom model generic CPU shape instead
+        // of real files / gate block.
+        if (count <= 0) count = 8;
+        if (minFreq < 0) minFreq = 300000;
         int installed = 0;
         int skipped = 0;
         int failed = 0;
@@ -6564,10 +6686,7 @@ public class BActivityThread extends IBActivityThread.Stub {
         List<String[]> pending = new ArrayList<>();
         for (int cpu = 0; cpu < count; cpu++) {
             int maxFreq = VirtualUserSettings.effectiveCpuMaxFreqKHz(cpu);
-            if (maxFreq < 0) {
-                skipped += cpufreqOnly || skipCpufreq ? 3 : 6;
-                continue;
-            }
+            if (maxFreq < 0) maxFreq = 2000000;
             int curFreq = (maxFreq + minFreq) / 2;
             String[][] allFiles = {
                 {"cpufreq/scaling_cur_freq", String.valueOf(curFreq) + "\n"},

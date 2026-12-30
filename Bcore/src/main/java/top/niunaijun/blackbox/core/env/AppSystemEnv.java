@@ -59,6 +59,12 @@ public class AppSystemEnv {
      * lists (like the GMS packages), so they never show up as launchable
      * apps in CloneLab's UI.
      */
+    /** Patch136 gap4: WebView/Trichrome packages, for the
+     * profile wipe (hidden from installed lists). */
+    public static String[] webViewPackages() {
+        return WEBVIEW_PACKAGES.clone();
+    }
+
     public static boolean isWebViewPackage(String packageName) {
         if (packageName == null) {
             return false;

@@ -163,6 +163,33 @@ public abstract class ClassInvocationStub implements InvocationHandler, IInjectH
                     result = emptyValue(method.getReturnType());
                     return result;
                 }
+                // Patch 136 step 12 (log-only): an identity proxy
+                // method with NO registered hook and NOT on the
+                // fail-closed identity list above is unknown
+                // coverage. Mark interface+method only — never
+                // argument or return values — then still delegate
+                // to the real service exactly as before. This phase
+                // changes no answer; it only makes the uncovered
+                // surface visible in the marker log so a later step
+                // can classify each method before any fail-closed
+                // widening. Object/IInterface/IBinder plumbing
+                // (toString, asBinder, ...) is not identity surface
+                // and is not marked. A registered-but-disabled hook
+                // is known coverage, not unknown, so it is not
+                // marked here either. Patch132Marker is count-gated
+                // per interface+method and never throws.
+                if (methodHook == null
+                        && isIdentityProxy(getClass().getSimpleName())) {
+                    Class<?> declaring = method.getDeclaringClass();
+                    String declaringName = declaring == null
+                            ? "" : declaring.getName();
+                    if (!"java.lang.Object".equals(declaringName)
+                            && !"android.os.IInterface".equals(declaringName)
+                            && !"android.os.IBinder".equals(declaringName)) {
+                        Patch132Marker.mark("Patch136UnknownMethod", "REAL",
+                                declaringName + "." + method.getName());
+                    }
+                }
                 try {
                     result = method.invoke(mBase, args);
                     return result;
@@ -233,6 +260,12 @@ public abstract class ClassInvocationStub implements InvocationHandler, IInjectH
     // connect paths) is deliberately absent so its failure still
     // falls back to the real call and the app keeps working.
     private static final HashSet<String> IDENTITY_METHODS = new HashSet<String>();
+
+    // Patch 136 step 12: proxy classes carrying at least one
+    // identity method above. Derived from IDENTITY_METHODS at the
+    // end of the static block below, never maintained as a second
+    // hand-written list, so the two cannot drift apart.
+    private static final HashSet<String> IDENTITY_PROXIES = new HashSet<String>();
 
     static {
         String[] telephony = {
@@ -386,10 +419,23 @@ public abstract class ClassInvocationStub implements InvocationHandler, IInjectH
         IDENTITY_METHODS.add("ILauncherAppsProxy.getProfiles");
         IDENTITY_METHODS.add("IAccessibilityManagerProxy.getInstalledAccessibilityServiceList");
         IDENTITY_METHODS.add("IAccessibilityManagerProxy.getEnabledAccessibilityServiceList");
+
+        // Patch 136 step 12: derive the identity-proxy set from
+        // the method list itself (prefix before the first dot).
+        for (String entry : IDENTITY_METHODS) {
+            int dot = entry.indexOf('.');
+            if (dot > 0) {
+                IDENTITY_PROXIES.add(entry.substring(0, dot));
+            }
+        }
     }
 
     private static boolean isIdentityMethod(String proxyClass, String methodName) {
         return IDENTITY_METHODS.contains(proxyClass + "." + methodName);
+    }
+
+    private static boolean isIdentityProxy(String proxyClass) {
+        return IDENTITY_PROXIES.contains(proxyClass);
     }
 
     /** Empty answer of the right shape; never the real value. */

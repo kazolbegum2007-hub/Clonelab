@@ -45,55 +45,18 @@ public class BLocationManager extends BlackManager<IBLocationManagerService> {
     }
 
     /**
-     * Patch 131 fail-closed gate. True (serve fake / empty,
-     * never real) when any of these holds:
-     * - the stored pattern is OWN/GLOBAL (fake chosen), or
-     * - the pattern cannot be read at all (UNKNOWN_MODE —
-     *   before this patch getPattern() swallowed the error
-     *   into CLOSE_MODE, and a null service NPE escaped the
-     *   hook into ClassInvocationStub, which retries the REAL
-     *   call: two fail-open paths to the real GPS), or
-     * - a profile location exists (stored point, else the
-     *   profile country's capital) but was never seeded into
-     *   this app (pattern CLOSE with no stored point — the
-     *   seed-gap BlackBoxLoader.seedProfileLocation closes at
-     *   clone start; if it failed or has not run yet, the
-     *   profile still wins over the real GPS).
-     * False (real pass-through, Patch 125 design) only when
-     * the pattern read succeeded as CLOSE and either there is
-     * no profile location, or a stored point exists beside
-     * CLOSE — that pair is the user's explicit per-app OFF
-     * (seedProfileLocation reads it the same way), and this
-     * patch does not override a deliberate OFF.
+     * Patch 136 step 1: clone location gate is always on.
+     * Fake location OFF (CLOSE_MODE), explicit per-app OFF,
+     * missing profile point, or an unreadable pattern must
+     * never delegate to the real GPS, GNSS, or cell service.
+     * Callers serve the resolved fake/profile point when one
+     * exists; otherwise they answer empty/null or swallow the
+     * registration. A map app may wait with no point, but it
+     * does not receive the phone's real position.
      * Never throws.
      */
     public static boolean isFakeLocationEnable() {
-        try {
-            int userId = BActivityThread.getUserId();
-            String pkg = BActivityThread.getAppPackageName();
-            int pattern = get().getPatternOrUnknown(userId, pkg);
-            if (pattern == UNKNOWN_MODE) {
-                Patch131Marker.mark("Location.gate.unknownPattern",
-                        "FAKE", "pattern unreadable, fail closed");
-                return true;
-            }
-            if (pattern != CLOSE_MODE) {
-                return true;
-            }
-            if (profileLocation() == null) {
-                return false;
-            }
-            boolean explicitOff = get().getStoredLocation(userId, pkg) != null;
-            if (!explicitOff) {
-                Patch131Marker.mark("Location.gate.profileSeedGap",
-                        "PROFILE", "profile location, pattern CLOSE, no stored point");
-            }
-            return !explicitOff;
-        } catch (Throwable t) {
-            Patch131Marker.mark("Location.gate.error", "FAKE",
-                    t.getClass().getSimpleName());
-            return true;
-        }
+        return true;
     }
 
     /** Profile point (stored, else capital), or null. Never throws. */

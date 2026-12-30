@@ -364,4 +364,27 @@ public class BAccountManager extends BlackManager<IBAccountManagerService> {
             e.printStackTrace();
         }
     }
+
+    /**
+     * Patch 136 step 10: host-side account wipe for one virtual
+     * user (profile identity change). Explicit userId, not
+     * BActivityThread.getUserId() — the caller is the host profile
+     * screen, which has no clone user. False when the service is
+     * unreachable or refused, so the caller never reports a wipe
+     * that did not happen.
+     */
+    public boolean wipeUserAccountsAsUser(int userId) {
+        try {
+            IBAccountManagerService service = getService();
+            if (service == null) {
+                return false;
+            }
+            return service.wipeUserAccounts(userId);
+        } catch (RemoteException e) {
+            e.printStackTrace();
+        } catch (RuntimeException e) {
+            e.printStackTrace();
+        }
+        return false;
+    }
 }

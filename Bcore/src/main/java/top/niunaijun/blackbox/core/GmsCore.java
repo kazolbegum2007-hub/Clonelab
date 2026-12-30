@@ -38,6 +38,16 @@ public class GmsCore {
         GOOGLE_SERVICE.add("com.google.android.syncadapters.calendar");
     }
 
+    /** Patch136 gap4: every Google app/service package, for
+     * the profile wipe (these are hidden from installed
+     * lists, so the wipe must name them explicitly). */
+    public static String[] googlePackages() {
+        java.util.HashSet<String> all = new java.util.HashSet<>();
+        all.addAll(GOOGLE_APP);
+        all.addAll(GOOGLE_SERVICE);
+        return all.toArray(new String[0]);
+    }
+
     public static boolean isGoogleService(String packageName) {
         return GOOGLE_SERVICE.contains(packageName);
     }

@@ -822,7 +822,8 @@ class LogsActivity : AppCompatActivity() {
             // clone actually gets is decided per app
             // (BLocationManager pattern + stored point, the same
             // state the Fake Location screen edits): CLOSE_MODE
-            // means the clone gets REAL GPS while the display
+            // no longer means real GPS (Patch 136 step 1:
+            // the clone gate is always on; no point = empty)
             // above still shows the profile point, and a stale
             // OWN/GLOBAL point delivers a different point than
             // the one shown. Read-only; built in a temp builder
@@ -845,7 +846,7 @@ class LogsActivity : AppCompatActivity() {
                         if (pattern == BLocationManager.CLOSE_MODE) {
                             offCount++
                             detail.append("WARNING per-app fake location OFF for ").append(pkg)
-                                .append(" (CLOSE_MODE) -> clone gets REAL GPS; the profile point above is NOT delivered to this app\n")
+                                .append(" (CLOSE_MODE) -> gate still ON (Patch136 step1): profile/fake point if resolved, otherwise empty; never REAL GPS/cell\n")
                         } else if (pattern == BLocationManager.OWN_MODE) {
                             ownCount++
                             val own = BLocationManager.get().getLocation(userId, pkg)
@@ -1268,7 +1269,7 @@ class LogsActivity : AppCompatActivity() {
             } else {
                 systemResult.text
             }
-            val text = "=== Patch135 diagnostics export ===\n$identity\n=== PERSONA CHECK ===\n$persona\n\n=== HOOK HEALTH ===\n$hookHealth\n=== HOOK AUDIT ===\n$hookAudit\n\n=== PROFILE FAKE CHECK ===\n$profileFakeCheck\n=== LIVE TRACE ===\n$liveTrace\n\n=== MEMORY ===\n$memory\n\n=== PATCH118 ANR WATCHDOG (extends PATCH117: all-thread stall dumps, waitKind/candidates, cold stages, PSS samples; file patch117-anr.log) ===\n$patch117\n\n=== WEBVIEW RENDERER STATE ===\n$webviewRendererState\n\n=== PATCH119 DATA INVENTORY / MANUAL CLEAN ===\n$patch119Inventory\n\n=== CLONELAB APP LOG ===\n$appLog\n\n=== LOGCAT DIARY (continuous, from app open — survives crashes) ===\n$logcatDiary\n\n=== SYSTEM LOGCAT (this app's UID only — recent ring-buffer tail) ===\n$systemLog\n"
+            val text = "=== Patch136 diagnostics export ===\n$identity\n=== PERSONA CHECK ===\n$persona\n\n=== HOOK HEALTH ===\n$hookHealth\n=== HOOK AUDIT ===\n$hookAudit\n\n=== PROFILE FAKE CHECK ===\n$profileFakeCheck\n=== LIVE TRACE ===\n$liveTrace\n\n=== MEMORY ===\n$memory\n\n=== PATCH118 ANR WATCHDOG (extends PATCH117: all-thread stall dumps, waitKind/candidates, cold stages, PSS samples; file patch117-anr.log) ===\n$patch117\n\n=== WEBVIEW RENDERER STATE ===\n$webviewRendererState\n\n=== PATCH119 DATA INVENTORY / MANUAL CLEAN ===\n$patch119Inventory\n\n=== CLONELAB APP LOG ===\n$appLog\n\n=== LOGCAT DIARY (continuous, from app open — survives crashes) ===\n$logcatDiary\n\n=== SYSTEM LOGCAT (this app's UID only — recent ring-buffer tail) ===\n$systemLog\n"
             runOnUiThread {
                 pendingExportText = text
                 val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {

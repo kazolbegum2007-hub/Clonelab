@@ -14,6 +14,7 @@ import android.widget.TextView
 import androidx.activity.result.contract.ActivityResultContracts
 import top.niunaijun.blackbox.entity.location.BLocation
 import com.clonelab.app.R
+import com.clonelab.app.data.AppsRepository
 import com.clonelab.app.data.FakeLocationRepository
 import com.clonelab.app.data.profile.VirtualProfileStore
 import com.clonelab.app.databinding.ActivityUserProfileBinding
@@ -24,7 +25,11 @@ import com.clonelab.app.view.fake.FollowMyLocationOverlay
 import top.niunaijun.blackbox.BlackBoxCore
 import top.niunaijun.blackbox.app.Patch127Snapshot
 import top.niunaijun.blackbox.app.VirtualUserSettings
+import top.niunaijun.blackbox.core.GmsCore
+import top.niunaijun.blackbox.core.env.AppSystemEnv
+import top.niunaijun.blackbox.core.env.BEnvironment
 import top.niunaijun.blackbox.fake.hook.Patch131Marker
+import java.io.File
 import java.util.TimeZone
 
 /**
@@ -2252,6 +2257,355 @@ class UserProfileActivity : LoadingActivity() {
         // The old default location, so apps still on it can be moved to
         // the new one below. Read before saving, when it is still old.
         val oldSettings = VirtualProfileStore.getSettings(this, currentUserID())
+        // Patch 136 step 10: an identity change must not keep the
+        // old login/data — the clone would present a new persona
+        // with the old account still inside. Confirm first; on
+        // confirm the clones are stopped and this user's app data
+        // and accounts are wiped before the new identity is saved
+        // (confirmIdentityWipe). Cancel saves and wipes nothing.
+        // No identity change: the plain Patch 131 save, untouched.
+        if (identityFieldsChanged(oldSettings, settings)) {
+            confirmIdentityWipe(settings, oldSettings)
+        } else {
+            persistSettings(settings, oldSettings)
+        }
+    }
+
+    /**
+     * Patch 136 step 10: did any persona identity field change?
+     * Identity = every stored field a clone can read as "who this
+     * device/person is": Android/Firebase/GAID/Widevine IDs, MAC,
+     * IMEI/MEID/IMSI, phone, operator, SSID + scan networks, local
+     * IP, device name, the device block (model..serial), the UA
+     * override and the Widevine system/provisioning/certificate/
+     * security level, and the country code (Patch136 gap4:
+     * a country-only change is an identity change -- the
+     * persona's country moves while the old login/data
+     * stays, so it confirms and wipes like any other).
+     * NOT identity, so they save without a wipe:
+     * language/timezone/location (locale), the proxy
+     * (network route), screen, common packages, configured and
+     * the dormant camera/mic values. The fields on screen show
+     * stored values only, so an untouched save compares equal.
+     * Hex-style fields compare case-insensitively and the phone /
+     * scan list are normalized the way save stores them, so
+     * re-typing the same value in another case or spacing is not
+     * a change. A field filled where nothing was stored (or
+     * cleared where a value was stored) IS a change: the
+     * effective identity moves between the derived default and
+     * the stored value.
+     */
+    private fun identityFieldsChanged(
+        old: VirtualProfileStore.Settings,
+        new: VirtualProfileStore.Settings
+    ): Boolean {
+        fun hexChanged(a: String?, b: String?): Boolean =
+            !(a == null && b == null) &&
+                !(a != null && b != null && a.equals(b, ignoreCase = true))
+        if (hexChanged(old.androidId, new.androidId)) return true
+        if (old.firebaseId != new.firebaseId) return true
+        if (hexChanged(old.gaid, new.gaid)) return true
+        if (hexChanged(old.wifiMac, new.wifiMac)) return true
+        if (old.imei != new.imei) return true
+        if (hexChanged(old.meid, new.meid)) return true
+        if (old.imsi != new.imsi) return true
+        if (normalizePhoneNumber(old.phoneNumber ?: "")
+                .ifEmpty { null } != new.phoneNumber) return true
+        if (old.wifiSsid != new.wifiSsid) return true
+        if (hexChanged(old.widevineId, new.widevineId)) return true
+        if (old.systemId != new.systemId) return true
+        if (hexChanged(old.provisioningId, new.provisioningId)) return true
+        if (hexChanged(old.serviceCertificate, new.serviceCertificate)) return true
+        if (hexChanged(old.securityLevel, new.securityLevel)) return true
+        if (old.deviceName != new.deviceName) return true
+        if (old.localIp != new.localIp) return true
+        if (old.operatorName != new.operatorName) return true
+        if (VirtualProfileStore.parseScanSsids(old.scanSsids) !=
+            VirtualProfileStore.parseScanSsids(new.scanSsids)) return true
+        if (old.model != new.model) return true
+        if (old.brand != new.brand) return true
+        if (old.device != new.device) return true
+        if (old.manufacturer != new.manufacturer) return true
+        if (old.productName != new.productName) return true
+        if (old.buildId != new.buildId) return true
+        if (old.fingerprint != new.fingerprint) return true
+        if (old.serial != new.serial) return true
+        if (old.userAgent != new.userAgent) return true
+        // Patch136 gap4: country-only change triggers the
+        // wipe confirm (case/space-insensitive compare).
+        fun country(value: String?): String? =
+            value?.trim()?.uppercase()?.ifEmpty { null }
+        if (country(old.countryCode) != country(new.countryCode)) {
+            return true
+        }
+        return false
+    }
+
+    /**
+     * Patch 136 step 10: warn, then wipe, then save. The dialog
+     * names this profile and its clone count. Cancel (or dismiss)
+     * is a plain no-op: the old profile stays stored, no clone is
+     * stopped, nothing is deleted, the screen stays open with the
+     * edits still in the fields. Confirm runs stop -> wipe ->
+     * persistSettings on a background thread (deleting every
+     * app's data on the UI thread would ANR); the save button is
+     * disabled meanwhile so a second tap cannot start a second
+     * wipe. Any wipe step failing aborts BEFORE the new identity
+     * is saved and says so — data already deleted by then stays
+     * deleted, which the dialog already warned is permanent.
+     */
+    private fun confirmIdentityWipe(
+        settings: VirtualProfileStore.Settings,
+        oldSettings: VirtualProfileStore.Settings
+    ) {
+        val userId = currentUserID()
+        // Patch136 gap4: count includes the hidden GMS /
+        // WebView packages and on-disk orphan data, not
+        // only the visible installed list.
+        val packages = wipePackageSet(userId) ?: emptyList()
+        android.app.AlertDialog.Builder(this)
+            .setTitle(R.string.user_profile_identity_wipe_title)
+            .setMessage(
+                getString(
+                    R.string.user_profile_identity_wipe_message,
+                    userId, packages.size
+                )
+            )
+            .setPositiveButton(R.string.user_profile_identity_wipe_confirm) { _, _ ->
+                wipeThenSave(settings, oldSettings)
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+    }
+
+    /**
+     * Patch136 gap4: every package whose data this user's
+     * wipe must clear -- the visible installed list PLUS
+     * the GMS and WebView/Trichrome packages (hidden from
+     * installed lists, so the old wipe never cleared their
+     * login/cookies) PLUS any package-shaped data dir on
+     * disk for this user (orphan data of an uninstalled
+     * package). Null when the installed list cannot be
+     * read: the wipe then fails closed instead of wiping
+     * a partial set and saving.
+     */
+    private fun wipePackageSet(userId: Int): List<String>? {
+        val packages = sortedSetOf<String>()
+        try {
+            packages.addAll(
+                BlackBoxCore.get()
+                    .getInstalledApplications(0, userId)
+                    .map { it.packageName })
+            for (pkg in GmsCore.googlePackages()) {
+                if (BlackBoxCore.get().isInstalled(pkg, userId)) {
+                    packages.add(pkg)
+                }
+            }
+            for (pkg in AppSystemEnv.webViewPackages()) {
+                if (BlackBoxCore.get().isInstalled(pkg, userId)) {
+                    packages.add(pkg)
+                }
+            }
+        } catch (e: Throwable) {
+            return null
+        }
+        val pkgShape = Regex("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z0-9_]+)+")
+        val roots = listOf(
+            BEnvironment.getUserDir(userId),
+            File(BEnvironment.getVirtualRoot(),
+                "data/user_de/$userId"),
+            File(BEnvironment.getExternalUserDir(userId),
+                "Android/data"),
+            File(BEnvironment.getExternalUserDir(userId),
+                "Android/media"),
+            File(BEnvironment.getExternalUserDir(userId),
+                "Android/obb")
+        )
+        for (root in roots) {
+            val children = try {
+                root.listFiles()
+            } catch (e: Throwable) {
+                null
+            } ?: continue
+            for (child in children) {
+                if (child.isDirectory
+                        && pkgShape.matches(child.name)) {
+                    packages.add(child.name)
+                }
+            }
+        }
+        return packages.toList()
+    }
+
+    /** Any regular file left under dir (symlinks count). */
+    private fun dirHasFile(dir: File, depth: Int = 0): Boolean {
+        if (depth > 64) return true
+        if (!dir.exists()) return false
+        if (!dir.isDirectory) return true
+        val children = dir.listFiles() ?: return true
+        for (child in children) {
+            if (child.isDirectory) {
+                if (dirHasFile(child, depth + 1)) return true
+            } else {
+                return true
+            }
+        }
+        return false
+    }
+
+    /**
+     * Patch136 gap4: verified clear of one package. The
+     * engine clear reports success even when a delete
+     * silently failed (RemoveUserExecutor always returns
+     * 0), so the result is proven on disk: no file left
+     * in private / device-encrypted / external app data,
+     * no hotfix patch, shared folders gone. A package
+     * that is not installed (orphan data) is deleted
+     * directly and verified the same way.
+     */
+    private fun clearAndVerifyPackage(
+        pkg: String, userId: Int, repo: AppsRepository
+    ): Boolean {
+        return try {
+            if (BlackBoxCore.get().isInstalled(pkg, userId)) {
+                BlackBoxCore.get().clearPackage(pkg, userId)
+            } else {
+                BEnvironment.getDataDir(pkg, userId)
+                    .deleteRecursively()
+                BEnvironment.getDeDataDir(pkg, userId)
+                    .deleteRecursively()
+                BEnvironment.getExternalDataDir(pkg, userId)
+                    .deleteRecursively()
+            }
+            if (!repo.deleteSharedAppFolders(pkg, userId)) {
+                return false
+            }
+            !dirHasFile(BEnvironment.getDataDir(pkg, userId)) &&
+                !dirHasFile(
+                    BEnvironment.getDeDataDir(pkg, userId)) &&
+                !dirHasFile(
+                    BEnvironment.getExternalDataDir(pkg, userId)) &&
+                !BEnvironment.getHotfixPatchFile(userId, pkg)
+                    .exists()
+        } catch (e: Throwable) {
+            false
+        }
+    }
+
+    private fun wipeThenSave(
+        settings: VirtualProfileStore.Settings,
+        oldSettings: VirtualProfileStore.Settings
+    ) {
+        val userId = currentUserID()
+        // No Save/Skip/Reset mid-wipe: Skip would finish the
+        // screen with the data wiped but the identity unsaved.
+        viewBinding.saveButton.isEnabled = false
+        viewBinding.skipButton.isEnabled = false
+        viewBinding.resetButton.isEnabled = false
+        Thread {
+            var wiped = false
+            try {
+                // Patch136 gap4: every step is verified, and
+                // any failure aborts BEFORE the new identity
+                // is saved (wiped stays false, the old
+                // profile stays stored, the failure toast
+                // shows). Stop first, then prove nothing of
+                // this user is running (poll the server
+                // count; -1 = call failed, never read as 0):
+                // a running clone holds its data open and
+                // could rewrite login state during the wipe.
+                val stopped = BlackBoxCore.get()
+                    .stopAllPackagesAsUser(userId)
+                var running = -1
+                if (stopped >= 0) {
+                    for (attempt in 0 until 30) {
+                        running = BlackBoxCore.get()
+                            .countRunningPackagesAsUser(userId)
+                        if (running == 0) break
+                        Thread.sleep(100)
+                    }
+                }
+                if (stopped >= 0 && running == 0) {
+                    val packages = wipePackageSet(userId)
+                    var ok = packages != null
+                    if (packages != null) {
+                        val repo = AppsRepository()
+                        for (pkg in packages) {
+                            if (!clearAndVerifyPackage(
+                                    pkg, userId, repo)) {
+                                ok = false
+                            }
+                        }
+                    }
+                    // Nothing may have restarted mid-wipe.
+                    if (ok && BlackBoxCore.get()
+                            .countRunningPackagesAsUser(userId)
+                            != 0) {
+                        ok = false
+                    }
+                    if (ok) {
+                        // This user's prefixed KeyStore keys,
+                        // verified gone afterwards.
+                        try {
+                            val ks = java.security.KeyStore
+                                .getInstance("AndroidKeyStore")
+                            ks.load(null)
+                            val prefix = "cl136:u$userId:"
+                            for (alias in ks.aliases().toList()) {
+                                if (alias.startsWith(prefix)) {
+                                    ks.deleteEntry(alias)
+                                }
+                            }
+                            if (ks.aliases().toList().any {
+                                    it.startsWith(prefix) }) {
+                                ok = false
+                            }
+                        } catch (e: Throwable) {
+                            ok = false
+                        }
+                    }
+                    if (ok) {
+                        // Accounts last, through the binder so
+                        // the :black process drops its
+                        // in-memory copy too; the service
+                        // verifies file+backup gone, and the
+                        // same check runs here on disk.
+                        ok = BlackBoxCore.get()
+                            .wipeUserAccounts(userId)
+                        val accountsFile = BEnvironment
+                            .getAccountsConf(userId)
+                        if (accountsFile.exists() ||
+                                File(accountsFile.path + ".bak")
+                                    .exists()) {
+                            ok = false
+                        }
+                    }
+                    wiped = ok
+                }
+            } catch (e: Throwable) {
+                wiped = false
+            }
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                if (wiped) {
+                    // Only now save the new identity; persistSettings
+                    // re-stops this user's clones after saving, as
+                    // on the plain path (Patch 131).
+                    persistSettings(settings, oldSettings)
+                } else {
+                    viewBinding.saveButton.isEnabled = true
+                    viewBinding.skipButton.isEnabled = true
+                    viewBinding.resetButton.isEnabled = true
+                    toast(R.string.user_profile_identity_wipe_failed)
+                }
+            }
+        }.start()
+    }
+
+    private fun persistSettings(
+        settings: VirtualProfileStore.Settings,
+        oldSettings: VirtualProfileStore.Settings
+    ) {
         if (VirtualProfileStore.saveSettings(this, settings)) {
             val userId = currentUserID()
             // Patch 131, order matters. The prefs commit above
@@ -2310,6 +2664,11 @@ class UserProfileActivity : LoadingActivity() {
             setResult(Activity.RESULT_OK, result)
             finish()
         } else {
+            // Patch 136 step 10: re-enable after a wipe-then-save
+            // whose save failed (harmless on the plain path).
+            viewBinding.saveButton.isEnabled = true
+            viewBinding.skipButton.isEnabled = true
+            viewBinding.resetButton.isEnabled = true
             toast(R.string.user_profile_save_failed)
         }
     }

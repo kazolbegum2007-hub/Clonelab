@@ -67,6 +67,12 @@ interface IBAccountManagerService {
     void registerAccountListener(in String[] accountTypes, String opPackageName, int userId);
     void unregisterAccountListener(in String[] accountTypes, String opPackageName, int userId);
 
+    /* Patch 136 step 10: delete every account of one virtual user
+       (in-memory entry + accounts-<userId>.conf), for the profile
+       identity-change wipe. Appended last so existing transaction
+       codes do not move. Returns false for a negative userId. */
+    boolean wipeUserAccounts(int userId);
+
     /* Check if the package in a user can access an account */
 //    boolean hasAccountAccess(in Account account, String packageName, in UserHandle userHandle);
     /* Crate an intent to request account access for package and a given user id */

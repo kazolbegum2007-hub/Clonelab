@@ -292,12 +292,50 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
      * and its per-user file. Called from BUserManagerService.deleteUser;
      * never called for clear-data (RemoveUserExecutor is per-package and
      * must not touch it — wiping one app must not wipe the user's accounts).
+     * Patch 136 step 10: also called through wipeUserAccounts below for
+     * the profile identity-change wipe (whole user, user-confirmed).
+     * The file delete stays inside the map lock: getUserAccounts
+     * lazy-loads the file under the same lock, so a concurrent reader
+     * can neither resurrect the deleted accounts into the map nor read
+     * a half-deleted state — it sees the old entry or an empty store.
      */
     public void deleteUserAccounts(int userId) {
         synchronized (mUserAccountsMap) {
             mUserAccountsMap.remove(userId);
+            deleteAccountsFile(BEnvironment.getAccountsConf(userId));
         }
-        deleteAccountsFile(BEnvironment.getAccountsConf(userId));
+    }
+
+    /**
+     * Patch 136 step 10: binder entry for deleteUserAccounts, so the
+     * host profile screen wipes accounts in this (:black) process —
+     * calling the service object directly from the host would delete
+     * only the file while this process kept the accounts in memory
+     * and rewrote the file on the next save. The caller stops the
+     * user's clones first; the next getUserAccounts recreates an
+     * empty store for the still-existing user.
+     */
+    @Override
+    public boolean wipeUserAccounts(int userId) {
+        if (userId < 0) {
+            return false;
+        }
+        deleteUserAccounts(userId);
+        // Patch136 gap4: verify, never assume. The in-memory
+        // entry must be gone and the file + AtomicFile
+        // backup must not exist; a surviving file would
+        // resurrect the accounts on the next load, so the
+        // profile save must fail instead of reporting a
+        // wipe that did not land.
+        synchronized (mUserAccountsMap) {
+            if (mUserAccountsMap.containsKey(
+                    Integer.valueOf(userId))) {
+                return false;
+            }
+        }
+        File file = BEnvironment.getAccountsConf(userId);
+        return !file.exists()
+                && !new File(file.getPath() + ".bak").exists();
     }
 
     private void deleteAccountsFile(File file) {

@@ -28,9 +28,18 @@ import top.niunaijun.blackbox.utils.compat.ContextCompat;
  */
 public class SystemProviderStub extends ClassInvocationStub implements BContentProvider {
     private IInterface mBase;
+    // Patch136 gap2: authority this stub wraps, so call()
+    // (which carries no Uri) on media fails closed too.
+    private String mAuthority;
 
     @Override
     public IInterface wrapper(IInterface contentProviderProxy, String appPkg) {
+        return wrapper(contentProviderProxy, appPkg, null);
+    }
+
+    public IInterface wrapper(IInterface contentProviderProxy,
+            String appPkg, String authority) {
+        mAuthority = authority;
         mBase = contentProviderProxy;
         injectHook();
         return (IInterface) getProxyInvocation();
@@ -60,6 +69,16 @@ public class SystemProviderStub extends ClassInvocationStub implements BContentP
     public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
         if ("asBinder".equals(method.getName())) {
             return method.invoke(mBase, args);
+        }
+        // Patch136 gap2: shared-storage guard (query empty,
+        // non-query fail-safe, picker-granted exact Uri
+        // only). This stub is the normal media path; the
+        // other stub covers a media provider already in
+        // mProviderMap at init.
+        Object mediaResult = ContentProviderStub
+                .sharedStorageGuard(method, args, mAuthority);
+        if (mediaResult != ContentProviderStub.SHARED_PASS) {
+            return mediaResult;
         }
         // Per-user Android ID (Patch 6): when the current virtual user
         // has a custom Android ID in its profile, answer settings reads

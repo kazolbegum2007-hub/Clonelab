@@ -53,6 +53,16 @@ import top.niunaijun.blackbox.utils.Slog;
  *    main process already gated the same core hooks, and the
  *    Patch 132 ClassInvocationStub identity fail-closed still
  *    returns empty instead of real values there.
+ *    Patch 136 step 9: not blocking must not mean silent. A
+ *    critical FAILED/SKIPPED in a secondary guest process
+ *    (guest :push/:background/custom-named) records a clear
+ *    Gate.secondaryWarning marker AND a diary WARNING line
+ *    naming every failed key, and the process is explicitly
+ *    NOT killed/stopped — killing :push would break push and
+ *    respawn-loop. Identity in that secondary process is
+ *    then NOT proven fake; the warning says so. Renderer/
+ *    host/:black binds keep the old Gate.skipped marker only
+ *    (their seeded SKIPPED rows are not a guest warning).
  * 2. CRITICAL is narrowed to core identity only (see list).
  *    Every other FAILED key is a warning marker, never a
  *    block. SKIPPED never blocks (unchanged).
@@ -73,6 +83,20 @@ public final class Patch132Gate {
     private static final String TAG = "Patch133Gate";
 
     private static final HashSet<String> CRITICAL = new HashSet<String>();
+
+    /**
+     * Patch 136 step 8: conditional critical keys. FAILED and
+     * missing (never attempted) block exactly like CRITICAL,
+     * but a SKIPPED whose reason says the hooked class/service
+     * is absent in this guest/on this device passes: there is
+     * no such API surface in that guest for a real value to be
+     * served through, and blocking would make every guest that
+     * does not bundle GMS/Firebase (or every start with the
+     * Bluetooth stack off) unopenable — the Patch 132 defect
+     * again. Any other SKIPPED reason blocks.
+     */
+    private static final HashSet<String> CRITICAL_IF_PRESENT =
+            new HashSet<String>();
 
     static {
         // Patch 133: core identity binder proxies only.
@@ -102,23 +126,130 @@ public final class Patch132Gate {
         CRITICAL.add("fake.ScreenMetrics");
         // Build fields: FAILED means real field(s) remain.
         CRITICAL.add("build.BuildFields.apply");
-        // Patch 133: everything Patch 132 also listed here —
-        // IDeviceIdentifiersPolicyProxy, IBluetooth(Manager)Proxy,
-        // ILauncherAppsProxy, IAccessibilityManagerProxy,
-        // ILocaleManagerProxy, IUserManagerProxy,
-        // ContentServiceStub, IClipboardProxy, fakeWidevine/
-        // fakeWlanMac/Gaid/Firebase/FirebaseIid/StatFs,
-        // WebViewUserAgent/ChromiumPackage/Camera/Microphone/
-        // Sensor Pine hooks, Patch111NetworkCallback,
-        // Patch125TelephonyGetter/BatteryRam, SystemFeatures,
-        // AppSetId/FcmToken/FcmTokenLegacy/AnalyticsInstanceId —
-        // is warning-only now. Several of those can be FAILED
-        // in a normal start (service absent on this ROM, class
-        // not bundled in this guest, version gate recorded as
-        // FAILED by an inner site), and blocking on them made
-        // the clone unopenable with no visible reason. Their
-        // identity getters still fail closed via
-        // ClassInvocationStub where listed there.
+
+        // Patch 136 step 8: strict expansion. Every key below
+        // was checked at its recording site: it installs
+        // unconditionally before this gate on a normal phone,
+        // its record is honest (a proxy registration result, or
+        // a Patch 136 step 4 inner-failure-aware result), and
+        // it has no legitimate SKIPPED state on a normal start
+        // except an explicit SDK N/A (isSdkNotApplicable).
+        // The binder services are system_server services that
+        // exist on every normal phone (Diagnostics evidence in
+        // CHANGES_BN: the only absent-service proxies were
+        // IBluetoothProxy/ISystemUpdateProxy/
+        // IContextHubServiceProxy; the other 50 were OK), and
+        // each carries an identity getter that
+        // ClassInvocationStub already fails closed.
+        // Serial (device_identifiers, Android 8+; below that
+        // the SKIPPED reason is "requires Android 8.0" = SDK
+        // N/A, the service does not exist there).
+        CRITICAL.add("proxy.IDeviceIdentifiersPolicyProxy");
+        // User list / profile parent.
+        CRITICAL.add("proxy.IUserManagerProxy");
+        // Sync accounts (content service).
+        CRITICAL.add("proxy.ContentServiceStub");
+        // Host clipboard must never reach a clone.
+        CRITICAL.add("proxy.IClipboardProxy");
+        // Installed-app list via LauncherApps.
+        CRITICAL.add("proxy.ILauncherAppsProxy");
+        // Installed/enabled accessibility service lists.
+        CRITICAL.add("proxy.IAccessibilityManagerProxy");
+        // System locales (locale service, Android 13+; below
+        // that "requires Android 13" = SDK N/A).
+        CRITICAL.add("proxy.ILocaleManagerProxy");
+        // Storage volume list (mount service).
+        CRITICAL.add("proxy.IStorageManagerProxy");
+        // Widevine deviceUniqueId/provisioning/systemId and
+        // WLAN MAC/local IP: framework methods that always
+        // exist, inner Pine failures recorded honestly since
+        // Patch 136 step 4, no SKIPPED path at all.
+        CRITICAL.add("fake.fakeWidevineDeviceId");
+        CRITICAL.add("fake.fakeWlanMac");
+        // Java StatFs totals. SKIPPED only when Os.statvfs is
+        // "not present on this Android version" = SDK N/A.
+        CRITICAL.add("fake.StatFsHook");
+        // System-feature list. SKIPPED here means no feature
+        // method could be hooked — a real failure, so it
+        // blocks; the framework class always exists.
+        CRITICAL.add("fake.SystemFeatures");
+
+        // Patch 136 step 8: conditional expansion (see
+        // CRITICAL_IF_PRESENT). Each of these is SKIPPED in a
+        // normal start whenever the guest does not bundle the
+        // class or the service binder is not registered, so
+        // strict critical would always block normal guests:
+        // GAID/Firebase classes live in the guest dex
+        // (ClassNotFound = SKIPPED "not found in this app"),
+        // and the "bluetooth" binder only exists while the
+        // Bluetooth stack runs (proven SKIPPED "service
+        // absent" on the Diagnostics phone; Patch 126's
+        // public-API Bluetooth hook still covers the adapter
+        // getters). FAILED — class/service present but the
+        // hook did not install — blocks.
+        CRITICAL_IF_PRESENT.add("fake.GaidHook");
+        CRITICAL_IF_PRESENT.add("fake.FirebaseHook");
+        CRITICAL_IF_PRESENT.add("fake.FirebaseIidHook");
+        CRITICAL_IF_PRESENT.add("proxy.IBluetoothManagerProxy");
+        CRITICAL_IF_PRESENT.add("proxy.IBluetoothProxy");
+
+        // Patch 136 step 8: deliberately NOT critical, with
+        // reason (checked at each recording site):
+        // - fake.AppSetIdHook / fake.FcmTokenHook /
+        //   fake.FcmTokenLegacyHook /
+        //   fake.AnalyticsInstanceIdHook: Patch110IdentityHook
+        //   .install() early-returns on sInstalled, so in a
+        //   reused slot process these guest-dex keys keep the
+        //   previous guest's status (stale FAILED would block
+        //   a normal guest; stale SKIPPED would pass an
+        //   unhooked one). FcmTokenLegacyHook also records
+        //   nothing at all when the class is present but
+        //   getToken is absent (missing key on a normal
+        //   guest). They can join CRITICAL_IF_PRESENT only
+        //   after per-bind recording.
+        // - pine.WebViewUserAgentHook.install /
+        //   pine.Patch124ChromiumPackageHook.install /
+        //   pine.CameraCharacteristicsHook.install /
+        //   pine.MicrophoneCharacteristicsHook.install /
+        //   pine.SensorHook.install /
+        //   fake.Patch111NetworkCallbackHook.install /
+        //   fake.Patch125TelephonyGetterHook.install /
+        //   fake.Patch125BatteryRamHook.install: the wrapper
+        //   records OK merely because install() returned;
+        //   inner Pine failures are swallowed inside, so
+        //   FAILED almost never happens and critical would be
+        //   false proof. They need the Patch 136 step 4
+        //   inner-honesty treatment first. (The pre-existing
+        //   fake.Patch126IdentityHook.install entry above has
+        //   the same limit; it is not new here.)
+        // - proxy.IWifiScannerProxy: carries no identity hook
+        //   methods at all, and the wifiscanner binder may be
+        //   absent on some ROMs; scan-result identity already
+        //   rides on proxy.IWifiManagerProxy above.
+        // - fake.fakeStorageManagerStatus: functional
+        //   (isExternalStorageManager), not identity.
+        // - fake.Patch136GetpropExecHook.* (step 13): Java
+        //   getprop exec block, not yet phone-proven; blocking
+        //   bind on it would risk every clone for one channel.
+        //   It can join CRITICAL after a phone run proves the
+        //   7/7 install and non-getprop exec passthrough.
+        // - fake.Patch136GpuRendererHook.* (step 14): Java
+        //   GLES glGetString neutralisation, not yet
+        //   phone-proven; blocking bind on it would risk
+        //   every clone for one identity string. It can join
+        //   CRITICAL after a phone run proves 2/2 install
+        //   and unchanged rendering.
+        // - fake.Patch136KeyStoreAliasHook.* (step 11 partial):
+        //   listing-only filter on final KeyStore methods, not
+        //   yet phone-proven; blocking bind on it would risk
+        //   every clone for a partial isolation gain. It can
+        //   join CRITICAL only with the full prefix step.
+        // - native.NativeIOHook.*: legitimately off when the
+        //   user disables the libc hook for an app.
+        // - fake.DataPath.* / fake.FileSpace.*: dozens of
+        //   per-method keys, several legitimately SKIPPED
+        //   when a method is absent on this Android; the
+        //   group needs its own aggregate key first.
     }
 
     private Patch132Gate() {
@@ -188,18 +319,94 @@ public final class Patch132Gate {
     }
 
     /**
+     * Patch 136 step 9: is this a secondary GUEST process
+     * (guest :push/:background/:remote, or a custom-named
+     * guest process in a BAppClient slot)? Warning-only
+     * classification — it can never make a process killable.
+     * Renderer/WebView infra, host package and the guest main
+     * process are false. "pkg:<suffix>" is definitive guest
+     * secondary naming and returns true before any core-type
+     * lookup, so a lookup error cannot silence a :push
+     * warning; a custom-named process additionally requires
+     * the slot check. Never throws.
+     */
+    static boolean isSecondaryGuestProcess(String packageName,
+            String processName) {
+        try {
+            if (packageName == null || packageName.isEmpty()
+                    || processName == null || processName.isEmpty()
+                    || processName.equals(packageName)) {
+                return false;
+            }
+            if (AppSystemEnv.isWebViewPackage(packageName)
+                    || HookHealth.isSuppressed()) {
+                return false;
+            }
+            try {
+                String hostPkg = BlackBoxCore.getHostPkg();
+                if (hostPkg != null && hostPkg.equals(packageName)) {
+                    return false;
+                }
+            } catch (Throwable ignored) {
+                // Host lookup doubt must not silence a warning.
+            }
+            if (processName.startsWith(packageName + ":")) {
+                return true;
+            }
+            BlackBoxCore core = BlackBoxCore.get();
+            return !core.isMainProcess() && !core.isServerProcess()
+                    && core.isBlackProcess();
+        } catch (Throwable e) {
+            return false;
+        }
+    }
+
+    /**
+     * Patch 136 step 9: record a secondary-process critical
+     * failure loudly — marker (count-gated, detail truncated
+     * by the marker) + Slog + diary line with the FULL failed
+     * list — and do nothing else. No kill, no stopPackage:
+     * the secondary process (e.g. :push) keeps running.
+     * Never throws (marker/diary/Slog are fail-safe).
+     */
+    private static void recordSecondaryWarning(String packageName,
+            String processName, int userId, List<String> criticalFailed) {
+        String names = join(criticalFailed);
+        Patch134Marker.mark("Gate.secondaryWarning", "ERROR",
+                "WARNING secondary NOT-killed pkg=" + packageName
+                        + " process=" + processName
+                        + " critCount=" + criticalFailed.size()
+                        + " failed=" + names);
+        Slog.e(TAG, "Patch136 WARNING secondary process critical hook"
+                + " FAILED/SKIPPED, NOT killed: pkg=" + packageName
+                + " process=" + processName + " failed=" + names);
+        appendDiaryLine("Patch136 WARNING secondary process critical hook"
+                + " FAILED/SKIPPED pkg=" + packageName
+                + " process=" + processName + " user=" + userId
+                + " critCount=" + criticalFailed.size()
+                + " failed=" + names
+                + " — NOT killed/stopped (push/background preserved);"
+                + " identity in this secondary process is NOT proven"
+                + " fake, check HookHealth. Guest main gate unchanged.");
+    }
+
+    /**
      * Patch 134 gate. Returns normally when the clone may start.
      * In the eligible guest MAIN process it blocks (error screen
      * + intentional stop, never returns) when any critical key
      * is FAILED, SKIPPED without an explicit SDK N/A reason,
      * missing entirely (never attempted), or when core result
      * verification (public API readback vs profile) mismatches.
-     * Non-eligible processes: warning markers only, never kill
-     * (Patch 133 rule kept — host/renderer/secondary safety).
+     * Non-eligible processes: warning only, never kill
+     * (Patch 133 rule kept — host/renderer/secondary safety);
+     * a secondary guest process additionally gets the Patch
+     * 136 step 9 marker + diary WARNING (never silent).
      */
     public static void checkOrBlock(String packageName, String processName,
             int userId) {
         boolean eligible = isGateEligible(packageName, processName);
+        boolean secondaryGuest = !eligible
+                && isSecondaryGuestProcess(packageName, processName);
         List<String> criticalFailed = new ArrayList<String>();
         List<String> warningFailed = new ArrayList<String>();
         try {
@@ -210,7 +417,8 @@ public final class Patch132Gate {
                 String status = tab >= 0 ? value.substring(0, tab) : value;
                 String reason = tab >= 0 ? value.substring(tab + 1) : "";
                 if (HookHealth.STATUS_FAILED.equals(status)) {
-                    if (CRITICAL.contains(e.getKey())) {
+                    if (CRITICAL.contains(e.getKey())
+                            || CRITICAL_IF_PRESENT.contains(e.getKey())) {
                         criticalFailed.add(e.getKey());
                     } else {
                         warningFailed.add(e.getKey());
@@ -226,9 +434,23 @@ public final class Patch132Gate {
                     // so nothing real can be served through it)
                     // may pass.
                     criticalFailed.add(e.getKey() + "(SKIPPED)");
+                } else if (HookHealth.STATUS_SKIPPED.equals(status)
+                        && CRITICAL_IF_PRESENT.contains(e.getKey())
+                        && !isAbsentInGuest(reason)) {
+                    // Patch 136 step 8: a conditional key may be
+                    // SKIPPED only when its class/service is
+                    // absent in this guest/on this device. Any
+                    // other skip reason (never attempted, apply
+                    // incomplete, ...) blocks like a strict key.
+                    criticalFailed.add(e.getKey() + "(SKIPPED)");
                 }
             }
             for (String key : CRITICAL) {
+                if (!snap.containsKey(key)) {
+                    criticalFailed.add(key + "(not-attempted)");
+                }
+            }
+            for (String key : CRITICAL_IF_PRESENT) {
                 if (!snap.containsKey(key)) {
                     criticalFailed.add(key + "(not-attempted)");
                 }
@@ -239,6 +461,15 @@ public final class Patch132Gate {
                     "eligible=" + eligible + " "
                             + e.getClass().getSimpleName());
             if (!eligible) {
+                if (secondaryGuest) {
+                    // Patch 136 step 9: a gate error in :push is
+                    // a warning, never a kill, never silent.
+                    List<String> gateError = new ArrayList<String>();
+                    gateError.add("gate-error:"
+                            + e.getClass().getSimpleName());
+                    recordSecondaryWarning(packageName, processName,
+                            userId, gateError);
+                }
                 return;
             }
             criticalFailed.add("gate-error:" + e.getClass().getSimpleName());
@@ -252,12 +483,24 @@ public final class Patch132Gate {
         }
         if (!eligible) {
             if (!criticalFailed.isEmpty()) {
-                Patch134Marker.mark("Gate.skipped", "ERROR",
-                        "pkg=" + packageName + " process=" + processName
-                                + " not-guest-main critCount="
-                                + criticalFailed.size()
-                                + " failed=" + join(criticalFailed));
+                if (secondaryGuest) {
+                    // Patch 136 step 9: critical hook FAILED/
+                    // SKIPPED in a secondary guest process
+                    // (:push etc.) — clear warning marker +
+                    // diary, explicitly NOT killed/stopped
+                    // (killing would break push/background).
+                    recordSecondaryWarning(packageName, processName,
+                            userId, criticalFailed);
+                } else {
+                    Patch134Marker.mark("Gate.skipped", "ERROR",
+                            "pkg=" + packageName + " process=" + processName
+                                    + " not-guest-main critCount="
+                                    + criticalFailed.size()
+                                    + " failed=" + join(criticalFailed));
+                }
             }
+            // Secondary/host/renderer: return normally, the
+            // process keeps running. No kill on this path.
             return;
         }
         if (criticalFailed.isEmpty()) {
@@ -317,12 +560,31 @@ public final class Patch132Gate {
 
     /** Explicit SDK N/A only: the hooked thing does not exist
      *  on this Android version, so no real value can be served
-     *  through it. Any other SKIPPED reason blocks. */
+     *  through it. Any other SKIPPED reason blocks. The last
+     *  two phrases are the exact wordings the recording sites
+     *  use (HookManager version gates: "requires Android 13";
+     *  StatFs: "not present on this Android version"). */
     private static boolean isSdkNotApplicable(String reason) {
         if (reason == null) return false;
         return reason.contains("NA_SDK")
                 || reason.contains("N/A SDK")
-                || reason.contains("absent on this Android");
+                || reason.contains("absent on this Android")
+                || reason.contains("requires Android")
+                || reason.contains("not present on this Android");
+    }
+
+    /** Patch 136 step 8: conditional-key absence only — the
+     *  exact wordings the GAID/Firebase install sites use for
+     *  a class the guest does not bundle ("not found in this
+     *  app") and ClassInvocationStub uses for an unregistered
+     *  service binder ("service absent on this device"). The
+     *  seeded "not attempted yet" default matches neither and
+     *  blocks, as it must. */
+    private static boolean isAbsentInGuest(String reason) {
+        if (reason == null) return false;
+        return reason.contains("not found in this app")
+                || reason.contains("not bundled in this app")
+                || reason.contains("service absent on this device");
     }
 
     /** Patch 134 result verification (Claude design point 3):

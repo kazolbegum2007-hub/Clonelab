@@ -144,7 +144,9 @@ public class IOCore {
                     || path.startsWith("system/")
                     || path.startsWith("vendor/")
                     || path.startsWith("product/")
-                    || path.startsWith("odm/");
+                    || path.startsWith("odm/")
+                    || path.startsWith("blackbox/")
+                    || path.contains("/blackbox/");
         }
         return false;
     }
@@ -207,50 +209,950 @@ public class IOCore {
         sBlackTree.add(path);
     }
 
+    // ------------------------------------------------------------------
+    // Patch136 gap3: blackbox scope. Before, ANY path under
+    // the exact host blackbox root passed through -- another
+    // virtual user's data, another app's data in the same
+    // user, system/accounts-*.conf, and .. escapes such as
+    // <root>/data/user/0/<own>/../../1/<other> (boundary
+    // prefix matched, the OS resolved the ..). A redirect
+    // result could escape the same way
+    // (/data/data/<own>/../<other>, /sdcard/Android/data/
+    // <other>). Now every path is lexically canonicalised
+    // first (dot/dot-dot/double-slash collapse, relative
+    // against user.dir), a canonical path under the virtual
+    // or external blackbox root (or its /data/data and
+    // /sdcard aliases) passes ONLY in this process's own
+    // user/app scope, and a redirect result is scope-checked
+    // again. Out-of-scope answers a sink inside the own
+    // data dir (nonexistent; stat/open fail ENOENT, list is
+    // empty, delete/mkdir touch only the sink), never the
+    // real other-scope file. Own scope: own (and scoped
+    // Xposed-module) data/de/external-app dirs, own-user
+    // external storage except Android/data|obb|media of
+    // other packages, own fake_* files, own profile
+    // snapshot, own proc cmdline, own hotfix, the two cache
+    // jars, and any package's base/split apk + lib (code,
+    // world-readable on a real phone; module loading needs
+    // it) -- never another package's package.conf or data.
+    // Before the guest identity exists (own package null,
+    // framework-only startup) the old pass-through stays:
+    // guest code does not run yet, and blocking there
+    // could break bind. Limit: lexical canonicalisation
+    // does not resolve a symlink inside own scope pointing
+    // out; File.getCanonicalPath() on such a link returns
+    // the real target string, and opening THAT string is
+    // scope-blocked, but opening through the link itself
+    // is not -- closing that needs per-open realpath
+    // checks on the IO hot path (race-prone), dropped as
+    // unsafe for launch/call.
+    // ------------------------------------------------------------------
+
+    private static volatile String[] sScopeRoots;
+    private static volatile Set<String> sScopeExtraPkgs =
+            java.util.Collections.emptySet();
+
+    /** Scoped Xposed-module packages sharing this scope. */
+    static void setScopeExtraPkgs(Set<String> pkgs) {
+        sScopeExtraPkgs = pkgs == null
+                ? java.util.Collections.<String>emptySet()
+                : new HashSet<String>(pkgs);
+    }
+
+    private static String[] scopeRoots() {
+        String[] roots = sScopeRoots;
+        if (roots != null) {
+            return roots;
+        }
+        synchronized (IOCore.class) {
+            if (sScopeRoots != null) {
+                return sScopeRoots;
+            }
+            java.util.List<String> list =
+                    new java.util.ArrayList<String>();
+            try {
+                String virtual = BEnvironment.getVirtualRoot()
+                        .getAbsolutePath();
+                list.add(virtual);
+                if (virtual.startsWith("/data/user/")) {
+                    int slash = virtual.indexOf('/',
+                            "/data/user/".length());
+                    if (slash > 0) {
+                        list.add("/data/data"
+                                + virtual.substring(slash));
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+            try {
+                String external = BEnvironment
+                        .getExternalVirtualRoot()
+                        .getAbsolutePath();
+                if (!list.contains(external)) {
+                    list.add(external);
+                }
+                // /sdcard alias of /storage/emulated/<n>/...
+                if (external.startsWith("/storage/emulated/")) {
+                    int slash = external.indexOf('/',
+                            "/storage/emulated/".length());
+                    if (slash > 0) {
+                        list.add("/sdcard"
+                                + external.substring(slash));
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+            sScopeRoots = list.toArray(new String[0]);
+            return sScopeRoots;
+        }
+    }
+
+    private static String ownPackage() {
+        try {
+            return BActivityThread.getAppPackageName();
+        } catch (Throwable e) {
+            return null;
+        }
+    }
+
+    private static String blockedSink(String ownPkg, int userId) {
+        try {
+            return BEnvironment.getDataDir(ownPkg, userId)
+                    .getAbsolutePath() + "/.patch136-blocked";
+        } catch (Throwable e) {
+            return "/data/local/tmp/.patch136-blocked";
+        }
+    }
+
+    /**
+     * Scope verdict for one canonical absolute path:
+     * null = not under a blackbox root (normal rules
+     * decide), TRUE = own scope, FALSE = other scope.
+     */
+    private static Boolean blackboxScopeVerdict(
+            String canonical, String ownPkg, int userId) {
+        String[] roots = scopeRoots();
+        for (int i = 0; i < roots.length; i++) {
+            String root = roots[i];
+            String rel = null;
+            if (canonical.equals(root)) {
+                rel = "";
+            } else if (canonical.startsWith(root + "/")) {
+                rel = canonical.substring(root.length() + 1);
+            }
+            if (rel == null) {
+                continue;
+            }
+            // External root is the one whose rel tree starts
+            // with storage/ (or the internal fallback under
+            // the virtual root: external/storage/...).
+            boolean external = rel.equals("storage")
+                    || rel.startsWith("storage/");
+            if (rel.equals("external")
+                    || rel.startsWith("external/")) {
+                rel = rel.length() == "external".length()
+                        ? "" : rel.substring("external/".length());
+                external = true;
+                if (rel.isEmpty()) {
+                    return Boolean.TRUE;
+                }
+            }
+            return Boolean.valueOf(isOwnScopeRel(
+                    rel, external, ownPkg, userId));
+        }
+        return null;
+    }
+
+    private static boolean isScopePkg(String pkg, String ownPkg) {
+        return pkg != null && (pkg.equals(ownPkg)
+                || sScopeExtraPkgs.contains(pkg));
+    }
+
+    static boolean isOwnScopeRel(String rel, boolean external,
+            String ownPkg, int userId) {
+        if (rel == null) {
+            return false;
+        }
+        if (rel.isEmpty()) {
+            return true;
+        }
+        String[] seg = rel.split("/");
+        String uid = String.valueOf(userId);
+        if (external) {
+            // storage/emulated/<uid>/... only.
+            if (seg.length < 3 || !"storage".equals(seg[0])
+                    || !"emulated".equals(seg[1])
+                    || !uid.equals(seg[2])) {
+                return false;
+            }
+            if (seg.length == 3) {
+                return true;
+            }
+            if ("Android".equals(seg[3]) && seg.length >= 5
+                    && ("data".equals(seg[4])
+                            || "obb".equals(seg[4])
+                            || "media".equals(seg[4]))) {
+                if (seg.length == 5) {
+                    // Listing other packages' names: no.
+                    return false;
+                }
+                return isScopePkg(seg[5], ownPkg);
+            }
+            return true;
+        }
+        if ("data".equals(seg[0])) {
+            if (seg.length == 1) {
+                return true;
+            }
+            if ("user".equals(seg[1])
+                    || "user_de".equals(seg[1])) {
+                if (seg.length == 2) {
+                    return true;
+                }
+                if (!uid.equals(seg[2])) {
+                    return false;
+                }
+                if (seg.length == 3) {
+                    return true;
+                }
+                if (isScopePkg(seg[3], ownPkg)) {
+                    return true;
+                }
+                // Own-user fake identity files live directly
+                // in the user dir: fake_* single segment.
+                return "user".equals(seg[1])
+                        && seg.length == 4
+                        && seg[3].startsWith("fake_");
+            }
+            if ("app".equals(seg[1])) {
+                if (seg.length < 3) {
+                    return false;
+                }
+                if (isScopePkg(seg[2], ownPkg)) {
+                    return true;
+                }
+                // Other packages: code only (apk + lib),
+                // never package.conf or other files.
+                if (seg.length == 4
+                        && ("base.apk".equals(seg[3])
+                                || (seg[3].startsWith("split")
+                                        && seg[3].endsWith(
+                                                ".apk")))) {
+                    return true;
+                }
+                return seg.length >= 4
+                        && "lib".equals(seg[3]);
+            }
+            return false;
+        }
+        if ("system".equals(seg[0])) {
+            return seg.length == 2 && seg[1].equals(
+                    "profile-snapshot-" + uid + ".txt");
+        }
+        if ("cache".equals(seg[0])) {
+            return seg.length == 2
+                    && ("junit.apk".equals(seg[1])
+                            || "empty.apk".equals(seg[1]));
+        }
+        if ("proc".equals(seg[0])) {
+            int bpid;
+            try {
+                bpid = BActivityThread.getAppPid();
+            } catch (Throwable e) {
+                bpid = -1;
+            }
+            return seg.length == 3
+                    && seg[1].equals(String.valueOf(bpid))
+                    && "cmdline".equals(seg[2]);
+        }
+        if ("hotfix".equals(seg[0])) {
+            if (seg.length < 2
+                    || !seg[1].equals("u" + uid)) {
+                return false;
+            }
+            if (seg.length == 2) {
+                return true;
+            }
+            return seg.length >= 3
+                    && (seg[2].equals(ownPkg + ".dex")
+                            || seg[2].equals(ownPkg + "_odex"));
+        }
+        return false;
+    }
+
+    // ------------------------------------------------------------------
+    // Patch136 gap3 (alias roots): the scope check above only
+    // sees the canonical spelling. The same file is reachable
+    // through alias roots that never spell the blackbox root:
+    // /proc/self/root/<blackbox>/..., /proc/self/cwd/../<other>,
+    // /storage/self/primary/Android/data/<other>,
+    // /mnt/user/0/emulated/0/..., /mnt/runtime/default/...,
+    // /data/media/0/..., /mnt/expand/<uuid>/..., another
+    // Android user's /storage/emulated/10 or /data/user/10,
+    // the host's own files beside blackbox
+    // (/data/user/0/<host>/shared_prefs), and a real other
+    // package's /data/data/<other>. resolveAliasRoot rewrites
+    // every known alias root to the canonical spelling the
+    // scope check + redirect rules already decide, or to the
+    // sink when the alias names another user / package /
+    // volume outright. It runs in a loop with the scope check
+    // (an alias can land on another alias), before the rule
+    // match and again on the redirect result. Native mirror:
+    // IO.cpp resolveAliasRoot -- keep the two in step.
+    // Limit: /proc/self/fd/<n> and a symlink inside own scope
+    // are capabilities the guest already holds; lexical
+    // rewriting cannot (and does not) revoke them.
+    // ------------------------------------------------------------------
+
+    private static int hostUserId() {
+        try {
+            return BlackBoxCore.getHostUserId();
+        } catch (Throwable e) {
+            return 0;
+        }
+    }
+
+    private static String hostPackage() {
+        try {
+            return BlackBoxCore.getHostPkg();
+        } catch (Throwable e) {
+            return null;
+        }
+    }
+
+    private static boolean isDigits(String value) {
+        if (value == null || value.isEmpty()) {
+            return false;
+        }
+        for (int i = 0; i < value.length(); i++) {
+            if (!Character.isDigit(value.charAt(i))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** Join seg[from..] as "/a/b", or "" when empty. */
+    private static String joinSeg(String[] seg, int from) {
+        StringBuilder out = new StringBuilder();
+        for (int i = from; i < seg.length; i++) {
+            out.append('/').append(seg[i]);
+        }
+        return out.toString();
+    }
+
+    private static String virtualRootPath() {
+        try {
+            return BEnvironment.getVirtualRoot()
+                    .getAbsolutePath();
+        } catch (Throwable e) {
+            return null;
+        }
+    }
+
+
+    /**
+     * Alias-aware canonicalisation: walk segments, expanding
+     * a known alias root the moment the stack spells it, so
+     * a following ".." pops the EXPANDED path -- lexical
+     * collapse first would turn /proc/self/cwd/../../<other>
+     * into /proc/<other> and lose the escape. Returns the
+     * sink for another process's cwd. Null = cannot decide
+     * (no user.dir for a relative path).
+     */
+
+    private static boolean needsAliasWalk(String path) {
+        return needsNormalise(path)
+                || path.startsWith("/proc/")
+                || path.startsWith("/sdcard")
+                || path.startsWith("/storage/")
+                || path.startsWith("/mnt/")
+                || path.startsWith("/data/media")
+                || path.startsWith("/data/data");
+    }
+
+    private static String canonicaliseAliasAware(String path,
+            String ownPkg, int userId) {
+        String candidate = path;
+        if (!candidate.startsWith("/")) {
+            String dir = System.getProperty("user.dir");
+            if (dir == null || dir.isEmpty()) {
+                return null;
+            }
+            candidate = dir + "/" + candidate;
+        }
+        java.util.List<String> stack =
+                new java.util.ArrayList<String>();
+        for (String part : candidate.split("/")) {
+            if (part.isEmpty() || ".".equals(part)) {
+                continue;
+            }
+            if ("..".equals(part)) {
+                if (!stack.isEmpty()) {
+                    stack.remove(stack.size() - 1);
+                }
+                continue;
+            }
+            stack.add(part);
+            String expanded = expandAliasStack(stack, ownPkg,
+                    userId);
+            if (expanded != null) {
+                if (expanded.equals(
+                        blockedSink(ownPkg, userId))) {
+                    return expanded;
+                }
+                stack.clear();
+                for (String seg : expanded.split("/")) {
+                    if (!seg.isEmpty()) {
+                        stack.add(seg);
+                    }
+                }
+            }
+        }
+        StringBuilder out = new StringBuilder();
+        for (String part : stack) {
+            out.append('/').append(part);
+        }
+        return out.length() == 0 ? "/" : out.toString();
+    }
+
+    /** Expanded path when the stack exactly spells an alias root. */
+    private static String expandAliasStack(
+            java.util.List<String> st, String ownPkg,
+            int userId) {
+        int host = hostUserId();
+        String emulated = "/storage/emulated/" + host;
+        int n = st.size();
+        if (n == 1 && "sdcard".equals(st.get(0))) {
+            return emulated;
+        }
+        if (n == 2 && "mnt".equals(st.get(0))
+                && "sdcard".equals(st.get(1))) {
+            return emulated;
+        }
+        if (n == 2 && "data".equals(st.get(0))
+                && "data".equals(st.get(1))) {
+            return "/data/user/" + host;
+        }
+        if (n == 3 && "storage".equals(st.get(0))
+                && "self".equals(st.get(1))
+                && "primary".equals(st.get(2))) {
+            return emulated;
+        }
+        if (n == 2 && "storage".equals(st.get(0))
+                && "sdcard0".equals(st.get(1))) {
+            return emulated;
+        }
+        if (n == 3 && "storage".equals(st.get(0))
+                && "emulated".equals(st.get(1))
+                && "legacy".equals(st.get(2))) {
+            return emulated;
+        }
+        if (n == 3 && "data".equals(st.get(0))
+                && "media".equals(st.get(1))
+                && st.get(2).equals(String.valueOf(host))) {
+            return emulated;
+        }
+        if (n == 4 && "mnt".equals(st.get(0))
+                && "expand".equals(st.get(1))
+                && "user".equals(st.get(3))) {
+            return "/data/user";
+        }
+        if (n == 4 && "mnt".equals(st.get(0))
+                && "expand".equals(st.get(1))
+                && "media".equals(st.get(3))) {
+            return "/data/media";
+        }
+        if (n >= 4 && "mnt".equals(st.get(0))
+                && ("user".equals(st.get(1))
+                        || "user_de".equals(st.get(1))
+                        || "pass_through".equals(st.get(1))
+                        || "androidwritable".equals(st.get(1)))
+                && st.get(2).equals(String.valueOf(host))) {
+            if (n == 5 && "emulated".equals(st.get(3))
+                    && st.get(4).equals(String.valueOf(host))) {
+                return emulated;
+            }
+            if (n == 5 && "self".equals(st.get(3))
+                    && "primary".equals(st.get(4))) {
+                return emulated;
+            }
+            if (n == 4 && "primary".equals(st.get(3))) {
+                return emulated;
+            }
+        }
+        if (n >= 4 && "mnt".equals(st.get(0))
+                && "runtime".equals(st.get(1))) {
+            if (n == 5 && "emulated".equals(st.get(3))
+                    && st.get(4).equals(String.valueOf(host))) {
+                return emulated;
+            }
+            if (n == 5 && "self".equals(st.get(3))
+                    && "primary".equals(st.get(4))) {
+                return emulated;
+            }
+            if (n == 4 && "sdcard".equals(st.get(3))) {
+                return emulated;
+            }
+        }
+        if ("proc".equals(st.get(0))
+                && (n == 3 || n == 5)) {
+            boolean self = "self".equals(st.get(1))
+                    || "thread-self".equals(st.get(1));
+            boolean pid = isDigits(st.get(1));
+            if (!self && !pid) {
+                return null;
+            }
+            String leaf = null;
+            if (n == 3) {
+                leaf = st.get(2);
+            } else if ("task".equals(st.get(2))
+                    && isDigits(st.get(3))) {
+                leaf = st.get(4);
+            }
+            if ("root".equals(leaf)) {
+                return "/";
+            }
+            if ("cwd".equals(leaf)) {
+                boolean mine = self || st.get(1).equals(
+                        String.valueOf(Process.myPid()));
+                String dir = System.getProperty("user.dir");
+                if (!mine || dir == null || dir.isEmpty()) {
+                    return blockedSink(ownPkg, userId);
+                }
+                return dir;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * One alias-root rewrite step. Returns null = no alias
+     * (canonical spelling stands), the sink = other scope
+     * outright, otherwise the rewritten absolute path (the
+     * caller re-canonicalises and re-checks scope).
+     */
+    private static String resolveAliasRoot(String canonical,
+            String ownPkg, int userId) {
+        String sink = blockedSink(ownPkg, userId);
+        String[] seg = canonical.substring(1).split("/");
+        if (seg.length == 1 && seg[0].isEmpty()) {
+            return null;
+        }
+        int host = hostUserId();
+        String emulated = "/storage/emulated/" + host;
+        // /proc/<self|thread-self|pid>[/task/<tid>]/(root|cwd)
+        if ("proc".equals(seg[0]) && seg.length >= 3) {
+            int i = 1;
+            boolean self = "self".equals(seg[i])
+                    || "thread-self".equals(seg[i]);
+            boolean pid = isDigits(seg[i]);
+            if (self || pid) {
+                boolean mine = self || seg[i].equals(
+                        String.valueOf(Process.myPid()));
+                i++;
+                if (i + 1 < seg.length
+                        && "task".equals(seg[i])
+                        && isDigits(seg[i + 1])) {
+                    i += 2;
+                }
+                if (i < seg.length && "root".equals(seg[i])) {
+                    String rest = joinSeg(seg, i + 1);
+                    return rest.isEmpty() ? "/" : rest;
+                }
+                if (i < seg.length && "cwd".equals(seg[i])) {
+                    if (!mine) {
+                        // Another process's cwd can point
+                        // anywhere; never guess it.
+                        return sink;
+                    }
+                    String dir = System.getProperty("user.dir");
+                    if (dir == null || dir.isEmpty()) {
+                        return sink;
+                    }
+                    return dir + joinSeg(seg, i + 1);
+                }
+            }
+            return null;
+        }
+        // Shared-storage aliases of the host user's primary.
+        if (("sdcard".equals(seg[0]) && seg.length >= 1)
+                || ("mnt".equals(seg[0]) && seg.length >= 2
+                        && "sdcard".equals(seg[1]))) {
+            int from = "sdcard".equals(seg[0]) ? 1 : 2;
+            return emulated + joinSeg(seg, from);
+        }
+        if ("storage".equals(seg[0])) {
+            if (seg.length == 1) {
+                return sink;
+            }
+            if ("self".equals(seg[1])) {
+                if (seg.length >= 3
+                        && "primary".equals(seg[2])) {
+                    return emulated + joinSeg(seg, 3);
+                }
+                return sink;
+            }
+            if ("sdcard0".equals(seg[1])) {
+                return emulated + joinSeg(seg, 2);
+            }
+            if ("emulated".equals(seg[1])) {
+                if (seg.length == 2) {
+                    return sink;
+                }
+                if ("legacy".equals(seg[2])) {
+                    return emulated + joinSeg(seg, 3);
+                }
+                if (isDigits(seg[2])
+                        && !seg[2].equals(
+                                String.valueOf(host))) {
+                    return sink;
+                }
+                return null;
+            }
+            // Removable volume: only the own package's
+            // Android/{data,obb,media} may pass; the rest
+            // of a real card is not the clone's storage.
+            if (seg.length >= 5 && "Android".equals(seg[2])
+                    && ("data".equals(seg[3])
+                            || "obb".equals(seg[3])
+                            || "media".equals(seg[3]))
+                    && isScopePkg(seg[4], ownPkg)) {
+                return null;
+            }
+            return sink;
+        }
+        if ("mnt".equals(seg[0]) && seg.length >= 2) {
+            if ("media_rw".equals(seg[1])) {
+                return sink;
+            }
+            if ("user".equals(seg[1])
+                    || "user_de".equals(seg[1])
+                    || "pass_through".equals(seg[1])
+                    || "androidwritable".equals(seg[1])) {
+                if (seg.length < 3 || !isDigits(seg[2])
+                        || !seg[2].equals(
+                                String.valueOf(host))) {
+                    return sink;
+                }
+                if (seg.length >= 5
+                        && "emulated".equals(seg[3])) {
+                    return seg[4].equals(String.valueOf(host))
+                            ? emulated + joinSeg(seg, 5)
+                            : sink;
+                }
+                if (seg.length >= 5 && "self".equals(seg[3])
+                        && "primary".equals(seg[4])) {
+                    return emulated + joinSeg(seg, 5);
+                }
+                if (seg.length >= 4
+                        && "primary".equals(seg[3])) {
+                    return emulated + joinSeg(seg, 4);
+                }
+                return sink;
+            }
+            if ("runtime".equals(seg[1])) {
+                // /mnt/runtime/<view>/emulated/<n>/...
+                if (seg.length >= 5
+                        && "emulated".equals(seg[3])) {
+                    return seg[4].equals(String.valueOf(host))
+                            ? emulated + joinSeg(seg, 5)
+                            : sink;
+                }
+                if (seg.length >= 5 && "self".equals(seg[3])
+                        && "primary".equals(seg[4])) {
+                    return emulated + joinSeg(seg, 5);
+                }
+                if (seg.length >= 4
+                        && "sdcard".equals(seg[3])) {
+                    return emulated + joinSeg(seg, 4);
+                }
+                return sink;
+            }
+            if ("expand".equals(seg[1]) && seg.length >= 4) {
+                // Adopted storage: .../user/<n>/<pkg>/... is
+                // /data/user/<n>/<pkg>, .../media/<n>/... is
+                // shared storage of user <n>.
+                if ("user".equals(seg[3]) && seg.length >= 6) {
+                    return "/data/user/" + seg[4] + "/" + seg[5]
+                            + joinSeg(seg, 6);
+                }
+                if ("media".equals(seg[3]) && seg.length >= 5) {
+                    return "/data/media/" + seg[4]
+                            + joinSeg(seg, 5);
+                }
+                return sink;
+            }
+            return null;
+        }
+        if ("data".equals(seg[0])) {
+            String virtual = virtualRootPath();
+            if (seg.length == 1) {
+                return virtual == null ? sink
+                        : virtual + "/data";
+            }
+            if ("media".equals(seg[1])) {
+                if (seg.length >= 3 && isDigits(seg[2])) {
+                    return seg[2].equals(String.valueOf(host))
+                            ? emulated + joinSeg(seg, 3)
+                            : sink;
+                }
+                if (seg.length >= 4 && "obb".equals(seg[2])) {
+                    return isScopePkg(seg[3], ownPkg)
+                            ? null : sink;
+                }
+                return sink;
+            }
+            if ("user".equals(seg[1])
+                    || "user_de".equals(seg[1])) {
+                boolean de = "user_de".equals(seg[1]);
+                if (seg.length == 2) {
+                    return virtual == null ? sink
+                            : virtual + "/data/" + seg[1];
+                }
+                if (!isDigits(seg[2]) || !seg[2].equals(
+                        String.valueOf(host))) {
+                    return sink;
+                }
+                if (seg.length == 3) {
+                    return virtual == null ? sink
+                            : virtual + "/data/" + seg[1] + "/"
+                                    + userId;
+                }
+                if (seg[3].equals(ownPkg)) {
+                    return null;
+                }
+                if (isScopePkg(seg[3], ownPkg)
+                        && virtual != null) {
+                    // Scoped module: real spelling maps to
+                    // its virtual data dir, never the real
+                    // package dir.
+                    return virtual + "/data/" + seg[1] + "/"
+                            + userId + "/" + seg[3]
+                            + joinSeg(seg, 4);
+                }
+                // Host package beside blackbox, and every
+                // real other package: sink. (The blackbox
+                // subtree itself was scope-checked before
+                // this alias step and never reaches here.)
+                return sink;
+            }
+            if ("data".equals(seg[1])) {
+                if (seg.length == 2) {
+                    return virtual == null ? sink
+                            : virtual + "/data/user/" + userId;
+                }
+                if (seg[2].equals(ownPkg)) {
+                    return null;
+                }
+                if (isScopePkg(seg[2], ownPkg)
+                        && virtual != null) {
+                    return virtual + "/data/user/" + userId
+                            + "/" + seg[2] + joinSeg(seg, 3);
+                }
+                return sink;
+            }
+            if ("app".equals(seg[1]) && seg.length == 3
+                    && isScopePkg(seg[2], ownPkg)) {
+                // Exact own app dir (the rule key carries a
+                // trailing slash for the sibling guard).
+                return virtual == null ? sink
+                        : virtual + "/data/app/" + seg[2];
+            }
+            return null;
+        }
+        return null;
+    }
+
+    /**
+     * Scope + alias decision for one canonical absolute
+     * path. Returns the path to use when it is decided
+     * (own scope canonical, or the sink), or null when no
+     * scope/alias rule decides and the redirect rules (or
+     * pass-through) still have to run on {@code holder[0]},
+     * which this may have rewritten through an alias.
+     */
+    private static String scopeAliasDecision(String canonical,
+            String ownPkg, int userId, String[] holder) {
+        String current = canonical;
+        for (int step = 0; step < 6; step++) {
+            Boolean verdict = blackboxScopeVerdict(
+                    current, ownPkg, userId);
+            if (verdict != null) {
+                holder[0] = current;
+                return verdict.booleanValue() ? current
+                        : blockedSink(ownPkg, userId);
+            }
+            String resolved = resolveAliasRoot(
+                    current, ownPkg, userId);
+            if (resolved == null) {
+                holder[0] = current;
+                return null;
+            }
+            if (resolved.equals(blockedSink(ownPkg, userId))) {
+                holder[0] = current;
+                Patch126Marker.mark("BlackboxScope.blocked",
+                        "EMPTY", "alias root user=" + userId);
+                return resolved;
+            }
+            String normalised = canonicaliseAliasAware(
+                    resolved, ownPkg, userId);
+            current = normalised == null ? resolved
+                    : normalised;
+        }
+        holder[0] = current;
+        return blockedSink(ownPkg, userId);
+    }
+
+    /**
+     * Canonicalise, scope-check, then redirect. Shared by
+     * both redirectPath spellings; ruleMap null = the
+     * installed redirect map.
+     */
+    private String redirectCanonical(String path,
+            Map<String, String> ruleMap) {
+        String ownPkg = ownPackage();
+        int userId = BActivityThread.getUserId();
+        String canonical = path;
+        boolean relative = !path.startsWith("/");
+        if (relative && ownPkg != null) {
+            // Patch136 gap3: EVERY relative Java path is
+            // resolved against user.dir for the scope/rule
+            // decision, not only the spellings that look
+            // sensitive -- "Android/data/<other>/x" from an
+            // external-storage cwd, or "1/<other>/x" from
+            // data/user, escaped before. A relative path
+            // that decides nothing keeps its original
+            // spelling below.
+            String normalised = canonicaliseAliasAware(
+                    path, ownPkg, userId);
+            if (normalised == null) {
+                if (path.equals("..")
+                        || path.startsWith("../")
+                        || path.contains("/../")
+                        || path.endsWith("/..")) {
+                    return blockedSink(ownPkg, userId);
+                }
+                return path;
+            }
+            canonical = normalised;
+        } else if (ownPkg != null && needsAliasWalk(path)) {
+            // Hot path: a plain absolute path with no alias
+            // root and no dot segment is already canonical;
+            // only alias/dot spellings pay the walk.
+            String normalised = canonicaliseAliasAware(
+                    path, ownPkg, userId);
+            if (normalised != null) {
+                canonical = normalised;
+            }
+        } else if (needsNormalise(path)) {
+            String normalised = normaliseForMatch(path);
+            if (normalised != null) {
+                canonical = normalised;
+            }
+        }
+        if (ownPkg != null && canonical.startsWith("/")) {
+            String[] holder = new String[]{canonical};
+            String decided = scopeAliasDecision(
+                    canonical, ownPkg, userId, holder);
+            canonical = holder[0];
+            if (decided != null) {
+                if (!decided.equals(canonical)) {
+                    Patch126Marker.mark(
+                            "BlackboxScope.blocked", "EMPTY",
+                            "user=" + userId);
+                }
+                return decided;
+            }
+        }
+        String key = mTrieTree.searchBoundary(canonical);
+        if (!TextUtils.isEmpty(key)
+                && boundaryMatch(key, canonical)) {
+            String target = ruleMap == null
+                    ? mRedirectMap.get(key) : ruleMap.get(key);
+            if (target == null) {
+                return path;
+            }
+            String result = target
+                    + canonical.substring(key.length());
+            if (!result.equals(canonical)
+                    && needsNormalise(result)) {
+                String normalised = normaliseForMatch(result);
+                if (normalised != null) {
+                    result = normalised;
+                }
+            }
+            if (ownPkg != null) {
+                String[] holder = new String[]{result};
+                String decided = scopeAliasDecision(
+                        result, ownPkg, userId, holder);
+                if (decided != null) {
+                    return decided;
+                }
+                result = holder[0];
+            }
+            if (!canonical.equals(path)) {
+                Patch126Marker.mark("PathNorm.redirected",
+                        "PROFILE", "prefix after normalise");
+            }
+            return result;
+        }
+        // No rule: an alias-rewritten absolute path stands
+        // (it names the same file canonically); a plain
+        // relative path that decided nothing keeps its
+        // original spelling and cwd semantics.
+        if (!relative && !canonical.equals(path)) {
+            return canonical;
+        }
+        return path;
+    }
+
+    /**
+     * Patch136 gap3: Os.*at relative path. A relative path
+     * in libcore Os resolves against the real cwd (or the
+     * dirfd), not user.dir, so resolve it against
+     * /proc/self/cwd (AT_FDCWD) or /proc/self/fd/<dirfd>
+     * first, then run the same scope/alias/rule decision.
+     * An unresolvable base (deleted dir) with a .. escape
+     * fails closed to the sink; a plain child of a held
+     * dirfd keeps its original spelling.
+     */
+    public String redirectPathAt(int dirfd, String path) {
+        if (TextUtils.isEmpty(path) || path.startsWith("/")) {
+            return redirectPath(path);
+        }
+        String ownPkg = ownPackage();
+        if (ownPkg == null) {
+            return path;
+        }
+        int userId = BActivityThread.getUserId();
+        String base = null;
+        try {
+            String link = dirfd == -100 ? "/proc/self/cwd"
+                    : "/proc/self/fd/" + dirfd;
+            String canonical = new File(link)
+                    .getCanonicalPath();
+            if (canonical != null && canonical.startsWith("/")
+                    && !canonical.endsWith(" (deleted)")) {
+                base = canonical;
+            }
+        } catch (Throwable ignored) {
+        }
+        if (base == null) {
+            if (path.equals("..") || path.startsWith("../")
+                    || path.contains("/../")
+                    || path.endsWith("/..")) {
+                return blockedSink(ownPkg, userId);
+            }
+            return path;
+        }
+        return redirectPath(base + "/" + path);
+    }
+
     public String redirectPath(String path) {
         if (TextUtils.isEmpty(path))
             return path;
-        if (path.contains("/blackbox/")) {
-            return path;
-        }
-        // Blacklisted paths (Pictures) fall through to the normal
-        // redirect rules below instead of passing through: the
-        // native layer has no black rule and redirects Pictures
-        // per-user via the /sdcard rule, so Java must do the same.
-        // Passing through would let Java readers in a clone see
-        // the host's real Pictures while native readers see
-        // per-user Pictures. (Patch 21, S5-D4.)
-
-        //Search the key from TrieTree
-        String key = mTrieTree.searchBoundary(path);
-        if (!TextUtils.isEmpty(key) && boundaryMatch(key, path)) {
-            // Prefix only, never every occurrence.
-            return Objects.requireNonNull(mRedirectMap.get(key))
-                    + path.substring(key.length());
-        }
-        // Patch 126 item 1.14: spelling variants of a
-        // redirected path used to miss every rule and reach
-        // the real file. Match the normalised spelling; no
-        // match keeps the original path untouched. The fast
-        // check keeps ordinary paths allocation free.
-        if (!needsNormalise(path)) {
-            return path;
-        }
-        String normalised = normaliseForMatch(path);
-        if (normalised != null && !normalised.equals(path)
-                && !normalised.contains("/blackbox/")) {
-            String normKey = mTrieTree.searchBoundary(normalised);
-            if (!TextUtils.isEmpty(normKey)
-                    && boundaryMatch(normKey, normalised)) {
-                Patch126Marker.mark("PathNorm.redirected",
-                        "PROFILE", "prefix after normalise");
-                return Objects.requireNonNull(
-                        mRedirectMap.get(normKey))
-                        + normalised.substring(normKey.length());
-            }
-        }
-
-        return path;
+        return redirectCanonical(path, null);
     }
 
     public File redirectPath(File path) {
@@ -263,33 +1165,7 @@ public class IOCore {
     public String redirectPath(String path, Map<String, String> rule) {
         if (TextUtils.isEmpty(path))
             return path;
-
-        //Search the key from TrieTree
-        String key = mTrieTree.searchBoundary(path);
-        if (!TextUtils.isEmpty(key) && boundaryMatch(key, path)) {
-            String target = rule.get(key);
-            if (target != null) {
-                return target + path.substring(key.length());
-            }
-            return path;
-        }
-        if (!needsNormalise(path)) {
-            return path;
-        }
-        String normalised = normaliseForMatch(path);
-        if (normalised != null && !normalised.equals(path)) {
-            String normKey = mTrieTree.searchBoundary(normalised);
-            if (!TextUtils.isEmpty(normKey)
-                    && boundaryMatch(normKey, normalised)
-                    && rule.get(normKey) != null) {
-                Patch126Marker.mark("PathNorm.redirected",
-                        "PROFILE", "rule prefix after normalise");
-                return rule.get(normKey)
-                        + normalised.substring(normKey.length());
-            }
-        }
-
-        return path;
+        return redirectCanonical(path, rule);
     }
 
     public File redirectPath(File path, Map<String, String> rule) {
@@ -402,6 +1278,106 @@ public class IOCore {
         for (String s : blackRule) {
             get().addBlackRedirect(s);
         }
+        // Patch136 gap3: publish the own scope to Java and
+        // native before enableIO installs the hooks, so the
+        // first guest IO is already scope-checked. Scoped
+        // Xposed modules (vcam) share the scope for their
+        // data/prefs; a module query failure leaves them
+        // out (their prefs blocked fail-safe, launch/call
+        // untouched) and is marked, never silent.
+        //
+        // Patch136 scope-publish fail-closed: the publish
+        // itself is NOT fail-safe to skip. Before, a throw
+        // here (or native silently leaving the scope unset
+        // on an empty required field) only marked
+        // BlackboxScope.fallback/REAL, enableIO still ran,
+        // the health record below still wrote OK, and the
+        // clone launched with native IO scope-unchecked --
+        // other clones' data reachable by native path. Now
+        // a false return or any throw records the critical
+        // fake.IOCore.enableRedirect key FAILED (the record
+        // below must not overwrite it with OK), so
+        // Patch132Gate blocks the guest-main launch before
+        // makeApplication with its error screen + marker.
+        // Secondary guest processes keep the Patch 133
+        // warning-only rule there (marker + diary, not
+        // killed); the main clone does not launch.
+        boolean scopePublished = false;
+        String scopeFailure = null;
+        try {
+            int userId = BActivityThread.getUserId();
+            Set<String> extra = new HashSet<String>();
+            try {
+                for (top.niunaijun.blackbox.entity.pm
+                        .InstalledModule module
+                        : BlackBoxCore.get()
+                                .getInstalledXPModules()) {
+                    if (module != null && module.enable
+                            && module.packageName != null
+                            && top.niunaijun.blackbox.fake
+                                    .frameworks.BXposedManager
+                                    .get().isModuleScoped(
+                                            module.packageName,
+                                            userId, packageName)) {
+                        extra.add(module.packageName);
+                    }
+                }
+            } catch (Throwable e) {
+                Patch126Marker.mark("BlackboxScope.fallback",
+                        "EMPTY", "module scope query failed: "
+                                + e.getClass().getSimpleName());
+            }
+            setScopeExtraPkgs(extra);
+            scopePublished = NativeCore.setIOScope(
+                    BEnvironment.getVirtualRoot()
+                            .getAbsolutePath(),
+                    BEnvironment.getExternalVirtualRoot()
+                            .getAbsolutePath(),
+                    userId, packageName,
+                    extra.toArray(new String[0]),
+                    blockedSink(packageName, userId),
+                    BActivityThread.getAppPid(),
+                    hostUserId(), hostPackage());
+            if (scopePublished) {
+                Patch126Marker.mark("BlackboxScope.served",
+                        "PROFILE", "user=" + userId
+                                + " extraPkgs=" + extra.size());
+            } else {
+                scopeFailure = "native setIOScope returned false";
+            }
+        } catch (Throwable e) {
+            // Includes UnsatisfiedLinkError (mismatched .so
+            // without the boolean setIOScope) and any
+            // BEnvironment/userId failure before the call.
+            scopeFailure = e.getClass().getSimpleName();
+        }
+        if (!scopePublished) {
+            // Fail closed: no scoped-module extras stay
+            // published on the Java side either (a reused
+            // slot must not keep the previous guest's), mark
+            // it, and fail the gate-critical key. enableIO
+            // below still installs the redirect rules/hooks
+            // the gate and secondary-warning path rely on,
+            // but no guest-main code runs: the gate stops
+            // the clone before makeApplication.
+            try {
+                setScopeExtraPkgs(null);
+            } catch (Throwable ignored) {
+            }
+            Patch126Marker.mark("BlackboxScope.blocked",
+                    "EMPTY", "scope publish failed, gate blocks"
+                            + " launch: " + scopeFailure);
+            try {
+                top.niunaijun.blackbox.app.HookHealth.record(
+                        "fake.IOCore.enableRedirect",
+                        top.niunaijun.blackbox.app.HookHealth
+                                .STATUS_FAILED,
+                        "native IO scope publish failed ("
+                                + scopeFailure + "); clone must"
+                                + " not launch scope-unchecked");
+            } catch (Throwable ignored) {
+            }
+        }
         NativeCore.enableIO();
         // Patch 134: this critical key previously recorded only
         // FAILED, never OK, so the gate could not distinguish
@@ -414,7 +1390,10 @@ public class IOCore {
                     top.niunaijun.blackbox.app.HookHealth.STATUS_FAILED)) {
                 // Patch 134 audit fix: a core-rules failure already
                 // recorded FAILED must not be overwritten by OK
-                // just because some rules were built.
+                // just because some rules were built. Patch136:
+                // a native scope-publish failure recorded FAILED
+                // above is kept the same way, so the gate sees
+                // it and blocks the launch.
             } else if (rule.isEmpty()) {
                 top.niunaijun.blackbox.app.HookHealth.record(
                         "fake.IOCore.enableRedirect",

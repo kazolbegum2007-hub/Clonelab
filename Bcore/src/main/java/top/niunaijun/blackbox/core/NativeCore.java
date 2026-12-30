@@ -39,6 +39,30 @@ public class NativeCore {
     public static native void addIORule(String targetPath, String relocatePath);
 
     /**
+     * Patch136 gap3: publish this guest process's blackbox
+     * scope to the native IO redirect (IO::setScope), so
+     * native open/stat/... canonicalise and scope-check
+     * exactly like IOCore.redirectPath. Called from
+     * IOCore.enableRedirect before enableIO.
+     *
+     * Patch136 scope-publish fail-closed: returns true only
+     * when the native scope is actually set (virtual root,
+     * own package and blocked sink all present and copied).
+     * False (or a throw, e.g. UnsatisfiedLinkError on a
+     * mismatched .so) means native IO would run WITHOUT the
+     * scope check, so the caller records the critical
+     * fake.IOCore.enableRedirect key FAILED and the launch
+     * gate blocks the clone instead of launching it
+     * fail-open. Never throws from native code itself: a
+     * JNI extraction failure clears the scope and returns
+     * false.
+     */
+    public static native boolean setIOScope(String virtualRoot,
+            String externalRoot, int userId, String ownPackage,
+            String[] extraPackages, String blockedSink,
+            int appPid, int hostUserId, String hostPackage);
+
+    /**
      * 是否对已加载的 so 做 libc GOT hook（NativeIOHook）。
      * 反作弊类应用可能扫描被改写的 GOT 表项，可在 bindApplication 阶段按包名关掉。
      */
