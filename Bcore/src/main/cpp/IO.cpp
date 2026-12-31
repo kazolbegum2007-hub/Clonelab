@@ -737,6 +737,41 @@ static int resolveAliasRoot(const std::string &canonical,
             if (seg[3] == g_ownPackage) {
                 return 0;
             }
+            // Patch 162: WebView data/cache/prefs under the
+            // host data dir with this clone's own suffix
+            // rewrite into the virtual data dir (Java mirror:
+            // IOCore.resolveAliasRoot). Other uid/package
+            // suffixes still sink; user_de no exemption.
+            if (seg[1] == "user" && seg[3] == g_hostPackage
+                    && !g_virtualRoot.empty()) {
+                std::string own = uid + ":" + g_ownPackage + ":";
+                if (seg.size() >= 5
+                        && seg[4].rfind("app_webview_" + own, 0)
+                                == 0) {
+                    out = g_virtualRoot + "/data/user/" + uid
+                            + "/" + g_ownPackage
+                            + joinSeg(seg, 4);
+                    return 2;
+                }
+                if (seg.size() >= 6 && seg[4] == "cache"
+                        && seg[5].rfind("webview_" + own, 0)
+                                == 0) {
+                    out = g_virtualRoot + "/data/user/" + uid
+                            + "/" + g_ownPackage
+                            + joinSeg(seg, 4);
+                    return 2;
+                }
+                if (seg.size() >= 6
+                        && seg[4] == "shared_prefs"
+                        && (seg[5] == "WebViewChromiumPrefs.xml"
+                                || seg[5]
+                                        == "WebViewChromiumPrefs.xml.bak")) {
+                    out = g_virtualRoot + "/data/user/" + uid
+                            + "/" + g_ownPackage
+                            + joinSeg(seg, 4);
+                    return 2;
+                }
+            }
             if (isScopePkg(seg[3])) {
                 out = g_virtualRoot + "/data/" + seg[1] + "/"
                         + uid + "/" + seg[3] + joinSeg(seg, 4);

@@ -200,6 +200,85 @@ public class FileUtils {
         return deleteDir(new File(dir));
     }
 
+    /**
+     * Patch 162: delete this clone's legacy WebView folders
+     * from the HOST data dir (app_webview_&lt;uid&gt;:&lt;pkg&gt;:* and
+     * cache/webview_&lt;uid&gt;:&lt;pkg&gt;:*). Pre-162 Chromium wrote
+     * there; the native patcher only rewrites JUMP_SLOT/
+     * GLOB_DAT relocations, so an ABS64/packed-relocation
+     * path could still read the old Cookies after the
+     * virtual redirect. Strict prefix match on direct
+     * children only, canonical-parent guard, package name
+     * validated; the host's own folders and the virtual
+     * clone data are never touched. Returns folders removed.
+     * Never throws.
+     */
+    public static int deleteLegacyHostWebViewDirs(File hostDataDir,
+            int userId, String packageName) {
+        int removed = 0;
+        try {
+            if (hostDataDir == null || userId < 0
+                    || packageName == null || packageName.isEmpty()
+                    || packageName.contains("/")
+                    || packageName.contains(":")
+                    || packageName.contains("..")) {
+                return 0;
+            }
+            String suffix = userId + ":" + packageName + ":";
+            removed += deletePrefixedChildren(hostDataDir,
+                    "app_webview_" + suffix);
+            removed += deletePrefixedChildren(
+                    new File(hostDataDir, "cache"),
+                    "webview_" + suffix);
+        } catch (Throwable ignored) {
+        }
+        return removed;
+    }
+
+    private static int deletePrefixedChildren(File parent,
+            String prefix) {
+        int removed = 0;
+        try {
+            if (parent == null || !parent.isDirectory()
+                    || isSymlink(parent)) {
+                return 0;
+            }
+            String parentCanonical = parent.getCanonicalPath();
+            String[] children = parent.list();
+            if (children == null) {
+                return 0;
+            }
+            for (String name : children) {
+                if (name == null || !name.startsWith(prefix)
+                        || name.contains("/")) {
+                    continue;
+                }
+                File child = new File(parent, name);
+                // Canonical-parent guard: the child must sit
+                // directly under the expected parent (a
+                // symlink child is deleted as a link only by
+                // deleteDir, never descended into).
+                File childParent = child.getCanonicalFile()
+                        .getParentFile();
+                if (childParent == null
+                        || !parentCanonical.equals(
+                                childParent.getCanonicalPath())) {
+                    // Symlink to elsewhere: delete the link
+                    // itself, never its target.
+                    if (isSymlink(child) && child.delete()) {
+                        removed++;
+                    }
+                    continue;
+                }
+                if (deleteDir(child) > 0 && !child.exists()) {
+                    removed++;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return removed;
+    }
+
     public static void writeToFile(InputStream dataIns, File target) throws IOException {
         final int BUFFER = 1024;
         BufferedOutputStream bos = new BufferedOutputStream(new FileOutputStream(target));

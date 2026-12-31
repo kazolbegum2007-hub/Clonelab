@@ -8,6 +8,8 @@ import java.util.List;
 import top.niunaijun.blackbox.core.system.ServiceManager;
 import top.niunaijun.blackbox.core.system.user.BUserInfo;
 import top.niunaijun.blackbox.core.system.user.IBUserManagerService;
+import top.niunaijun.blackbox.fake.hook.Patch132Marker;
+import top.niunaijun.blackbox.utils.Slog;
 
 /**
  * Created by Milk on 4/28/21.
@@ -47,10 +49,25 @@ public class BUserManager extends BlackManager<IBUserManagerService> {
     }
 
     public List<BUserInfo> getUsers() {
+        // Patch 162: getService() returns null when the :black
+        // server binder is dead/absent; only RemoteException
+        // was caught, so the host NPE-crashed. Guard + marker
+        // so an empty list is visibly "server dead", not
+        // "no users/clones".
+        IBUserManagerService service = getService();
+        if (service == null) {
+            Slog.e("BUserManager", "Patch162 getUsers: server service null");
+            Patch132Marker.mark("Patch162ServerDead", "ERROR",
+                    "BUserManager.getUsers service null");
+            return Collections.emptyList();
+        }
         try {
-            return getService().getUsers();
+            List<BUserInfo> users = service.getUsers();
+            return users == null ? Collections.<BUserInfo>emptyList() : users;
         } catch (RemoteException e) {
-            e.printStackTrace();
+            Slog.e("BUserManager", "Patch162 getUsers failed", e);
+            Patch132Marker.mark("Patch162ServerDead", "ERROR",
+                    "BUserManager.getUsers " + e);
         }
         return Collections.emptyList();
     }

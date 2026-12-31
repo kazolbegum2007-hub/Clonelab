@@ -4767,3 +4767,10 @@ answerReceivers in identity/getter/hook-exception paths, empty Bundle not null, 
 
 ## Patch 161 — host open fix (Patch160 regression)
 Disabled-hook unknown classification only in guest process; :black server delegates known methods as pre-160 (MethodHook.isEnable()=isBlackProcess, server hooks disabled by design). Settings load-failure catch log-only, clone record files kept (no deleteDir). answerReceivers only IInterface args, silent NoSuchMethod.
+
+## Patch 162 — server fail-closed guest-only + WebView redirect + legacy cleanup + hook-fail block
+ধাপ ১: identity fail-closed ও unknown-method classification শুধু guest process-এ; :black server trusted বলে delegate করে (getVolumeList external fallback, getRunningAppProcesses খালি-list slot-0, getRecentTasks task-wipe সারল)। Server return scrub: getRunningAppProcesses/getServices-এর uid/pkgList/clientPackage virtual মান। getUsers/getInstalledApplications(+Packages) null-service guard + Patch162ServerDead marker। getUsingBPidL null-list-এ slot দেয় না, synchronizeTasks খালি উত্তরে task মোছে না।
+ধাপ ২: WebView data/cache/prefs (app_webview_<uid>:<pkg>:<proc>, cache/webview_..., WebViewChromiumPrefs.xml+.bak) host folder থেকে clone-এর virtual data-তে redirect, Java (IOCore) + native (IO.cpp) একই নিয়ম; অন্য uid/package sink, user_de ছাড় নেই। Guest bind-এ virtual folder pre-create।
+ধাপ ৩: পুরনো host WebView folder (strict uid+package prefix) clone/user delete, clear-data, Manual Clean ও server-side process-start sweep-এ মোছা হয়; virtual cookie অক্ষত।
+ধাপ ৪: guest-এ identity proxy hook fail হলে fail-closed empty (functional getter + exact lifecycle ব্যতিক্রম); অচেনা teardown prefix (remove/stop/cancel/...) আর delegate নয়।
+প্রতিটা ধাপে independent audit (ধাপ ৪ দুইবার FAIL→fix, final audit-এ bind-sweep blocking ধরা পড়ে server-side সরানো হয়েছে)। Static check মাত্র — compile/phone proof বাকি, zip দেওয়া হয়নি।

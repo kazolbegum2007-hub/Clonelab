@@ -260,8 +260,10 @@ public class ActiveServices {
                 BlackBoxCore.getContext().getSystemService(Context.ACTIVITY_SERVICE);
         List<ActivityManager.RunningServiceInfo> runningServices = manager.getRunningServices(Integer.MAX_VALUE);
         Map<Integer, ActivityManager.RunningServiceInfo> serviceInfoMap = new HashMap<>();
-        for (ActivityManager.RunningServiceInfo runningService : runningServices) {
-            serviceInfoMap.put(runningService.pid, runningService);
+        if (runningServices != null) {
+            for (ActivityManager.RunningServiceInfo runningService : runningServices) {
+                serviceInfoMap.put(runningService.pid, runningService);
+            }
         }
 
         RunningServiceInfo info = new RunningServiceInfo();
@@ -272,8 +274,16 @@ public class ActiveServices {
                 continue;
             ActivityManager.RunningServiceInfo runningServiceInfo = serviceInfoMap.get(processRecord.pid);
             if (runningServiceInfo != null) {
+                // Patch 162: real AM object returned to the
+                // guest; scrub real uid/clientPackage to the
+                // virtual values (uid = buid/appId as in
+                // ApplicationInfo.uid; client = caller package,
+                // never the host package).
                 runningServiceInfo.process = processRecord.processName;
                 runningServiceInfo.service = new ComponentName(serviceInfo.packageName, serviceInfo.name);
+                runningServiceInfo.uid = processRecord.buid;
+                runningServiceInfo.clientPackage = callerPackage;
+                runningServiceInfo.clientLabel = 0;
                 info.mRunningServiceInfoList.add(runningServiceInfo);
             }
         }

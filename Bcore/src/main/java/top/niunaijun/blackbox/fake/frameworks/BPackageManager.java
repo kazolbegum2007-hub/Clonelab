@@ -20,6 +20,8 @@ import top.niunaijun.blackbox.core.system.pm.IBPackageManagerService;
 import top.niunaijun.blackbox.entity.pm.InstallOption;
 import top.niunaijun.blackbox.entity.pm.InstallResult;
 import top.niunaijun.blackbox.entity.pm.InstalledPackage;
+import top.niunaijun.blackbox.fake.hook.Patch132Marker;
+import top.niunaijun.blackbox.utils.Slog;
 
 /**
  * Created by Milk on 4/14/21.
@@ -271,19 +273,51 @@ public class BPackageManager extends BlackManager<IBPackageManagerService> {
     }
 
     public List<ApplicationInfo> getInstalledApplications(int flags, int userId) {
+        // Patch 162: null-service guard + marker (see
+        // BUserManager.getUsers). An empty list here must be
+        // visibly "server dead", not "clones deleted".
+        IBPackageManagerService service = getService();
+        if (service == null) {
+            Slog.e("BPackageManager",
+                    "Patch162 getInstalledApplications: server service null");
+            Patch132Marker.mark("Patch162ServerDead", "ERROR",
+                    "BPackageManager.getInstalledApplications service null");
+            return Collections.emptyList();
+        }
         try {
-            return getService().getInstalledApplications(flags, userId);
+            List<ApplicationInfo> apps =
+                    service.getInstalledApplications(flags, userId);
+            return apps == null
+                    ? Collections.<ApplicationInfo>emptyList() : apps;
         } catch (RemoteException e) {
-            e.printStackTrace();
+            Slog.e("BPackageManager",
+                    "Patch162 getInstalledApplications failed", e);
+            Patch132Marker.mark("Patch162ServerDead", "ERROR",
+                    "BPackageManager.getInstalledApplications " + e);
         }
         return Collections.emptyList();
     }
 
     public List<PackageInfo> getInstalledPackages(int flags, int userId) {
+        // Patch 162: same null-service guard as above.
+        IBPackageManagerService service = getService();
+        if (service == null) {
+            Slog.e("BPackageManager",
+                    "Patch162 getInstalledPackages: server service null");
+            Patch132Marker.mark("Patch162ServerDead", "ERROR",
+                    "BPackageManager.getInstalledPackages service null");
+            return Collections.emptyList();
+        }
         try {
-            return getService().getInstalledPackages(flags, userId);
+            List<PackageInfo> pkgs =
+                    service.getInstalledPackages(flags, userId);
+            return pkgs == null
+                    ? Collections.<PackageInfo>emptyList() : pkgs;
         } catch (RemoteException e) {
-            e.printStackTrace();
+            Slog.e("BPackageManager",
+                    "Patch162 getInstalledPackages failed", e);
+            Patch132Marker.mark("Patch162ServerDead", "ERROR",
+                    "BPackageManager.getInstalledPackages " + e);
         }
         return Collections.emptyList();
     }

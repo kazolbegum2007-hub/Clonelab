@@ -801,6 +801,42 @@ public class BActivityThread extends IBActivityThread.Stub {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             WebView.setDataDirectorySuffix(getUserId() + ":" + packageName + ":" + processName);
         }
+        // Patch 162: WebView data/cache/prefs paths under the
+        // host data dir rewrite into this clone's virtual data
+        // dir (IOCore/IO.cpp resolveAliasRoot). Pre-create the
+        // virtual folders here, in the guest process before
+        // any WebView use, so Chromium's parent-by-parent
+        // mkdir cannot fail on the sunk host parent
+        // (webview_data.lock ENOTDIR, Diagnostics #26).
+        try {
+            String webViewSuffix = getUserId() + ":" + packageName
+                    + ":" + processName;
+            File virtualDataDir = BEnvironment.getDataDir(
+                    packageName, getUserId());
+            File webViewDir = new File(virtualDataDir,
+                    "app_webview_" + webViewSuffix);
+            File webViewCacheDir = new File(virtualDataDir,
+                    "cache/webview_" + webViewSuffix);
+            File sharedPrefsDir = new File(virtualDataDir,
+                    "shared_prefs");
+            webViewDir.mkdirs();
+            webViewCacheDir.mkdirs();
+            sharedPrefsDir.mkdirs();
+            if (!webViewDir.isDirectory()
+                    || !webViewCacheDir.isDirectory()
+                    || !sharedPrefsDir.isDirectory()) {
+                Slog.e(TAG, "Patch162 WebView folder pre-create"
+                        + " incomplete pkg=" + packageName);
+            }
+            // Patch 162: legacy host-dir WebView sweep runs
+            // server-side in BProcessManagerService before
+            // bind, NOT here: in the guest the IO redirect is
+            // already active, so a host-path delete would be
+            // rewritten into the virtual folder and wipe the
+            // live WebView data instead of the legacy folder.
+        } catch (Throwable t) {
+            Slog.e(TAG, "Patch162 WebView folder pre-create failed", t);
+        }
 
         VirtualRuntime.setupRuntime(processName, applicationInfo);
 

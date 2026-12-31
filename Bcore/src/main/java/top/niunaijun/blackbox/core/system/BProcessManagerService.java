@@ -68,6 +68,27 @@ public class BProcessManagerService implements ISystemService {
         ApplicationInfo info = BPackageManagerService.get().getApplicationInfo(packageName, 0, userId);
         if (info == null)
             return null;
+        // Patch 162: sweep this clone's legacy host-dir
+        // WebView folders server-side before guest bind, so a
+        // pre-162 deleted clone re-cloned under the same
+        // uid+package cannot resurrect old Cookies through an
+        // unhooked relocation path. Server-side only: in the
+        // guest the IO redirect would rewrite the host path
+        // into the virtual folder and wipe live WebView data.
+        // Idempotent; strict uid+package prefix.
+        try {
+            File hostDataDir = BlackBoxCore.getContext()
+                    .getFilesDir().getParentFile();
+            int legacyRemoved = FileUtils
+                    .deleteLegacyHostWebViewDirs(
+                            hostDataDir, userId, packageName);
+            if (legacyRemoved > 0) {
+                Slog.w(TAG, "Patch162 legacy host WebView dirs"
+                        + " removed=" + legacyRemoved
+                        + " pkg=" + packageName);
+            }
+        } catch (Throwable ignored) {
+        }
         ProcessRecord app;
         int buid = BUserHandle.getUid(userId, BPackageManagerService.get().getAppId(packageName));
         synchronized (mProcessLock) {
@@ -120,6 +141,12 @@ public class BProcessManagerService implements ISystemService {
     private int getUsingBPidL() {
         ActivityManager manager = (ActivityManager) BlackBoxCore.getContext().getSystemService(Context.ACTIVITY_SERVICE);
         List<ActivityManager.RunningAppProcessInfo> runningAppProcesses = manager.getRunningAppProcesses();
+        // Patch 162: null list must not read as "all slots
+        // free" (that handed out slot 0 over a running :p0).
+        // Fail closed: no slot.
+        if (runningAppProcesses == null) {
+            return -1;
+        }
         Set<Integer> usingPs = new HashSet<>();
         for (ActivityManager.RunningAppProcessInfo runningAppProcess : runningAppProcesses) {
             int i = parseBPid(runningAppProcess.processName);

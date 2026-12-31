@@ -152,11 +152,34 @@ public abstract class ClassInvocationStub implements InvocationHandler, IInjectH
         Object result = null;
         Throwable error = null;
         try {
+            // Patch 162: fail-closed branches below run only in
+            // the guest process. The :black server is the host's
+            // own trusted process (hooks disabled by design,
+            // MethodHook.isEnable()=isBlackProcess) and depends
+            // on real answers: getVolumeList (empty answer made
+            // the server external root fall back internal while
+            // the guest used /storage/emulated, so user delete
+            // missed external data), getRunningAppProcesses
+            // (empty list made getUsingBPidL always return slot
+            // 0, so a second process could land on a running
+            // :p0), getRecentTasks (empty answer made
+            // synchronizeTasks wipe all virtual tasks). Guest
+            // behaviour is unchanged. If the process cannot be
+            // determined, fail closed (treat as guest).
+            boolean guestProcess;
+            try {
+                guestProcess = top.niunaijun.blackbox.BlackBoxCore
+                        .get().isBlackProcess();
+            } catch (Throwable t) {
+                guestProcess = true;
+            }
             if (methodHook == null || !methodHook.isEnable()) {
                 // Patch 132: an identity getter with no hook
                 // instance (instantiation failed, renamed, or
                 // disabled) must not reach the real service.
-                if (isIdentityMethod(getClass().getSimpleName(), method.getName())) {
+                // Patch 162: guest process only (see above).
+                if (guestProcess
+                        && isIdentityMethod(getClass().getSimpleName(), method.getName())) {
                     Patch132Marker.mark("IdentityFailClosed", "FAKE",
                             getClass().getSimpleName() + "." + method.getName()
                                     + " no-hook");
@@ -194,12 +217,13 @@ public abstract class ClassInvocationStub implements InvocationHandler, IInjectH
                 // which broke the server and therefore the host
                 // UI that binds to it. In the guest process a
                 // disabled hook still goes through classification
-                // (fail-closed), and listed identity methods are
-                // fail-closed above in every process.
-                if ((methodHook == null
-                        || (!methodHook.isEnable()
-                                && top.niunaijun.blackbox.BlackBoxCore
-                                        .get().isBlackProcess()))
+                // (fail-closed).
+                // Patch 162: classification is guest-only also
+                // when methodHook == null. In the server an
+                // unknown getter (getRecentTasks) was emptied
+                // and synchronizeTasks wiped the virtual tasks;
+                // the trusted server delegates unknowns too.
+                if (guestProcess
                         && isIdentityProxy(getClass().getSimpleName())) {
                     Class<?> declaring = method.getDeclaringClass();
                     String declaringName = declaring == null
@@ -222,10 +246,11 @@ public abstract class ClassInvocationStub implements InvocationHandler, IInjectH
                         // default. Register/callback unknowns can
                         // deliver real values later, and a renamed
                         // identity method must not reach the real
-                        // service. Only documented lifecycle /
-                        // teardown names delegate (Diagnostics
+                        // service. Only documented exact-name
+                        // lifecycle delegates pass (Diagnostics
                         // evidence: publishContentProviders,
                         // fixupAppDir, reportStart, serviceDone).
+                        // Patch 162: teardown prefixes block too.
                         if (!isFunctionalGetter(method.getName())
                                 && !isLifecycleDelegate(method.getName())) {
                             Patch132Marker.mark(
@@ -278,14 +303,21 @@ public abstract class ClassInvocationStub implements InvocationHandler, IInjectH
                 // back to the real call — that is exactly the
                 // sudden real-value moment. Return an empty/null
                 // answer of the right shape instead and mark it.
-                // Functional methods keep the real-call fallback
-                // below so calls, network and launch do not break.
-                if (isIdentityMethod(getClass().getSimpleName(), method.getName())
+                // Patch 162: in the guest, ANY hook failure on an
+                // identity proxy fails closed except documented
+                // functional getters and exact-name lifecycle
+                // delegates. Previously a non-identity non-getter
+                // (resolveIntent, resolveService, start*) fell
+                // through to the real service with real answers.
+                // Non-identity framework plumbing proxies
+                // (HCallback/IActivityClient/IWindowSession/
+                // IJobService) keep the real-call fallback.
+                if (guestProcess
+                        && (isIdentityMethod(getClass().getSimpleName(), method.getName())
                         || (isIdentityProxy(getClass().getSimpleName())
                                 && !isFunctionalGetter(method.getName())
-                                && (isGetterLike(method.getName())
-                                        || isCallbackRegister(
-                                                method.getName())))) {
+                                && !isLifecycleDelegate(
+                                        method.getName())))) {
                     Slog.e(TAG, "Patch132 identity hook failed for "
                             + method.getName()
                             + ", returning empty (fail-closed)", hookError);
@@ -550,11 +582,16 @@ public abstract class ClassInvocationStub implements InvocationHandler, IInjectH
     }
 
     /**
-     * Patch 148: lifecycle/teardown unknowns that may delegate.
-     * Exact names seen in Diagnostics plus teardown prefixes
+     * Patch 148: lifecycle unknowns that may delegate, exact
+     * names seen in Diagnostics. Patch 162: teardown PREFIXES
      * (unregister/remove/stop/cancel/close/release/detach/
-     * abandon/finish) which return no identity and only tear
-     * down. Register/start/request unknowns block.
+     * abandon/finish) no longer delegate in the guest — an
+     * unknown teardown-shaped method could be a renamed
+     * identity method, and known teardown methods have their
+     * own hooks (unregisterReceiver, stopService,
+     * cancelNotificationWithTag, removeUpdates...). Unknown
+     * teardown now gets the fail-closed empty answer (with
+     * answerReceivers) in classification above.
      */
     private static boolean isLifecycleDelegate(String name) {
         // Patch 148 audit: functional unknowns with no
@@ -584,15 +621,35 @@ public abstract class ClassInvocationStub implements InvocationHandler, IInjectH
                 || "checkUidPermission".equals(name)) {
             return true;
         }
-        return name.startsWith("unregister")
-                || name.startsWith("remove")
-                || name.startsWith("stop")
-                || name.startsWith("cancel")
-                || name.startsWith("close")
-                || name.startsWith("release")
-                || name.startsWith("detach")
-                || name.startsWith("abandon")
-                || name.startsWith("finish");
+        // Patch 162 audit: exact-name unregister counterparts
+        // whose register hook delegates to the real service
+        // (registerNetworkCallback/requestNetwork,
+        // registerClientAsUser/registerRouter2). Blocking
+        // these would strand the real registration and keep
+        // real-value delivery alive; they return no identity.
+        if ("unregisterNetworkCallback".equals(name)
+                || "unregisterClient".equals(name)
+                || "unregisterRouter2".equals(name)
+                // Same shape, re-audit: register side delegates
+                // to the real service, teardown has no hook.
+                || "removeClient".equals(name)
+                || "removeAccessibilityInteractionConnection"
+                        .equals(name)
+                || "finishSession".equals(name)
+                || "cancelSession".equals(name)
+                || "releaseVirtualDisplay".equals(name)
+                || "cancelVibrate".equals(name)
+                // Binder-level teardown names (framework
+                // unregisterNetworkCallback calls
+                // releaseNetworkRequest; grantUriPermission
+                // delegates, revoke counterpart has no hook).
+                || "releaseNetworkRequest".equals(name)
+                || "revokeUriPermission".equals(name)
+                || "revokeUriPermissionAsUser".equals(name)) {
+            return true;
+        }
+        // Patch 162: no teardown-prefix delegation (see above).
+        return false;
     }
 
     /** Patch 148 audit: callback-register shaped names; a

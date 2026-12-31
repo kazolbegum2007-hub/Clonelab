@@ -1223,3 +1223,11 @@ Hook audit-এ ইচ্ছা করে নেওয়া হয়নি:
 - PickerUri 5/7 + DataPath FAILED warning-only: missing picker route stays blocked (fail-closed), not a leak.
 - Legacy unprefixed KeyStore keys: fallback read only; new keys isolated; wipe cannot attribute legacy.
 - Phone proof owed: Patch144-154 cumulative (zip only on user ask).
+
+## Patch 162 open
+- Compile/phone proof owed: Actions green; ExternalRoot.served (no fallback), no chromium startup failed/ENOTDIR, Cookies only under blackbox/data/user, WebView login -> clone delete -> re-clone logged out, user delete leaves no external folder, recents return same screen, second process not slot 0, legacy host WebView folder present + WebView login survives relaunch (bind sweep regression check).
+- UI error message for dead server not added: Patch162ServerDead marker + Slog.e only; empty list may still read as "no clones" in UI.
+- /data/data/<host>/app_webview spelling still sinks (fail-closed, no leak); only /data/user/<host>/ spelling redirects.
+- Native symlink/link hooks absent, symlink verdict 10s cache: pre-existing own-scope gap, unchanged.
+- Hook-fail fail-closed may surface functional breakage (finishReceiver/finishActivity class) on phone; read IdentityFailClosed markers before guessing.
+- Zip not given — only on user ask.

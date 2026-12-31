@@ -9,6 +9,7 @@ import java.io.File
 import top.niunaijun.blackbox.BlackBoxCore
 import top.niunaijun.blackbox.core.env.BEnvironment
 import top.niunaijun.blackbox.fake.frameworks.BActivityManager
+import top.niunaijun.blackbox.utils.FileUtils
 
 /**
  * Patch 119/120/121: MANUAL clean of accumulated WorkManager /
@@ -164,7 +165,33 @@ object Patch119AutoClean {
             val bakMsg = if (bak.first > 0) {
                 " + পুরনো .bak মোছা হয়েছে (${bak.first} ফাইল, ${bak.second / 1024} KB)"
             } else " + পুরনো .bak নেই"
-            "$msg + cache clean$bakMsg"
+            // Patch 162: legacy host-dir WebView folders for
+            // this clone only (strict uid+package prefix).
+            // Virtual WebView data/cookies are NOT touched, so
+            // WebView login survives Manual Clean. Runs in the
+            // host process; host data dir from App context.
+            val legacyWebView = try {
+                val hostDataDir = App.getContext().filesDir.parentFile
+                FileUtils.deleteLegacyHostWebViewDirs(
+                    hostDataDir, userId, packageName
+                )
+            } catch (e: Throwable) {
+                AppLogger.info(
+                    TAG,
+                    "PATCH162 legacy webview clean error pkg=$packageName user=$userId err=${e.message}"
+                )
+                0
+            }
+            if (legacyWebView > 0) {
+                AppLogger.info(
+                    TAG,
+                    "PATCH162 legacy webview dirs deleted pkg=$packageName user=$userId count=$legacyWebView"
+                )
+            }
+            val legacyMsg = if (legacyWebView > 0) {
+                " + পুরনো WebView folder মোছা হয়েছে ($legacyWebView)"
+            } else ""
+            "$msg + cache clean$bakMsg$legacyMsg"
         } catch (e: Throwable) {
             "ব্যর্থ: ${e.message}"
         }

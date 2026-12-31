@@ -1047,6 +1047,54 @@ public class IOCore {
                 if (seg[3].equals(ownPkg)) {
                     return null;
                 }
+                // Patch 162: WebView data/cache/prefs live
+                // under the HOST data dir with a per-clone
+                // suffix (setDataDirectorySuffix
+                // "<uid>:<pkg>:<proc>"), so the scope sink
+                // broke Chromium startup (webview_data.lock
+                // ENOTDIR, Diagnostics #26). Rewrite only this
+                // clone's own suffix into its virtual data
+                // dir; other uid/package suffixes still sink
+                // below. user_de gets no exemption. Native
+                // mirror: IO.cpp resolveAliasRoot.
+                if (!de && seg[3].equals(hostPackage())) {
+                    String own = userId + ":" + ownPkg + ":";
+                    if (seg.length >= 5
+                            && seg[4].startsWith(
+                                    "app_webview_" + own)) {
+                        return virtual == null ? sink
+                                : virtual + "/data/user/" + userId
+                                        + "/" + ownPkg
+                                        + joinSeg(seg, 4);
+                    }
+                    if (seg.length >= 6
+                            && "cache".equals(seg[4])
+                            && seg[5].startsWith(
+                                    "webview_" + own)) {
+                        return virtual == null ? sink
+                                : virtual + "/data/user/" + userId
+                                        + "/" + ownPkg
+                                        + joinSeg(seg, 4);
+                    }
+                    if (seg.length == 5
+                            && "shared_prefs".equals(seg[4])) {
+                        // Only the exact prefs file (+.bak)
+                        // below; the shared_prefs dir itself
+                        // stays sunk.
+                        return sink;
+                    }
+                    if (seg.length >= 6
+                            && "shared_prefs".equals(seg[4])
+                            && ("WebViewChromiumPrefs.xml"
+                                            .equals(seg[5])
+                                    || "WebViewChromiumPrefs.xml.bak"
+                                            .equals(seg[5]))) {
+                        return virtual == null ? sink
+                                : virtual + "/data/user/" + userId
+                                        + "/" + ownPkg
+                                        + joinSeg(seg, 4);
+                    }
+                }
                 if (isScopePkg(seg[3], ownPkg)
                         && virtual != null) {
                     // Scoped module: real spelling maps to

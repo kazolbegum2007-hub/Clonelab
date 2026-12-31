@@ -171,8 +171,10 @@ public class BActivityManagerService extends IBActivityManagerService.Stub imple
                 BlackBoxCore.getContext().getSystemService(Context.ACTIVITY_SERVICE);
         List<ActivityManager.RunningAppProcessInfo> runningAppProcesses = manager.getRunningAppProcesses();
         Map<Integer, ActivityManager.RunningAppProcessInfo> runningProcessMap = new HashMap<>();
-        for (ActivityManager.RunningAppProcessInfo runningProcess : runningAppProcesses) {
-            runningProcessMap.put(runningProcess.pid, runningProcess);
+        if (runningAppProcesses != null) {
+            for (ActivityManager.RunningAppProcessInfo runningProcess : runningAppProcesses) {
+                runningProcessMap.put(runningProcess.pid, runningProcess);
+            }
         }
         List<ProcessRecord> packageProcessAsUser = BProcessManagerService.get().getPackageProcessAsUser(callerPackage, userId);
 
@@ -180,7 +182,18 @@ public class BActivityManagerService extends IBActivityManagerService.Stub imple
         for (ProcessRecord processRecord : packageProcessAsUser) {
             ActivityManager.RunningAppProcessInfo runningAppProcessInfo = runningProcessMap.get(processRecord.pid);
             if (runningAppProcessInfo != null) {
+                // Patch 162: this object came from the real AM
+                // and is returned to the guest. Scrub every
+                // real-identity field to the virtual values the
+                // guest already sees (uid = buid/appId, same as
+                // ApplicationInfo.uid and fakeUid; pkgList only
+                // the caller package, never the host package).
                 runningAppProcessInfo.processName = processRecord.processName;
+                runningAppProcessInfo.uid = processRecord.buid;
+                runningAppProcessInfo.pkgList = new String[]{callerPackage};
+                runningAppProcessInfo.importanceReasonCode = 0;
+                runningAppProcessInfo.importanceReasonPid = 0;
+                runningAppProcessInfo.importanceReasonComponent = null;
                 appProcessInfo.mAppProcessInfoList.add(runningAppProcessInfo);
             }
         }
