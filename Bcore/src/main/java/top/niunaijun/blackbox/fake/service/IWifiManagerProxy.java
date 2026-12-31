@@ -734,7 +734,7 @@ public class IWifiManagerProxy extends BinderInvocationStub {
                 // profile gateway second; real DNS never
                 // served (real DHCP not even read).
                 dhcp.dns1 = GetConnectionInfo.ip2Int("8.8.8.8");
-                dhcp.dns2 = gatewayInt;
+                dhcp.dns2 = GetConnectionInfo.ip2Int("1.1.1.1");
                 dhcp.serverAddress = gatewayInt;
                 dhcp.leaseDuration = 86400;
                 return dhcp;
@@ -747,7 +747,7 @@ public class IWifiManagerProxy extends BinderInvocationStub {
                     dhcp.gateway = GetConnectionInfo.ip2Int(gateway);
                     dhcp.netmask = GetConnectionInfo.ip2Int("255.255.255.0");
                     dhcp.dns1 = GetConnectionInfo.ip2Int("8.8.8.8");
-                    dhcp.dns2 = GetConnectionInfo.ip2Int(gateway);
+                    dhcp.dns2 = GetConnectionInfo.ip2Int("1.1.1.1");
                     dhcp.serverAddress = GetConnectionInfo.ip2Int(gateway);
                     dhcp.leaseDuration = 86400;
                     return dhcp;

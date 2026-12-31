@@ -122,6 +122,7 @@ public final class Patch132Gate {
         CRITICAL.add("fake.fakeSystemProperties");
         CRITICAL.add("fake.fakeProcIdentityFiles");
         CRITICAL.add("fake.Patch126IdentityHook.install");
+        CRITICAL.add("fake.ServiceManagerGuard");
         // Inner-recorded identity hook.
         CRITICAL.add("fake.ScreenMetrics");
         // Build fields: FAILED means real field(s) remain.

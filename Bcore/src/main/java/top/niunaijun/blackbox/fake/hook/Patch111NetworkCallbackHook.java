@@ -366,10 +366,6 @@ public final class Patch111NetworkCallbackHook {
                 List<InetAddress> dns = new ArrayList<InetAddress>();
                 dns.add(parseIp("8.8.8.8"));
                 dns.add(parseIp("1.1.1.1"));
-                if (VirtualUserSettings.isProfileLoaded()
-                        && !dns.contains(gateway)) {
-                    dns.add(gateway);
-                }
                 return dns;
             }
         });
@@ -424,7 +420,7 @@ public final class Patch111NetworkCallbackHook {
                         VirtualUserSettings.getLocalIp());
                 return "LinkProperties{interface=wlan0"
                         + " linkAddresses=[" + ip + "/24]"
-                        + " dnsServers=[8.8.8.8, 1.1.1.1, "
+                        +  dnsServers=[8.8.8.8, 1.1.1.1"
                         + gatewayOf(ip) + "]"
                         + " routes=[0.0.0.0/0 -> "
                         + gatewayOf(ip) + "]}";
@@ -607,10 +603,6 @@ public final class Patch111NetworkCallbackHook {
                                 new ArrayList<InetAddress>();
                         dns.add(parseIp("8.8.8.8"));
                         dns.add(parseIp("1.1.1.1"));
-                        if (VirtualUserSettings
-                                .isProfileLoaded()) {
-                            dns.add(parseIp(gatewayOf(ip)));
-                        }
                         List<LinkAddress> addresses =
                                 new ArrayList<LinkAddress>();
                         addresses.add(newLinkAddress(

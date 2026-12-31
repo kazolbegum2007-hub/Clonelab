@@ -7270,9 +7270,47 @@ public class BActivityThread extends IBActivityThread.Stub {
             IInterface iInterface = BRContentProviderClient.get(contentProviderClient).mContentProvider();
             if (iInterface == null)
                 continue;
-            // Patch 163 step 1: this single line must return
-            // the transactable provider binder to the server.
-            // Token window contains no guest code.
+            // Patch164: real binder only for a binder call
+            // from another process (the :black server) or
+            // the guest's own provider. In-process direct
+            // call by guest code gets the wrapper/null.
+            int callingPid = android.os.Binder.getCallingPid();
+            boolean serverCall = callingPid != 0
+                    && callingPid != android.os.Process.myPid();
+            String ownPkg = BActivityThread.getAppConfig()
+                    .packageName;
+            boolean ownProvider = providerInfo.packageName != null
+                    && providerInfo.packageName.equals(ownPkg)
+                    && providerInfo.authority != null
+                    && (providerInfo.authority.equals(ownPkg)
+                            || providerInfo.authority.startsWith(
+                                    ownPkg + "."));
+            if (serverCall) {
+                // Verify caller is really the :black server.
+                serverCall = false;
+                try {
+                    android.app.ActivityManager am =
+                            (android.app.ActivityManager)
+                                    BlackBoxCore.getContext()
+                                            .getSystemService(
+                                                    android.content.Context.ACTIVITY_SERVICE);
+                    for (android.app.ActivityManager.RunningAppProcessInfo pi
+                            : am.getRunningAppProcesses()) {
+                        if (pi.pid == callingPid
+                                && pi.processName != null
+                                && pi.processName.equals(
+                                        BlackBoxCore.getHostPkg()
+                                                + ":black")) {
+                            serverCall = true;
+                            break;
+                        }
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+            if (!serverCall && !ownProvider) {
+                return iInterface.asBinder();
+            }
             top.niunaijun.blackbox.fake.hook.ClassInvocationStub
                     .allowRealBinderOnce();
             try {

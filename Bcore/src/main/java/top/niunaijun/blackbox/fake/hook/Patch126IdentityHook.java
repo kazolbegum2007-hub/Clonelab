@@ -76,6 +76,7 @@ public final class Patch126IdentityHook {
         installEsim();
         installCarrierConfig();
         installTelephonyStrings();
+        installServiceManagerGuard();
     }
 
     private static boolean loaded() {
@@ -167,6 +168,135 @@ public final class Patch126IdentityHook {
     // channels read the host zone unless they answer the same
     // captured snapshot.
     // ------------------------------------------------------------------
+
+    private static void installServiceManagerGuard() {
+        Class<?> sm = classOrNull("android.os.ServiceManager");
+        if (sm == null) {
+            top.niunaijun.blackbox.app.HookHealth.record(
+                    "fake.ServiceManagerGuard",
+                    top.niunaijun.blackbox.app.HookHealth
+                            .STATUS_FAILED,
+                    "ServiceManager class absent");
+            return;
+        }
+        top.niunaijun.blackbox.app.HookHealth.recordOk(
+                "fake.ServiceManagerGuard", "installed");
+        hook(sm, "ServiceManager", "getService",
+                new Class<?>[]{String.class}, new Body() {
+                    @Override
+                    public boolean before(Pine.CallFrame frame) {
+                        if (isFrameworkCaller()) {
+                            return false;
+                        }
+                        String name = frame.args != null
+                                && frame.args.length > 0
+                                ? String.valueOf(frame.args[0])
+                                : "";
+                        try {
+                            java.util.Map<?, ?> cache =
+                                    black.android.os.BRServiceManager
+                                            .get().sCache();
+                            Object binder = cache.get(name);
+                            if (binder instanceof BinderInvocationStub) {
+                                frame.setResult(binder);
+                                return true;
+                            }
+                        } catch (Throwable ignored) {
+                        }
+                        Patch126Marker.mark(
+                                "ServiceManager.blocked", "EMPTY",
+                                name);
+                        frame.setResult(null);
+                        return true;
+                    }
+                });
+        // Same guard for checkService/getServiceOrThrow;
+        // listServices guest-direct gets empty.
+        hook(sm, "ServiceManager", "checkService",
+                new Class<?>[]{String.class}, new Body() {
+                    @Override
+                    public boolean before(Pine.CallFrame frame) {
+                        return serviceManagerGuard(frame);
+                    }
+                });
+        hook(sm, "ServiceManager", "getServiceOrThrow",
+                new Class<?>[]{String.class}, new Body() {
+                    @Override
+                    public boolean before(Pine.CallFrame frame) {
+                        return serviceManagerGuard(frame);
+                    }
+                });
+        hook(sm, "ServiceManager", "waitForService",
+                new Class<?>[]{String.class}, new Body() {
+                    @Override
+                    public boolean before(Pine.CallFrame frame) {
+                        return serviceManagerGuard(frame);
+                    }
+                });
+        hook(sm, "ServiceManager", "getIServiceManager",
+                new Class<?>[0], new Body() {
+                    @Override
+                    public boolean before(Pine.CallFrame frame) {
+                        if (isFrameworkCaller()) {
+                            return false;
+                        }
+                        frame.setResult(null);
+                        return true;
+                    }
+                });
+        hook(sm, "ServiceManager", "listServices",
+                new Class<?>[0], new Body() {
+                    @Override
+                    public boolean before(Pine.CallFrame frame) {
+                        if (isFrameworkCaller()) {
+                            return false;
+                        }
+                        frame.setResult(new String[0]);
+                        return true;
+                    }
+                });
+    }
+
+    private static boolean isFrameworkCaller() {
+        Class<?> caller = ClassInvocationStub.firstCallerClass(
+                "top.niunaijun.blackbox.fake.hook.Patch126",
+                "top.canyie.pine",
+                "java.lang.reflect.", "jdk.internal.reflect.");
+        if (caller == null) {
+            return false;
+        }
+        ClassLoader loader = caller.getClassLoader();
+        // Boot classpath (framework) or host loader only;
+        // guest shadow classes load in guest loader.
+        return loader == null
+                || loader == Patch126IdentityHook.class
+                        .getClassLoader();
+    }
+
+    private static boolean serviceManagerGuard(
+            Pine.CallFrame frame) {
+        if (isFrameworkCaller()) {
+            return false;
+        }
+        String name = frame.args != null
+                && frame.args.length > 0
+                ? String.valueOf(frame.args[0]) : "";
+        try {
+            java.util.Map<?, ?> cache =
+                    black.android.os.BRServiceManager.get()
+                            .sCache();
+            Object binder = cache.get(name);
+            if (binder instanceof BinderInvocationStub) {
+                frame.setResult(binder);
+                return true;
+            }
+        } catch (Throwable ignored) {
+        }
+        Patch126Marker.mark("ServiceManager.blocked",
+                "EMPTY", name);
+        frame.setResult(null);
+        return true;
+    }
 
     private static void installTimezoneLocale() {
         Class<?> zoneId = classOrNull("java.time.ZoneId");
@@ -349,9 +479,11 @@ public final class Patch126IdentityHook {
                 public boolean before(Pine.CallFrame frame) {
                     try {
                         Object target = frame.thisObject;
-                        Method getAddress = target.getClass()
-                                .getMethod("getAddress");
-                        Object address = getAddress.invoke(target);
+                        java.lang.reflect.Field addrField =
+                                target.getClass()
+                                        .getDeclaredField("mAddress");
+                        addrField.setAccessible(true);
+                        Object address = addrField.get(target);
                         if (address != null && address.equals(
                                 VirtualUserSettings
                                         .fakeBondedBtAddress())) {
@@ -372,6 +504,59 @@ public final class Patch126IdentityHook {
                     nameBody);
             hook(device, "Bluetooth", "getAlias", new Class<?>[0],
                     nameBody);
+            hook(device, "Bluetooth", "toString",
+                    new Class<?>[0], new Body() {
+                        @Override
+                        public boolean before(
+                                Pine.CallFrame frame) {
+                            try {
+                                java.lang.reflect.Field f =
+                                        frame.thisObject.getClass()
+                                                .getDeclaredField(
+                                                        "mAddress");
+                                f.setAccessible(true);
+                                Object address =
+                                        f.get(frame.thisObject);
+                                if (address != null
+                                        && address.equals(
+                                                VirtualUserSettings
+                                                        .fakeBondedBtAddress())) {
+                                    frame.setResult(address);
+                                    return true;
+                                }
+                            } catch (Throwable ignored) {
+                            }
+                            frame.setResult("02:00:00:00:00:00");
+                            return true;
+                        }
+                    });
+            hook(device, "Bluetooth", "getAddress",
+                    new Class<?>[0], new Body() {
+                        @Override
+                        public boolean before(
+                                Pine.CallFrame frame) {
+                            try {
+                                java.lang.reflect.Field f =
+                                        frame.thisObject.getClass()
+                                                .getDeclaredField(
+                                                        "mAddress");
+                                f.setAccessible(true);
+                                Object address =
+                                        f.get(frame.thisObject);
+                                if (address != null
+                                        && address.equals(
+                                                VirtualUserSettings
+                                                        .fakeBondedBtAddress())) {
+                                    frame.setResult(address);
+                                    return true;
+                                }
+                            } catch (Throwable ignored) {
+                            }
+                            // Patch163: real device MAC blocked.
+                            frame.setResult("02:00:00:00:00:00");
+                            return true;
+                        }
+                    });
         }
     }
 

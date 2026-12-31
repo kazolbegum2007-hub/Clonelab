@@ -264,11 +264,6 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
             dns.add(parseIp("1.1.1.1"));
         } catch (Throwable ignored) {
         }
-        if (VirtualUserSettings.isProfileLoaded()
-                && gatewayAddr != null
-                && !dns.contains(gatewayAddr)) {
-            dns.add(gatewayAddr);
-        }
         return dns;
     }
 
@@ -419,9 +414,6 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
             try {
                 addDnsServer(synth, parseIp("8.8.8.8"));
                 addDnsServer(synth, parseIp("1.1.1.1"));
-                if (VirtualUserSettings.isProfileLoaded()) {
-                    addDnsServer(synth, gatewayAddr);
-                }
             } catch (Throwable t) {
                 Log.w(TAG, "Failed to add synthetic DNS server; returning null", t);
                 return null;

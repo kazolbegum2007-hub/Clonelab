@@ -199,8 +199,76 @@ public abstract class ClassInvocationStub implements InvocationHandler, IInjectH
     private static final ThreadLocal<Boolean>
             sRealBinderToken = new ThreadLocal<>();
 
+    /** First caller Class object outside skip prefixes,
+     * via StackWalker RETAIN_CLASS_REFERENCE; null on
+     * failure (doubt = untrusted). */
+    public static Class<?> firstCallerClass(
+            String... skipPrefixes) {
+        try {
+            Class<?> walkerClass =
+                    Class.forName("java.lang.StackWalker");
+            Class<?> optionClass = Class.forName(
+                    "java.lang.StackWalker$Option");
+            Object retain = Enum.valueOf(
+                    (Class<Enum>) optionClass,
+                    "RETAIN_CLASS_REFERENCE");
+            java.util.Set<Object> options =
+                    java.util.Collections.singleton(retain);
+            Object walker = walkerClass.getMethod(
+                    "getInstance", java.util.Set.class)
+                    .invoke(null, options);
+            Object stream = walkerClass.getMethod("walk",
+                    java.util.function.Function.class).invoke(
+                    walker,
+                    (java.util.function.Function<Object, Object>)
+                            frames -> {
+                        java.util.Iterator<?> it =
+                                ((java.util.stream.Stream<?>)
+                                        frames).iterator();
+                        while (it.hasNext()) {
+                            Object frame = it.next();
+                            try {
+                                Class<?> dc = (Class<?>) frame
+                                        .getClass().getMethod(
+                                                "getDeclaringClass")
+                                        .invoke(frame);
+                                String cn = dc.getName();
+                                boolean skip = false;
+                                for (String pre : skipPrefixes) {
+                                    if (cn.startsWith(pre)) {
+                                        skip = true;
+                                        break;
+                                    }
+                                }
+                                if (!skip) {
+                                    return dc;
+                                }
+                            } catch (Throwable ignored) {
+                            }
+                        }
+                        return null;
+                    });
+            return (Class<?>) stream;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
     public static void allowRealBinderOnce() {
-        sRealBinderToken.set(Boolean.TRUE);
+        // Patch164: only the real BActivityThread class
+        // (host classloader) may arm the token; a guest
+        // shadow class with the same name cannot.
+        Class<?> caller = firstCallerClass(
+                "top.niunaijun.blackbox.fake.hook.ClassInvocationStub",
+                "java.lang.reflect.", "jdk.internal.reflect.");
+        if (caller != null
+                && caller.getName().equals(
+                        "top.niunaijun.blackbox.app.BActivityThread")
+                && caller.getClassLoader()
+                        == ClassInvocationStub.class
+                                .getClassLoader()) {
+            sRealBinderToken.set(Boolean.TRUE);
+        }
     }
 
     public static void clearRealBinderToken() {
@@ -760,7 +828,6 @@ public abstract class ClassInvocationStub implements InvocationHandler, IInjectH
                 {"IDisplayManagerProxy", "getDisplayIds"},
                 {"IActivityManagerProxy", "getActivityClientController"},
                 {"IActivityTaskManagerProxy", "getActivityClientController"},
-                {"IActivityManagerProxy", "getSystemService"},
         };
         for (String[] e : functional) {
             FUNCTIONAL_DELEGATES.add(e[0] + "." + e[1]);
@@ -804,6 +871,9 @@ public abstract class ClassInvocationStub implements InvocationHandler, IInjectH
                 {"IPackageManagerProxy", "checkUidPermission"},
                 {"IPermissionManagerProxy", "checkPermission"},
                 {"IPermissionManagerProxy", "checkUidPermission"},
+                {"IActivityManagerProxy", "removeContentProvider"},
+                {"INotificationManagerProxy", "setNotificationDelegate"},
+                {"IPackageManagerProxy", "notifyPackageUse"},
         };
         for (String[] e : lifecycle) {
             LIFECYCLE_DELEGATES.add(e[0] + "." + e[1]);

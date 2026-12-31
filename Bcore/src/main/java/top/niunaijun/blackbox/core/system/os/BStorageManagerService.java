@@ -64,6 +64,10 @@ public class BStorageManagerService extends IBStorageManagerService.Stub impleme
             scrubVolumeField(volume, "mPrimary", Boolean.TRUE);
             scrubVolumeField(volume, "mRemovable", Boolean.FALSE);
             scrubVolumeField(volume, "mEmulated", Boolean.TRUE);
+            scrubVolumeField(volume, "mFsUuid", null);
+            scrubVolumeField(volume, "mDiskId", null);
+            scrubVolumeField(volume, "mDescriptionId", 0);
+            scrubVolumeField(volume, "mState", "mounted");
             // Read-back verify: any scrub that did not take
             // means empty, never the real volume.
             if (!volumeFieldEquals(volume, "mUuid", null)
@@ -80,7 +84,15 @@ public class BStorageManagerService extends IBStorageManagerService.Stub impleme
                     || !volumeFieldEquals(volume, "mRemovable",
                             Boolean.FALSE)
                     || !volumeFieldEquals(volume, "mEmulated",
-                            Boolean.TRUE)) {
+                            Boolean.TRUE)
+                    || !volumeFieldEquals(volume, "mFsUuid",
+                            null)
+                    || !volumeFieldEquals(volume, "mDiskId",
+                            null)
+                    || !volumeFieldEquals(volume,
+                            "mDescriptionId", 0)
+                    || !volumeFieldEquals(volume, "mState",
+                            "mounted")) {
                 return new StorageVolume[0];
             }
             return new StorageVolume[]{volume};

@@ -1195,10 +1195,18 @@ public class IOCore {
                 return true;
             }
         }
+        if (ownPkg != null && resolved.matches(
+                "/data/app/~~[^/]+==/"
+                        + java.util.regex.Pattern.quote(ownPkg)
+                        + "-[^/]+==(/.*)?")) {
+            return true;
+        }
         boolean systemRoot = resolved.startsWith("/system/")
                 || resolved.startsWith("/apex/")
                 || resolved.startsWith("/vendor/")
-                || resolved.startsWith("/product/");
+                || resolved.startsWith("/product/")
+                || resolved.startsWith("/system_ext/")
+                || resolved.startsWith("/odm/");
         if (!systemRoot) {
             return false;
         }

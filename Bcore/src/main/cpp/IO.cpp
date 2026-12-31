@@ -888,7 +888,9 @@ static int scopeAliasDecision(std::string &current,
                             resolved.rfind("/system/", 0) == 0
                             || resolved.rfind("/apex/", 0) == 0
                             || resolved.rfind("/vendor/", 0) == 0
-                            || resolved.rfind("/product/", 0) == 0;
+                            || resolved.rfind("/product/", 0) == 0
+                            || resolved.rfind("/system_ext/", 0) == 0
+                            || resolved.rfind("/odm/", 0) == 0;
                     bool libDir =
                             resolved.find("/lib/")
                                     != std::string::npos
@@ -939,6 +941,40 @@ static int scopeAliasDecision(std::string &current,
                                 && segment.compare(
                                         segment.size() - 2,
                                         2, "==") == 0;
+                    }
+                    if (!ownAppTarget
+                            && resolved.rfind(
+                                    "/data/app/~~", 0) == 0) {
+                        size_t segEnd = resolved.find(
+                                '/', 12);
+                        if (segEnd != std::string::npos
+                                && segEnd > 14
+                                && resolved.compare(
+                                        segEnd - 2, 2,
+                                        "==") == 0) {
+                            std::string rest =
+                                    resolved.substr(
+                                            segEnd + 1);
+                            std::string prefix =
+                                    g_ownPackage + "-";
+                            if (rest.rfind(prefix, 0)
+                                    == 0) {
+                                size_t slash =
+                                        rest.find('/');
+                                std::string segment =
+                                        slash == std::string::npos
+                                                ? rest
+                                                : rest.substr(
+                                                        0, slash);
+                                ownAppTarget =
+                                        segment.size() > 2
+                                        && segment.compare(
+                                                segment.size()
+                                                        - 2,
+                                                2, "==")
+                                                == 0;
+                            }
+                        }
                     }
                     bool systemTarget = ownAppTarget
                             || (systemRoot && libDir
