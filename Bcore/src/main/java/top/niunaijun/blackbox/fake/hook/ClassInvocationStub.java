@@ -539,7 +539,12 @@ public abstract class ClassInvocationStub implements InvocationHandler, IInjectH
                 || "bindRemoteViewsService".equals(name)) {
             return true;
         }
-        if ("handleApplicationCrash".equals(name)
+        // Patch 157 (Diagnostics #22 lag): autofill client
+        // registration carries a SyncResultReceiver the main
+        // thread waits on; blocking it stalls every text
+        // field focus ~5s. No identity return.
+        if ("addServiceClient".equals(name)
+                || "handleApplicationCrash".equals(name)
                 || "serviceDoneExecuting".equals(name)
                 || "publishContentProviders".equals(name)
                 || "fixupAppDir".equals(name)

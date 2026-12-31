@@ -4752,3 +4752,6 @@ getActivityClientController functional delegate (launch plumbing); handleApplica
 
 ## Patch 156 — lag fix (Diagnostics #21)
 Host package cache; symlink verdict cache 10s bounded, key includes user+package identity.
+
+## Patch 157 — autofill lag fix (Diagnostics #22)
+addServiceClient lifecycle delegate; blocked SyncResultReceiver stalled main thread ~5s per text focus.
