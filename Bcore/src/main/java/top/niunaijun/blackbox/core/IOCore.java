@@ -93,6 +93,11 @@ public class IOCore {
         return mRedirectMap.get(origPath);
     }
 
+    /** Registered rule keys, for install-probe diagnostics. */
+    public String redirectKeysSnapshot() {
+        return mRedirectMap.keySet().toString();
+    }
+
     /**
      * Patch 59: does an EXACT redirect exist for this path — i.e.
      * did an installer register this exact path, as opposed to a
@@ -1560,6 +1565,7 @@ public class IOCore {
             ApplicationInfo guestInfo) {
         Map<String, String> rule = new LinkedHashMap<>();
         Set<String> blackRule = new HashSet<>();
+        String coreFakeDataDir = null;
         String packageName = guestInfo != null
                 && guestInfo.packageName != null
                 && !guestInfo.packageName.isEmpty()
@@ -1595,6 +1601,7 @@ public class IOCore {
 
             rule.put(String.format("/data/data/%s", packageName), realDataDir);
             rule.put(fakeDataDir, realDataDir);
+            coreFakeDataDir = fakeDataDir;
 
             // Patch 122 (Item 1): backing redirects for the two
             // additional fake prefixes the presentation layer now
@@ -1806,10 +1813,21 @@ public class IOCore {
                         top.niunaijun.blackbox.app.HookHealth.STATUS_FAILED,
                         "no redirect rules built");
             } else {
+                // Runtime evidence (2026-12-31 diagnostics):
+                // rule count and pkg were correct yet the
+                // DataPath probe found no exact rule for the
+                // fake data dir. Record whether the core rule
+                // is actually registered at this point, so
+                // the next export proves whether it vanished
+                // inside enableRedirect or afterwards.
+                String dataRule = coreFakeDataDir != null
+                        && redirectTargetFor(coreFakeDataDir) != null
+                        ? "present" : "ABSENT";
                 top.niunaijun.blackbox.app.HookHealth.recordOk(
                         "fake.IOCore.enableRedirect",
                         rule.size() + " redirect rules installed"
-                                + " pkg=" + packageName);
+                                + " pkg=" + packageName
+                                + " dataRule=" + dataRule);
             }
         } catch (Throwable ignored) {
         }

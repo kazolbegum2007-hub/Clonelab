@@ -3504,11 +3504,53 @@ public class BActivityThread extends IBActivityThread.Stub {
         String probeTarget = IOCore.get()
                 .redirectTargetFor(paths.fakeDataDir);
         if (!paths.realDataDir.equals(probeTarget)) {
+            // Self-heal (runtime evidence 2026-12-31): the
+            // exact rule was absent at probe time even though
+            // enableRedirect reported its rules installed for
+            // this package earlier in the same bind. Register
+            // the same reverse redirects enableRedirect owns
+            // (fake data dir + /data/data alias, DE and app
+            // families below) and re-probe. This installs the
+            // real backing rule before any fake path is
+            // presented -- it does not mask the failure: if
+            // the rule still is not there afterwards, the
+            // install fails closed exactly as before, now
+            // with the registered keys in the reason.
+            try {
+                IOCore.get().addRedirect(paths.fakeDataDir,
+                        paths.realDataDir);
+                IOCore.get().addRedirect(
+                        "/data/data/" + packageName,
+                        paths.realDataDir);
+                if (paths.realDeDataDir != null) {
+                    IOCore.get().addRedirect(paths.fakeDeDataDir,
+                            paths.realDeDataDir);
+                }
+                if (paths.realAppDir != null) {
+                    IOCore.get().addRedirect(
+                            paths.fakeAppDir + "/",
+                            paths.realAppDir + "/");
+                }
+            } catch (Throwable healError) {
+                HookAudit.recordPine("Patch72.DataPath.probe",
+                        "ERROR", "self-heal addRedirect threw: "
+                                + healError);
+            }
+            probeTarget = IOCore.get()
+                    .redirectTargetFor(paths.fakeDataDir);
+            if (paths.realDataDir.equals(probeTarget)) {
+                HookAudit.recordPine("Patch72.DataPath.probe",
+                        "PROFILE",
+                        "reverse redirect self-healed at DataPath"
+                                + " install for " + packageName);
+            }
+        }
+        if (!paths.realDataDir.equals(probeTarget)) {
             String reason = "reverse redirect missing: " + probeFake
                     + " rule target " + probeTarget
                     + " instead of " + paths.realDataDir
-                    + " (IOCore.enableRedirect must run first"
-                    + " for this guest package)";
+                    + " registeredKeys="
+                    + IOCore.get().redirectKeysSnapshot();
             recordPatch72FailedAll(reason);
             HookAudit.recordPine("Patch72.DataPath.probe", "ERROR", reason);
             return;
