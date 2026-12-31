@@ -1118,23 +1118,15 @@ const char *IO::redirectPath(const char *__path) {
         // IOCore.isOwnProcFdExe -- Patch179 only fixed the
         // Java side, renderer opens are native.
         std::string pidStr = std::to_string(getpid());
+        // Patch188: fd/fdinfo/exe-open exemptions closed --
+        // Patch187 markers (log __20) showed only /proc and
+        // task exercised; fd, fdinfo, exe-open never opened.
         bool ownFdExe = canonical == "/proc"
-                || canonical == "/proc/self/fd"
-                || canonical.rfind("/proc/self/fd/", 0) == 0
-                || canonical == "/proc/" + pidStr + "/fd"
-                || canonical.rfind("/proc/" + pidStr + "/fd/", 0) == 0
-                || canonical == "/proc/self/exe"
-                || canonical == "/proc/" + pidStr + "/exe"
                 || canonical == "/proc/self/task"
                 || canonical.rfind("/proc/self/task/", 0) == 0
                 || canonical == "/proc/" + pidStr + "/task"
                 || canonical.rfind(
-                        "/proc/" + pidStr + "/task/", 0) == 0
-                || canonical == "/proc/self/fdinfo"
-                || canonical.rfind("/proc/self/fdinfo/", 0) == 0
-                || canonical == "/proc/" + pidStr + "/fdinfo"
-                || canonical.rfind(
-                        "/proc/" + pidStr + "/fdinfo/", 0) == 0;
+                        "/proc/" + pidStr + "/task/", 0) == 0;
         // Patch186: sampled marker proving which exemptions
         // are actually exercised (first 3 opens per process),
         // so unneeded ones can be closed with evidence.

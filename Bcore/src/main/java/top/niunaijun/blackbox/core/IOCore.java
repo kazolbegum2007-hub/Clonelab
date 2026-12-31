@@ -1415,25 +1415,18 @@ public class IOCore {
     // diagnostics __15). Own-process fd/exe are not identity.
     private static boolean isOwnProcFdExe(String canonical) {
         int pid = android.os.Process.myPid();
+        // Patch188: fd/fdinfo/exe-open closed (Patch187
+        // markers, log __20: only /proc and task exercised).
         return canonical.equals("/proc")
-                || canonical.equals("/proc/self/fd")
-                || canonical.matches("/proc/self/fd/[0-9]+")
-                || canonical.equals("/proc/" + pid + "/fd")
-                || canonical.matches("/proc/" + pid + "/fd/[0-9]+")
-                || canonical.equals("/proc/self/exe")
-                || canonical.equals("/proc/" + pid + "/exe")
-                // Patch182: Chromium sandbox ThreadHelpers
-                // opens own task dir; fdinfo for fd accounting.
                 || canonical.equals("/proc/self/task")
                 || canonical.matches("/proc/self/task/[0-9]+")
+                || canonical.matches(
+                        "/proc/self/task/[0-9]+/stat")
                 || canonical.equals("/proc/" + pid + "/task")
                 || canonical.matches(
                         "/proc/" + pid + "/task/[0-9]+")
-                || canonical.equals("/proc/self/fdinfo")
-                || canonical.matches("/proc/self/fdinfo/[0-9]+")
-                || canonical.equals("/proc/" + pid + "/fdinfo")
                 || canonical.matches(
-                        "/proc/" + pid + "/fdinfo/[0-9]+");
+                        "/proc/" + pid + "/task/[0-9]+/stat");
     }
 
     private String redirectCanonical(String path,
