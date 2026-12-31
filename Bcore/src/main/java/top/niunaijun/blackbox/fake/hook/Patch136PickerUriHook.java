@@ -1,7 +1,6 @@
 package top.niunaijun.blackbox.fake.hook;
 
 import android.app.Activity;
-import android.app.Instrumentation;
 import android.app.Service;
 import android.content.Intent;
 import android.os.Bundle;
@@ -25,9 +24,9 @@ import top.niunaijun.blackbox.utils.Slog;
  * or a share/view intent reaches guest code through:
  * Activity.dispatchActivityResult (SAF / Photo Picker
  * result, incl. AndroidX ActivityResultRegistry, which
- * funnels through dispatch), Instrumentation
- * .callActivityOnActivityResult (the other delivery
- * spelling), Activity.onCreate / onNewIntent (share/view
+ * funnels through dispatch; the guest's own standard
+ * Activity Result API / SAF flow is never altered),
+ * Activity.onCreate / onNewIntent (share/view
  * intent; onCreate fires via the subclass super call),
  * and Service.onStartCommand (share target service).
  * Each hook only reads the intent and hands it to
@@ -76,27 +75,21 @@ public final class Patch136PickerUriHook {
         }
         sInstalled = true;
         int installed = 0;
-        installed += hookOne("dispatchActivityResult",
-                Activity.class, "dispatchActivityResult",
-                new Class<?>[]{String.class, int.class,
-                        int.class, Intent.class},
-                new MethodHook() {
-                    @Override
-                    public void beforeCall(Pine.CallFrame frame) {
-                        recordResultArg(frame);
-                    }
-                });
-        installed += hookOne("callActivityOnActivityResult",
-                Instrumentation.class,
-                "callActivityOnActivityResult",
-                new Class<?>[]{Activity.class, int.class,
-                        int.class, Intent.class},
-                new MethodHook() {
-                    @Override
-                    public void beforeCall(Pine.CallFrame frame) {
-                        recordResultArg(frame);
-                    }
-                });
+        installed += hookDispatchActivityResult();
+        // Instrumentation.callActivityOnActivityResult does
+        // not exist on Android (any API level): Instrumentation
+        // has callActivityOnCreate/NewIntent/etc., but result
+        // delivery is ActivityThread.deliverResults ->
+        // Activity.dispatchActivityResult only. The old code
+        // hooked that invented spelling, so it FAILED with
+        // NoSuchMethodException on every start and counted a
+        // route that can never deliver a picker result.
+        // Record it SKIPPED (channel absent), not FAILED.
+        HookHealth.recordSkipped(
+                "fake.Patch136PickerUriHook"
+                        + ".callActivityOnActivityResult",
+                "method does not exist on Android; result "
+                        + "delivery is dispatchActivityResult only");
         installed += hookOne("activityOnCreate",
                 Activity.class, "onCreate",
                 new Class<?>[]{Bundle.class},
@@ -171,20 +164,78 @@ public final class Patch136PickerUriHook {
                         noteLaunchArg(frame);
                     }
                 });
-        sInstallOk = installed == 7;
+        sInstallOk = installed == 6;
         if (sInstallOk) {
             HookHealth.recordOk(
                     "fake.Patch136PickerUriHook.install",
-                    "7/7 picker-delivery hooks installed; "
+                    "6/6 picker-delivery hooks installed; "
                             + "record only, grant-verified");
         } else {
             HookHealth.recordFailed(
                     "fake.Patch136PickerUriHook.install",
                     new IllegalStateException(installed
-                            + "/7 picker-delivery hooks "
+                            + "/6 picker-delivery hooks "
                             + "installed; picker files via "
                             + "the missing route stay blocked"));
         }
+    }
+
+    /**
+     * Hook Activity.dispatchActivityResult with the signature
+     * this Android version actually declares. The 4-arg form
+     * (String, int, int, Intent) was replaced in Android 9
+     * (API 28) by the 5-arg form with a trailing reason
+     * String -- API 34 declares exactly
+     * dispatchActivityResult(String, int, int, Intent, String)
+     * -- and newer Android adds a ComponentCaller parameter
+     * before the reason. The old code looked up only the
+     * pre-API-28 4-arg form, so getDeclaredMethod threw
+     * NoSuchMethodException on API 34 and the SAF / Photo
+     * Picker result route was never recorded. Try newest
+     * first; the first four arguments (who, requestCode,
+     * resultCode, data) are identical in every form, so
+     * recordResultArg needs no change. Exactly one form is
+     * hooked, so a result is never recorded twice.
+     */
+    private static int hookDispatchActivityResult() {
+        MethodHook hook = new MethodHook() {
+            @Override
+            public void beforeCall(Pine.CallFrame frame) {
+                recordResultArg(frame);
+            }
+        };
+        try {
+            Class<?> caller = Class.forName(
+                    "android.app.ComponentCaller");
+            int withCaller = hookOne("dispatchActivityResult",
+                    Activity.class, "dispatchActivityResult",
+                    new Class<?>[]{String.class, int.class,
+                            int.class, Intent.class, caller,
+                            String.class},
+                    hook);
+            if (withCaller > 0) {
+                return withCaller;
+            }
+            // Fall through to the 5-arg overload, which newer
+            // Android keeps alongside the ComponentCaller form;
+            // a success there overwrites the FAILED row above.
+        } catch (Throwable ignored) {
+            // ComponentCaller absent (API <= 34): fall through.
+        }
+        int installed = hookOne("dispatchActivityResult",
+                Activity.class, "dispatchActivityResult",
+                new Class<?>[]{String.class, int.class,
+                        int.class, Intent.class, String.class},
+                hook);
+        if (installed == 0) {
+            // Pre-API-28 form.
+            installed = hookOne("dispatchActivityResult",
+                    Activity.class, "dispatchActivityResult",
+                    new Class<?>[]{String.class, int.class,
+                            int.class, Intent.class},
+                    hook);
+        }
+        return installed;
     }
 
     /**

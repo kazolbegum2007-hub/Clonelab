@@ -872,7 +872,7 @@ public class BActivityThread extends IBActivityThread.Stub {
         } catch (Throwable ignored) {
         }
         assert packageContext != null;
-        IOCore.get().enableRedirect(packageContext);
+        IOCore.get().enableRedirect(packageContext, applicationInfo);
         // Patch 129: early cpuinfo and cpufreq redirects, right
         // after enableRedirect and before every other hook
         // install, so a native read in the bind window already
@@ -3492,12 +3492,23 @@ public class BActivityThread extends IBActivityThread.Stub {
         // Without it, returning fake paths would break every file
         // operation that goes through the redirect — leak the real
         // path instead of breaking the app.
+        // Probe the exact registered rule, not redirectPath():
+        // redirectPath() also runs the scope/alias decision
+        // and the host-caller exemption, which return the
+        // original spelling for host code -- that conflated
+        // "rule missing" with "scope returned the input" and
+        // failed this probe on every start. Guest IO still
+        // goes through the full redirectPath() decision; this
+        // only verifies registration (key + target).
         String probeFake = paths.fakeDataDir + "/probe";
-        String probeReal = IOCore.get().redirectPath(probeFake);
-        if (!((paths.realDataDir + "/probe").equals(probeReal))) {
-            String reason = "reverse redirect missing: " + probeFake + " mapped to "
-                    + probeReal + " instead of " + paths.realDataDir
-                    + "/probe (IOCore.enableRedirect must run first)";
+        String probeTarget = IOCore.get()
+                .redirectTargetFor(paths.fakeDataDir);
+        if (!paths.realDataDir.equals(probeTarget)) {
+            String reason = "reverse redirect missing: " + probeFake
+                    + " rule target " + probeTarget
+                    + " instead of " + paths.realDataDir
+                    + " (IOCore.enableRedirect must run first"
+                    + " for this guest package)";
             recordPatch72FailedAll(reason);
             HookAudit.recordPine("Patch72.DataPath.probe", "ERROR", reason);
             return;
@@ -3509,11 +3520,11 @@ public class BActivityThread extends IBActivityThread.Stub {
         // fake path. The PM/Context ApplicationInfo rewrite is
         // gated on exactly these probe results.
         boolean deBacked = paths.realDeDataDir != null
-                && (paths.realDeDataDir + "/probe").equals(
-                        IOCore.get().redirectPath(paths.fakeDeDataDir + "/probe"));
+                && paths.realDeDataDir.equals(IOCore.get()
+                        .redirectTargetFor(paths.fakeDeDataDir));
         boolean appBacked = paths.realAppDir != null
-                && (paths.realAppDir + "/base.apk").equals(
-                        IOCore.get().redirectPath(paths.fakeAppDir + "/base.apk"));
+                && (paths.realAppDir + "/").equals(IOCore.get()
+                        .redirectTargetFor(paths.fakeAppDir + "/"));
         if (!deBacked || !appBacked) {
             paths = new Patch72Paths(paths.realDataDir, paths.fakeDataDir,
                     paths.realExternalBase, paths.fakeExternalBase,

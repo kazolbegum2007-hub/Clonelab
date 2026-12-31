@@ -289,16 +289,16 @@ public final class HookHealth {
             // String path argument. Each hook records its own row
             // below; all three groups are installed by one call
             // (installPatch72DataPathHooks) at clone start.
-            {"Data path", "fake.DataPath.Context.getDataDir", "not attempted yet"},
-            {"Data path", "fake.DataPath.Context.getFilesDir", "not attempted yet"},
-            {"Data path", "fake.DataPath.Context.getCacheDir", "not attempted yet"},
-            {"Data path", "fake.DataPath.Context.getDatabasePath", "not attempted yet"},
-            {"Data path", "fake.DataPath.Context.getCodeCacheDir", "not attempted yet"},
-            {"Data path", "fake.DataPath.Context.getNoBackupFilesDir", "not attempted yet"},
-            {"Data path", "fake.DataPath.Context.getDir", "not attempted yet"},
-            {"Data path", "fake.DataPath.Context.getExternalFilesDir", "not attempted yet"},
-            {"Data path", "fake.DataPath.Context.getExternalCacheDir", "not attempted yet"},
-            {"Data path", "fake.DataPath.Context.getObbDir", "not attempted yet"},
+            {"Data path", "fake.DataPath.getDataDir", "not attempted yet"},
+            {"Data path", "fake.DataPath.getFilesDir", "not attempted yet"},
+            {"Data path", "fake.DataPath.getCacheDir", "not attempted yet"},
+            {"Data path", "fake.DataPath.getDatabasePath", "not attempted yet"},
+            {"Data path", "fake.DataPath.getCodeCacheDir", "not attempted yet"},
+            {"Data path", "fake.DataPath.getNoBackupFilesDir", "not attempted yet"},
+            {"Data path", "fake.DataPath.getDir", "not attempted yet"},
+            {"Data path", "fake.DataPath.getExternalFilesDir", "not attempted yet"},
+            {"Data path", "fake.DataPath.getExternalCacheDir", "not attempted yet"},
+            {"Data path", "fake.DataPath.getObbDir", "not attempted yet"},
             // Patch 122: remaining storage-path presentation
             // channels (plural external getters, ApplicationInfo
             // copy, package code/resource path, shared-prefs
@@ -338,7 +338,7 @@ public final class HookHealth {
             {"Data path", "fake.FileSpace.getFreeSpace", "not attempted yet"},
             {"Data path", "fake.FileSpace.getTotalSpace", "not attempted yet"},
             {"Data path", "fake.FileSpace.getUsableSpace", "not attempted yet"},
-            {"Data path", "fake.DataPath.SQLiteDatabase.openDatabase", "not attempted yet"},
+            {"Data path", "fake.DataPath.SQLite.openDatabase", "not attempted yet"},
             // Build (Audit C).
             {"Build", "build.BuildFields.apply", "phase-2 wiring pending (BActivityThread.handleBindApplication)"},
             // MediaDrm (Audit C).

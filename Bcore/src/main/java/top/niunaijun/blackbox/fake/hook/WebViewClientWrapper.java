@@ -147,11 +147,17 @@ public class WebViewClientWrapper extends WebViewClient {
     // ------------------------------------------------------------------
     @Override
     public boolean shouldOverrideUrlLoading(WebView view, String url) {
+        // Fail-closed UA guard: internal link navigation does
+        // not pass through loadUrl, so re-verify here too.
+        WebViewUserAgentHook.ensureFakeUserAgentOrBlock(
+                view, "shouldOverrideUrlLoading");
         return mOriginal.shouldOverrideUrlLoading(view, url);
     }
 
     @Override
     public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+        WebViewUserAgentHook.ensureFakeUserAgentOrBlock(
+                view, "shouldOverrideUrlLoading");
         return mOriginal.shouldOverrideUrlLoading(view, request);
     }
 

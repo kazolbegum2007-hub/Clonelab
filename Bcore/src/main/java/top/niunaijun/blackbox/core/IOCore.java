@@ -77,6 +77,23 @@ public class IOCore {
     }
 
     /**
+     * Exact installed redirect target for one rule key, or
+     * null when no such rule is registered. Unlike
+     * redirectPath(), this does not run the scope/alias
+     * decision or the host-caller exemption, so an install
+     * probe can tell "rule registered with this target"
+     * apart from "scope decision returned the original
+     * spelling" -- redirectPath() conflates the two and
+     * reported a registered rule as missing.
+     */
+    public String redirectTargetFor(String origPath) {
+        if (TextUtils.isEmpty(origPath)) {
+            return null;
+        }
+        return mRedirectMap.get(origPath);
+    }
+
+    /**
      * Patch 59: does an EXACT redirect exist for this path — i.e.
      * did an installer register this exact path, as opposed to a
      * sibling's rule prefix-matching it? redirectPath() cannot tell
@@ -1520,18 +1537,64 @@ public class IOCore {
 
     // 由于正常情况Application已完成重定向，以下重定向是怕代码写死。
     public void enableRedirect(Context context) {
+        enableRedirect(context, null);
+    }
+
+    /**
+     * Register the core redirects for one guest. The guest
+     * identity comes from the caller's ApplicationInfo, NOT
+     * from context.getPackageName(): in a BAppClient slot
+     * process the package context can still answer the host
+     * package, and deriving the rule keys from it registered
+     * every core rule under the wrong package -- the guest's
+     * /data/user/<host>/<guest> prefix then had no reverse
+     * redirect at all ("reverse redirect missing", the
+     * DataPath probe failure), while the rule count still
+     * looked healthy. The data-dir target likewise comes
+     * from the guest record and is recomputed from the
+     * virtual storage root when it is missing or is the
+     * fake-looking /data/user/<host>/<guest> spelling itself
+     * (an identity rule would map the probe to itself).
+     */
+    public void enableRedirect(Context context,
+            ApplicationInfo guestInfo) {
         Map<String, String> rule = new LinkedHashMap<>();
         Set<String> blackRule = new HashSet<>();
-        String packageName = context.getPackageName();
+        String packageName = guestInfo != null
+                && guestInfo.packageName != null
+                && !guestInfo.packageName.isEmpty()
+                ? guestInfo.packageName
+                : context.getPackageName();
 
         try {
-            ApplicationInfo packageInfo = BlackBoxCore.getBPackageManager().getApplicationInfo(packageName, PackageManager.GET_META_DATA, BActivityThread.getUserId());
+            ApplicationInfo packageInfo = guestInfo != null
+                    && packageName.equals(guestInfo.packageName)
+                    ? guestInfo
+                    : BlackBoxCore.getBPackageManager().getApplicationInfo(packageName, PackageManager.GET_META_DATA, BActivityThread.getUserId());
             int systemUserId = BlackBoxCore.getHostUserId();
-            rule.put(String.format("/data/data/%s/lib", packageName), packageInfo.nativeLibraryDir);
-            rule.put(String.format("/data/user/%d/%s/lib", systemUserId, packageName), packageInfo.nativeLibraryDir);
+            String fakeDataDir = String.format(
+                    "/data/user/%d/%s", systemUserId, packageName);
+            String realDataDir = packageInfo.dataDir;
+            if (realDataDir == null || realDataDir.isEmpty()
+                    || realDataDir.equals(fakeDataDir)
+                    || realDataDir.equals(
+                            "/data/data/" + packageName)) {
+                realDataDir = BEnvironment.getDataDir(
+                        packageName, BActivityThread.getUserId())
+                        .getAbsolutePath();
+            }
+            String nativeLibraryDir = packageInfo.nativeLibraryDir;
+            if (nativeLibraryDir == null
+                    || nativeLibraryDir.isEmpty()) {
+                nativeLibraryDir = BEnvironment
+                        .getAppLibDir(packageName)
+                        .getAbsolutePath();
+            }
+            rule.put(String.format("/data/data/%s/lib", packageName), nativeLibraryDir);
+            rule.put(String.format("/data/user/%d/%s/lib", systemUserId, packageName), nativeLibraryDir);
 
-            rule.put(String.format("/data/data/%s", packageName), packageInfo.dataDir);
-            rule.put(String.format("/data/user/%d/%s", systemUserId, packageName), packageInfo.dataDir);
+            rule.put(String.format("/data/data/%s", packageName), realDataDir);
+            rule.put(fakeDataDir, realDataDir);
 
             // Patch 122 (Item 1): backing redirects for the two
             // additional fake prefixes the presentation layer now
@@ -1566,7 +1629,7 @@ public class IOCore {
                 // files/cache 子目录，容器里没人做这件事，应用或模块若不 mkdirs 直接
                 // open 外部文件会得到 ENOENT
                 try {
-                    String pkg = context.getPackageName();
+                    String pkg = packageName;
                     FileUtils.mkdirs(BEnvironment.getExternalDataDir(pkg, BActivityThread.getUserId()).getAbsolutePath());
                     FileUtils.mkdirs(new File(external, String.format(Locale.CHINA, "Android/data/%s/files", pkg)).getAbsolutePath());
                     FileUtils.mkdirs(new File(external, String.format(Locale.CHINA, "Android/data/%s/cache", pkg)).getAbsolutePath());
@@ -1745,7 +1808,8 @@ public class IOCore {
             } else {
                 top.niunaijun.blackbox.app.HookHealth.recordOk(
                         "fake.IOCore.enableRedirect",
-                        rule.size() + " redirect rules installed");
+                        rule.size() + " redirect rules installed"
+                                + " pkg=" + packageName);
             }
         } catch (Throwable ignored) {
         }

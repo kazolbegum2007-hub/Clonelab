@@ -3,6 +3,8 @@ package top.niunaijun.blackbox.fake.hook;
 import android.content.Context;
 import android.content.ServiceConnection;
 import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
@@ -12,7 +14,10 @@ import java.lang.reflect.Field;
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
+import java.util.WeakHashMap;
 import java.util.Map;
 import java.util.concurrent.Executor;
 import java.util.regex.Matcher;
@@ -242,16 +247,22 @@ public final class WebViewUserAgentHook {
         // what the network stack sends. Hook every public constructor
         // (XML inflation uses the AttributeSet ones) instead of
         // naming signatures, so no constructor is missed on any API
-        // level. Any failure here must never break WebView creation:
-        // the afterCall swallows everything and the WebView keeps
-        // its real UA.
+        // level. Fail-closed (user rule): if the fake UA cannot
+        // be applied AND verified on the new WebView, the clone
+        // process is stopped before any page can load with the
+        // real UA -- a WebView that might serve the real value
+        // must never reach navigation.
         final MethodHook ctorHook = new MethodHook() {
             @Override
             public void afterCall(Pine.CallFrame callFrame) {
                 try {
                     Object target = callFrame.thisObject;
                     if (target instanceof WebView) {
-                        applyFakeUserAgent((WebView) target);
+                        if (!applyFakeUserAgent((WebView) target)) {
+                            blockClone("WebView construction: fake UA "
+                                    + "could not be applied/verified");
+                        }
+                        registerUaGuardWatcher((WebView) target);
                         applyFakeUserAgentMetadata((WebView) target);
                         // Patch 31: per-user WebView proxy override
                         // (process-wide — applied once, below).
@@ -262,8 +273,10 @@ public final class WebViewUserAgentHook {
                         ensureWrappedClient((WebView) target);
                     }
                 } catch (Throwable ignored) {
-                    // Never break WebView construction.
-                    Slog.w(TAG, "apply fake UA failed for WebView, keeping real UA", ignored);
+                    // Metadata/proxy/client failures must not break
+                    // WebView construction; the UA itself is
+                    // verified above and again at navigation.
+                    Slog.w(TAG, "WebView post-construction setup failed", ignored);
                 }
             }
         };
@@ -372,92 +385,41 @@ public final class WebViewUserAgentHook {
         // 4. Patch 99: renderer-death handling. Never throws into
         // the caller — installRenderProcessGoneHook() try/catches
         // each hook separately.
-        // Patch164 step6: guest setUserAgentString(null/
-        // custom) must not restore real UA; force profile UA.
-        try {
-            Method setter = WebSettings.class.getMethod(
-                    "setUserAgentString", String.class);
-            Pine.hook(setter, new MethodHook() {
-                @Override
-                public void beforeCall(Pine.CallFrame frame) {
-                    try {
-                        if (frame.args != null
-                                && frame.args.length > 0) {
-                            frame.args[0] = effectiveUserAgent();
-                        }
-                    } catch (Throwable e) {
-                        if (frame.args != null
-                                && frame.args.length > 0) {
-                            frame.args[0] = syntheticFallbackUa();
-                        }
-                    }
-                }
-            });
-        } catch (Throwable e) {
-            Slog.e(TAG, "hook setUserAgentString failed", e);
-            HookHealth.recordFailed(
-                    "fake.WebView.setUserAgentString", e);
-        }
-        // Audit fix: concrete AwSettings setter too. The
-        // abstract WebSettings hook may not fire when the
-        // provider class overrides it; try every loader
-        // that can see the Chromium class, and record
-        // FAILED (gate identity prefix fake.) if none can,
-        // instead of silently leaving the real UA path.
-        try {
-            Class<?> aw = null;
-            ClassLoader[] loaders = new ClassLoader[]{
-                    WebSettings.class.getClassLoader(),
-                    WebView.class.getClassLoader(),
-                    Thread.currentThread()
-                            .getContextClassLoader(),
-                    WebViewUserAgentHook.class
-                            .getClassLoader()};
-            for (ClassLoader loader : loaders) {
-                if (loader == null) continue;
-                try {
-                    aw = Class.forName(
-                            "org.chromium.android_webview"
-                                    + ".AwSettings",
-                            false, loader);
-                    break;
-                } catch (Throwable ignored) {
-                }
-            }
-            if (aw == null) {
-                throw new ClassNotFoundException(
-                        "AwSettings not visible");
-            }
-            Method awSetter = aw.getMethod(
-                    "setUserAgentString", String.class);
-            Pine.hook(awSetter, new MethodHook() {
-                @Override
-                public void beforeCall(Pine.CallFrame frame) {
-                    try {
-                        if (frame.args != null
-                                && frame.args.length > 0) {
-                            frame.args[0] =
-                                    effectiveUserAgent();
-                        }
-                    } catch (Throwable e) {
-                        if (frame.args != null
-                                && frame.args.length > 0) {
-                            frame.args[0] =
-                                    syntheticFallbackUa();
-                        }
-                    }
-                }
-            });
-            HookHealth.recordOk(
-                    "fake.WebView.AwSettings.setUserAgentString",
-                    "concrete setter hooked");
-        } catch (Throwable e) {
-            Slog.e(TAG, "hook AwSettings.setUserAgentString"
-                    + " failed", e);
-            HookHealth.recordFailed(
-                    "fake.WebView.AwSettings.setUserAgentString",
-                    e);
-        }
+        // The guest-setter interception that used to sit here
+        // was removed: WebSettings.setUserAgentString(String)
+        // is ABSTRACT (Pine refuses abstract methods outright,
+        // "Cannot hook abstract methods"), and the concrete
+        // provider class org.chromium.android_webview.AwSettings
+        // lives in the WebView provider's own classloader, so
+        // Class.forName from the app/boot/thread loaders throws
+        // ClassNotFoundException on a normal phone. Both
+        // attempts therefore FAILED on every start, and the
+        // launch gate treated those FAILED identity rows as
+        // critical and blocked the clone. The supported path
+        // is the one already used above: after every WebView
+        // construction, applyFakeUserAgent() calls the public
+        // WebSettings API (webView.getSettings()
+        // .setUserAgentString(fake)) before app code loads a
+        // page. A guest that later sets its own custom UA, or
+        // resets it with null/"", overwrites that value --
+        // that is the app's own choice through the public API
+        // and is not intercepted (documented residual limit).
+        // Record both removed channels SKIPPED, never FAILED,
+        // so diagnostics stay honest without blocking launch.
+        HookHealth.recordSkipped(
+                "fake.WebView.setUserAgentString",
+                "abstract WebSettings method cannot be hooked; "
+                        + "supported WebSettings API applied at "
+                        + "WebView construction, re-verified "
+                        + "fail-closed before every navigation");
+        HookHealth.recordSkipped(
+                "fake.WebView.AwSettings.setUserAgentString",
+                "provider-internal AwSettings not visible to app "
+                        + "classloaders; supported WebSettings API "
+                        + "applied at WebView construction, "
+                        + "re-verified fail-closed before every "
+                        + "navigation");
+        installNavigationUaGuard();
         try {
             Method cur = WebView.class.getMethod(
                     "getCurrentWebViewPackage");
@@ -839,19 +801,200 @@ public final class WebViewUserAgentHook {
                 + " Version/4.0 Chrome/120.0.6099.144 Mobile Safari/537.36";
     }
 
-    /** Set the fake UA on one freshly constructed WebView. */
-    private static void applyFakeUserAgent(WebView webView) {
+    /**
+     * Set the fake UA on one WebView and verify it stuck.
+     * Returns true only when the settings now read back
+     * exactly the profile UA.
+     */
+    private static boolean applyFakeUserAgent(WebView webView) {
         try {
             WebSettings settings = webView.getSettings();
             if (settings == null) {
-                return;
+                return false;
             }
             String fake = effectiveUserAgent();
+            if (fake == null || fake.isEmpty()) {
+                return false;
+            }
             settings.setUserAgentString(fake);
+            if (!fake.equals(settings.getUserAgentString())) {
+                return false;
+            }
             HookAudit.recordPine("WebView.UserAgent", "PROFILE", preview(fake));
+            return true;
         } catch (Throwable e) {
             Slog.e(TAG, "apply fake UA failed", e);
+            return false;
         }
+    }
+
+    /**
+     * Fail-closed navigation guard (user rule: the real UA
+     * must never leave the phone; if it ever would, stop the
+     * clone immediately instead of letting it through).
+     *
+     * The setter itself cannot be hooked (abstract
+     * WebSettings method, provider-internal concrete class),
+     * so a guest reset/custom UA cannot be intercepted at
+     * set time. It CAN be caught before any network
+     * navigation: every WebView entry point that can send a
+     * request re-checks the current UA in beforeCall, re-
+     * applies the profile UA when it differs, verifies the
+     * read-back, and stops the clone process when the fake
+     * cannot be proven in place. No navigation proceeds on
+     * doubt. If the guard itself cannot install on loadUrl,
+     * the row records FAILED and the launch gate blocks the
+     * clone from opening at all.
+     */
+    private static void installNavigationUaGuard() {
+        Object[][] targets = new Object[][]{
+                {"loadUrl", new Class<?>[]{String.class}},
+                {"loadUrl", new Class<?>[]{String.class, Map.class}},
+                {"loadData", new Class<?>[]{String.class,
+                        String.class, String.class}},
+                {"loadDataWithBaseURL", new Class<?>[]{String.class,
+                        String.class, String.class, String.class,
+                        String.class}},
+                {"postUrl", new Class<?>[]{String.class, byte[].class}},
+                {"reload", new Class<?>[0]},
+                {"goBack", new Class<?>[0]},
+                {"goForward", new Class<?>[0]},
+                {"goBackOrForward", new Class<?>[]{int.class}},
+        };
+        int hooked = 0;
+        boolean loadUrlHooked = false;
+        for (Object[] target : targets) {
+            final String name = (String) target[0];
+            try {
+                Method method = WebView.class.getMethod(name,
+                        (Class<?>[]) target[1]);
+                Pine.hook(method, new MethodHook() {
+                    @Override
+                    public void beforeCall(Pine.CallFrame frame) {
+                        Object self = frame.thisObject;
+                        if (self instanceof WebView) {
+                            ensureFakeUserAgentOrBlock(
+                                    (WebView) self, name);
+                        } else {
+                            blockClone(name + ": WebView instance "
+                                    + "unavailable for UA check");
+                        }
+                    }
+                });
+                hooked++;
+                if ("loadUrl".equals(name)) {
+                    loadUrlHooked = true;
+                }
+            } catch (Throwable e) {
+                Slog.e(TAG, "UA guard hook failed: " + name, e);
+            }
+        }
+        if (loadUrlHooked) {
+            HookHealth.recordOk("fake.WebView.uaGuard",
+                    hooked + " navigation entry points re-verify "
+                            + "fake UA fail-closed before load");
+        } else {
+            HookHealth.recordFailed("fake.WebView.uaGuard",
+                    new IllegalStateException(
+                            "loadUrl UA guard could not install; "
+                                    + "clone must not open"));
+        }
+    }
+
+    static void ensureFakeUserAgentOrBlock(WebView webView,
+            String where) {
+        try {
+            WebSettings settings = webView.getSettings();
+            String fake = effectiveUserAgent();
+            if (settings == null || fake == null || fake.isEmpty()) {
+                blockClone(where + ": UA settings/profile unavailable");
+                return;
+            }
+            String current = settings.getUserAgentString();
+            if (fake.equals(current)) {
+                return;
+            }
+            // Guest reset (null/"") or custom UA: restore the
+            // profile value before any request is sent.
+            settings.setUserAgentString(fake);
+            if (fake.equals(settings.getUserAgentString())) {
+                HookAudit.recordPine("WebView.UaGuard", "PROFILE",
+                        where + ": UA restored to profile before load");
+                return;
+            }
+            blockClone(where + ": UA mismatch could not be restored");
+        } catch (Throwable e) {
+            // Doubt = block, never let a possibly-real UA out.
+            blockClone(where + ": UA check failed: "
+                    + e.getClass().getSimpleName());
+        }
+    }
+
+    // Live WebViews under UA watch. Weak keys: a destroyed
+    // WebView drops out on GC, no leak, no unregister call
+    // needed from guest code.
+    private static final WeakHashMap<WebView, Boolean>
+            sGuardedWebViews = new WeakHashMap<>();
+    private static boolean sUaWatcherStarted;
+
+    /**
+     * Mid-page reset watcher: the navigation guard checks at
+     * load entry points and the client wrapper checks at
+     * shouldOverrideUrlLoading, but a guest reset after a
+     * page starts loading could otherwise ride a subresource
+     * request before the next navigation. A main-looper
+     * watcher re-verifies every live WebView twice a second
+     * (UI thread, where WebSettings access is safe) and
+     * restores the profile UA or stops the clone. Started
+     * once, only after the first WebView exists.
+     */
+    private static void registerUaGuardWatcher(WebView webView) {
+        synchronized (sGuardedWebViews) {
+            sGuardedWebViews.put(webView, Boolean.TRUE);
+            if (sUaWatcherStarted) {
+                return;
+            }
+            sUaWatcherStarted = true;
+        }
+        final Handler handler = new Handler(Looper.getMainLooper());
+        handler.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                List<WebView> live;
+                synchronized (sGuardedWebViews) {
+                    live = new ArrayList<>(sGuardedWebViews.keySet());
+                }
+                for (WebView view : live) {
+                    if (view != null) {
+                        ensureFakeUserAgentOrBlock(view, "uaWatcher");
+                    }
+                }
+                handler.postDelayed(this, 500);
+            }
+        }, 500);
+    }
+
+    /**
+     * Stop this clone process now. Called only when the fake
+     * UA cannot be proven in place before navigation (or at
+     * WebView construction): the real value must not leave,
+     * so the clone does not continue. Records FAILED first
+     * so diagnostics show why it closed.
+     */
+    private static void blockClone(String reason) {
+        try {
+            HookHealth.recordFailed("fake.WebView.uaGuard",
+                    new IllegalStateException(reason
+                            + "; clone stopped fail-closed"));
+            HookAudit.recordPine("WebView.UaGuard", "ERROR", reason);
+        } catch (Throwable ignored) {
+        }
+        Slog.e(TAG, "UA guard BLOCKED clone: " + reason);
+        android.os.Process.killProcess(android.os.Process.myPid());
+        System.exit(0);
+        // Unreachable in practice; if kill/exit ever returned,
+        // throwing still aborts the navigation in beforeCall.
+        throw new AssertionError("UA guard blocked: " + reason);
     }
 
     // ------------------------------------------------------------------
