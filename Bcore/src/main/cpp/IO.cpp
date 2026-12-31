@@ -1135,6 +1135,17 @@ const char *IO::redirectPath(const char *__path) {
                 || canonical == "/proc/" + pidStr + "/fdinfo"
                 || canonical.rfind(
                         "/proc/" + pidStr + "/fdinfo/", 0) == 0;
+        // Patch186: sampled marker proving which exemptions
+        // are actually exercised (first 3 opens per process),
+        // so unneeded ones can be closed with evidence.
+        if (ownFdExe) {
+            static int exemptLogCount186 = 0;
+            if (exemptLogCount186 < 3) {
+                exemptLogCount186++;
+                ALOGE("Patch186 exempt-open %s pid=%d",
+                        canonical.c_str(), (int) getpid());
+            }
+        }
         if (g_scopeSet
                 && !ownMaps
                 && !ownFdExe
