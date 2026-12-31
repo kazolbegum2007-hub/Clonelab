@@ -4758,3 +4758,9 @@ addServiceClient lifecycle delegate; blocked SyncResultReceiver stalled main thr
 
 ## Patch 158 — receiver answer on block (Diagnostics #23)
 Blocked unknown method answers any ResultReceiver arg empty; caller never parks to timeout.
+
+## Patch 159 — IResultReceiver binder answer (Diagnostics #24)
+answerReceivers also reflectively sends empty result to IResultReceiver binder args (vivo variant).
+
+## Patch 160 — receiver answer all fail-closed paths
+answerReceivers in identity/getter/hook-exception paths, empty Bundle not null, reflective send marker+setAccessible, disabled-hook classification.

@@ -160,6 +160,7 @@ public abstract class ClassInvocationStub implements InvocationHandler, IInjectH
                     Patch132Marker.mark("IdentityFailClosed", "FAKE",
                             getClass().getSimpleName() + "." + method.getName()
                                     + " no-hook");
+                    answerReceivers(args);
                     result = emptyValue(method.getReturnType());
                     return result;
                 }
@@ -179,7 +180,7 @@ public abstract class ClassInvocationStub implements InvocationHandler, IInjectH
                 // in NOT_DONE) rather than blind-blocking calls
                 // launch/call may depend on. Object/IInterface/
                 // IBinder plumbing is not identity surface.
-                if (methodHook == null
+                if ((methodHook == null || !methodHook.isEnable())
                         && isIdentityProxy(getClass().getSimpleName())) {
                     Class<?> declaring = method.getDeclaringClass();
                     String declaringName = declaring == null
@@ -194,6 +195,7 @@ public abstract class ClassInvocationStub implements InvocationHandler, IInjectH
                                     "FAKE",
                                     declaringName + "."
                                             + method.getName());
+                            answerReceivers(args);
                             return emptyValue(method.getReturnType());
                         }
                         // Patch 148: unknown non-getter on an
@@ -270,6 +272,7 @@ public abstract class ClassInvocationStub implements InvocationHandler, IInjectH
                             + ", returning empty (fail-closed)", hookError);
                     Patch132Marker.mark("IdentityFailClosed", "FAKE",
                             getClass().getSimpleName() + "." + method.getName());
+                    answerReceivers(args);
                     result = emptyValue(method.getReturnType());
                     return result;
                 }
@@ -590,11 +593,33 @@ public abstract class ClassInvocationStub implements InvocationHandler, IInjectH
             return;
         }
         for (Object arg : args) {
+            if (arg == null) {
+                continue;
+            }
             if (arg instanceof android.os.ResultReceiver) {
                 try {
-                    ((android.os.ResultReceiver) arg).send(0, null);
+                    ((android.os.ResultReceiver) arg).send(0, new android.os.Bundle());
                 } catch (Throwable ignored) {
                 }
+                continue;
+            }
+            // Patch 159 (Diagnostics #24): vivo framework
+            // passes the IResultReceiver binder, not the
+            // ResultReceiver object — instanceof missed it
+            // and the main thread parked to timeout. Answer
+            // any arg exposing send(int, Bundle) reflectively
+            // with an empty result.
+            try {
+                java.lang.reflect.Method send = arg.getClass()
+                        .getMethod("send", int.class,
+                                android.os.Bundle.class);
+                send.setAccessible(true);
+                send.invoke(arg, 0, new android.os.Bundle());
+                Patch132Marker.mark("Patch159ReceiverAnswered", "FAKE",
+                        arg.getClass().getName());
+            } catch (Throwable ignored) {
+                Patch132Marker.mark("Patch159ReceiverAnswerFailed",
+                        "ERROR", arg.getClass().getName());
             }
         }
     }
