@@ -196,6 +196,24 @@ public abstract class ClassInvocationStub implements InvocationHandler, IInjectH
                                             + method.getName());
                             return emptyValue(method.getReturnType());
                         }
+                        // Patch 148: unknown non-getter on an
+                        // identity proxy no longer delegates by
+                        // default. Register/callback unknowns can
+                        // deliver real values later, and a renamed
+                        // identity method must not reach the real
+                        // service. Only documented lifecycle /
+                        // teardown names delegate (Diagnostics
+                        // evidence: publishContentProviders,
+                        // fixupAppDir, reportStart, serviceDone).
+                        if (!isFunctionalGetter(method.getName())
+                                && !isLifecycleDelegate(method.getName())) {
+                            Patch132Marker.mark(
+                                    "Patch148UnknownMethodBlocked",
+                                    "FAKE",
+                                    declaringName + "."
+                                            + method.getName());
+                            return emptyValue(method.getReturnType());
+                        }
                         Patch132Marker.mark("Patch136UnknownMethod", "REAL",
                                 declaringName + "." + method.getName());
                     }
@@ -233,7 +251,12 @@ public abstract class ClassInvocationStub implements InvocationHandler, IInjectH
                 // answer of the right shape instead and mark it.
                 // Functional methods keep the real-call fallback
                 // below so calls, network and launch do not break.
-                if (isIdentityMethod(getClass().getSimpleName(), method.getName())) {
+                if (isIdentityMethod(getClass().getSimpleName(), method.getName())
+                        || (isIdentityProxy(getClass().getSimpleName())
+                                && !isFunctionalGetter(method.getName())
+                                && (isGetterLike(method.getName())
+                                        || isCallbackRegister(
+                                                method.getName())))) {
                     Slog.e(TAG, "Patch132 identity hook failed for "
                             + method.getName()
                             + ", returning empty (fail-closed)", hookError);
@@ -445,7 +468,27 @@ public abstract class ClassInvocationStub implements InvocationHandler, IInjectH
     }
 
     private static boolean isIdentityProxy(String proxyClass) {
-        return IDENTITY_PROXIES.contains(proxyClass);
+        // Patch 148 audit: deny-by-default on every binder
+        // proxy, not only those with listed identity methods
+        // (IWifiScannerProxy had no hooks at all and delegated
+        // unknowns to the real service). Framework lifecycle
+        // stubs whose unknowns are bind/window plumbing are
+        // excluded; their known methods still hook.
+        if ("HCallbackProxy".equals(proxyClass)
+                || "IActivityClientProxy".equals(proxyClass)
+                || "IWindowSessionProxy".equals(proxyClass)
+                || "IJobServiceProxy".equals(proxyClass)) {
+            return false;
+        }
+        if (proxyClass == null) {
+            return false;
+        }
+        // Patch 148 audit: identity stubs not named *Proxy.
+        if ("ContentServiceStub".equals(proxyClass)
+                || "RestrictionsManagerStub".equals(proxyClass)) {
+            return true;
+        }
+        return proxyClass.endsWith("Proxy");
     }
 
     /**
@@ -467,6 +510,57 @@ public abstract class ClassInvocationStub implements InvocationHandler, IInjectH
                 || "getWifiState".equals(name)
                 || "getDisplayIds".equals(name)
                 || "getSystemService".equals(name);
+    }
+
+    /**
+     * Patch 148: lifecycle/teardown unknowns that may delegate.
+     * Exact names seen in Diagnostics plus teardown prefixes
+     * (unregister/remove/stop/cancel/close/release/detach/
+     * abandon/finish) which return no identity and only tear
+     * down. Register/start/request unknowns block.
+     */
+    private static boolean isLifecycleDelegate(String name) {
+        // Patch 148 audit: functional unknowns with no
+        // identity return (vibrate/wakelock/biometric/vpn
+        // prepare/appwidget bind) delegate; identity-bearing
+        // unknowns still block.
+        if ("vibrate".equals(name)
+                || "acquireWakeLock".equals(name)
+                || "authenticate".equals(name)
+                || "prepare".equals(name)
+                || "bindAppWidgetId".equals(name)
+                || "bindRemoteViewsService".equals(name)) {
+            return true;
+        }
+        if ("publishContentProviders".equals(name)
+                || "fixupAppDir".equals(name)
+                || "reportStart".equals(name)
+                || "serviceDone".equals(name)
+                || "checkPermission".equals(name)
+                || "checkUidPermission".equals(name)) {
+            return true;
+        }
+        return name.startsWith("unregister")
+                || name.startsWith("remove")
+                || name.startsWith("stop")
+                || name.startsWith("cancel")
+                || name.startsWith("close")
+                || name.startsWith("release")
+                || name.startsWith("detach")
+                || name.startsWith("abandon")
+                || name.startsWith("finish");
+    }
+
+    /** Patch 148 audit: callback-register shaped names; a
+     *  hook failure here must not register with the real
+     *  service (real values would arrive via callback). */
+    private static boolean isCallbackRegister(String name) {
+        return name.startsWith("register")
+                || name.startsWith("request")
+                || name.startsWith("listen")
+                || name.startsWith("subscribe")
+                || name.contains("LocationUpdates")
+                || name.contains("Callback");
     }
 
     /** Patch 137 step 3: getter-shaped method name. */

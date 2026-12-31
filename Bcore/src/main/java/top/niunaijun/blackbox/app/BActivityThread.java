@@ -5652,6 +5652,30 @@ public class BActivityThread extends IBActivityThread.Stub {
      * holder, and an early read simply gets user-0's derived values —
      * exactly like the Pine hook installed before the profile loads.
      */
+    private static boolean isDenyListedProperty(String key) {
+        if (key == null || key.startsWith("ro.build.version.")
+                || "ro.build.type".equals(key)
+                || "ro.build.tags".equals(key)
+                || "ro.product.first_api_level".equals(key)) {
+            return false;
+        }
+        String[] prefixes = {"ro.product.", "ro.vendor.", "ro.odm.",
+                "ro.system.", "ro.system_ext.", "ro.soc.",
+                "ro.board.", "ro.boot.", "ro.build.", "gsm.",
+                "persist.radio.", "persist.sys.usb", "net.hostname",
+                "dhcp.", "wifi.", "ro.miui.", "ro.vivo.", "ro.oppo.",
+                "ro.mediatek.", "ro.crypto.", "vendor.",
+                "persist.vendor.", "persist.sys.locale"};
+        for (String prefix : prefixes) {
+            if (key.startsWith(prefix)) {
+                return true;
+            }
+        }
+        return "ro.hardware".equals(key)
+                || "ro.serialno".equals(key)
+                || "ro.bootloader".equals(key);
+    }
+
     public static String fakeSystemProperty(String key) {
         if (key == null) {
             return null;
@@ -5664,7 +5688,18 @@ public class BActivityThread extends IBActivityThread.Stub {
         if (fake != null) {
             return fake;
         }
-        return fakeIdentityProperty(key);
+        fake = fakeIdentityProperty(key);
+        if (fake != null) {
+            return fake;
+        }
+        // Patch 151: identity prefixes deny-by-default —
+        // unknown key under them answers empty, never real.
+        // Functional version/type/tags exempt (resolver
+        // normally answers them anyway).
+        if (isDenyListedProperty(key)) {
+            return "";
+        }
+        return null;
     }
 
     /**

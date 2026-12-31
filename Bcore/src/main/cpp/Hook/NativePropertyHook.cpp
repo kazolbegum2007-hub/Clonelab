@@ -75,6 +75,37 @@ bool isAllowlisted(const char *key) {
 // through) or any failure (fail-open: pass through, never crash).
 // Deliberately NOT cached: the holder is populated by applyUserProfile
 // after install, and an early cached read would pin user-0's values.
+// Patch 151: identity property prefixes deny-by-default.
+// When the Java resolver has no fake for a key under these
+// prefixes, answer empty instead of the real value (unknown
+// ro.vendor.* / ro.boot.* / persist.radio.* keys carried
+// real device identity). Functional version keys exempt.
+bool isDenyListed(const char *key) {
+    if (key == nullptr || key[0] == '\0') return false;
+    if (strncmp(key, "ro.build.version.", 17) == 0
+            || strcmp(key, "ro.build.type") == 0
+            || strcmp(key, "ro.build.tags") == 0
+            || strcmp(key, "ro.product.first_api_level") == 0) {
+        return false;
+    }
+    static const char *const kPrefixes[] = {
+            "ro.product.", "ro.vendor.", "ro.odm.", "ro.system.",
+            "ro.system_ext.", "ro.soc.", "ro.board.", "ro.boot.",
+            "ro.build.", "gsm.", "persist.radio.", "persist.sys.usb",
+            "net.hostname", "dhcp.", "wifi.", "ro.miui.", "ro.vivo.",
+            "ro.oppo.", "ro.mediatek.", "ro.crypto.", "vendor.",
+            "persist.vendor.", "persist.sys.locale",
+    };
+    for (size_t i = 0; i < sizeof(kPrefixes) / sizeof(kPrefixes[0]); i++) {
+        if (strncmp(key, kPrefixes[i], strlen(kPrefixes[i])) == 0) {
+            return true;
+        }
+    }
+    return strcmp(key, "ro.hardware") == 0
+            || strcmp(key, "ro.serialno") == 0
+            || strcmp(key, "ro.bootloader") == 0;
+}
+
 bool lookupFake(const char *key, std::string *out) {
     if (s_inLookup) {
         return false;
@@ -114,8 +145,11 @@ int prop_get_proxy(const char *name, char *value) {
                 return copyFakeValue(value, fake);
             }
         } catch (...) {
-            // Fall through to the real value below. Never crash the clone.
         }
+    }
+    if (name != nullptr && value != nullptr && isDenyListed(name)) {
+        value[0] = '\0';
+        return 0;
     }
     return BYTEHOOK_CALL_PREV(prop_get_proxy, name, value);
 }
@@ -155,6 +189,14 @@ int prop_read_proxy(const prop_info *pi, char *name, char *value) {
         } catch (...) {
             // Fall through to the real value below. Never crash the clone.
         }
+    }
+    if (isDenyListed(realName)) {
+        if (name != nullptr) {
+            strncpy(name, realName, PROP_NAME_MAX - 1);
+            name[PROP_NAME_MAX - 1] = '\0';
+        }
+        if (value != nullptr) value[0] = '\0';
+        return 0;
     }
     if (name != nullptr) {
         strncpy(name, realName, PROP_NAME_MAX - 1);
@@ -201,6 +243,10 @@ void prop_read_callback_trampoline(void *cookie, const char *name,
         } catch (...) {
             // Fall through to the real value below.
         }
+    }
+    if (name != nullptr && isDenyListed(name)) {
+        wrap->callback(wrap->cookie, name, "", serial);
+        return;
     }
     wrap->callback(wrap->cookie, name, value, serial);
 }

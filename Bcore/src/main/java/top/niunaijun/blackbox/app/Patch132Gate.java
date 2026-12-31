@@ -401,11 +401,40 @@ public final class Patch132Gate {
      * a secondary guest process additionally gets the Patch
      * 136 step 9 marker + diary WARNING (never silent).
      */
+    /**
+     * Patch 145 audit: classification doubt must not become a
+     * return path for guest code. Any bind executing in a
+     * BAppClient slot for a non-host, non-WebView package is
+     * guest code (custom-named process, null processName,
+     * lookup error) and blocks on critical failure. Host
+     * main/:black/renderer are excluded by process type,
+     * package and suppression. Never throws.
+     */
+    static boolean isGuestSlotBind(String packageName) {
+        try {
+            if (packageName == null || packageName.isEmpty()
+                    || AppSystemEnv.isWebViewPackage(packageName)
+                    || HookHealth.isSuppressed()) {
+                return false;
+            }
+            String hostPkg = BlackBoxCore.getHostPkg();
+            if (hostPkg != null && hostPkg.equals(packageName)) {
+                return false;
+            }
+            BlackBoxCore core = BlackBoxCore.get();
+            return !core.isMainProcess() && !core.isServerProcess()
+                    && core.isBlackProcess();
+        } catch (Throwable e) {
+            return false;
+        }
+    }
+
     public static void checkOrBlock(String packageName, String processName,
             int userId) {
         boolean eligible = isGateEligible(packageName, processName);
         boolean secondaryGuest = !eligible
-                && isSecondaryGuestProcess(packageName, processName);
+                && (isSecondaryGuestProcess(packageName, processName)
+                        || isGuestSlotBind(packageName));
         // Patch 137 step 2: gate stage evidence in logcat
         // unconditionally (once per bind, no flood), so a
         // missing Gate.passed/blocked marker can be told
@@ -474,23 +503,28 @@ public final class Patch132Gate {
                     criticalFailed.add(key + "(not-attempted)");
                 }
             }
+            // Patch 146 audit: no identity salt seeded means
+            // derived values cannot be proven unique to this
+            // profile — block before guest code runs.
+            if ((eligible || secondaryGuest)
+                    && (VirtualUserSettings.getIdentitySalt() == null
+                            || VirtualUserSettings.getIdentitySalt()
+                                    .isEmpty())) {
+                criticalFailed.add("identity-salt-missing");
+            }
             verifyCoreResults(criticalFailed);
         } catch (Throwable e) {
             Patch134Marker.mark("Gate.error", "ERROR",
                     "eligible=" + eligible + " "
                             + e.getClass().getSimpleName());
-            if (!eligible) {
-                if (secondaryGuest) {
-                    // Patch 136 step 9: a gate error in :push is
-                    // a warning, never a kill, never silent.
-                    List<String> gateError = new ArrayList<String>();
-                    gateError.add("gate-error:"
-                            + e.getClass().getSimpleName());
-                    recordSecondaryWarning(packageName, processName,
-                            userId, gateError);
-                }
+            if (!eligible && !secondaryGuest) {
                 return;
             }
+            // Patch 145: a gate error in a secondary guest
+            // process fails closed like the main process —
+            // identity there is unproven, so guest code must
+            // not run (user rule: block before any real value,
+            // now or days later).
             criticalFailed.add("gate-error:" + e.getClass().getSimpleName());
         }
         if (!warningFailed.isEmpty()) {
@@ -500,33 +534,56 @@ public final class Patch132Gate {
                             + " warnCount=" + warningFailed.size()
                             + " failed=" + join(warningFailed));
         }
-        if (!eligible) {
+        if (!eligible && !secondaryGuest) {
             if (!criticalFailed.isEmpty()) {
-                if (secondaryGuest) {
-                    // Patch 136 step 9: critical hook FAILED/
-                    // SKIPPED in a secondary guest process
-                    // (:push etc.) — clear warning marker +
-                    // diary, explicitly NOT killed/stopped
-                    // (killing would break push/background).
-                    recordSecondaryWarning(packageName, processName,
-                            userId, criticalFailed);
-                } else {
-                    Patch134Marker.mark("Gate.skipped", "ERROR",
-                            "pkg=" + packageName + " process=" + processName
-                                    + " not-guest-main critCount="
-                                    + criticalFailed.size()
-                                    + " failed=" + join(criticalFailed));
+                // Patch 154: WebView renderer runs web content
+                // with this process's identity; a critical
+                // failure there must not serve real values to
+                // pages. Kill only this renderer process (no
+                // stopPackage, no error screen — WebView
+                // recreates the renderer on next use).
+                boolean renderer = false;
+                try {
+                    renderer = AppSystemEnv.isWebViewPackage(
+                            packageName)
+                            && processName != null
+                            && !processName.equals(packageName)
+                            && HookHealth.isSuppressed();
+                } catch (Throwable ignored) {
                 }
+                if (renderer) {
+                    Patch134Marker.mark("Gate.rendererBlocked",
+                            "ERROR", "pkg=" + packageName
+                                    + " process=" + processName
+                                    + " failed="
+                                    + join(criticalFailed));
+                    android.os.Process.killProcess(
+                            android.os.Process.myPid());
+                    System.exit(0);
+                }
+                Patch134Marker.mark("Gate.skipped", "ERROR",
+                        "pkg=" + packageName + " process=" + processName
+                                + " not-guest-process critCount="
+                                + criticalFailed.size()
+                                + " failed=" + join(criticalFailed));
             }
-            // Secondary/host/renderer: return normally, the
-            // process keeps running. No kill on this path.
+            // Host/:black/renderer infra: never killed here.
             return;
         }
+        // Patch 145: secondary guest processes (:push,
+        // :background, custom-named) run guest code, so a
+        // critical failure there blocks exactly like the main
+        // process — before makeApplication, before any guest
+        // code in that process can read a real value. The old
+        // warning-only rule (Patch 136 step 9) left identity
+        // unproven in that process; the user's rule is block,
+        // not warn. stopPackage below stops the whole clone,
+        // so no respawn loop forms.
         if (criticalFailed.isEmpty()) {
             Slog.i(TAG, "Patch137 Gate.passed pkg=" + packageName
                     + " process=" + processName);
             Patch134Marker.mark("Gate.passed", "PROFILE",
-                    "pkg=" + packageName
+                    "pkg=" + packageName + " process=" + processName
                             + " core hooks OK/SDK-NA, results verified");
             return;
         }
@@ -534,7 +591,7 @@ public final class Patch132Gate {
         Patch134Marker.mark("Gate.blocked", "ERROR",
                 "pkg=" + packageName + " process=" + processName
                         + " failed=" + names);
-        Slog.e(TAG, "Patch134 gate BLOCKED guest main start: " + packageName
+        Slog.e(TAG, "Patch145 gate BLOCKED guest process start: " + packageName
                 + " core identity check failed: " + names);
         appendDiaryLine("Patch134 GATE BLOCKED " + packageName
                 + " process=" + processName + " user=" + userId

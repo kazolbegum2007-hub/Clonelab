@@ -1097,6 +1097,49 @@ public class IOCore {
      * pass-through) still have to run on {@code holder[0]},
      * which this may have rewritten through an alias.
      */
+    private static final ThreadLocal<Boolean> sResolvingLink =
+            new ThreadLocal<Boolean>();
+
+    private static boolean symlinkEscapesScope(String current,
+            String ownPkg, int userId) {
+        if (Boolean.TRUE.equals(sResolvingLink.get())) {
+            return false;
+        }
+        try {
+            sResolvingLink.set(Boolean.TRUE);
+            String resolved = new java.io.File(current)
+                    .getCanonicalPath();
+            if (resolved == null || resolved.equals(current)) {
+                return false;
+            }
+            // Alias-aware: resolved external storage may spell
+            // /mnt/user/0/... or /storage/self/primary for the
+            // same own files; canonicalise before verdict so
+            // own external files do not false-sink.
+            String aliasResolved = canonicaliseAliasAware(
+                    resolved, ownPkg, userId);
+            String check = aliasResolved == null
+                    ? resolved : aliasResolved;
+            Boolean verdict = blackboxScopeVerdict(
+                    check, ownPkg, userId);
+            if (verdict != null) {
+                return !verdict.booleanValue();
+            }
+            // Outside blackbox roots: read-only system targets
+            // are legit lib symlinks; anything else (host data,
+            // another app, real storage) is an escape.
+            return !(resolved.startsWith("/system/")
+                    || resolved.startsWith("/apex/")
+                    || resolved.startsWith("/vendor/")
+                    || resolved.startsWith("/product/")
+                    || resolved.startsWith("/data/app/"));
+        } catch (Throwable ignored) {
+            return false;
+        } finally {
+            sResolvingLink.set(Boolean.FALSE);
+        }
+    }
+
     private static String scopeAliasDecision(String canonical,
             String ownPkg, int userId, String[] holder) {
         String current = canonical;
@@ -1105,8 +1148,19 @@ public class IOCore {
                     current, ownPkg, userId);
             if (verdict != null) {
                 holder[0] = current;
-                return verdict.booleanValue() ? current
-                        : blockedSink(ownPkg, userId);
+                if (!verdict.booleanValue()) {
+                    return blockedSink(ownPkg, userId);
+                }
+                // Patch 152: symlink inside own scope pointing
+                // out. Resolve the real target and re-check:
+                // out-of-scope target sinks, system read-only
+                // targets (lib symlinks) pass.
+                if (symlinkEscapesScope(current, ownPkg, userId)) {
+                    Patch126Marker.mark("BlackboxScope.symlink",
+                            "EMPTY", "user=" + userId);
+                    return blockedSink(ownPkg, userId);
+                }
+                return current;
             }
             String resolved = resolveAliasRoot(
                     current, ownPkg, userId);

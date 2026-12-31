@@ -108,6 +108,7 @@ public final class Patch127Snapshot {
             {"loc_lat", "loc_lat"},
             {"loc_lng", "loc_lng"},
             {"android_id", "android_id"},
+            {"identity_salt", "identity_salt"},
             {"firebase_id", "firebase_id"},
             {"gaid", "gaid"},
             {"wifi_mac", "wifi_mac"},
@@ -193,6 +194,20 @@ public final class Patch127Snapshot {
             SharedPreferences prefs = top.niunaijun.blackbox.utils.GuestSafePrefs.get(
                     context, PREFS_NAME);
             String prefix = "user_" + userId + "_";
+            // Patch 146: host creates the identity salt before
+            // the guest starts, so guest processes never race
+            // to create different salts.
+            if (prefs.getString(prefix + "identity_salt", null) == null) {
+                byte[] saltBytes = new byte[32];
+                new java.security.SecureRandom().nextBytes(saltBytes);
+                StringBuilder saltHex = new StringBuilder(64);
+                for (byte b : saltBytes) {
+                    saltHex.append(String.format(
+                            java.util.Locale.US, "%02x", b & 0xff));
+                }
+                prefs.edit().putString(prefix + "identity_salt",
+                        saltHex.toString()).commit();
+            }
             Map<String, String> values = new TreeMap<String, String>();
             for (String[] field : STRING_FIELDS) {
                 String value = prefs.getString(prefix + field[1], null);
@@ -323,6 +338,8 @@ public final class Patch127Snapshot {
             putDouble(values, "loc_lng",
                     VirtualUserSettings.getLocationLongitude());
             put(values, "android_id", VirtualUserSettings.getAndroidId());
+            put(values, "identity_salt",
+                    VirtualUserSettings.getIdentitySalt());
             put(values, "firebase_id", VirtualUserSettings.getFirebaseId());
             put(values, "gaid", VirtualUserSettings.getGaid());
             put(values, "wifi_mac", VirtualUserSettings.getMacAddress());
@@ -649,6 +666,8 @@ public final class Patch127Snapshot {
             VirtualUserSettings.setCountryCode(country);
             VirtualUserSettings.setLocationLatitude(lat);
             VirtualUserSettings.setLocationLongitude(lng);
+            VirtualUserSettings.setIdentitySalt(
+                    blankToNull(values.get("identity_salt")));
             VirtualUserSettings.setAndroidId(
                     blankToNull(values.get("android_id")));
             VirtualUserSettings.setFirebaseId(

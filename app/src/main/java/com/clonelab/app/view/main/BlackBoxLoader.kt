@@ -146,6 +146,10 @@ class BlackBoxLoader {
             VirtualUserSettings.clear()
             VirtualUserSettings.setCurrentUserId(userId)
             val hostContext = BlackBoxCore.getContext() ?: return
+            // Patch 146: identity salt first, before any
+            // derived value can be read in this process.
+            VirtualUserSettings.setIdentitySalt(
+                VirtualProfileStore.identitySalt(hostContext, userId))
             val settings = VirtualProfileStore.getSettings(hostContext, userId)
             VirtualUserSettings.setHasProfile(settings.configured)
             settings.languageTag?.let { tag ->

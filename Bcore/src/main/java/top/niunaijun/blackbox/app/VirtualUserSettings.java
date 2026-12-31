@@ -61,6 +61,13 @@ public class VirtualUserSettings {
     private static volatile String sLocaleTag;
     private static volatile String sCountryCode;
     private static volatile String sAndroidId;
+    // Patch 146: per-profile identity salt (SecureRandom, stored
+    // in profile prefs, regenerated on fresh profile and on
+    // reinstall because prefs are gone). Every deterministic
+    // derivation below mixes it in, so derived values never
+    // match another user, another profile, or the same phone
+    // after uninstall/reinstall. Never served to a guest.
+    private static volatile String sIdentitySalt;
     private static volatile String sMacAddress;
     private static volatile String sImei;
     private static volatile String sMeid;
@@ -170,6 +177,43 @@ public class VirtualUserSettings {
         sUserId = userId;
     }
 
+    /** Patch 146: seed the per-profile identity salt. */
+    public static void setIdentitySalt(String salt) {
+        sIdentitySalt = salt;
+    }
+
+    public static String getIdentitySalt() {
+        return sIdentitySalt;
+    }
+
+    private static volatile String sEphemeralSalt;
+
+    /**
+     * Patch 146 audit: salt suffix for every derivation seed.
+     * Missing salt must never fall back to the old universal
+     * deterministic values (identical for every user): an
+     * ephemeral per-process random salt stands in, and the
+     * launch gate blocks a guest whose real salt never seeded.
+     */
+    static String saltSuffix() {
+        String salt = sIdentitySalt;
+        if (salt != null && !salt.isEmpty()) {
+            return ":salt:" + salt;
+        }
+        String eph = sEphemeralSalt;
+        if (eph == null) {
+            byte[] bytes = new byte[16];
+            new java.security.SecureRandom().nextBytes(bytes);
+            StringBuilder sb = new StringBuilder(32);
+            for (byte b : bytes) {
+                sb.append(String.format(Locale.US, "%02x", b & 0xff));
+            }
+            eph = sb.toString();
+            sEphemeralSalt = eph;
+        }
+        return ":salt:eph:" + eph;
+    }
+
     public static int getCurrentUserId() {
         return sUserId;
     }
@@ -270,7 +314,7 @@ public class VirtualUserSettings {
             return androidId;
         }
         String md5 = Md5Utils.md5("android-id:" + userId + ":"
-                + BlackBoxCore.getHostPkg());
+                + BlackBoxCore.getHostPkg() + saltSuffix());
         if (md5 == null || md5.length() < 16) {
             return "0000000000000000";
         }
@@ -548,7 +592,7 @@ public class VirtualUserSettings {
     private static byte[] derivedMacBytes(int userId) {
         byte[] bytes = new byte[6];
         String md5 = Md5Utils.md5("mac:" + userId + ":"
-                + BlackBoxCore.getHostPkg());
+                + BlackBoxCore.getHostPkg() + saltSuffix());
         if (md5 != null && md5.length() >= 12) {
             byte[] raw = hexToBytes(md5.substring(0, 12));
             System.arraycopy(raw, 0, bytes, 0, 6);
@@ -622,7 +666,7 @@ public class VirtualUserSettings {
             String seed = "mac-iface:" + effectiveMacAddress(sUserId, sMacAddress)
                     + ":" + iface;
             byte[] bytes = new byte[6];
-            String md5 = Md5Utils.md5(seed);
+            String md5 = Md5Utils.md5(seed + saltSuffix());
             if (md5 != null && md5.length() >= 12) {
                 byte[] raw = hexToBytes(md5.substring(0, 12));
                 System.arraycopy(raw, 0, bytes, 0, 6);
@@ -668,7 +712,7 @@ public class VirtualUserSettings {
      * digits (hex value mod 10). Null when the digest is unavailable.
      */
     private static String md5Digits(String seed, int count) {
-        String md5 = Md5Utils.md5(seed);
+        String md5 = Md5Utils.md5(seed + saltSuffix());
         if (md5 == null || md5.length() < count) {
             return null;
         }
@@ -724,7 +768,7 @@ public class VirtualUserSettings {
             return meid;
         }
         String md5 = Md5Utils.md5("meid:" + userId + ":"
-                + BlackBoxCore.getHostPkg());
+                + BlackBoxCore.getHostPkg() + saltSuffix());
         if (md5 == null || md5.length() < 14) {
             return "00000000000000";
         }
@@ -910,7 +954,7 @@ public class VirtualUserSettings {
         int x = 1;
         int y = 2;
         String md5 = Md5Utils.md5("local-ip:" + userId + ":"
-                + BlackBoxCore.getHostPkg());
+                + BlackBoxCore.getHostPkg() + saltSuffix());
         if (md5 != null && md5.length() >= 4) {
             try {
                 x = Integer.parseInt(md5.substring(0, 2), 16);
@@ -1139,6 +1183,8 @@ public class VirtualUserSettings {
         sScreenWidth = null;
         sScreenHeight = null;
         sScreenDensityDpi = null;
+        sIdentitySalt = null;
+        sEphemeralSalt = null;
         sUserId = 0;
         sHasProfile = false;
         // Patch 114 item 2: a cleared holder is not loaded — a
@@ -1593,22 +1639,106 @@ public class VirtualUserSettings {
      * never a real nearby network.
      */
     public static List<String> fakeScanSsids() {
-        String cc = sCountryCode != null && !sCountryCode.isEmpty()
-                ? sCountryCode.toUpperCase(Locale.US) : "XX";
         List<String> out = new ArrayList<>(3);
         String first = null;
+        // Patch 146: a stored value in the old auto pattern
+        // ("BD-Home-A1B2" / "BD-HomeWiFi-1234") is not a user
+        // choice, it is the old generator — ignore it so the
+        // realistic derived name serves instead.
         if (sScanSsids != null && !sScanSsids.isEmpty()
-                && sScanSsids.get(0) != null && !sScanSsids.get(0).isEmpty()) {
+                && sScanSsids.get(0) != null && !sScanSsids.get(0).isEmpty()
+                && !isOldAutoSsid(sScanSsids.get(0))) {
             first = sScanSsids.get(0);
-        } else if (sSsid != null && !sSsid.isEmpty()) {
+        } else if (sSsid != null && !sSsid.isEmpty()
+                && !isOldAutoSsid(sSsid)) {
             first = sSsid;
         } else {
-            first = cc + "-Home-" + scanHex(0);
+            first = derivedScanSsid(0);
         }
         out.add(first);
-        out.add(cc + "-Cafe-" + scanHex(1));
-        out.add(cc + "-Guest-" + scanHex(2));
+        out.add(derivedScanSsid(1));
+        out.add(derivedScanSsid(2));
         return out;
+    }
+
+    // Patch 146: realistic nearby-network names. The old
+    // "<CC>-Home-<hex>" pattern was near-identical for every
+    // user and matches no real neighbourhood (in Bangladesh
+    // SSIDs are people's names, shop names, router defaults
+    // like TP-Link_XXXX / Tenda_XXXXXX, ISP names). Shape and
+    // name are picked by hash of index + identity salt, so a
+    // profile is stable across restarts but no two profiles,
+    // users or reinstalls share or nearly share a set, and
+    // the three entries use different shape families.
+    private static boolean isOldAutoSsid(String ssid) {
+        return ssid != null && ssid.matches(
+                "[A-Z]{2}-(Home|Cafe|Guest|HomeWiFi|MyWiFi|HomeNetwork)-[0-9A-Fa-f]{4}");
+    }
+
+    private static final String[] BD_SSID_NAMES = {
+            "Rahim", "Karim", "Sumon", "Arif", "Tanvir", "Shakil",
+            "Raju", "Mamun", "Biplob", "Sajib", "Nahid", "Imran",
+            "Faisal", "Rakib", "Hasan", "Rubel", "Ashik", "Mehedi",
+            "Nayeem", "Sabbir", "Rifat", "Tamim", "Shanto", "Akash",
+            "Rana", "Sohel", "Jewel", "Liton", "Ripon", "Ariful",
+            "Mahmud", "Shahadat", "Alamin", "Sagor", "Naim", "Fahim",
+            "Bismillah Store", "Mayer Doa", "Allah Vorosha",
+            "Janata Store", "New Market", "Al Madina", "Rupali",
+            "Shapla", "Padma", "Meghna", "Jamuna", "Sonali",
+            "Amader Wifi", "Family", "Home", "Dot Internet",
+            "Link3", "Amber IT", "Carnival", "GPON", "wifi",
+            "Free Wifi", "Guest", "Office", "Shop", "Bari"
+    };
+
+    private static String derivedScanSsid(int index) {
+        String md5 = Md5Utils.md5("scan-shape:" + sUserId + ":"
+                + index + ":" + BlackBoxCore.getHostPkg()
+                + profileSeedSuffixP114() + saltSuffix());
+        if (md5 == null || md5.length() < 16) {
+            md5 = "0123456789abcdef0123456789abcdef";
+        }
+        long h1 = Long.parseLong(md5.substring(0, 8), 16);
+        long h2 = Long.parseLong(md5.substring(8, 16), 16);
+        boolean bd = sCountryCode == null || sCountryCode.isEmpty()
+                || "BD".equalsIgnoreCase(sCountryCode);
+        // Patch 146 audit: base hash WITHOUT index, then offset
+        // by index — shape families and names are then distinct
+        // across the three entries by construction.
+        String baseMd5 = Md5Utils.md5("scan-shape-base:" + sUserId
+                + ":" + BlackBoxCore.getHostPkg()
+                + profileSeedSuffixP114() + saltSuffix());
+        long bh = baseMd5 != null && baseMd5.length() >= 8
+                ? Long.parseLong(baseMd5.substring(0, 8), 16) : h1;
+        int shape = (int) ((bh + index * 3) % 8);
+        int nameIdx = (int) ((bh / 8 + index * 17)
+                % BD_SSID_NAMES.length);
+        String name = BD_SSID_NAMES[nameIdx];
+        String hex4 = md5.substring(16, 20).toUpperCase(Locale.US);
+        String hex6 = md5.substring(16, 22).toUpperCase(Locale.US);
+        int digits = 100 + (int) (h2 % 9900);
+        if (!bd) {
+            switch (shape) {
+                case 0: return "TP-Link_" + hex4;
+                case 1: return "Tenda_" + hex6;
+                case 2: return "HomeWiFi-" + digits;
+                case 3: return "NETGEAR" + (10 + (int) (h2 % 89));
+                case 4: return "Guest-" + digits;
+                case 5: return "WiFi-" + hex4;
+                case 6: return "Home-" + digits;
+                default: return "D-Link-" + hex4;
+            }
+        }
+        switch (shape) {
+            case 0: return name;
+            case 1: return name + " " + digits;
+            case 2: return "TP-Link_" + hex4;
+            case 3: return name + " wifi";
+            case 4: return "Tenda_" + hex6;
+            case 5: return name + digits;
+            case 6: return nameIdx < 36
+                    ? "Md " + name : name + " " + digits;
+            default: return name + "-" + (100 + (int) (h1 % 900));
+        }
     }
 
     /**
@@ -1648,7 +1778,7 @@ public class VirtualUserSettings {
 
     private static String scanHex(int index) {
         String md5 = Md5Utils.md5("scan-ssid:" + sUserId + ":" + index + ":"
-                + BlackBoxCore.getHostPkg() + profileSeedSuffixP114());
+                + BlackBoxCore.getHostPkg() + profileSeedSuffixP114() + saltSuffix());
         if (md5 == null || md5.length() < 4) {
             return "0000";
         }
@@ -1658,7 +1788,7 @@ public class VirtualUserSettings {
     /** First 6 bytes of MD5(seed), first byte forced locally-administered unicast. */
     private static byte[] derivedMacBytesForSeed(String seed) {
         byte[] bytes = new byte[6];
-        String md5 = Md5Utils.md5(seed);
+        String md5 = Md5Utils.md5(seed + saltSuffix());
         if (md5 != null && md5.length() >= 12) {
             byte[] raw = hexToBytes(md5.substring(0, 12));
             System.arraycopy(raw, 0, bytes, 0, 6);
@@ -1706,7 +1836,7 @@ public class VirtualUserSettings {
      */
     public static String fakeBondedBtAddress() {
         byte[] bytes = derivedMacBytesForSeed("bonded-bt:" + sUserId + ":"
-                + BlackBoxCore.getHostPkg() + profileSeedSuffixP114());
+                + BlackBoxCore.getHostPkg() + profileSeedSuffixP114() + saltSuffix());
         for (int guard = 0; guard < 8; guard++) {
             String mac = macBytesToString(bytes);
             boolean clash = mac.equalsIgnoreCase(effectiveMacAddress());
@@ -1741,7 +1871,8 @@ public class VirtualUserSettings {
      * the first fake scan SSID. Never the real saved network.
      */
     public static String fakeSavedSsid() {
-        if (sSsid != null && !sSsid.isEmpty()) {
+        if (sSsid != null && !sSsid.isEmpty()
+                && !isOldAutoSsid(sSsid)) {
             return sSsid;
         }
         try {
@@ -1784,7 +1915,7 @@ public class VirtualUserSettings {
             return widevineHex.toLowerCase(Locale.US);
         }
         String md5 = Md5Utils.md5("widevine-device-id:" + userId + ":"
-                + BlackBoxCore.getHostPkg());
+                + BlackBoxCore.getHostPkg() + saltSuffix());
         if (md5 == null) {
             return "00000000000000000000000000000000";
         }
@@ -1990,7 +2121,7 @@ public class VirtualUserSettings {
             if (tableId != null) {
                 return tableId;
             }
-            String md5 = Md5Utils.md5("system-id:" + userId + ":" + model);
+            String md5 = Md5Utils.md5("system-id:" + userId + ":" + model + saltSuffix());
             if (md5 != null && md5.length() >= 7) {
                 try {
                     long v = Long.parseLong(md5.substring(0, 7), 16) % 90000L + 10000L;
@@ -2027,7 +2158,7 @@ public class VirtualUserSettings {
             return stored.toLowerCase(Locale.US);
         }
         String md5 = Md5Utils.md5("widevine-provisioning:" + userId + ":"
-                + BlackBoxCore.getHostPkg());
+                + BlackBoxCore.getHostPkg() + saltSuffix());
         if (md5 == null) {
             return "00000000000000000000000000000000";
         }
@@ -2067,7 +2198,7 @@ public class VirtualUserSettings {
             return stored.toLowerCase(Locale.US);
         }
         String md5 = Md5Utils.md5("widevine-service-cert:" + userId + ":"
-                + BlackBoxCore.getHostPkg());
+                + BlackBoxCore.getHostPkg() + saltSuffix());
         if (md5 == null) {
             return "00000000000000000000000000000000";
         }
@@ -2881,7 +3012,7 @@ public class VirtualUserSettings {
         String[] entry = derivedDeviceEntry(userId);
         String suffix = "0000";
         String md5 = Md5Utils.md5("fingerprint:" + userId + ":"
-                + BlackBoxCore.getHostPkg());
+                + BlackBoxCore.getHostPkg() + saltSuffix());
         if (md5 != null && md5.length() >= 4) {
             suffix = md5.substring(0, 4).toUpperCase(Locale.US);
         }
@@ -2914,7 +3045,7 @@ public class VirtualUserSettings {
             return serial;
         }
         String md5 = Md5Utils.md5("serial:" + userId + ":"
-                + BlackBoxCore.getHostPkg());
+                + BlackBoxCore.getHostPkg() + saltSuffix());
         if (md5 == null || md5.length() < 12) {
             return "000000000000";
         }
@@ -3120,7 +3251,7 @@ public class VirtualUserSettings {
             lang = "en-" + countryCode.toUpperCase(Locale.US);
         }
         String md5 = Md5Utils.md5("ua:" + userId + ":"
-                + BlackBoxCore.getHostPkg());
+                + BlackBoxCore.getHostPkg() + saltSuffix());
         int major = 120;
         int build = 6000;
         int patch = 10;
@@ -4267,9 +4398,12 @@ public class VirtualUserSettings {
 
     /** Deterministic seed for (current user, profile model, type). */
     private static long sensorSeed(int sensorType) {
+        // Patch 146 audit: salt in the seed, else every profile
+        // with the same model shares sensor offsets/noise.
         long seed = ((long) sUserId * 1000003L)
                 ^ ((long) effectiveModel().hashCode() * 31L)
                 ^ ((long) sensorType * 9176L)
+                ^ ((long) saltSuffix().hashCode() * 2654435761L)
                 ^ 0x5DEECE66DL;
         return seed;
     }
@@ -5229,14 +5363,14 @@ public class VirtualUserSettings {
 
     /** App Set ID: a UUID string (the real format). */
     public static String effectiveAppSetId() {
-        UUID uuid = UUID.nameUUIDFromBytes(identitySeedP110("appset")
+        UUID uuid = UUID.nameUUIDFromBytes((identitySeedP110("appset") + saltSuffix())
                 .getBytes(java.nio.charset.StandardCharsets.UTF_8));
         return uuid.toString();
     }
 
     /** Analytics app_instance_id: 32 lowercase hex chars (the real shape). */
     public static String effectiveAnalyticsAppInstanceId() {
-        String md5 = Md5Utils.md5(identitySeedP110("analytics-instance"));
+        String md5 = Md5Utils.md5(identitySeedP110("analytics-instance") + saltSuffix());
         if (md5 == null || md5.length() < 32) {
             return "00000000000000000000000000000000";
         }
@@ -5267,7 +5401,7 @@ public class VirtualUserSettings {
         StringBuilder out = new StringBuilder();
         int round = 0;
         while (out.length() < length) {
-            String md5 = Md5Utils.md5(seed + ":" + round);
+            String md5 = Md5Utils.md5(seed + ":" + round + saltSuffix());
             if (md5 == null) {
                 md5 = "00000000000000000000000000000000";
             }
@@ -5293,7 +5427,7 @@ public class VirtualUserSettings {
     // ------------------------------------------------------------------
 
     private static int wifiSignalByteP111(int index) {
-        String md5 = Md5Utils.md5(identitySeedP110("wifi-signal"));
+        String md5 = Md5Utils.md5(identitySeedP110("wifi-signal") + saltSuffix());
         if (md5 == null || md5.length() < 8) {
             return 0;
         }

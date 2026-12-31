@@ -419,7 +419,14 @@ public final class Patch136GetpropExecHook {
                     }
                 }
             }
-            if (containsGetpropVariant(text.toString())) {
+            if (containsGetpropVariant(text.toString())
+                    || scriptReadsSensitivePath(text.toString())
+                    || text.toString().contains("/proc/")
+                    || text.toString().contains("/sys/")
+                    || text.toString().contains("build.prop")
+                    || text.toString().contains("settings")
+                    || text.toString().contains("dumpsys")
+                    || text.toString().contains("uname")) {
                 Patch136Marker.mark("getprop.blocked", "FAKE",
                         "via=" + via + " classify failed: "
                                 + e.getClass().getSimpleName());
@@ -545,6 +552,263 @@ public final class Patch136GetpropExecHook {
                 || "wc".equals(command);
     }
 
+    // Patch 144: commands whose whole job is printing host
+    // identity/state a clone must not see for real. Blocked
+    // empty; no profile value is served (empty is honest --
+    // the app sees the tool produced nothing).
+    private static boolean isIdentityCommand(String command) {
+        return "settings".equals(command)
+                || "dumpsys".equals(command)
+                || "cmd".equals(command)
+                || "service".equals(command)
+                || "pm".equals(command)
+                || "uname".equals(command)
+                || "hostname".equals(command)
+                || "whoami".equals(command)
+                || "id".equals(command)
+                || "getenforce".equals(command)
+                || "ip".equals(command)
+                || "ifconfig".equals(command)
+                || "netstat".equals(command)
+                || "ss".equals(command)
+                || "arp".equals(command)
+                || "route".equals(command)
+                || "iw".equals(command)
+                || "iwconfig".equals(command)
+                || "wm".equals(command)
+                || "getevent".equals(command)
+                || "screencap".equals(command)
+                || "screenrecord".equals(command);
+    }
+
+    // File-reading commands: harmless on ordinary files,
+    // identity leak on sensitive paths.
+    private static boolean isReaderCommand(String command) {
+        return "cat".equals(command) || "head".equals(command)
+                || "tail".equals(command) || "less".equals(command)
+                || "more".equals(command) || "strings".equals(command)
+                || "xxd".equals(command) || "od".equals(command)
+                || "hexdump".equals(command) || "dd".equals(command)
+                || "cp".equals(command) || "grep".equals(command)
+                || "egrep".equals(command) || "fgrep".equals(command)
+                || "awk".equals(command) || "sed".equals(command)
+                || "cut".equals(command) || "sort".equals(command)
+                || "uniq".equals(command) || "wc".equals(command)
+                || "stat".equals(command) || "ls".equals(command)
+                || "readlink".equals(command)
+                || "realpath".equals(command)
+                || "md5sum".equals(command)
+                || "sha1sum".equals(command)
+                || "sha256sum".equals(command)
+                || "base64".equals(command)
+                || "tar".equals(command) || "zip".equals(command)
+                || "gzip".equals(command) || "zcat".equals(command)
+                || "tac".equals(command) || "diff".equals(command)
+                || "cmp".equals(command) || "cksum".equals(command)
+                || "sha512sum".equals(command)
+                || "openssl".equals(command)
+                || "ln".equals(command)
+                || "install".equals(command);
+    }
+
+    static boolean isSensitivePath(String token) {
+        if (token == null) {
+            return false;
+        }
+        String path = token.trim().toLowerCase(java.util.Locale.US);
+        while (path.length() >= 2
+                && ((path.charAt(0) == '"'
+                        && path.charAt(path.length() - 1) == '"')
+                        || (path.charAt(0) == '\''
+                                && path.charAt(path.length() - 1) == '\''))) {
+            path = path.substring(1, path.length() - 1);
+        }
+        // dd-style if=/proc/cpuinfo, --file=/sys/...
+        int eq = path.indexOf('=');
+        if (eq > 0 && eq < 12) {
+            path = path.substring(eq + 1);
+        }
+        // Lexical normalization: //proc, /data/../proc,
+        // /proc/./cpuinfo all open the real file.
+        boolean absolute = path.startsWith("/");
+        java.util.List<String> parts =
+                new java.util.ArrayList<String>();
+        for (String part : path.split("/")) {
+            if (part.isEmpty() || ".".equals(part)) {
+                continue;
+            }
+            if ("..".equals(part)) {
+                if (!parts.isEmpty()) {
+                    parts.remove(parts.size() - 1);
+                }
+                continue;
+            }
+            parts.add(part);
+        }
+        StringBuilder joined = new StringBuilder();
+        if (absolute) {
+            joined.append('/');
+        }
+        for (int i = 0; i < parts.size(); i++) {
+            if (i > 0) {
+                joined.append('/');
+            }
+            joined.append(parts.get(i));
+        }
+        path = joined.toString();
+        return "/proc".equals(path) || "/sys".equals(path)
+                || "proc".equals(path) || "sys".equals(path)
+                || path.startsWith("/proc/")
+                || path.startsWith("proc/")
+                || path.startsWith("/sys/")
+                || path.startsWith("sys/")
+                || path.endsWith("/build.prop")
+                || "build.prop".equals(path)
+                || "/etc/hosts".equals(path)
+                // Program-embedded path (awk getline<"/proc/..",
+                // sed 'r /proc/..'): substring, not whole token.
+                || token.toLowerCase(java.util.Locale.US)
+                        .contains("/proc/")
+                || token.toLowerCase(java.util.Locale.US)
+                        .contains("/sys/")
+                || token.toLowerCase(java.util.Locale.US)
+                        .contains("proc/")
+                || token.toLowerCase(java.util.Locale.US)
+                        .contains("sys/");
+    }
+
+    private static Verdict identityExecVerdict(String command,
+            List<String> rest, int depth) {
+        if (isIdentityCommand(command)) {
+            return new Verdict(BLOCK, null, null,
+                    "identity exec " + command);
+        }
+        if (rest == null) {
+            return null;
+        }
+        // xargs cat / find /proc -exec cat {} + : the reader
+        // is the inner command.
+        if ("xargs".equals(command)) {
+            List<String> inner = skipOptions(rest);
+            if (!inner.isEmpty()) {
+                Verdict v = classifyArgv(inner, depth + 1);
+                if (v.kind != PASS) {
+                    return v;
+                }
+            }
+            for (int i = 0; i < rest.size(); i++) {
+                if (isSensitivePath(rest.get(i))) {
+                    return new Verdict(BLOCK, null, null,
+                            "identity exec xargs sensitive path");
+                }
+            }
+            return null;
+        }
+        if ("find".equals(command)) {
+            for (int i = 0; i < rest.size(); i++) {
+                String token = rest.get(i);
+                if (isSensitivePath(token)) {
+                    return new Verdict(BLOCK, null, null,
+                            "identity exec find sensitive path");
+                }
+                if (("-exec".equals(token)
+                        || "-execdir".equals(token))
+                        && i + 1 < rest.size()) {
+                    List<String> inner = new ArrayList<String>();
+                    for (int j = i + 1; j < rest.size(); j++) {
+                        if (";".equals(rest.get(j))
+                                || "+".equals(rest.get(j))) {
+                            break;
+                        }
+                        inner.add(rest.get(j));
+                    }
+                    if (!inner.isEmpty()) {
+                        Verdict v = classifyArgv(inner, depth + 1);
+                        if (v.kind != PASS) {
+                            return v;
+                        }
+                    }
+                }
+            }
+            return null;
+        }
+        // Interpreters: inline code mentioning a sensitive
+        // path or getprop blocks; a script file is residual.
+        if (command.startsWith("python") || "perl".equals(command)
+                || "ruby".equals(command) || "node".equals(command)
+                || "php".equals(command)) {
+            for (int i = 0; i < rest.size(); i++) {
+                String token = rest.get(i);
+                if (token != null && (isSensitivePath(token)
+                        || token.contains("/proc/")
+                        || token.contains("/sys/"))) {
+                    return new Verdict(BLOCK, null, null,
+                            "identity exec " + command
+                                    + " sensitive path");
+                }
+            }
+            return null;
+        }
+        if (isReaderCommand(command)) {
+            for (int i = 0; i < rest.size(); i++) {
+                String token = rest.get(i);
+                if (isSensitivePath(token)) {
+                    return new Verdict(BLOCK, null, null,
+                            "identity exec " + command
+                                    + " sensitive path");
+                }
+                // cat $P with P from the environment: whole-arg
+                // variable is unknowable here, fail closed.
+                // Assigned-in-script variables were expanded
+                // before classification and arrive literal.
+                if (token != null && token.indexOf('$') >= 0) {
+                    return new Verdict(BLOCK, null, null,
+                            "identity exec " + command
+                                    + " variable path");
+                }
+            }
+        }
+        return null;
+    }
+
+    static boolean containsSensitivePathToken(String script) {
+        if (script == null) {
+            return false;
+        }
+        for (Segment segment : splitSegments(script)) {
+            for (String token : shellTokens(segment.text)) {
+                if (isSensitivePath(token)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /** Sensitive path anywhere in script text (redirection
+     *  reads: read x < /proc/cpuinfo, exec < /sys/...). */
+    static boolean scriptReadsSensitivePath(String script) {
+        if (script == null) {
+            return false;
+        }
+        for (Segment segment : splitSegments(script)) {
+            String target = inputRedirectionTarget(segment.text);
+            if (target != null && isSensitivePath(target)) {
+                return true;
+            }
+            List<String> tokens = shellTokens(segment.text);
+            if (!tokens.isEmpty()
+                    && "read".equals(basename(tokens.get(0)))) {
+                for (int i = 1; i < tokens.size(); i++) {
+                    if (isSensitivePath(tokens.get(i))) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
     /**
      * Getprop token variant, word-boundary aware. A token
      * counts when one of its alphanumeric segments is
@@ -642,11 +906,29 @@ public final class Patch136GetpropExecHook {
         if (argv == null || argv.isEmpty() || argv.get(0) == null) {
             return PASS_VERDICT;
         }
-        if (depth > 3) {
+        if (depth > 12) {
             for (int i = 0; i < argv.size(); i++) {
                 if ("getprop".equals(basename(argv.get(i)))) {
                     return new Verdict(BLOCK, null, null,
                             "deeply wrapped getprop");
+                }
+            }
+            // Patch 144 audit: deep nesting must not skip the
+            // identity check (env xN cat /proc/...). At the cap,
+            // any sensitive token or identity command blocks.
+            if (!argv.isEmpty() && argv.get(0) != null) {
+                Verdict deep = identityExecVerdict(
+                        basename(argv.get(0)),
+                        argv.subList(1, argv.size()), depth);
+                if (deep != null) {
+                    return deep;
+                }
+            }
+            for (int i = 0; i < argv.size(); i++) {
+                if (isSensitivePath(argv.get(i))
+                        || isIdentityCommand(basename(argv.get(i)))) {
+                    return new Verdict(BLOCK, null, null,
+                            "deeply wrapped identity exec");
                 }
             }
             return PASS_VERDICT;
@@ -674,6 +956,14 @@ public final class Patch136GetpropExecHook {
         }
         String command = basename(first);
         List<String> rest = argv.subList(1, argv.size());
+        // Patch 144: identity-reading exec beyond getprop.
+        // A child process is outside every in-process hook:
+        // cat /proc/cpuinfo, settings get, dumpsys, uname, ip
+        // addr etc. would print real host values. Block empty.
+        Verdict identity = identityExecVerdict(command, rest, depth);
+        if (identity != null) {
+            return identity;
+        }
         if ("getprop".equals(command)) {
             return fromGetpropArgs(rest);
         }
@@ -693,6 +983,23 @@ public final class Patch136GetpropExecHook {
                 if ("--".equals(token)) {
                     i++;
                     break;
+                }
+                if ("-S".equals(token)
+                        || "--split-string".equals(token)) {
+                    // env -S 'cat /proc/cpuinfo' really splits
+                    // and execs the string.
+                    return i + 1 < rest.size()
+                            ? classifyScript(rest.get(i + 1), depth + 1)
+                            : PASS_VERDICT;
+                }
+                if (token.startsWith("-S") && token.length() > 2) {
+                    return classifyScript(token.substring(2),
+                            depth + 1);
+                }
+                if (token.startsWith("--split-string=")) {
+                    return classifyScript(
+                            token.substring("--split-string=".length()),
+                            depth + 1);
                 }
                 if ("-u".equals(token) || "--unset".equals(token)
                         || "-C".equals(token)
@@ -1346,11 +1653,34 @@ public final class Patch136GetpropExecHook {
         if (script == null || script.trim().isEmpty()) {
             return PASS_VERDICT;
         }
-        if (depth > 3) {
-            return containsGetpropVariant(script)
-                    ? new Verdict(BLOCK, null, null,
-                            "nested getprop")
-                    : PASS_VERDICT;
+        if (depth > 12) {
+            // Patch 144 audit: past the cap any non-empty
+            // script blocks (tab/quote variants included).
+            return script == null || script.trim().isEmpty()
+                    ? PASS_VERDICT
+                    : new Verdict(BLOCK, null, null,
+                            "nested script too deep");
+        }
+        if (scriptReadsSensitivePath(script)) {
+            return new Verdict(BLOCK, null, null,
+                    "script sensitive path read");
+        }
+        // $(cat /proc/cpuinfo) / `cat /sys/...`: the reader
+        // hides inside substitution, segment command is not
+        // the reader -- any sensitive path token inside a
+        // substitution blocks.
+        // echo /proc/cpuinfo | xargs cat: the path arrives on
+        // stdin, the reader is xargs' inner command.
+        if (script.contains("xargs")
+                && containsSensitivePathToken(script)) {
+            return new Verdict(BLOCK, null, null,
+                    "xargs sensitive path");
+        }
+        if ((script.contains("$(") || script.contains("`")
+                || script.contains("<(") || script.contains(">("))
+                && containsSensitivePathToken(script)) {
+            return new Verdict(BLOCK, null, null,
+                    "substitution sensitive path");
         }
         if (hasGetpropSubstitution(script)) {
             return new Verdict(BLOCK, null, null,
@@ -1769,9 +2099,14 @@ public final class Patch136GetpropExecHook {
     private static Verdict scanScriptFile(String path,
             int depth, boolean directExec) {
         try {
-            if (path == null || path.isEmpty()
-                    || depth > 3) {
+            if (path == null || path.isEmpty()) {
                 return PASS_VERDICT;
+            }
+            if (depth > 12) {
+                // Patch 144 audit: a script-file chain past the
+                // cap must not run unscanned.
+                return new Verdict(BLOCK, null, null,
+                        "script chain too deep");
             }
             File file = null;
             if (path.startsWith("/")) {

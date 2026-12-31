@@ -41,6 +41,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
+#include <spawn.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -700,6 +701,25 @@ int (*real_chmod)(const char *, mode_t);
 int (*real_truncate)(const char *, off_t);
 DIR *(*real_opendir)(const char *);
 void *(*real_dlopen)(const char *, int);
+void *(*real_dlsym)(void *, const char *);
+void *(*real_dlvsym)(void *, const char *, const char *);
+// Patch 147: native exec family.
+int (*real_execve)(const char *, char *const *, char *const *);
+int (*real_execv)(const char *, char *const *);
+int (*real_execvp)(const char *, char *const *);
+int (*real_execvpe)(const char *, char *const *, char *const *);
+int (*real_execl)(const char *, const char *, ...);
+int (*real_execlp)(const char *, const char *, ...);
+int (*real_execle)(const char *, const char *, ...);
+int (*real_fexecve)(int, char *const *, char *const *);
+int (*real_posix_spawn)(pid_t *, const char *,
+        const posix_spawn_file_actions_t *,
+        const posix_spawnattr_t *, char *const *, char *const *);
+int (*real_posix_spawnp)(pid_t *, const char *,
+        const posix_spawn_file_actions_t *,
+        const posix_spawnattr_t *, char *const *, char *const *);
+int (*real_system)(const char *);
+FILE *(*real_popen)(const char *, const char *);
 void *(*real_android_dlopen_ext)(const char *, int, const android_dlextinfo *);
 // linker 导出的显式 caller 版本。libdl 的 dlopen/android_dlopen_ext 用返回地址
 // 当调用方来选 linker 命名空间；GOT 包装把这一跳变成 libblackbox（宿主命名
@@ -2936,6 +2956,291 @@ void *my_android_dlopen_ext(const char *filename, int flags, const android_dlext
     return handle;
 }
 
+
+// Patch 147: native exec blocking. Java exec classification
+// (Patch 144) cannot see a native library calling execve /
+// posix_spawn / system directly — that child process reads
+// the real /proc, getprop, settings with no hook at all.
+// Policy mirrors the user rule (block before any real value):
+// system binaries, shells and identity commands are refused
+// with EPERM; a guest's own helper under /data/ may still run
+// unless its argv touches a sensitive path. Raw syscall /
+// inline svc remains a declared residual (no GOT slot).
+static const char *execBasename(const char *path) {
+    if (path == nullptr) return "";
+    const char *slash = strrchr(path, '/');
+    return slash != nullptr ? slash + 1 : path;
+}
+
+static bool execArgSensitive(const char *arg) {
+    if (arg == nullptr) return false;
+    return strstr(arg, "/proc/") != nullptr
+            || strstr(arg, "/sys/") != nullptr
+            || strstr(arg, "proc/") != nullptr
+            || strstr(arg, "sys/") != nullptr
+            || strcmp(arg, "/proc") == 0
+            || strcmp(arg, "/sys") == 0
+            || strcmp(arg, "proc") == 0
+            || strcmp(arg, "sys") == 0
+            || strstr(arg, "build.prop") != nullptr;
+}
+
+// Patch 147 audit: lexical normalize + symlink resolve; the
+// result must stay under /data/ (kills /data/../system/bin/x
+// and symlink-to-system-binary).
+static bool execPathUnderData(const char *path) {
+    char resolved[PATH_MAX];
+    const char *check = path;
+    if (realpath(path, resolved) != nullptr) {
+        check = resolved;
+    }
+    // Lexical fold of "." and ".." segments.
+    char folded[PATH_MAX];
+    size_t out = 0;
+    const char *p = check;
+    while (*p != '\0' && out + 1 < sizeof(folded)) {
+        if (p[0] == '/' && p[1] == '.' && p[2] == '.'
+                && (p[3] == '/' || p[3] == '\0')) {
+            while (out > 0 && folded[out - 1] != '/') out--;
+            if (out > 0) out--;
+            p += 3;
+        } else if (p[0] == '/' && p[1] == '.'
+                && (p[2] == '/' || p[2] == '\0')) {
+            p += 2;
+        } else {
+            folded[out++] = *p++;
+        }
+    }
+    folded[out] = '\0';
+    return strncmp(folded, "/data/", 6) == 0;
+}
+
+static bool execBlocked(const char *path, char *const argv[]) {
+    if (path == nullptr || path[0] == '\0') return true;
+    static const char *const kBlocked[] = {
+            "sh", "bash", "mksh", "ash", "dash", "zsh", "toybox",
+            "busybox", "getprop", "setprop", "settings", "dumpsys",
+            "cmd", "service", "pm", "am", "uname", "hostname",
+            "whoami", "id", "getenforce", "ip", "ifconfig",
+            "netstat", "ss", "arp", "route", "iw", "iwconfig",
+            "wm", "getevent", "screencap", "screenrecord", "cat",
+            "head", "tail", "less", "more", "strings", "xxd",
+            "od", "hexdump", "dd", "cp", "grep", "egrep", "fgrep",
+            "awk", "sed", "cut", "sort", "uniq", "wc", "stat",
+            "ls", "readlink", "realpath", "md5sum", "sha1sum",
+            "sha256sum", "sha512sum", "base64", "tar", "zip",
+            "gzip", "zcat", "tac", "diff", "cmp", "cksum",
+            "openssl", "ln", "install", "env", "xargs", "find",
+            "su", "sudo", "run-as", "app_process", "app_process64",
+            "dalvikvm", "linker", "linker64",
+    };
+    const char *base = execBasename(path);
+    for (size_t i = 0; i < sizeof(kBlocked) / sizeof(kBlocked[0]); i++) {
+        if (strcmp(base, kBlocked[i]) == 0) return true;
+    }
+    // Any system binary location is blocked; only the guest's
+    // own files under /data/ (its helper binaries) may exec,
+    // after normalization + symlink resolution.
+    if (!execPathUnderData(path)) return true;
+    if (argv != nullptr) {
+        for (int i = 0; i < 64 && argv[i] != nullptr; i++) {
+            if (execArgSensitive(argv[i])) return true;
+            // Renamed-copy trick: argv[0]/any argv naming a
+            // blocked command (toybox applet dispatch) blocks.
+            const char *argBase = execBasename(argv[i]);
+            for (size_t j = 0;
+                 j < sizeof(kBlocked) / sizeof(kBlocked[0]); j++) {
+                if (strcmp(argBase, kBlocked[j]) == 0) return true;
+            }
+        }
+    }
+    return false;
+}
+
+static int execRefuse(const char *what, const char *path) {
+    ALOGE("NativeIOHook: Patch147 exec blocked %s %s", what,
+          path != nullptr ? path : "(null)");
+    errno = EPERM;
+    return -1;
+}
+
+int my_execve(const char *path, char *const argv[],
+              char *const envp[]) {
+    if (execBlocked(path, argv)) return execRefuse("execve", path);
+    if (real_execve == nullptr) return execRefuse("execve-noreal", path);
+    return real_execve(path, argv, envp);
+}
+
+int my_execv(const char *path, char *const argv[]) {
+    if (execBlocked(path, argv)) return execRefuse("execv", path);
+    if (real_execv == nullptr) return execRefuse("execv-noreal", path);
+    return real_execv(path, argv);
+}
+
+int my_execvp(const char *path, char *const argv[]) {
+    if (execBlocked(path, argv)) return execRefuse("execvp", path);
+    if (real_execvp == nullptr) return execRefuse("execvp-noreal", path);
+    return real_execvp(path, argv);
+}
+
+int my_execvpe(const char *path, char *const argv[],
+               char *const envp[]) {
+    if (execBlocked(path, argv)) return execRefuse("execvpe", path);
+    if (real_execvpe == nullptr) return execRefuse("execvpe-noreal", path);
+    return real_execvpe(path, argv, envp);
+}
+
+int my_fexecve(int fd, char *const argv[], char *const envp[]) {
+    (void) fd; (void) argv; (void) envp;
+    // No path to classify: refuse (rare, never a legit guest
+    // helper path we can verify).
+    return execRefuse("fexecve", "(fd)");
+}
+
+// Variadic execl family: collect argv, then reuse execve path.
+static int execListCommon(const char *path, const char *arg0,
+                          va_list ap, bool withEnv) {
+    char *argv[65];
+    int n = 0;
+    argv[n++] = const_cast<char *>(arg0);
+    while (n < 64) {
+        char *a = va_arg(ap, char *);
+        argv[n++] = a;
+        if (a == nullptr) break;
+    }
+    argv[64] = nullptr;
+    char *const *envp = nullptr;
+    if (withEnv) {
+        envp = va_arg(ap, char *const *);
+    }
+    if (execBlocked(path, argv)) return execRefuse("execl", path);
+    if (real_execve == nullptr) return execRefuse("execl-noreal", path);
+    extern char **environ;
+    return real_execve(path, argv,
+                       envp != nullptr ? envp : environ);
+}
+
+int my_execl(const char *path, const char *arg0, ...) {
+    va_list ap; va_start(ap, arg0);
+    int r = execListCommon(path, arg0, ap, false);
+    va_end(ap);
+    return r;
+}
+
+int my_execlp(const char *path, const char *arg0, ...) {
+    va_list ap; va_start(ap, arg0);
+    int r = execListCommon(path, arg0, ap, false);
+    va_end(ap);
+    return r;
+}
+
+int my_execle(const char *path, const char *arg0, ...) {
+    va_list ap; va_start(ap, arg0);
+    int r = execListCommon(path, arg0, ap, true);
+    va_end(ap);
+    return r;
+}
+
+int my_posix_spawn(pid_t *pid, const char *path,
+                   const posix_spawn_file_actions_t *actions,
+                   const posix_spawnattr_t *attr,
+                   char *const argv[], char *const envp[]) {
+    // File actions can open /proc or chdir unseen: refuse.
+    if (actions != nullptr) return EPERM;
+    if (execBlocked(path, argv)) return EPERM;
+    if (real_posix_spawn == nullptr) return EPERM;
+    return real_posix_spawn(pid, path, actions, attr, argv, envp);
+}
+
+int my_posix_spawnp(pid_t *pid, const char *path,
+                    const posix_spawn_file_actions_t *actions,
+                    const posix_spawnattr_t *attr,
+                    char *const argv[], char *const envp[]) {
+    if (actions != nullptr) return EPERM;
+    if (execBlocked(path, argv)) return EPERM;
+    if (real_posix_spawnp == nullptr) return EPERM;
+    return real_posix_spawnp(pid, path, actions, attr, argv, envp);
+}
+
+// system()/popen() run a shell: the command string itself is
+// classified. Identity words / sensitive paths block; a plain
+// own-helper invocation under /data/ without them may run.
+static bool shellCommandBlocked(const char *cmd) {
+    if (cmd == nullptr || cmd[0] == '\0') return true;
+    if (execArgSensitive(cmd)) return true;
+    // Only an absolute /data/ helper with no shell chaining.
+    if (strncmp(cmd, "/data/", 6) != 0) return true;
+    // Quotes/backslash/parens too: shell would unquote
+    // 'sh' / s\h into the applet name (audit bypass).
+    if (strpbrk(cmd, ";|&`$><\n'\"\\(){}*?[]~") != nullptr) return true;
+    // Patch 147 audit: tokenize on space/tab and check every
+    // token's basename against the blocked-command list —
+    // substring matching missed end-of-string and tab forms
+    // ("/data/copy sh", "/data/copy\tcat\t...").
+    static const char *const kBlocked[] = {
+            "sh", "bash", "mksh", "ash", "dash", "zsh", "toybox",
+            "busybox", "getprop", "setprop", "settings", "dumpsys",
+            "cmd", "service", "pm", "am", "uname", "hostname",
+            "whoami", "id", "getenforce", "ip", "ifconfig",
+            "netstat", "ss", "arp", "route", "iw", "iwconfig",
+            "wm", "getevent", "screencap", "screenrecord", "cat",
+            "head", "tail", "less", "more", "strings", "xxd",
+            "od", "hexdump", "dd", "cp", "grep", "egrep", "fgrep",
+            "awk", "sed", "cut", "sort", "uniq", "wc", "stat",
+            "ls", "readlink", "realpath", "md5sum", "sha1sum",
+            "sha256sum", "sha512sum", "base64", "tar", "zip",
+            "gzip", "zcat", "tac", "diff", "cmp", "cksum",
+            "openssl", "ln", "install", "env", "xargs", "find",
+            "su", "sudo", "run-as", "app_process", "app_process64",
+            "dalvikvm", "linker", "linker64", "cpuinfo", "cmdline",
+    };
+    char buf[1024];
+    size_t len = strlen(cmd);
+    if (len >= sizeof(buf)) return true;
+    memcpy(buf, cmd, len + 1);
+    char *save = nullptr;
+    bool first = true;
+    for (char *tok = strtok_r(buf, " \t", &save); tok != nullptr;
+         tok = strtok_r(nullptr, " \t", &save)) {
+        // Patch 147 audit: first token must normalize/resolve
+        // under /data/ like execve (no /data/../system/bin/x,
+        // no symlink to a system binary/shell).
+        if (first && !execPathUnderData(tok)) return true;
+        first = false;
+        const char *base = execBasename(tok);
+        for (size_t i = 0;
+             i < sizeof(kBlocked) / sizeof(kBlocked[0]); i++) {
+            if (strcmp(base, kBlocked[i]) == 0) return true;
+        }
+        if (execArgSensitive(tok)) return true;
+    }
+    return false;
+}
+
+int my_system(const char *cmd) {
+    if (shellCommandBlocked(cmd)) {
+        ALOGE("NativeIOHook: Patch147 system blocked");
+        errno = EPERM;
+        return -1;
+    }
+    if (real_system == nullptr) return -1;
+    return real_system(cmd);
+}
+
+FILE *my_popen(const char *cmd, const char *type) {
+    if (shellCommandBlocked(cmd)) {
+        ALOGE("NativeIOHook: Patch147 popen blocked");
+        errno = EPERM;
+        return nullptr;
+    }
+    if (real_popen == nullptr) return nullptr;
+    return real_popen(cmd, type);
+}
+
+void *my_dlsym(void *handle, const char *name);
+void *my_dlvsym(void *handle, const char *name,
+                const char *version);
+
 struct HookEntry {
     const char *name;
     void *hook;
@@ -3022,7 +3327,54 @@ HookEntry g_entries[] = {
         {"dup",              (void *) my_dup,                (void **) &real_dup},
         {"dup2",             (void *) my_dup2,               (void **) &real_dup2},
         {"dup3",             (void *) my_dup3,               (void **) &real_dup3},
+        // Patch 147: native exec family (see execBlocked).
+        {"execve",           (void *) my_execve,             (void **) &real_execve},
+        {"execv",            (void *) my_execv,              (void **) &real_execv},
+        {"execvp",           (void *) my_execvp,             (void **) &real_execvp},
+        {"execvpe",          (void *) my_execvpe,            (void **) &real_execvpe},
+        {"execl",            (void *) my_execl,              (void **) &real_execl},
+        {"execlp",           (void *) my_execlp,             (void **) &real_execlp},
+        {"execle",           (void *) my_execle,             (void **) &real_execle},
+        {"fexecve",          (void *) my_fexecve,            (void **) &real_fexecve},
+        {"posix_spawn",      (void *) my_posix_spawn,        (void **) &real_posix_spawn},
+        {"posix_spawnp",     (void *) my_posix_spawnp,       (void **) &real_posix_spawnp},
+        {"system",           (void *) my_system,             (void **) &real_system},
+        {"popen",            (void *) my_popen,              (void **) &real_popen},
+        // Patch 153: dlsym/dlvsym symbol-resolution closure.
+        {"dlsym",            (void *) my_dlsym,              (void **) &real_dlsym},
+        {"dlvsym",           (void *) my_dlvsym,             (void **) &real_dlvsym},
 };
+
+// Patch 153: dlsym bypass closure. A guest library resolving
+// execve/open/system by dlsym got the real libc function,
+// skipping every GOT hook. Return our hook for any symbol in
+// the table; everything else resolves normally.
+void *my_dlsym(void *handle, const char *name) {
+    if (name != nullptr) {
+        for (size_t i = 0;
+             i < sizeof(g_entries) / sizeof(g_entries[0]); i++) {
+            if (strcmp(name, g_entries[i].name) == 0) {
+                return g_entries[i].hook;
+            }
+        }
+    }
+    if (real_dlsym == nullptr) return nullptr;
+    return real_dlsym(handle, name);
+}
+
+void *my_dlvsym(void *handle, const char *name,
+                const char *version) {
+    if (name != nullptr) {
+        for (size_t i = 0;
+             i < sizeof(g_entries) / sizeof(g_entries[0]); i++) {
+            if (strcmp(name, g_entries[i].name) == 0) {
+                return g_entries[i].hook;
+            }
+        }
+    }
+    if (real_dlvsym == nullptr) return nullptr;
+    return real_dlvsym(handle, name, version);
+}
 
 // Patch 49: GOT slots rewritten per g_entries symbol, for BoxCore's
 // HookHealth verdict (OK = real resolved; the count is only how many

@@ -1168,15 +1168,63 @@ class UserProfileActivity : LoadingActivity() {
 
     /** A neutral device name that claims no model. */
     private fun generateDeviceName(): String {
-        val names = listOf("Android", "My Phone", "Android Phone", "Mobile", "Phone")
+        // Patch 146: wider, realistic pool — five near-identical
+        // names made every profile look alike.
+        val names = listOf(
+            "Android", "My Phone", "Galaxy", "Redmi", "My Galaxy",
+            "Rahim's Phone", "Arif's Phone", "Sumon's Phone",
+            "Tanvir's Phone", "Shakil's Phone", "My Redmi",
+            "Galaxy A54", "Redmi Note", "Phone", "Mobile",
+            "Hasan's Phone", "Rakib's Phone", "Nahid's Phone"
+        )
         return names[java.security.SecureRandom().nextInt(names.size)]
     }
 
-    /** A neutral Wi-Fi name with a random suffix, so two users do not share one. */
+    /**
+     * Patch 146: a realistic Wi-Fi name for the selected
+     * country. Bangladesh SSIDs are people's names, shop
+     * names and router defaults — never "BD-HomeWiFi-1234"
+     * style patterns that make every profile near-identical.
+     */
     private fun generateSsid(): String {
-        val names = listOf("HomeWiFi", "MyWiFi", "HomeNetwork", "WiFi", "MyNetwork")
         val random = java.security.SecureRandom()
-        return names[random.nextInt(names.size)] + "-" + (1000 + random.nextInt(9000))
+        if (selectedCountry() != "BD") {
+            val names = listOf("HomeWiFi", "MyWiFi", "HomeNetwork", "WiFi", "MyNetwork")
+            return names[random.nextInt(names.size)] + "-" + (1000 + random.nextInt(9000))
+        }
+        return bdSsid(random, random.nextInt(8))
+    }
+
+    private fun bdSsid(random: java.security.SecureRandom, shape: Int): String {
+        val names = listOf(
+            "Rahim", "Karim", "Sumon", "Arif", "Tanvir", "Shakil",
+            "Raju", "Mamun", "Biplob", "Sajib", "Nahid", "Imran",
+            "Faisal", "Rakib", "Hasan", "Rubel", "Ashik", "Mehedi",
+            "Nayeem", "Sabbir", "Rifat", "Tamim", "Shanto", "Akash",
+            "Rana", "Sohel", "Jewel", "Liton", "Ripon", "Ariful",
+            "Mahmud", "Shahadat", "Alamin", "Sagor", "Naim", "Fahim",
+            "Bismillah Store", "Mayer Doa", "Allah Vorosha",
+            "Janata Store", "Al Madina", "Shapla", "Padma",
+            "Amader Wifi", "Family", "Home", "Dot Internet",
+            "Link3", "Amber IT", "wifi", "Office", "Bari"
+        )
+        val nameIdx = random.nextInt(names.size)
+        val name = names[nameIdx]
+        val hex = { n: Int ->
+            (1..n).map { "0123456789ABCDEF"[random.nextInt(16)] }.joinToString("")
+        }
+        return when (shape % 8) {
+            0 -> name
+            1 -> name + " " + (100 + random.nextInt(9900))
+            2 -> "TP-Link_" + hex(4)
+            3 -> name + " wifi"
+            4 -> "Tenda_" + hex(6)
+            5 -> name + (100 + random.nextInt(9900))
+            // "Md" only before a person's name (first 36 entries)
+            6 -> if (nameIdx < 36) "Md " + name
+                 else name + " " + (100 + random.nextInt(9900))
+            else -> name + "-" + (100 + random.nextInt(900))
+        }
     }
 
     /**
@@ -1200,12 +1248,26 @@ class UserProfileActivity : LoadingActivity() {
      * the per-user derived defaults are used at runtime.
      */
     private fun generateScanSsids(countryCode: String? = selectedCountry()): String {
-        val prefix = if (countryCode.isNullOrEmpty()) "WiFi" else countryCode
-        val names = listOf("HomeWiFi", "MyWiFi", "HomeNetwork")
+        // Patch 146: three different shape families, realistic
+        // for the country; no country-code prefix pattern.
         val random = java.security.SecureRandom()
-        return names.joinToString(", ") { name ->
-            prefix + "-" + name + "-" + (1000 + random.nextInt(9000))
+        if (countryCode != "BD") {
+            val names = listOf("HomeWiFi", "MyWiFi", "HomeNetwork")
+            return names.joinToString(", ") { name ->
+                name + "-" + (1000 + random.nextInt(9000))
+            }
         }
+        val base = random.nextInt(8)
+        val out = mutableListOf<String>()
+        for (i in 0..2) {
+            var candidate = bdSsid(random, base + i * 3)
+            var guard = 0
+            while (candidate in out && guard++ < 8) {
+                candidate = bdSsid(random, base + i * 3)
+            }
+            out.add(candidate)
+        }
+        return out.joinToString(", ")
     }
 
     /**
@@ -1780,7 +1842,7 @@ class UserProfileActivity : LoadingActivity() {
         container.addView(sectionHint("Comma-separated network names clones report as nearby Wi-Fi. Empty means country-coded networks are made up for this user."), insertAt++)
         scanSsidsEdit = EditText(this).apply {
             layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) }
-            hint = "e.g. JP-HomeWiFi-1234, JP-MyWiFi-5678"
+            hint = "e.g. Rahim wifi, TP-Link_8F3A, Mayer Doa"
             inputType = InputType.TYPE_CLASS_TEXT
         }
         container.addView(scanSsidsEdit, insertAt++)

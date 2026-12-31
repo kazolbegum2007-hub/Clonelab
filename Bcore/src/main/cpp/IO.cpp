@@ -776,6 +776,89 @@ static int scopeAliasDecision(std::string &current,
     for (int step = 0; step < 6; step++) {
         int verdict = blackboxScopeVerdict(current);
         if (verdict == 1) {
+            // Patch 152 native mirror: symlink inside own
+            // scope pointing out sinks. realpath via syscall
+            // wrapper already in this file; system lib
+            // targets pass.
+            char resolvedBuf[4096];
+            std::string resolvedStr;
+            if (realpath(current.c_str(), resolvedBuf)
+                    != nullptr) {
+                resolvedStr = resolvedBuf;
+            } else {
+                // Final-component dangling symlink: readlink
+                // the link itself and resolve its target
+                // (relative to its parent) before the parent
+                // walk below.
+                std::string linkProbe = current;
+                for (int hop = 0; hop < 40; hop++) {
+                    char linkBuf[4096];
+                    ssize_t linkLen = readlink(
+                            linkProbe.c_str(), linkBuf,
+                            sizeof(linkBuf) - 1);
+                    if (linkLen <= 0) {
+                        break;
+                    }
+                    linkBuf[linkLen] = '\0';
+                    std::string target(linkBuf);
+                    if (target.empty() || target[0] != '/') {
+                        size_t slash = linkProbe.rfind('/');
+                        std::string parent = slash
+                                == std::string::npos
+                                ? std::string(".")
+                                : linkProbe.substr(0, slash);
+                        target = parent + "/" + target;
+                    }
+                    linkProbe = canonicaliseLexical(target);
+                    resolvedStr = linkProbe;
+                    if (hop == 39) {
+                        // Link loop: kernel would ELOOP;
+                        // sink rather than pass.
+                        decidedOut = g_blockedSink;
+                        return 1;
+                    }
+                }
+                // Dangling symlink / not-yet-created target:
+                // resolve the parent chain and re-attach the
+                // tail, so open(O_CREAT) through a link to
+                // outside scope still sinks.
+                std::string probe = current;
+                std::string tail;
+                if (resolvedStr.empty()) {
+                while (!probe.empty()) {
+                    size_t slash = probe.rfind('/');
+                    if (slash == std::string::npos) break;
+                    tail = probe.substr(slash) + tail;
+                    probe = probe.substr(0, slash);
+                    if (probe.empty()) probe = "/";
+                    if (realpath(probe.c_str(), resolvedBuf)
+                            != nullptr) {
+                        resolvedStr =
+                                std::string(resolvedBuf) + tail;
+                        break;
+                    }
+                    if (probe == "/") break;
+                }
+                }
+            }
+            if (!resolvedStr.empty()) {
+                std::string resolved = resolvedStr;
+                if (resolved != current) {
+                    std::string check =
+                            canonicaliseAliasAware(resolved);
+                    int rv = blackboxScopeVerdict(check);
+                    bool systemTarget =
+                            resolved.rfind("/system/", 0) == 0
+                            || resolved.rfind("/apex/", 0) == 0
+                            || resolved.rfind("/vendor/", 0) == 0
+                            || resolved.rfind("/product/", 0) == 0
+                            || resolved.rfind("/data/app/", 0) == 0;
+                    if ((rv == 0) || (rv < 0 && !systemTarget)) {
+                        decidedOut = g_blockedSink;
+                        return 1;
+                    }
+                }
+            }
             decidedOut = current;
             return 1;
         }

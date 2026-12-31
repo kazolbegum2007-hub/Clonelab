@@ -4704,3 +4704,44 @@ XML পার্সার এটা ধরে না, AAPT ধরে। আব�
 ## Patch 143 — virtual user unlocked (2026-12-31)
 - Diagnostics #18: Patch142 worked (makeApplication-done, our prefs fixed) but Mako App.onCreate died on its own getSharedPreferences, same credential-locked throw. Root: Patch137 unknown-getter fail-closed returned false for IUserManager.isUserUnlocked/isUserUnlockingOrUnlocked (marker lines in diag18), so ContextImpl deemed user locked.
 - Fix: explicit IUserManagerProxy hooks returning true (virtual user unlocked; boolean lifecycle, no identity). Compile/phone owed.
+
+## Patch 144 — identity exec blocking (2026-12-31)
+- Beyond getprop: child-process identity reads blocked empty in the same exec hook (argv, shell segments, wrappers, busybox/toybox applets): settings/dumpsys/cmd/service/pm/uname/hostname/whoami/id/getenforce/ip/ifconfig/netstat/ss/arp/route/iw/iwconfig/wm/getevent/screencap/screenrecord; reader commands (cat/head/grep/dd/cp/strings/stat/ls/...) on sensitive paths (/proc, /sys, build.prop, /etc/hosts); shell redirection reads and substitution reads of sensitive paths; classify-error fail-closed extended.
+- Residual: native execve/syscall bypass, shell-stdin interactive, renamed binary copy, non-reader custom binary reading /proc. Compile/phone owed; Mako regression check (login/Task/call) required.
+
+Patch 144 audit PASS after 4 rounds.
+
+## Patch 145 — secondary guest process gate (2026-12-31)
+User rule: block before any real value, now or days later. Secondary guest processes (:push/:background/custom) now BLOCK on critical hook failure/gate error exactly like main, before makeApplication; stopPackage stops whole clone (no respawn loop). Host/:black/WebView renderer still never killed here (renderer residual declared).
+
+Patch 145 audit PASS round2.
+
+## Patch 146 step A — identity salt (2026-12-31)
+Per-profile SecureRandom salt stored in profile prefs, regenerated on fresh profile, gone on uninstall. All VirtualUserSettings derivations (android-id/mac/meid/local-ip/scan/widevine/system-id/fingerprint/serial/ua/analytics/wifi-signal + seed-based) mix salt. Host creates salt at snapshot write; guest seeds from snapshot/loader; diagnostics seeds too. Existing derived values change once on update (they previously matched every user with same userId).
+Patch 146 step B: derived + generated WiFi SSIDs realistic BD shapes (names/shop/router defaults), distinct shape families, salt-keyed; device-name pool widened. Old BD-Home/Cafe/Guest pattern gone.
+
+## Patch 147 — native exec blocking (2026-12-31)
+NativeIOHook GOT hooks: execve/execv/execvp/execvpe/execl/execlp/execle/fexecve/posix_spawn/posix_spawnp/system/popen. System binaries, shells, identity/reader commands refused EPERM; guest own /data/ helper allowed unless argv sensitive; system/popen only plain /data/ helper without chaining. Raw syscall residual declared.
+
+## Patch 148 — unknown method deny-by-default (2026-12-31)
+Identity-proxy unknown non-getter methods blocked empty unless documented lifecycle/teardown allowlist; hook exception on getter-like identity-proxy method fails closed instead of real fallback. Functional getters unchanged.
+
+## Patch 149 — KeyStore alias prefix (2026-12-31)
+KeyGenParameterSpec.Builder alias + KeyStore entry methods prefixed cl136:u<user>:<pkg>:; legacy unprefixed fallback on absent prefixed key (existing login preserved, declared residual); delete/setEntry prefixed only. 12/12 hooks gate-critical.
+
+## Patch 150 — runtime identity re-verification (2026-12-31)
+Watchdog re-checks Build model/brand/fingerprint + identity salt vs profile every 60s; two consecutive mismatches stop the guest process with marker. Covers hook death / stale profile days into a run.
+Audit fixes: 147 shell first-token path resolve; 148 deny unknown on all binder proxies + callback-register hook fail-closed + raw transact/dump blocked; 149 other-clone alias absent, setKeyEntry/getCertificateChain/legacy spec hooked (16/16), delete removes legacy too.
+
+## Patch 151 — native property deny-by-default (2026-12-31)
+Identity prefixes (ro.product/vendor/odm/system/soc/board/boot/build, gsm, persist.radio, dhcp, wifi...) with no profile fake answer empty in prop_get/read/read_callback instead of real; functional ro.build.version/type/tags exempt.
+
+## Patch 152 — symlink scope escape (2026-12-31)
+Own-scope path resolving (realpath) outside own scope sinks; system/apex/vendor/product/data-app lib targets pass. Recursion-guarded.
+
+## Patch 153 — dlsym bypass closure (2026-12-31)
+GOT dlsym/dlvsym return the hook for any table symbol (exec/open/system/...), real resolution otherwise.
+Audit fixes: 151 vendor prefixes + first_api_level exempt; 152 native IO.cpp mirror + alias-aware resolved verdict; 153 dlsym returns itself.
+
+## Patch 154 — renderer gate (2026-12-31)
+WebView renderer critical failure kills only renderer process before web content reads identity.

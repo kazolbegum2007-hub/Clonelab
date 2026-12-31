@@ -1208,3 +1208,18 @@ Hook audit-এ ইচ্ছা করে নেওয়া হয়নি:
 
 ## Patch 143 open
 - Phone: Mako onCreate prefs pass, login/Task/call. Other unknown-getter fail-closed booleans may surface next; read marker lines before guessing.
+
+## Patch 144 open
+- Native execve + shell-stdin + renamed-binary exec residuals remain; secondary-process gate, native hook honesty, KeyStore/wipe next in audit order.
+
+- Patch 144 audit PASS (4 rounds, bypasses closed each round). Zip awaiting user ask.
+
+## Patch 145 open
+- Audit + compile + phone proof owed. Renderer process still warning/skipped; native execve/shell-stdin/renamed binary, unknown-method, KeyStore/wipe, runtime re-verification remain.
+- Patch 145 audit PASS round2; zip awaiting user ask.
+
+## Overnight 2026-12-31 residuals (honest)
+- Raw syscall/inline svc, public IP/DNS: cannot close in-process; declared.
+- PickerUri 5/7 + DataPath FAILED warning-only: missing picker route stays blocked (fail-closed), not a leak.
+- Legacy unprefixed KeyStore keys: fallback read only; new keys isolated; wipe cannot attribute legacy.
+- Phone proof owed: Patch144-154 cumulative (zip only on user ask).

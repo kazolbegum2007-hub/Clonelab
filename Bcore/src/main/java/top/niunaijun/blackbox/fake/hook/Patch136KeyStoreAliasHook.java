@@ -1,5 +1,6 @@
 package top.niunaijun.blackbox.fake.hook;
 
+import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
 import java.security.KeyStore;
 import java.security.cert.Certificate;
@@ -137,21 +138,54 @@ public final class Patch136KeyStoreAliasHook {
                         }
                     }
                 });
-        sInstallOk = installed == 3;
-        if (installed == 3) {
+        // Patch 149: full alias prefix. Generation alias is
+        // fixed in KeyGenParameterSpec.Builder(alias, purposes)
+        // — rewrite that constructor argument; KeyStore entry
+        // methods rewrite their alias argument the same way.
+        // Legacy unprefixed keys: get/contains fall back to the
+        // legacy name only when the prefixed key is absent, so
+        // existing logins survive; new keys are isolated.
+        installed += hookBuilderPrefix();
+        installed += hookAliasArg("containsAlias",
+                new Class<?>[]{String.class}, true);
+        installed += hookAliasArg("getKey",
+                new Class<?>[]{String.class, char[].class}, true);
+        installed += hookAliasArg("getCertificate",
+                new Class<?>[]{String.class}, true);
+        installed += hookAliasArg("getEntry",
+                new Class<?>[]{String.class,
+                        KeyStore.ProtectionParameter.class}, true);
+        installed += hookDeleteEntry();
+        installed += hookAliasArg("isKeyEntry",
+                new Class<?>[]{String.class}, true);
+        installed += hookAliasArg("isCertificateEntry",
+                new Class<?>[]{String.class}, true);
+        installed += hookAliasArg("getCreationDate",
+                new Class<?>[]{String.class}, true);
+        installed += hookSetEntry();
+        installed += hookAliasArg("getCertificateChain",
+                new Class<?>[]{String.class}, true);
+        installed += hookSetKeyEntry(
+                new Class<?>[]{String.class, byte[].class,
+                        Certificate[].class});
+        installed += hookSetKeyEntry(
+                new Class<?>[]{String.class, java.security.Key.class,
+                        char[].class, Certificate[].class});
+        installed += hookLegacySpecBuilder();
+        sInstallOk = installed == 17;
+        if (installed == 17) {
             HookHealth.recordOk(
                     "fake.Patch136KeyStoreAliasHook.install",
-                    "3/3 listing hooks installed "
-                            + "(aliases/size/getCertificateAlias); "
-                            + "get/generate paths untouched");
+                    "17/17 KeyStore hooks installed "
+                            + "(listing + alias prefix + builder)");
         } else {
             // Audit fix: partial install is FAILED, not OK --
             // a missing listing hook leaves that surface real.
             HookHealth.recordFailed(
                     "fake.Patch136KeyStoreAliasHook.install",
                     new IllegalStateException(installed
-                            + "/3 KeyStore listing hooks installed; "
-                            + "listing isolation incomplete"));
+                            + "/17 KeyStore hooks installed; "
+                            + "alias isolation incomplete"));
         }
     }
 
@@ -171,6 +205,282 @@ public final class Patch136KeyStoreAliasHook {
             HookHealth.recordFailed(key, e);
             Patch136Marker.mark("keystore." + name + ".skipped",
                     "REAL", e.getClass().getSimpleName());
+            return 0;
+        }
+    }
+
+    /** Patch 149: prefix a guest alias, idempotent. */
+    private static String prefixed(String alias) {
+        String own = ownPrefix();
+        if (own == null || alias == null
+                || alias.startsWith(own)) {
+            return alias;
+        }
+        if (isOtherPrefixed(alias, own)) {
+            // Never write into another clone's namespace:
+            // strip their prefix, land in ours.
+            int pkgEnd = alias.indexOf(':',
+                    alias.indexOf(':', NAMESPACE.length()) + 1);
+            return own + alias.substring(pkgEnd + 1);
+        }
+        return own + alias;
+    }
+
+    private static int hookBuilderPrefix() {
+        String key = "fake.Patch136KeyStoreAliasHook.builder";
+        try {
+            Class<?> builder = Class.forName(
+                    "android.security.keystore.KeyGenParameterSpec$Builder");
+            Constructor<?> ctor = builder.getConstructor(
+                    String.class, int.class);
+            Pine.hook(ctor, new MethodHook() {
+                @Override
+                public void beforeCall(Pine.CallFrame frame) {
+                    try {
+                        if (frame.args != null && frame.args.length > 0
+                                && frame.args[0] instanceof String) {
+                            frame.args[0] = prefixed(
+                                    (String) frame.args[0]);
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
+            });
+            HookHealth.recordOk(key, "builder alias prefix hook");
+            return 1;
+        } catch (Throwable e) {
+            HookHealth.recordFailed(key, e);
+            return 0;
+        }
+    }
+
+    /**
+     * Patch 149: rewrite alias arg[0] to prefixed form. When
+     * legacyFallback and the prefixed lookup answers absent
+     * (null/false), retry once with the legacy alias by
+     * re-invoking through a thread-local guard so the hook
+     * does not rewrite the retry.
+     */
+    private static final ThreadLocal<Boolean> sLegacyRetry =
+            new ThreadLocal<Boolean>();
+
+    private static int hookAliasArg(final String name,
+            Class<?>[] params, final boolean legacyFallback) {
+        String key = "fake.Patch136KeyStoreAliasHook." + name;
+        try {
+            final Method method = KeyStore.class.getMethod(name, params);
+            Pine.hook(method, new MethodHook() {
+                @Override
+                public void beforeCall(Pine.CallFrame frame) {
+                    try {
+                        if (!isAndroidKeyStore(frame)
+                                || Boolean.TRUE.equals(sLegacyRetry.get())) {
+                            return;
+                        }
+                        if (frame.args != null && frame.args.length > 0
+                                && frame.args[0] instanceof String) {
+                            String alias = (String) frame.args[0];
+                            String own = ownPrefix();
+                            // Patch 149 audit: another clone's
+                            // prefixed alias is absent here —
+                            // direct access/delete must not work
+                            // even when the full alias is known.
+                            if (own != null
+                                    && isOtherPrefixed(alias, own)) {
+                                frame.setResult(
+                                        name.startsWith("is")
+                                                || name.startsWith("contains")
+                                                ? Boolean.FALSE : null);
+                                Patch136Marker.mark(
+                                        "keystore.otherAlias.blocked",
+                                        "FAKE", name);
+                                return;
+                            }
+                            frame.args[0] = prefixed(alias);
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
+
+                @Override
+                public void afterCall(Pine.CallFrame frame) {
+                    if (!legacyFallback || frame.hasThrowable()
+                            || !isAndroidKeyStore(frame)
+                            || Boolean.TRUE.equals(sLegacyRetry.get())) {
+                        return;
+                    }
+                    Object result = frame.getResult();
+                    boolean absent = result == null
+                            || Boolean.FALSE.equals(result);
+                    if (!absent || frame.args == null
+                            || frame.args.length == 0
+                            || !(frame.args[0] instanceof String)) {
+                        return;
+                    }
+                    String own = ownPrefix();
+                    String used = (String) frame.args[0];
+                    if (own == null || !used.startsWith(own)) {
+                        return;
+                    }
+                    try {
+                        sLegacyRetry.set(Boolean.TRUE);
+                        Object[] retryArgs = frame.args.clone();
+                        retryArgs[0] = used.substring(own.length());
+                        Object retry = method.invoke(
+                                frame.thisObject, retryArgs);
+                        if (retry != null
+                                && !Boolean.FALSE.equals(retry)) {
+                            frame.setResult(retry);
+                            Patch136Marker.mark(
+                                    "keystore.legacyFallback", "FAKE",
+                                    name);
+                        }
+                    } catch (Throwable ignored) {
+                    } finally {
+                        sLegacyRetry.set(Boolean.FALSE);
+                    }
+                }
+            });
+            HookHealth.recordOk(key, "alias prefix hook " + name);
+            return 1;
+        } catch (Throwable e) {
+            HookHealth.recordFailed(key, e);
+            return 0;
+        }
+    }
+
+    private static int hookSetEntry() {
+        String key = "fake.Patch136KeyStoreAliasHook.setEntry";
+        try {
+            Method method = KeyStore.class.getMethod("setEntry",
+                    String.class, KeyStore.Entry.class,
+                    KeyStore.ProtectionParameter.class);
+            Pine.hook(method, new MethodHook() {
+                @Override
+                public void beforeCall(Pine.CallFrame frame) {
+                    try {
+                        if (isAndroidKeyStore(frame)
+                                && frame.args != null
+                                && frame.args.length > 0
+                                && frame.args[0] instanceof String) {
+                            frame.args[0] = prefixed(
+                                    (String) frame.args[0]);
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
+            });
+            HookHealth.recordOk(key, "setEntry alias prefix hook");
+            return 1;
+        } catch (Throwable e) {
+            HookHealth.recordFailed(key, e);
+            return 0;
+        }
+    }
+
+    /**
+     * Patch 149 audit: delete prefixed key if it exists;
+     * only when absent delete the legacy name (never both —
+     * the legacy namespace is shared with other clones).
+     */
+    private static int hookDeleteEntry() {
+        String key = "fake.Patch136KeyStoreAliasHook.deleteEntry";
+        try {
+            final Method delete = KeyStore.class.getMethod(
+                    "deleteEntry", String.class);
+            Pine.hook(delete, new MethodHook() {
+                @Override
+                public void beforeCall(Pine.CallFrame frame) {
+                    try {
+                        if (!isAndroidKeyStore(frame)
+                                || Boolean.TRUE.equals(sLegacyRetry.get())
+                                || frame.args == null
+                                || frame.args.length == 0
+                                || !(frame.args[0] instanceof String)) {
+                            return;
+                        }
+                        String alias = (String) frame.args[0];
+                        String own = ownPrefix();
+                        if (own != null
+                                && isOtherPrefixed(alias, own)) {
+                            frame.setResult(null);
+                            return;
+                        }
+                        String prefixedAlias = prefixed(alias);
+                        boolean exists = false;
+                        try {
+                            sLegacyRetry.set(Boolean.TRUE);
+                            exists = ((KeyStore) frame.thisObject)
+                                    .containsAlias(prefixedAlias);
+                        } catch (Throwable ignored) {
+                        } finally {
+                            sLegacyRetry.set(Boolean.FALSE);
+                        }
+                        frame.args[0] = exists ? prefixedAlias : alias;
+                    } catch (Throwable ignored) {
+                    }
+                }
+            });
+            HookHealth.recordOk(key, "deleteEntry prefix hook");
+            return 1;
+        } catch (Throwable e) {
+            HookHealth.recordFailed(key, e);
+            return 0;
+        }
+    }
+
+    private static int hookSetKeyEntry(Class<?>[] params) {
+        String key = "fake.Patch136KeyStoreAliasHook.setKeyEntry";
+        try {
+            Method method = KeyStore.class.getMethod(
+                    "setKeyEntry", params);
+            Pine.hook(method, new MethodHook() {
+                @Override
+                public void beforeCall(Pine.CallFrame frame) {
+                    try {
+                        if (isAndroidKeyStore(frame)
+                                && frame.args != null
+                                && frame.args.length > 0
+                                && frame.args[0] instanceof String) {
+                            frame.args[0] = prefixed(
+                                    (String) frame.args[0]);
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
+            });
+            HookHealth.recordOk(key, "setKeyEntry alias prefix");
+            return 1;
+        } catch (Throwable e) {
+            HookHealth.recordFailed(key, e);
+            return 0;
+        }
+    }
+
+    /** Deprecated KeyPairGeneratorSpec.Builder.setAlias. */
+    private static int hookLegacySpecBuilder() {
+        String key = "fake.Patch136KeyStoreAliasHook.legacySpec";
+        try {
+            Class<?> builder = Class.forName(
+                    "android.security.KeyPairGeneratorSpec$Builder");
+            Method method = builder.getMethod("setAlias", String.class);
+            Pine.hook(method, new MethodHook() {
+                @Override
+                public void beforeCall(Pine.CallFrame frame) {
+                    try {
+                        if (frame.args != null && frame.args.length > 0
+                                && frame.args[0] instanceof String) {
+                            frame.args[0] = prefixed(
+                                    (String) frame.args[0]);
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
+            });
+            HookHealth.recordOk(key, "legacy spec alias prefix");
+            return 1;
+        } catch (Throwable e) {
+            HookHealth.recordFailed(key, e);
             return 0;
         }
     }

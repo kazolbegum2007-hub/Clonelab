@@ -565,6 +565,8 @@ class LogsActivity : AppCompatActivity() {
         for (userId in userIds) {
             val s = VirtualProfileStore.getSettings(this, userId)
             VirtualUserSettings.setCurrentUserId(userId)
+            VirtualUserSettings.setIdentitySalt(
+                VirtualProfileStore.identitySalt(this, userId))
             VirtualUserSettings.setHasProfile(s.configured)
             VirtualUserSettings.setCountryCode(s.countryCode)
             VirtualUserSettings.setLocaleTag(s.languageTag)

@@ -9,6 +9,8 @@ import android.os.Process;
 import android.os.SystemClock;
 import android.util.Log;
 
+import top.niunaijun.blackbox.fake.hook.Patch134Marker;
+
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
@@ -325,6 +327,83 @@ public final class Patch117Watchdog {
         }
     }
 
+    private static volatile long sLastIdentityCheckMs = 0L;
+    private static int sIdentityMismatchStreak = 0;
+
+    private static void identityReverify() {
+        try {
+            if (!VirtualUserSettings.isProfileLoaded()) {
+                return;
+            }
+            String bad = null;
+            if (VirtualUserSettings.getIdentitySalt() == null
+                    || VirtualUserSettings.getIdentitySalt().isEmpty()) {
+                bad = "identity-salt-missing";
+            } else if (!eq(Build.MODEL,
+                    VirtualUserSettings.effectiveModel())) {
+                bad = "Build.MODEL";
+            } else if (!eq(Build.BRAND,
+                    VirtualUserSettings.effectiveBrand())) {
+                bad = "Build.BRAND";
+            } else if (!eq(Build.FINGERPRINT,
+                    VirtualUserSettings.effectiveFingerprint())) {
+                bad = "Build.FINGERPRINT";
+            }
+            if (bad == null) {
+                // Patch 150 audit: profile changed under a
+                // running clone (salt/androidId in prefs no
+                // longer match the holder) = stale profile
+                // serving; stop instead of mixing personas.
+                try {
+                    android.content.Context ctx =
+                            top.niunaijun.blackbox.BlackBoxCore
+                                    .getContext();
+                    if (ctx != null) {
+                        android.content.SharedPreferences prefs =
+                                top.niunaijun.blackbox.utils
+                                        .GuestSafePrefs.get(ctx,
+                                                "virtual_profile_store");
+                        String prefix = "user_"
+                                + VirtualUserSettings.getCurrentUserId()
+                                + "_";
+                        String storedSalt = prefs.getString(
+                                prefix + "identity_salt", null);
+                        if (storedSalt != null
+                                && !storedSalt.equals(
+                                        VirtualUserSettings
+                                                .getIdentitySalt())) {
+                            bad = "profile-changed-salt";
+                        }
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+            if (bad == null) {
+                sIdentityMismatchStreak = 0;
+                return;
+            }
+            sIdentityMismatchStreak++;
+            Log.e(TAG, "Patch150 identity reverify mismatch "
+                    + bad + " streak=" + sIdentityMismatchStreak
+                    + " pid=" + Process.myPid() + " pkg=" + sPkg);
+            if (sIdentityMismatchStreak >= 2) {
+                Patch134Marker.mark("IdentityReverify.blocked",
+                        "ERROR", bad + " pkg=" + sPkg
+                                + " process=" + sProcess);
+                // Stop before further real values can be read.
+                Process.killProcess(Process.myPid());
+                System.exit(0);
+            }
+        } catch (Throwable ignored) {
+            // Reverify must never crash the watchdog loop.
+        }
+    }
+
+    private static boolean eq(String actual, String expected) {
+        return expected == null || expected.isEmpty()
+                || expected.equals(actual);
+    }
+
     private static void loop() {
         boolean dumped1 = false;
         boolean dumped2 = false;
@@ -359,6 +438,17 @@ public final class Patch117Watchdog {
                     pollFlagAsync();
                 }
                 long age = now - sLastBeatMs;
+                // Patch 150: runtime identity re-verification.
+                // A hook that dies or a profile that changes
+                // days into a run must not silently start
+                // serving real/previous values: re-check core
+                // identity against the profile every 60s, and
+                // stop this guest process on two consecutive
+                // mismatches (one transient read cannot kill).
+                if (now - sLastIdentityCheckMs >= 60_000L) {
+                    sLastIdentityCheckMs = now;
+                    identityReverify();
+                }
                 // Patch 138 stage-progress watch: independent
                 // of the heartbeat. The Patch 137 ANR had a
                 // live main looper (heartbeat beating) while

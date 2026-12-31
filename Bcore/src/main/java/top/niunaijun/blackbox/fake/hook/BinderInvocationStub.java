@@ -56,17 +56,24 @@ public abstract class BinderInvocationStub extends ClassInvocationStub implement
 
     @Override
     public void dump(@NonNull FileDescriptor fd, @Nullable String[] args) throws RemoteException {
-        mBaseBinder.dump(fd, args);
+        // Patch 148 audit: service dump prints real state.
+        Patch136Marker.mark("binder.dump.blocked", "FAKE",
+                getClass().getSimpleName());
     }
 
     @Override
     public void dumpAsync(@NonNull FileDescriptor fd, @Nullable String[] args) throws RemoteException {
-        mBaseBinder.dumpAsync(fd, args);
+        Patch136Marker.mark("binder.dumpAsync.blocked", "FAKE",
+                getClass().getSimpleName());
     }
 
     @Override
     public boolean transact(int code, @NonNull Parcel data, @Nullable Parcel reply, int flags) throws RemoteException {
-        return mBaseBinder.transact(code, data, reply, flags);
+        // Patch 148 audit: raw transact bypasses every method
+        // hook. Guest code uses the interface proxy; refuse.
+        Patch136Marker.mark("binder.transact.blocked", "FAKE",
+                getClass().getSimpleName() + " code=" + code);
+        return false;
     }
 
     @Override
