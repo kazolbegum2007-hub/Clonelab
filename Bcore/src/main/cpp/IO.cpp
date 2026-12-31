@@ -1112,8 +1112,21 @@ const char *IO::redirectPath(const char *__path) {
                         && canonical.compare(
                                 canonical.size() - 5, 5,
                                 "/maps") == 0);
+        // Patch179/180: own /proc/self/fd[/n] and exe pass
+        // (Chromium renderer sandbox proc_util opens them;
+        // ENOENT aborts the renderer). Native mirror of
+        // IOCore.isOwnProcFdExe -- Patch179 only fixed the
+        // Java side, renderer opens are native.
+        std::string pidStr = std::to_string(getpid());
+        bool ownFdExe = canonical == "/proc/self/fd"
+                || canonical.rfind("/proc/self/fd/", 0) == 0
+                || canonical == "/proc/" + pidStr + "/fd"
+                || canonical.rfind("/proc/" + pidStr + "/fd/", 0) == 0
+                || canonical == "/proc/self/exe"
+                || canonical == "/proc/" + pidStr + "/exe";
         if (g_scopeSet
                 && !ownMaps
+                && !ownFdExe
                 && (canonical == "/proc"
                         || canonical.rfind("/proc/", 0) == 0
                         || canonical == "/sys"
