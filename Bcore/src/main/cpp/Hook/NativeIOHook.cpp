@@ -1002,6 +1002,10 @@ int my_openat(int dirfd, const char *path, int flags, ...) {
     // 的缺口）。解析失败（resolved == nullptr）时原样走真实函数。
     char *resolved = resolveAtPath(dirfd, path);
     const char *effective = resolved != nullptr ? resolved : path;
+    if (isSelfExePath(effective)) {
+        free(resolved);
+        return serveSelfExe(buf, bufsiz);
+    }
     int useDirfd = resolved != nullptr ? AT_FDCWD : dirfd;
     const char *redir = tryRedirect(effective);
     if (sinkCreateBlocked(redir,
@@ -1711,7 +1715,28 @@ int my_dup3(int oldFd, int newFd, int flags) {
 // readlink：路径参数先重定向；返回的链接目标若是宿主真实路径
 // （如 /proc/self/fd/<n> 指向 /data/data/<pkg>/...），再按同一套规则
 // 改写后返回，保证与 open 重定向一致。改写不下时原样返回真实值。
+// Patch 177: /proc/self/exe (and own-pid exe) answers the
+// platform app_process64, exactly as on a real phone.
+// Chromium base_paths needs it; without it WebView startup
+// dereferences null and SIGSEGVs (diagnostics __14).
+static bool isSelfExePath(const char *path) {
+    if (path == nullptr) return false;
+    if (strcmp(path, "/proc/self/exe") == 0) return true;
+    char own[64];
+    snprintf(own, sizeof(own), "/proc/%d/exe", (int) getpid());
+    return strcmp(path, own) == 0;
+}
+
+static ssize_t serveSelfExe(char *buf, size_t bufsiz) {
+    static const char kExe[] = "/system/bin/app_process64";
+    size_t len = sizeof(kExe) - 1;
+    if (bufsiz < len) len = bufsiz;
+    memcpy(buf, kExe, len);
+    return (ssize_t) len;
+}
+
 ssize_t my_readlink(const char *path, char *buf, size_t bufsiz) {
+    if (isSelfExePath(path)) return serveSelfExe(buf, bufsiz);
     const char *redir = tryRedirect(path);
     ssize_t r = real_readlink(redir, buf, bufsiz);
     releaseRedirect(path, redir);
@@ -3113,6 +3138,24 @@ static bool execPathUnderData(const char *path) {
 }
 
 static bool execBlocked(const char *path, char *const argv[]) {
+    // Patch 177: one narrow exception to the full exec block:
+    // Chromium's crashpad handler, spawned via
+    // /system/bin/linker64 with a crashpad argv. Blocking it
+    // SIGSEGVs WebView startup (diagnostics __14, fault
+    // 0x128, twice). Every other exec stays blocked.
+    if (path != nullptr
+            && strcmp(path, "/system/bin/linker64") == 0
+            && argv != nullptr) {
+        bool crashpad = false;
+        bool sensitive = false;
+        for (int i = 0; i < 64 && argv[i] != nullptr; i++) {
+            if (strstr(argv[i], "crashpad") != nullptr) {
+                crashpad = true;
+            }
+            if (execArgSensitive(argv[i])) sensitive = true;
+        }
+        if (crashpad && !sensitive) return false;
+    }
     // Patch 163 step 3a: guest exec fully blocked. A child
     // process runs unhooked and reads real values; own
     // /data helper exception removed (doubt = block).
