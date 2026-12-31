@@ -4749,3 +4749,6 @@ Patch154-fix1: environ global declaration (Actions link error undefined referenc
 
 ## Patch 155 — black screen fix (Diagnostics #20)
 getActivityClientController functional delegate (launch plumbing); handleApplicationCrash lifecycle delegate.
+
+## Patch 156 — lag fix (Diagnostics #21)
+Host package cache; symlink verdict cache 10s bounded, key includes user+package identity.

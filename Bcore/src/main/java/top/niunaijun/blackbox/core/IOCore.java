@@ -1100,11 +1100,36 @@ public class IOCore {
     private static final ThreadLocal<Boolean> sResolvingLink =
             new ThreadLocal<Boolean>();
 
+    // Patch 156: bounded verdict cache (10s TTL) — realpath
+    // on every own-scope IO serialized Flutter file access
+    // and lagged the clone (Diagnostics #21).
+    private static final java.util.concurrent.ConcurrentHashMap<
+            String, long[]> sLinkVerdictCache =
+            new java.util.concurrent.ConcurrentHashMap<String, long[]>();
+
     private static boolean symlinkEscapesScope(String current,
             String ownPkg, int userId) {
         if (Boolean.TRUE.equals(sResolvingLink.get())) {
             return false;
         }
+        long nowMs = System.currentTimeMillis();
+        String cacheKey = userId + ":" + ownPkg + ":" + current;
+        long[] cached = sLinkVerdictCache.get(cacheKey);
+        if (cached != null && nowMs - cached[1] < 10_000L) {
+            return cached[0] != 0L;
+        }
+        boolean verdict = symlinkEscapesScopeUncached(
+                current, ownPkg, userId);
+        if (sLinkVerdictCache.size() > 512) {
+            sLinkVerdictCache.clear();
+        }
+        sLinkVerdictCache.put(cacheKey,
+                new long[]{verdict ? 1L : 0L, nowMs});
+        return verdict;
+    }
+
+    private static boolean symlinkEscapesScopeUncached(
+            String current, String ownPkg, int userId) {
         try {
             sResolvingLink.set(Boolean.TRUE);
             String resolved = new java.io.File(current)

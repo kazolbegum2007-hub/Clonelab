@@ -96,8 +96,22 @@ public class BlackBoxCore extends ClientConfiguration {
         return sContext.getPackageManager();
     }
 
+    private static volatile String sHostPkgCache;
+
     public static String getHostPkg() {
-        return get().getHostPackageName();
+        // Patch 156: host package never changes in a process;
+        // caching avoids the Patch124 stack-walk hook on
+        // every provider/Settings call (main-thread lag,
+        // Diagnostics #21 stall stack).
+        String cached = sHostPkgCache;
+        if (cached != null) {
+            return cached;
+        }
+        String pkg = get().getHostPackageName();
+        if (pkg != null) {
+            sHostPkgCache = pkg;
+        }
+        return pkg;
     }
 
     public static int getHostUid() {
