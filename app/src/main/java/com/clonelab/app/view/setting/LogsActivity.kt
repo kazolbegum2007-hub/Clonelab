@@ -1248,6 +1248,56 @@ class LogsActivity : AppCompatActivity() {
         return out.toString()
     }
 
+    /**
+     * Final-audit (2026-12-31): why did previous host/clone
+     * processes die? ApplicationExitInfo (API 30+, read by
+     * reflection — compileSdk is 29) distinguishes a Java
+     * crash from an external kill (low memory, OEM battery
+     * killer, user swipe) which leaves no stack trace.
+     */
+    private fun buildExitReasonsText(): String {
+        val out = StringBuilder()
+        try {
+            val am = getSystemService(android.content.Context.ACTIVITY_SERVICE)
+                as android.app.ActivityManager
+            val method = am.javaClass.getMethod(
+                "getHistoricalProcessExitReasons",
+                String::class.java, Int::class.javaPrimitiveType,
+                Int::class.javaPrimitiveType)
+            val list = method.invoke(am, packageName, 0, 20) as List<*>
+            if (list.isEmpty()) {
+                out.append("No historical exit records.\n")
+            }
+            for (info in list) {
+                if (info == null) continue
+                val cls = info.javaClass
+                fun call(name: String): Any? = try {
+                    cls.getMethod(name).invoke(info)
+                } catch (e: Throwable) { null }
+                out.append("process=").append(call("getProcessName"))
+                    .append(" pid=").append(call("getPid"))
+                    .append(" reason=").append(call("getReason"))
+                    .append(" status=").append(call("getStatus"))
+                    .append(" importance=").append(call("getImportance"))
+                    .append(" pssKb=").append(call("getPss"))
+                    .append(" rssKb=").append(call("getRss"))
+                    .append(" timestamp=").append(call("getTimestamp"))
+                    .append(" description=").append(call("getDescription"))
+                    .append("\n")
+            }
+            out.append("Reason codes: 1=EXIT_SELF 2=SIGNALED 3=LOW_MEMORY ")
+                .append("4=CRASH 5=CRASH_NATIVE 6=ANR 7=INITIALIZATION_FAILURE ")
+                .append("8=PERMISSION_CHANGE 9=EXCESSIVE_RESOURCE_USAGE ")
+                .append("10=USER_REQUESTED 11=USER_STOPPED 12=DEPENDENCY_DIED ")
+                .append("13=OTHER 14=FREEZER 15=PACKAGE_STATE_CHANGE ")
+                .append("16=PACKAGE_UPDATED\n")
+        } catch (e: Throwable) {
+            out.append("(exit reasons unavailable: ")
+                .append(e.javaClass.simpleName).append(")\n")
+        }
+        return out.toString()
+    }
+
     private fun exportLogs() {
         // Read on the UI thread: the export thread must not call getString.
         val hookAuditEmpty = getString(R.string.diagnostics_hook_audit_empty)
@@ -1263,6 +1313,7 @@ class LogsActivity : AppCompatActivity() {
             // Patch 95: 5 s PSS samples of the host processes, only
             // while a clone runs (MemorySampler, diagnostic only).
             val memory = MemorySampler.exportText(this@LogsActivity)
+            val exitReasons = buildExitReasonsText()
             // Patch 117/118: clone-side ANR watchdog file (all-thread
             // stall dumps since 118, cold stages, PSS samples) —
             // written directly by the clone process, independent of
@@ -1292,7 +1343,7 @@ class LogsActivity : AppCompatActivity() {
             } else {
                 systemResult.text
             }
-            val text = "=== Patch136 diagnostics export ===\n$identity\n=== PERSONA CHECK ===\n$persona\n\n=== HOOK HEALTH ===\n$hookHealth\n=== HOOK AUDIT ===\n$hookAudit\n\n=== PROFILE FAKE CHECK ===\n$profileFakeCheck\n=== LIVE TRACE ===\n$liveTrace\n\n=== MEMORY ===\n$memory\n\n=== PATCH118 ANR WATCHDOG (extends PATCH117: all-thread stall dumps, waitKind/candidates, cold stages, PSS samples; file patch117-anr.log) ===\n$patch117\n\n=== WEBVIEW RENDERER STATE ===\n$webviewRendererState\n\n=== PATCH119 DATA INVENTORY / MANUAL CLEAN ===\n$patch119Inventory\n\n=== CLONELAB APP LOG ===\n$appLog\n\n=== LOGCAT DIARY (continuous, from app open — survives crashes) ===\n$logcatDiary\n\n=== SYSTEM LOGCAT (this app's UID only — recent ring-buffer tail) ===\n$systemLog\n"
+            val text = "=== Patch136 diagnostics export ===\n$identity\n=== PERSONA CHECK ===\n$persona\n\n=== HOOK HEALTH ===\n$hookHealth\n=== HOOK AUDIT ===\n$hookAudit\n\n=== PROFILE FAKE CHECK ===\n$profileFakeCheck\n=== LIVE TRACE ===\n$liveTrace\n\n=== MEMORY ===\n$memory\n\n=== PROCESS EXIT REASONS (why previous processes died) ===\n$exitReasons\n=== PATCH118 ANR WATCHDOG (extends PATCH117: all-thread stall dumps, waitKind/candidates, cold stages, PSS samples; file patch117-anr.log) ===\n$patch117\n\n=== WEBVIEW RENDERER STATE ===\n$webviewRendererState\n\n=== PATCH119 DATA INVENTORY / MANUAL CLEAN ===\n$patch119Inventory\n\n=== CLONELAB APP LOG ===\n$appLog\n\n=== LOGCAT DIARY (continuous, from app open — survives crashes) ===\n$logcatDiary\n\n=== SYSTEM LOGCAT (this app's UID only — recent ring-buffer tail) ===\n$systemLog\n"
             runOnUiThread {
                 pendingExportText = text
                 val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
