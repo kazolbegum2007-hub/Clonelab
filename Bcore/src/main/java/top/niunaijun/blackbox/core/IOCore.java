@@ -1398,6 +1398,20 @@ public class IOCore {
                         "/proc/self/task/[0-9]+/maps");
     }
 
+    // Patch179: Chromium renderer sandbox (proc_util) opens
+    // own /proc/self/fd and exe at startup; default-deny
+    // ENOENT there aborts the renderer (white screen,
+    // diagnostics __15). Own-process fd/exe are not identity.
+    private static boolean isOwnProcFdExe(String canonical) {
+        int pid = android.os.Process.myPid();
+        return canonical.equals("/proc/self/fd")
+                || canonical.matches("/proc/self/fd/[0-9]+")
+                || canonical.equals("/proc/" + pid + "/fd")
+                || canonical.matches("/proc/" + pid + "/fd/[0-9]+")
+                || canonical.equals("/proc/self/exe")
+                || canonical.equals("/proc/" + pid + "/exe");
+    }
+
     private String redirectCanonical(String path,
             Map<String, String> ruleMap) {
         String ownPkg = ownPackage();
@@ -1522,6 +1536,7 @@ public class IOCore {
         // #29 SIGABRT). Declared residual.
         if (ownPkg != null
                 && !isOwnMaps(canonical)
+                && !isOwnProcFdExe(canonical)
                 && !Boolean.TRUE.equals(sInternalResolve.get())
                 && (canonical.equals("/proc")
                         || canonical.startsWith("/proc/")
