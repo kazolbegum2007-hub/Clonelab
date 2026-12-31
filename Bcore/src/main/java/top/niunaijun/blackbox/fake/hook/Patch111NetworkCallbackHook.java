@@ -618,8 +618,7 @@ public final class Patch111NetworkCallbackHook {
                         List<RouteInfo> routes =
                                 new ArrayList<RouteInfo>();
                         routes.add(newRouteInfo(
-                                new IpPrefix(parseIp("0.0.0.0"),
-                                        0),
+                                new IpPrefix("0.0.0.0/0"),
                                 parseIp(gatewayOf(ip)),
                                 "wlan0"));
                         setField(result, "mDnsServers", dns);
