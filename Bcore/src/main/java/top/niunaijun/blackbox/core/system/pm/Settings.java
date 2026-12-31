@@ -245,13 +245,15 @@ import top.niunaijun.blackbox.utils.compat.PackageParserCompat;
             mPackages.put(bPackageSettings.pkg.packageName, bPackageSettings);
             Slog.d(TAG, "loaded Package: " + packageName);
         } catch (Throwable e) {
-            e.printStackTrace();
-            // bad package
-            FileUtils.deleteDir(app);
-            removePackage(packageName);
-            BProcessManagerService.get().killAllByPackageName(packageName);
-            BPackageManagerService.get().onPackageUninstalled(packageName, true, BUserHandle.USER_ALL);
-            Slog.d(TAG, "bad Package: " + packageName);
+            // Patch 161: a load failure must never delete the
+            // clone record. Patch 160 blocked the server's
+            // getPackageInfo, so this catch fired for healthy
+            // host-installed clones and deleteDir(app) erased
+            // data/app/<pkg> (package.conf included). Keep the
+            // files, log, and leave the package unloaded; the
+            // next scan retries. Uninstall stays an explicit
+            // user action only.
+            Slog.e(TAG, "load failed, files kept: " + packageName, e);
         } finally {
             packageSettingsIn.recycle();
         }

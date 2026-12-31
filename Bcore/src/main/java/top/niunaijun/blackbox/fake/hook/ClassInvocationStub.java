@@ -180,7 +180,26 @@ public abstract class ClassInvocationStub implements InvocationHandler, IInjectH
                 // in NOT_DONE) rather than blind-blocking calls
                 // launch/call may depend on. Object/IInterface/
                 // IBinder plumbing is not identity surface.
-                if ((methodHook == null || !methodHook.isEnable())
+                // Patch 161: unknown-method classification must
+                // NOT run for a known-but-disabled hook outside
+                // the guest process. MethodHook.isEnable() is
+                // isBlackProcess(), so in the :black server
+                // process every hook is disabled by design and
+                // must delegate to the real service (the server
+                // is the host's own trusted process; it replaces
+                // sPackageManager with this proxy and depends on
+                // getPackageInfo/getApplicationInfo/startService
+                // answers). Patch 160 classified those disabled
+                // known methods as unknown and blocked them,
+                // which broke the server and therefore the host
+                // UI that binds to it. In the guest process a
+                // disabled hook still goes through classification
+                // (fail-closed), and listed identity methods are
+                // fail-closed above in every process.
+                if ((methodHook == null
+                        || (!methodHook.isEnable()
+                                && top.niunaijun.blackbox.BlackBoxCore
+                                        .get().isBlackProcess()))
                         && isIdentityProxy(getClass().getSimpleName())) {
                     Class<?> declaring = method.getDeclaringClass();
                     String declaringName = declaring == null
@@ -607,8 +626,17 @@ public abstract class ClassInvocationStub implements InvocationHandler, IInjectH
             // passes the IResultReceiver binder, not the
             // ResultReceiver object — instanceof missed it
             // and the main thread parked to timeout. Answer
-            // any arg exposing send(int, Bundle) reflectively
-            // with an empty result.
+            // a binder arg exposing send(int, Bundle)
+            // reflectively with an empty result.
+            // Patch 161: only IInterface args can be that
+            // binder; String/Integer/etc. args used to throw
+            // NoSuchMethodException and write a misleading
+            // ReceiverAnswerFailed marker on every blocked
+            // call. No send method = not a receiver, skip
+            // silently; only a real send failure is marked.
+            if (!(arg instanceof android.os.IInterface)) {
+                continue;
+            }
             try {
                 java.lang.reflect.Method send = arg.getClass()
                         .getMethod("send", int.class,
@@ -617,6 +645,8 @@ public abstract class ClassInvocationStub implements InvocationHandler, IInjectH
                 send.invoke(arg, 0, new android.os.Bundle());
                 Patch132Marker.mark("Patch159ReceiverAnswered", "FAKE",
                         arg.getClass().getName());
+            } catch (NoSuchMethodException notReceiver) {
+                continue;
             } catch (Throwable ignored) {
                 Patch132Marker.mark("Patch159ReceiverAnswerFailed",
                         "ERROR", arg.getClass().getName());

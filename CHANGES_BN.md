@@ -4764,3 +4764,6 @@ answerReceivers also reflectively sends empty result to IResultReceiver binder a
 
 ## Patch 160 — receiver answer all fail-closed paths
 answerReceivers in identity/getter/hook-exception paths, empty Bundle not null, reflective send marker+setAccessible, disabled-hook classification.
+
+## Patch 161 — host open fix (Patch160 regression)
+Disabled-hook unknown classification only in guest process; :black server delegates known methods as pre-160 (MethodHook.isEnable()=isBlackProcess, server hooks disabled by design). Settings load-failure catch log-only, clone record files kept (no deleteDir). answerReceivers only IInterface args, silent NoSuchMethod.
