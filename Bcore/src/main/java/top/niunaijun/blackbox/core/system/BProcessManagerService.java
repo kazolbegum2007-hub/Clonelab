@@ -525,6 +525,11 @@ public class BProcessManagerService implements ISystemService {
         return findProcessByPid(Binder.getCallingPid());
     }
 
+    public String callingGuestPackage() {
+        ProcessRecord r = callingGuestRecord();
+        return r != null && r.info != null ? r.info.packageName : null;
+    }
+
     public boolean isTrustedCaller() {
         int callingPid = Binder.getCallingPid();
         if (callingPid == Process.myPid()) {

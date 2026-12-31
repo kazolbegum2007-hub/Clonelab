@@ -18,6 +18,7 @@ import java.util.Set;
 import top.niunaijun.blackbox.core.env.BEnvironment;
 import top.niunaijun.blackbox.core.system.BProcessManagerService;
 import top.niunaijun.blackbox.core.system.ISystemService;
+import top.niunaijun.blackbox.core.system.ProcessRecord;
 import top.niunaijun.blackbox.core.system.user.BUserHandle;
 import top.niunaijun.blackbox.entity.pm.InstalledModule;
 import top.niunaijun.blackbox.entity.pm.XposedConfig;
@@ -78,12 +79,44 @@ public class BXposedManagerService extends IBXposedManagerService.Stub implement
         BProcessManagerService.get().killAllProcesses();
     }
 
-    @Override
-    public boolean isModuleEnable(String packageName) {
+    private boolean isModuleEnableRaw(String packageName) {
         synchronized (mLock) {
             Boolean enable = mXposedConfig.moduleState.get(packageName);
             return enable != null && enable;
         }
+    }
+
+    private boolean isModuleScopedRaw(String modulePkg,
+            int userId, String clonePkg) {
+        if (modulePkg == null || clonePkg == null) {
+            return false;
+        }
+        synchronized (mLock) {
+            Set<String> clones = scopeSetLr(modulePkg, userId);
+            if (clones == null) {
+                return true;
+            }
+            return clones.contains(clonePkg);
+        }
+    }
+
+    @Override
+    public boolean isModuleEnable(String packageName) {
+        // Audit fix: guest learns enable state only for a
+        // module scoped to itself, and only while XP is on.
+        if (!BProcessManagerService.get().isTrustedCaller()) {
+            if (!isXPEnable()) return false;
+            ProcessRecord rec = BProcessManagerService.get()
+                    .callingGuestRecord();
+            String guest = BProcessManagerService.get()
+                    .callingGuestPackage();
+            if (rec == null || guest == null) return false;
+            if (!isModuleScopedRaw(packageName, rec.userId,
+                    guest)) {
+                return false;
+            }
+        }
+        return isModuleEnableRaw(packageName);
     }
 
     @Override
@@ -118,7 +151,17 @@ public class BXposedManagerService extends IBXposedManagerService.Stub implement
             }
             ArrayList<InstalledModule> installedModules = new ArrayList<>(mCacheModule.values());
             for (InstalledModule installedModule : installedModules) {
-                installedModule.enable = isModuleEnable(installedModule.packageName);
+                installedModule.enable = isModuleEnableRaw(installedModule.packageName);
+            }
+            // Patch164 step3: guest sees only enabled modules
+            // scoped to itself; trusted host sees all.
+            if (!BProcessManagerService.get().isTrustedCaller()) {
+                if (!isXPEnable()) return new ArrayList<>();
+                String guest = BProcessManagerService.get().callingGuestPackage();
+                ProcessRecord rec = BProcessManagerService.get().callingGuestRecord();
+                if (guest == null || rec == null) return new ArrayList<>();
+                installedModules.removeIf(m -> !m.enable
+                        || !isModuleScopedRaw(m.packageName, rec.userId, guest));
             }
             return installedModules;
         }
@@ -176,31 +219,32 @@ public class BXposedManagerService extends IBXposedManagerService.Stub implement
 
     @Override
     public boolean isModuleScoped(String modulePkg, int userId, String clonePkg) {
-        if (modulePkg == null || clonePkg == null) {
-            return false;
+        // Audit fix: guest query is forced to its own
+        // user/package; XP off answers false.
+        if (!BProcessManagerService.get().isTrustedCaller()) {
+            if (!isXPEnable()) return false;
+            ProcessRecord rec = BProcessManagerService.get()
+                    .callingGuestRecord();
+            String guest = BProcessManagerService.get()
+                    .callingGuestPackage();
+            if (rec == null || guest == null) return false;
+            userId = rec.userId;
+            clonePkg = guest;
         }
-        synchronized (mLock) {
-            Set<String> clones = scopeSetLr(modulePkg, userId);
-            if (clones == null) {
-                // No entry, or an explicit all-clones entry.
-                // Missing entry: allow (loads in all clones) —
-                // the old behaviour for every module. (Patch 44
-                // removed the old C Lab default-deny exception.)
-                Map<String, Set<String>> modules = mXposedConfig.scopeState.get(userId);
-                boolean hasEntry = modules != null && modules.containsKey(modulePkg);
-                if (!hasEntry) {
-                    return true;
-                }
-                return true;
-            }
-            return clones.contains(clonePkg);
-        }
+        return isModuleScopedRaw(modulePkg, userId, clonePkg);
     }
 
     @Override
     public boolean isModuleScopedForUser(String modulePkg, int userId) {
         if (modulePkg == null) {
             return false;
+        }
+        if (!BProcessManagerService.get().isTrustedCaller()) {
+            if (!isXPEnable()) return false;
+            ProcessRecord rec = BProcessManagerService.get()
+                    .callingGuestRecord();
+            if (rec == null) return false;
+            userId = rec.userId;
         }
         synchronized (mLock) {
             Set<String> clones = scopeSetLr(modulePkg, userId);

@@ -106,7 +106,7 @@ public final class Patch136KeyStoreAliasHook {
                         try {
                             filterAliases(frame);
                         } catch (Throwable e) {
-                            // Fail open: original result stands.
+                            frame.setResult(Collections.enumeration(new ArrayList<String>()));
                             Patch136Marker.mark("keystore.aliases.fallback",
                                     "REAL", e.getClass().getSimpleName());
                         }
@@ -171,12 +171,14 @@ public final class Patch136KeyStoreAliasHook {
         installed += hookSetKeyEntry(
                 new Class<?>[]{String.class, java.security.Key.class,
                         char[].class, Certificate[].class});
+        installed += hookSetCertificateEntry();
+        installed += hookEntryInstanceOf();
         installed += hookLegacySpecBuilder();
-        sInstallOk = installed == 17;
-        if (installed == 17) {
+        sInstallOk = installed == 19;
+        if (installed == 19) {
             HookHealth.recordOk(
                     "fake.Patch136KeyStoreAliasHook.install",
-                    "17/17 KeyStore hooks installed "
+                    "19/19 KeyStore hooks installed "
                             + "(listing + alias prefix + builder)");
         } else {
             // Audit fix: partial install is FAILED, not OK --
@@ -184,7 +186,7 @@ public final class Patch136KeyStoreAliasHook {
             HookHealth.recordFailed(
                     "fake.Patch136KeyStoreAliasHook.install",
                     new IllegalStateException(installed
-                            + "/17 KeyStore hooks installed; "
+                            + "/19 KeyStore hooks installed; "
                             + "alias isolation incomplete"));
         }
     }
@@ -212,10 +214,13 @@ public final class Patch136KeyStoreAliasHook {
     /** Patch 149: prefix a guest alias, idempotent. */
     private static String prefixed(String alias) {
         String own = ownPrefix();
-        if (own == null || alias == null
-                || alias.startsWith(own)) {
-            return alias;
+        if (alias == null) return null;
+        if (own == null) {
+            // Patch164: identity unknown = fail closed,
+            // never shared unprefixed namespace.
+            return NAMESPACE + "blocked:" + alias;
         }
+        if (alias.startsWith(own)) return alias;
         if (isOtherPrefixed(alias, own)) {
             // Never write into another clone's namespace:
             // strip their prefix, land in ours.
@@ -281,6 +286,15 @@ public final class Patch136KeyStoreAliasHook {
                                 && frame.args[0] instanceof String) {
                             String alias = (String) frame.args[0];
                             String own = ownPrefix();
+                            if (own == null) {
+                                frame.setResult(
+                                        name.startsWith("is")
+                                                || name.startsWith(
+                                                        "contains")
+                                                ? Boolean.FALSE
+                                                : null);
+                                return;
+                            }
                             // Patch 149 audit: another clone's
                             // prefixed alias is absent here —
                             // direct access/delete must not work
@@ -349,6 +363,103 @@ public final class Patch136KeyStoreAliasHook {
         }
     }
 
+
+    private static boolean blockedNamespaceWrite(
+            Pine.CallFrame frame) {
+        if (ownPrefix() != null) {
+            return false;
+        }
+        frame.setThrowable(new java.security.KeyStoreException(
+                "keystore identity not ready"));
+        Patch136Marker.mark("keystore.blockedWrite", "EMPTY",
+                "ownPrefix null");
+        return true;
+    }
+
+    private static int hookSetCertificateEntry() {
+        String key = "fake.Patch136KeyStoreAliasHook"
+                + ".setCertificateEntry";
+        try {
+            Method method = KeyStore.class.getMethod(
+                    "setCertificateEntry", String.class,
+                    Certificate.class);
+            Pine.hook(method, new MethodHook() {
+                @Override
+                public void beforeCall(Pine.CallFrame frame) {
+                    try {
+                        if (!isAndroidKeyStore(frame)
+                                || frame.args == null
+                                || frame.args.length == 0
+                                || !(frame.args[0]
+                                        instanceof String)) {
+                            return;
+                        }
+                        if (blockedNamespaceWrite(frame)) {
+                            return;
+                        }
+                        String alias = (String) frame.args[0];
+                        String own = ownPrefix();
+                        if (own != null
+                                && isOtherPrefixed(alias, own)) {
+                            frame.setThrowable(
+                                    new java.security
+                                            .KeyStoreException(
+                                            "other clone alias"));
+                            return;
+                        }
+                        frame.args[0] = prefixed(alias);
+                    } catch (Throwable ignored) {
+                    }
+                }
+            });
+            HookHealth.recordOk(key,
+                    "setCertificateEntry alias prefix hook");
+            return 1;
+        } catch (Throwable e) {
+            HookHealth.recordFailed(key, e);
+            return 0;
+        }
+    }
+
+    private static int hookEntryInstanceOf() {
+        String key = "fake.Patch136KeyStoreAliasHook"
+                + ".entryInstanceOf";
+        try {
+            Method method = KeyStore.class.getMethod(
+                    "entryInstanceOf", String.class,
+                    Class.class);
+            Pine.hook(method, new MethodHook() {
+                @Override
+                public void beforeCall(Pine.CallFrame frame) {
+                    try {
+                        if (!isAndroidKeyStore(frame)
+                                || frame.args == null
+                                || frame.args.length == 0
+                                || !(frame.args[0]
+                                        instanceof String)) {
+                            return;
+                        }
+                        String alias = (String) frame.args[0];
+                        String own = ownPrefix();
+                        if (own == null
+                                || isOtherPrefixed(alias, own)) {
+                            frame.setResult(Boolean.FALSE);
+                            return;
+                        }
+                        frame.args[0] = prefixed(alias);
+                    } catch (Throwable ignored) {
+                    }
+                }
+            });
+            HookHealth.recordOk(key,
+                    "entryInstanceOf alias prefix hook");
+            return 1;
+        } catch (Throwable e) {
+            HookHealth.recordFailed(key, e);
+            return 0;
+        }
+    }
+
     private static int hookSetEntry() {
         String key = "fake.Patch136KeyStoreAliasHook.setEntry";
         try {
@@ -363,6 +474,9 @@ public final class Patch136KeyStoreAliasHook {
                                 && frame.args != null
                                 && frame.args.length > 0
                                 && frame.args[0] instanceof String) {
+                            if (blockedNamespaceWrite(frame)) {
+                                return;
+                            }
                             frame.args[0] = prefixed(
                                     (String) frame.args[0]);
                         }
@@ -401,8 +515,11 @@ public final class Patch136KeyStoreAliasHook {
                         }
                         String alias = (String) frame.args[0];
                         String own = ownPrefix();
-                        if (own != null
-                                && isOtherPrefixed(alias, own)) {
+                        if (own == null) {
+                            blockedNamespaceWrite(frame);
+                            return;
+                        }
+                        if (isOtherPrefixed(alias, own)) {
                             frame.setResult(null);
                             return;
                         }
@@ -442,6 +559,9 @@ public final class Patch136KeyStoreAliasHook {
                                 && frame.args != null
                                 && frame.args.length > 0
                                 && frame.args[0] instanceof String) {
+                            if (blockedNamespaceWrite(frame)) {
+                                return;
+                            }
                             frame.args[0] = prefixed(
                                     (String) frame.args[0]);
                         }
@@ -541,9 +661,12 @@ public final class Patch136KeyStoreAliasHook {
         }
         String ownPrefix = ownPrefix();
         Object result = frame.getResult();
-        if (ownPrefix == null || !(result instanceof Enumeration)) {
+        if (ownPrefix == null) {
+            frame.setResult(Collections.enumeration(
+                    new ArrayList<String>()));
             return;
         }
+        if (!(result instanceof Enumeration)) return;
         Enumeration<?> raw = (Enumeration<?>) result;
         // LinkedHashSet: raw aliases are unique, but stripping
         // our prefix can collide with a legacy alias of the
@@ -581,10 +704,11 @@ public final class Patch136KeyStoreAliasHook {
         if (frame.hasThrowable() || !isAndroidKeyStore(frame)) {
             return;
         }
-        if (ownPrefix() == null
-                || !(frame.getResult() instanceof Integer)) {
+        if (ownPrefix() == null) {
+            frame.setResult(Integer.valueOf(0));
             return;
         }
+        if (!(frame.getResult() instanceof Integer)) return;
         // Recount through aliases() so size agrees with the
         // filtered listing. That call re-enters the aliases
         // hook above, which never calls size(), so no loop.
@@ -615,9 +739,8 @@ public final class Patch136KeyStoreAliasHook {
         }
         String ownPrefix = ownPrefix();
         Object result = frame.getResult();
-        if (ownPrefix == null || !(result instanceof String)) {
-            return;
-        }
+        if (ownPrefix == null) { frame.setResult(null); return; }
+        if (!(result instanceof String)) return;
         String alias = (String) result;
         if (alias.startsWith(ownPrefix)) {
             frame.setResult(alias.substring(ownPrefix.length()));

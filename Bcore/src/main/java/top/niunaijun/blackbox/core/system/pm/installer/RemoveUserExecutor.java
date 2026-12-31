@@ -106,6 +106,24 @@ public class RemoveUserExecutor implements Executor {
         } catch (Throwable ignored) {
         }
         HotfixManager.clearPatch(packageName, userId);
+        // Patch164 step6: verify deletion, retry once,
+        // log loudly if previous data survives.
+        try {
+            java.io.File[] dirs = {
+                    BEnvironment.getDataDir(packageName, userId),
+                    BEnvironment.getDeDataDir(packageName, userId),
+                    BEnvironment.getExternalDataDir(packageName, userId)};
+            for (java.io.File d : dirs) {
+                if (d != null && d.exists()) {
+                    FileUtils.deleteDir(d);
+                }
+                if (d != null && d.exists()) {
+                    android.util.Log.e("RemoveUserExecutor",
+                            "delete verify FAILED " + d);
+                }
+            }
+        } catch (Throwable ignored) {
+        }
         return 0;
     }
 }

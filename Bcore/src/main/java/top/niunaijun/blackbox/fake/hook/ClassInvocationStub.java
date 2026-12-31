@@ -250,6 +250,37 @@ public abstract class ClassInvocationStub implements InvocationHandler, IInjectH
                     });
             return (Class<?>) stream;
         } catch (Throwable ignored) {
+            // Audit fix: StackWalker is API 26+. On older
+            // Android fall back to Thread.getStackTrace
+            // name lookup; the class is then resolved in
+            // the host loader, so a guest shadow class
+            // still cannot pass the loader check at the
+            // call site. Newer Android never takes this
+            // path (StackWalker present), so name-based
+            // trust is confined to old releases.
+            if (android.os.Build.VERSION.SDK_INT >= 26) {
+                return null;
+            }
+            try {
+                for (StackTraceElement e : Thread
+                        .currentThread().getStackTrace()) {
+                    String cn = e.getClassName();
+                    boolean skip = cn.equals(
+                            Thread.class.getName());
+                    for (String pre : skipPrefixes) {
+                        if (cn.startsWith(pre)) {
+                            skip = true;
+                            break;
+                        }
+                    }
+                    if (!skip) {
+                        return Class.forName(cn, false,
+                                ClassInvocationStub.class
+                                        .getClassLoader());
+                    }
+                }
+            } catch (Throwable ignored2) {
+            }
             return null;
         }
     }

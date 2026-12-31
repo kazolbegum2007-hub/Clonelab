@@ -23,6 +23,7 @@ import top.canyie.pine.callback.MethodHook;
 import top.niunaijun.blackbox.BlackBoxCore;
 import top.niunaijun.blackbox.app.BActivityThread;
 import top.niunaijun.blackbox.app.HookAudit;
+import top.niunaijun.blackbox.app.HookHealth;
 import top.niunaijun.blackbox.app.VirtualUserSettings;
 import top.niunaijun.blackbox.utils.Slog;
 
@@ -371,6 +372,109 @@ public final class WebViewUserAgentHook {
         // 4. Patch 99: renderer-death handling. Never throws into
         // the caller — installRenderProcessGoneHook() try/catches
         // each hook separately.
+        // Patch164 step6: guest setUserAgentString(null/
+        // custom) must not restore real UA; force profile UA.
+        try {
+            Method setter = WebSettings.class.getMethod(
+                    "setUserAgentString", String.class);
+            Pine.hook(setter, new MethodHook() {
+                @Override
+                public void beforeCall(Pine.CallFrame frame) {
+                    try {
+                        if (frame.args != null
+                                && frame.args.length > 0) {
+                            frame.args[0] = effectiveUserAgent();
+                        }
+                    } catch (Throwable e) {
+                        if (frame.args != null
+                                && frame.args.length > 0) {
+                            frame.args[0] = syntheticFallbackUa();
+                        }
+                    }
+                }
+            });
+        } catch (Throwable e) {
+            Slog.e(TAG, "hook setUserAgentString failed", e);
+            HookHealth.recordFailed(
+                    "fake.WebView.setUserAgentString", e);
+        }
+        // Audit fix: concrete AwSettings setter too. The
+        // abstract WebSettings hook may not fire when the
+        // provider class overrides it; try every loader
+        // that can see the Chromium class, and record
+        // FAILED (gate identity prefix fake.) if none can,
+        // instead of silently leaving the real UA path.
+        try {
+            Class<?> aw = null;
+            ClassLoader[] loaders = new ClassLoader[]{
+                    WebSettings.class.getClassLoader(),
+                    WebView.class.getClassLoader(),
+                    Thread.currentThread()
+                            .getContextClassLoader(),
+                    WebViewUserAgentHook.class
+                            .getClassLoader()};
+            for (ClassLoader loader : loaders) {
+                if (loader == null) continue;
+                try {
+                    aw = Class.forName(
+                            "org.chromium.android_webview"
+                                    + ".AwSettings",
+                            false, loader);
+                    break;
+                } catch (Throwable ignored) {
+                }
+            }
+            if (aw == null) {
+                throw new ClassNotFoundException(
+                        "AwSettings not visible");
+            }
+            Method awSetter = aw.getMethod(
+                    "setUserAgentString", String.class);
+            Pine.hook(awSetter, new MethodHook() {
+                @Override
+                public void beforeCall(Pine.CallFrame frame) {
+                    try {
+                        if (frame.args != null
+                                && frame.args.length > 0) {
+                            frame.args[0] =
+                                    effectiveUserAgent();
+                        }
+                    } catch (Throwable e) {
+                        if (frame.args != null
+                                && frame.args.length > 0) {
+                            frame.args[0] =
+                                    syntheticFallbackUa();
+                        }
+                    }
+                }
+            });
+            HookHealth.recordOk(
+                    "fake.WebView.AwSettings.setUserAgentString",
+                    "concrete setter hooked");
+        } catch (Throwable e) {
+            Slog.e(TAG, "hook AwSettings.setUserAgentString"
+                    + " failed", e);
+            HookHealth.recordFailed(
+                    "fake.WebView.AwSettings.setUserAgentString",
+                    e);
+        }
+        try {
+            Method cur = WebView.class.getMethod(
+                    "getCurrentWebViewPackage");
+            Pine.hook(cur, new MethodHook() {
+                @Override
+                public void beforeCall(Pine.CallFrame frame) {
+                    android.content.pm.PackageInfo info =
+                            new android.content.pm.PackageInfo();
+                    info.packageName = "com.google.android.webview";
+                    info.versionName = "120.0.0.0";
+                    info.versionCode = 120000000;
+                    frame.setResult(info);
+                }
+            });
+        } catch (Throwable e) {
+            Slog.e(TAG, "hook getCurrentWebViewPackage failed", e);
+        }
         installRenderProcessGoneHook();
         // Patch 100 (F1/F3): hook LoadedApk.forgetServiceDispatcher
         // (same install point, guest/BAppClient processes only) — the

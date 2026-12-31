@@ -146,7 +146,10 @@ public class ITelephonyRegistryProxy extends BinderInvocationStub {
                     int removed = 0;
                     boolean callStateKept = false;
                     for (int event : events) {
-                        if (event == cellLocation || event == cellInfo) {
+                        // Patch164 allowlist: only call-state
+                        // event kept; ServiceState/Signal/
+                        // PhysicalChannel carry real cell id.
+                        if (event != callStateEvent()) {
                             removed++;
                         } else {
                             kept.add(Integer.valueOf(event));
@@ -176,8 +179,8 @@ public class ITelephonyRegistryProxy extends BinderInvocationStub {
             for (int i = callbackIndex + 1; i < args.length; i++) {
                 if (args[i] instanceof Integer) {
                     int mask = ((Integer) args[i]).intValue();
-                    int cellBits = cellLocationMaskBit() | cellInfoMaskBit();
-                    int scrubbed = mask & ~cellBits;
+                    int cellBits = mask & ~callStateMaskBit();
+                    int scrubbed = mask & callStateMaskBit();
                     args[i] = Integer.valueOf(scrubbed);
                     return "mask removedBits=" + (mask & cellBits)
                             + " callStateKept="
@@ -202,6 +205,14 @@ public class ITelephonyRegistryProxy extends BinderInvocationStub {
                 detail.startsWith("scrubError") ? "REAL" : "FAKE",
                 method.getName() + " " + detail
                         + " replaced=" + replaced);
+        if (detail.startsWith("scrubError")
+                || "noEventArg".equals(detail)
+                || "noArgs".equals(detail)) {
+            Patch131Marker.mark(
+                    "TelephonyCallback.blocked", "EMPTY",
+                    method.getName() + " " + detail);
+            return null;
+        }
         if ("listenWithEventList".equals(method.getName())) {
             // Patch 125 marker kept for continuity.
             Patch125Marker.mark("TelephonyRegistry.listenWithEventList",

@@ -354,6 +354,55 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
         }
     }
 
+
+    // Patch164 step3: guest may read password/token/userdata
+    // only for accounts whose authenticator is its own
+    // package. Unknown authenticator = doubt = block.
+    private static String authenticatorKey(int userId,
+            String type) {
+        return userId + "\0" + type;
+    }
+
+    private AuthenticatorInfo authenticatorFor(int userId,
+            String type) {
+        AuthenticatorInfo info = mAuthenticatorCache
+                .authenticators.get(authenticatorKey(userId, type));
+        if (info == null) {
+            // Legacy unkeyed entry (pre-audit cache fill).
+            info = mAuthenticatorCache.authenticators.get(type);
+        }
+        return info;
+    }
+
+    private boolean callerMayAccessAccount(Account account) {
+        return callerMayAccessAccount(account,
+                top.niunaijun.blackbox.core.system
+                        .BProcessManagerService.get()
+                        .effectiveCallerUserIdStrict(-1));
+    }
+
+    private boolean callerMayAccessAccount(Account account,
+            int userId) {
+        top.niunaijun.blackbox.core.system.BProcessManagerService pm =
+                top.niunaijun.blackbox.core.system.BProcessManagerService.get();
+        if (pm.isTrustedCaller()) return true;
+        String guest = pm.callingGuestPackage();
+        if (guest == null || account == null) return false;
+        try {
+            AuthenticatorInfo info =
+                    authenticatorFor(userId, account.type);
+            return info != null && info.desc != null
+                    && guest.equals(info.desc.packageName);
+        } catch (Throwable e) { return false; }
+    }
+
+    private boolean callerMayAccessType(String type,
+            int userId) {
+        if (type == null) return false;
+        return callerMayAccessAccount(
+                new Account("", type), userId);
+    }
+
     @Override
     public String getPassword(Account account, int userId) throws RemoteException {
         if (Log.isLoggable(TAG, Log.VERBOSE)) {
@@ -362,6 +411,7 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
                     + ", pid " + Binder.getCallingPid());
         }
         if (account == null) throw new IllegalArgumentException("account is null");
+        if (!callerMayAccessAccount(account)) return null;
         BUserAccounts accounts = getUserAccounts(userId);
         return readPasswordInternal(accounts, account);
     }
@@ -375,6 +425,7 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
         }
         Objects.requireNonNull(account, "account cannot be null");
         Objects.requireNonNull(key, "key cannot be null");
+        if (!callerMayAccessAccount(account)) return null;
         BUserAccounts accounts = getUserAccounts(userId);
         return readUserDataInternal(accounts, account, key);
     }
@@ -386,7 +437,10 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
         List<AuthenticatorDescription> authenticatorDescriptions = new ArrayList<>();
         synchronized (userAccounts.lock) {
             for (BAccount account : userAccounts.accounts) {
-                AuthenticatorInfo authenticatorInfo = mAuthenticatorCache.authenticators.get(account.account.type);
+                if (!callerMayAccessAccount(account.account, userId)) {
+                    continue;
+                }
+                AuthenticatorInfo authenticatorInfo = authenticatorFor(userId, account.account.type);
                 if (authenticatorInfo != null) {
                     authenticatorDescriptions.add(authenticatorInfo.desc);
                 }
@@ -397,6 +451,9 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
 
     @Override
     public Account[] getAccountsForPackage(String packageName, int uid, int userId) throws RemoteException {
+        String guestPkgEnum = top.niunaijun.blackbox.core.system
+                .BProcessManagerService.get().callingGuestPackage();
+        if (guestPkgEnum != null) packageName = guestPkgEnum;
         // Only allow the system process to read accounts of other users
         BUserAccounts userAccounts = getUserAccounts(userId);
         List<Account> accounts = new ArrayList<>();
@@ -413,6 +470,9 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
 
     @Override
     public Account[] getAccountsByTypeForPackage(String type, String packageName, int userId) throws RemoteException {
+        String guestPkgEnum = top.niunaijun.blackbox.core.system
+                .BProcessManagerService.get().callingGuestPackage();
+        if (guestPkgEnum != null) packageName = guestPkgEnum;
         // Only allow the system process to read accounts of other users
         BUserAccounts userAccounts = getUserAccounts(userId);
         List<Account> accounts = new ArrayList<>();
@@ -539,6 +599,7 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
 
     @Override
     public void removeAccountAsUser(IAccountManagerResponse response, Account account, boolean expectActivityLaunch, int userId) throws RemoteException {
+        if (!callerMayAccessAccount(account, userId)) return;
         Preconditions.checkArgument(account != null, "account cannot be null");
         Preconditions.checkArgument(response != null, "response cannot be null");
         // Only allow the system process to modify accounts of other users
@@ -567,6 +628,7 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
             Log.e(TAG, "account is null");
             return false;
         }
+        if (!callerMayAccessAccount(account, userId)) return false;
         BUserAccounts accounts = getUserAccounts(userId);
         return removeAccountInternal(accounts, account);
     }
@@ -597,6 +659,7 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
             }
             return;
         }
+        if (!callerMayAccessAccount(account, userFrom)) return;
         final BUserAccounts fromAccounts = getUserAccounts(userFrom);
         final BUserAccounts toAccounts = getUserAccounts(userTo);
         if (fromAccounts == null || toAccounts == null) {
@@ -643,6 +706,7 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
 
     @Override
     public void invalidateAuthToken(String accountType, String authToken, int userId) throws RemoteException {
+        if (!callerMayAccessType(accountType, userId)) return;
         BUserAccounts accounts = getUserAccounts(userId);
         synchronized (accounts.lock) {
             boolean changed = false;
@@ -672,6 +736,7 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
     public String peekAuthToken(Account account, String authTokenType, int userId) throws RemoteException {
         Objects.requireNonNull(account, "account cannot be null");
         Objects.requireNonNull(authTokenType, "authTokenType cannot be null");
+        if (!callerMayAccessAccount(account)) return null;
         BUserAccounts accounts = getUserAccounts(userId);
         if (accounts == null)
             return null;
@@ -682,6 +747,7 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
 
     @Override
     public void setAuthToken(Account account, String authTokenType, String authToken, int userId) throws RemoteException {
+        if (!callerMayAccessAccount(account, userId)) return;
         Objects.requireNonNull(account, "account cannot be null");
         Objects.requireNonNull(authTokenType, "authTokenType cannot be null");
 
@@ -696,6 +762,7 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
 
     @Override
     public void setPassword(Account account, String password, int userId) throws RemoteException {
+        if (!callerMayAccessAccount(account, userId)) return;
         Objects.requireNonNull(account, "account cannot be null");
         BUserAccounts accounts = getUserAccounts(userId);
         if (accounts == null)
@@ -724,6 +791,7 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
 
     @Override
     public void setUserData(Account account, String key, String value, int userId) throws RemoteException {
+        if (!callerMayAccessAccount(account, userId)) return;
         if (key == null) throw new IllegalArgumentException("key is null");
         if (account == null) throw new IllegalArgumentException("account is null");
 
@@ -759,8 +827,17 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
             Slog.w(TAG, "Failed to report error back to the client." + e);
             return;
         }
+        if (!callerMayAccessAccount(account, userId)) {
+            try {
+                response.onError(
+                        AccountManager.ERROR_CODE_BAD_ARGUMENTS,
+                        "caller may not access account");
+            } catch (RemoteException ignored) {
+            }
+            return;
+        }
         final BUserAccounts accounts = getUserAccounts(userId);
-        AuthenticatorInfo authenticatorInfo = mAuthenticatorCache.authenticators.get(account.type);
+        AuthenticatorInfo authenticatorInfo = authenticatorFor(userId, account.type);
 
         final boolean customTokens =
                 authenticatorInfo != null && authenticatorInfo.desc.customTokens;
@@ -926,8 +1003,11 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
     public void updateCredentials(IAccountManagerResponse response, Account account, String authTokenType, boolean expectActivityLaunch, Bundle loginOptions, int userId) throws RemoteException {
         if (response == null) throw new IllegalArgumentException("response is null");
         if (account == null) throw new IllegalArgumentException("account is null");
-        long identityToken = clearCallingIdentity();
+        // Patch164: caller check BEFORE clearCallingIdentity.
+        if (!callerMayAccessAccount(account, userId)) return;
         BUserAccounts accounts = getUserAccounts(userId);
+        long identityToken = clearCallingIdentity();
+        try {
         new Session(accounts, response, account.type, expectActivityLaunch,
                 true /* stripAuthTokenFromResult */, account.name,
                 false /* authDetailsRequired */, true /* updateLastCredentialTime */) {
@@ -944,6 +1024,9 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
                         + ", loginOptions " + loginOptions;
             }
         }.bind();
+        } finally {
+            restoreCallingIdentity(identityToken);
+        }
     }
 
     @Override
@@ -974,6 +1057,7 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
 
     @Override
     public boolean accountAuthenticated(Account account, int userId) throws RemoteException {
+        if (!callerMayAccessAccount(account, userId)) return false;
         Objects.requireNonNull(account, "account cannot be null");
         BUserAccounts userAccounts = getUserAccounts(userId);
         if (userAccounts == null)
@@ -1135,7 +1219,20 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
         // Diagnostics/Persona account count read "(unavailable)").
         // toAccounts() unwraps each BAccount.account.
         synchronized (userAccounts.lock) {
-            return userAccounts.toAccounts();
+            Account[] all = userAccounts.toAccounts();
+            if (top.niunaijun.blackbox.core.system
+                    .BProcessManagerService.get()
+                    .isTrustedCaller()) {
+                return all;
+            }
+            java.util.List<Account> kept =
+                    new java.util.ArrayList<Account>();
+            for (Account a : all) {
+                if (callerMayAccessAccount(a, userId)) {
+                    kept.add(a);
+                }
+            }
+            return kept.toArray(new Account[]{});
         }
     }
 
@@ -1148,6 +1245,7 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
          *
          * TODO: Only allow accounts that were shared to be added by a limited user.
          */
+        if (!callerMayAccessAccount(account, userId)) return false;
         // fails if the account already exists
         BUserAccounts accounts = getUserAccounts(userId);
         return addAccountInternal(accounts, account, password, extras,
@@ -1158,6 +1256,9 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
     public boolean setAccountVisibility(Account account, String packageName, int newVisibility, int userId) throws RemoteException {
         Objects.requireNonNull(account, "account cannot be null");
         Objects.requireNonNull(packageName, "packageName cannot be null");
+        if (!callerMayAccessAccount(account)) return false;
+        String guestPkg = top.niunaijun.blackbox.core.system.BProcessManagerService.get().callingGuestPackage();
+        if (guestPkg != null) packageName = guestPkg;
         BUserAccounts userAccounts = getUserAccounts(userId);
         if (userAccounts == null)
             return false;
@@ -1168,6 +1269,9 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
     public int getAccountVisibility(Account account, String packageName, int userId) throws RemoteException {
         Objects.requireNonNull(account, "account cannot be null");
         Objects.requireNonNull(packageName, "packageName cannot be null");
+        String guestPkgVis = top.niunaijun.blackbox.core.system
+                .BProcessManagerService.get().callingGuestPackage();
+        if (guestPkgVis != null) packageName = guestPkgVis;
         BUserAccounts accounts = getUserAccounts(userId);
         if (AccountManager.PACKAGE_NAME_KEY_LEGACY_VISIBLE.equals(packageName)) {
             int visibility = getAccountVisibilityFromCache(account, packageName, accounts);
@@ -1190,6 +1294,9 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
 
     @Override
     public Map getAccountsAndVisibilityForPackage(String packageName, String accountType, int userId) throws RemoteException {
+        String guestPkgEnum = top.niunaijun.blackbox.core.system
+                .BProcessManagerService.get().callingGuestPackage();
+        if (guestPkgEnum != null) packageName = guestPkgEnum;
         Map<Account, Integer> hashMap = new HashMap<>();
         BUserAccounts userAccounts = getUserAccounts(userId);
         synchronized (userAccounts.lock) {
@@ -1673,13 +1780,13 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
         // account type, so the same authenticator in several users
         // lands once, as before.
         for (BUserInfo user : BUserManagerService.get().getUsers()) {
-            generateServicesMap(
+            generateServicesMap(user.id,
                     mPms.queryIntentServices(intent, PackageManager.GET_META_DATA, user.id),
                     mAuthenticatorCache.authenticators, new RegisteredServicesParser());
         }
     }
 
-    private void generateServicesMap(List<ResolveInfo> services, Map<String, AuthenticatorInfo> map,
+    private void generateServicesMap(int userId, List<ResolveInfo> services, Map<String, AuthenticatorInfo> map,
                                      RegisteredServicesParser accountParser) {
         for (ResolveInfo info : services) {
             // Patch 60 (review R6): skip a ResolveInfo with a null
@@ -1702,7 +1809,8 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
                                 accountParser.getResources(mContext, info.serviceInfo.applicationInfo),
                                 info.serviceInfo.packageName, attributeSet);
                         if (desc != null) {
-                            map.put(desc.type, new AuthenticatorInfo(desc, info.serviceInfo));
+                            map.putIfAbsent(authenticatorKey(userId, desc.type),
+                                    new AuthenticatorInfo(desc, info.serviceInfo));
                         }
                     }
                 } catch (Exception e) {
@@ -2042,7 +2150,7 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
          * if no authenticator or the bind fails then return false, otherwise return true
          */
         private boolean bindToAuthenticator(String authenticatorType) {
-            AuthenticatorInfo authenticatorInfo = mAuthenticatorCache.authenticators.get(authenticatorType);
+            AuthenticatorInfo authenticatorInfo = authenticatorFor(mAccounts.userId, authenticatorType);
             if (authenticatorInfo == null) {
                 if (Log.isLoggable(TAG, Log.VERBOSE)) {
                     Log.v(TAG, "there is no authenticator for " + authenticatorType

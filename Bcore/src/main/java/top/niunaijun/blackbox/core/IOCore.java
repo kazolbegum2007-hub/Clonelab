@@ -1306,10 +1306,11 @@ public class IOCore {
             new ThreadLocal<Boolean>();
 
     private static boolean isOwnMaps(String canonical) {
+        // Patch164: own pid only, not any pid's maps.
         return canonical.equals("/proc/self/maps")
                 || canonical.equals("/proc/thread-self/maps")
-                || canonical.matches(
-                        "/proc/[0-9]+/maps")
+                || canonical.equals("/proc/"
+                        + android.os.Process.myPid() + "/maps")
                 || canonical.matches(
                         "/proc/self/task/[0-9]+/maps");
     }

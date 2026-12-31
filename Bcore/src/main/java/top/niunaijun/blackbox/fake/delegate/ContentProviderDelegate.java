@@ -80,7 +80,17 @@ public class ContentProviderDelegate {
             if (!sInjected.contains(providerName)) {
                 sInjected.add(providerName);
                 final IInterface iInterface = BRActivityThreadProviderClientRecordP.get(value).mProvider();
-                BRActivityThreadProviderClientRecordP.get(value)._set_mProvider(new ContentProviderStub().wrapper(iInterface, BlackBoxCore.getHostPkg(), 0, providerName));
+                // Patch164: cached system providers must get
+                // SystemProviderStub (copy-filter), not plain.
+                IInterface wrapped;
+                if ("media".equals(providerName)
+                        || "telephony".equals(providerName)
+                        || "settings".equals(providerName)) {
+                    wrapped = new SystemProviderStub().wrapper(iInterface, BlackBoxCore.getHostPkg(), providerName);
+                } else {
+                    wrapped = new ContentProviderStub().wrapper(iInterface, BlackBoxCore.getHostPkg(), 0, providerName);
+                }
+                BRActivityThreadProviderClientRecordP.get(value)._set_mProvider(wrapped);
                 BRActivityThreadProviderClientRecordP.get(value)._set_mNames(new String[]{providerName});
             }
         }

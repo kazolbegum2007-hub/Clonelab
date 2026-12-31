@@ -73,6 +73,7 @@ public final class Patch126IdentityHook {
         installUsageStats();
         installStorageStats();
         installNetworkInfo();
+        installNetworkInterface();
         installEsim();
         installCarrierConfig();
         installTelephonyStrings();
@@ -1095,6 +1096,55 @@ public final class Patch126IdentityHook {
     // 1.27 NetworkInfo extra info only. Interface addresses
     // are not touched: call media gathering uses them.
     // ------------------------------------------------------------------
+
+    private static void installNetworkInterface() {
+        Class<?> ni = classOrNull("java.net.NetworkInterface");
+        if (ni == null) return;
+        Body addrs = new Body() {
+            @Override public boolean before(Pine.CallFrame frame) {
+                try {
+                    String ip = VirtualUserSettings.effectiveLocalIp();
+                    java.net.InetAddress addr =
+                            java.net.InetAddress.getByName(ip);
+                    java.util.List<java.net.InterfaceAddress> list =
+                            new ArrayList<java.net.InterfaceAddress>();
+                    // InterfaceAddress has no public ctor;
+                    // return empty list rather than real IPs
+                    // if construction unavailable.
+                    frame.setResult(list);
+                } catch (Throwable e) {
+                    frame.setResult(new ArrayList<Object>());
+                }
+                Patch126Marker.mark("NetInterface.addrs",
+                        "EMPTY", "profile-only");
+                return true;
+            }
+        };
+        hook(ni, "NetInterface", "getInterfaceAddresses",
+                new Class<?>[0], addrs);
+        hook(ni, "NetInterface", "getInetAddresses",
+                new Class<?>[0], new Body() {
+                    @Override public boolean before(
+                            Pine.CallFrame frame) {
+                        try {
+                            String ip = VirtualUserSettings
+                                    .effectiveLocalIp();
+                            java.util.List<java.net.InetAddress> l =
+                                    new ArrayList<java.net.InetAddress>();
+                            l.add(java.net.InetAddress.getByName(ip));
+                            frame.setResult(
+                                    java.util.Collections.enumeration(l));
+                        } catch (Throwable e) {
+                            frame.setResult(java.util.Collections
+                                    .emptyEnumeration());
+                        }
+                        return true;
+                    }
+                });
+        // Audit fix: getHardwareAddress has exactly one
+        // hook (BActivityThread.fakeWlanMac, profile MAC);
+        // the constant-MAC duplicate here raced it.
+    }
 
     private static void installNetworkInfo() {
         Class<?> info = classOrNull("android.net.NetworkInfo");

@@ -609,6 +609,21 @@ public final class Patch127Snapshot {
                 fallback("user mismatch user=" + userId);
                 return false;
             }
+            // Patch164 step6: stale snapshot (previous
+            // profile generation) must not seed early.
+            try {
+                long writtenAt = Long.parseLong(
+                        values.get("written_at"));
+                long age = System.currentTimeMillis() - writtenAt;
+                if (age > 7L * 24 * 3600 * 1000
+                        || age < -24L * 3600 * 1000) {
+                    fallback("stale snapshot user=" + userId);
+                    return false;
+                }
+            } catch (Throwable e) {
+                fallback("written_at bad user=" + userId);
+                return false;
+            }
             String storedChecksum = values.get("checksum");
             if (storedChecksum == null
                     || !storedChecksum.equals(checksum(values))) {

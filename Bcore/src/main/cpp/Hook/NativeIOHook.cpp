@@ -41,6 +41,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
+#include <sys/syscall.h>
 #include <spawn.h>
 #include <time.h>
 #include <unistd.h>
@@ -721,6 +722,7 @@ int (*real_posix_spawnp)(pid_t *, const char *,
         const posix_spawn_file_actions_t *,
         const posix_spawnattr_t *, char *const *, char *const *);
 int (*real_system)(const char *);
+long (*real_syscall_fn)(long, ...);
 FILE *(*real_popen)(const char *, const char *);
 void *(*real_android_dlopen_ext)(const char *, int, const android_dlextinfo *);
 // linker 导出的显式 caller 版本。libdl 的 dlopen/android_dlopen_ext 用返回地址
@@ -3245,6 +3247,185 @@ FILE *my_popen(const char *cmd, const char *type) {
     return real_popen(cmd, type);
 }
 
+// Patch164 step5 + audit fix: syscall() classify with
+// per-arch numbers. The old table hardcoded arm64 numbers,
+// so on 32-bit ARM every check compared the wrong number
+// (uname answered for the wrong call, dangerous calls
+// passed). Use __NR_ macros from <sys/syscall.h> where the
+// NDK defines them, with arch literals only as fallback.
+// Dangerous blocked before entry; uname synthetic; rest
+// pass to real syscall with 6 args.
+#ifndef __NR_openat
+#if defined(__aarch64__)
+#define __NR_openat 56
+#elif defined(__arm__)
+#define __NR_openat 322
+#endif
+#endif
+#ifndef __NR_openat2
+#if defined(__aarch64__)
+#define __NR_openat2 437
+#elif defined(__arm__)
+#define __NR_openat2 437
+#endif
+#endif
+#ifndef __NR_ioctl
+#if defined(__aarch64__)
+#define __NR_ioctl 29
+#elif defined(__arm__)
+#define __NR_ioctl 54
+#endif
+#endif
+#ifndef __NR_readlinkat
+#if defined(__aarch64__)
+#define __NR_readlinkat 78
+#elif defined(__arm__)
+#define __NR_readlinkat 332
+#endif
+#endif
+#ifndef __NR_statx
+#if defined(__aarch64__)
+#define __NR_statx 291
+#elif defined(__arm__)
+#define __NR_statx 397
+#endif
+#endif
+#ifndef __NR_uname
+#if defined(__aarch64__)
+#define __NR_uname 160
+#elif defined(__arm__)
+#define __NR_uname 122
+#endif
+#endif
+
+long my_syscall(long number, ...) {
+    va_list ap; va_start(ap, number);
+    long a1=va_arg(ap,long),a2=va_arg(ap,long),a3=va_arg(ap,long);
+    long a4=va_arg(ap,long),a5=va_arg(ap,long),a6=va_arg(ap,long);
+    va_end(ap);
+    // Blocked: file-open/exec/ptrace/mount/module/bpf/key
+    // paths that bypass every redirect hook, plus ioctl
+    // (SIOCGIFHWADDR real MAC), readlinkat (host path
+    // disclosure) and statx (real inode/uid) classify-block.
+    // Numbers via __NR_ so arm64 and arm32 both match.
+    static const long kBlocked[] = {
+#ifdef __NR_openat
+        __NR_openat,
+#endif
+#ifdef __NR_openat2
+        __NR_openat2,
+#endif
+#ifdef __NR_ioctl
+        __NR_ioctl,
+#endif
+#ifdef __NR_readlinkat
+        __NR_readlinkat,
+#endif
+#ifdef __NR_statx
+        __NR_statx,
+#endif
+#ifdef __NR_execve
+        __NR_execve,
+#endif
+#ifdef __NR_execveat
+        __NR_execveat,
+#endif
+#ifdef __NR_ptrace
+        __NR_ptrace,
+#endif
+#ifdef __NR_mount
+        __NR_mount,
+#endif
+#ifdef __NR_umount2
+        __NR_umount2,
+#endif
+#ifdef __NR_io_uring_setup
+        __NR_io_uring_setup,
+#endif
+#ifdef __NR_io_uring_enter
+        __NR_io_uring_enter,
+#endif
+#ifdef __NR_io_uring_register
+        __NR_io_uring_register,
+#endif
+#ifdef __NR_open_by_handle_at
+        __NR_open_by_handle_at,
+#endif
+#ifdef __NR_name_to_handle_at
+        __NR_name_to_handle_at,
+#endif
+#ifdef __NR_process_vm_readv
+        __NR_process_vm_readv,
+#endif
+#ifdef __NR_process_vm_writev
+        __NR_process_vm_writev,
+#endif
+#ifdef __NR_kexec_load
+        __NR_kexec_load,
+#endif
+#ifdef __NR_init_module
+        __NR_init_module,
+#endif
+#ifdef __NR_finit_module
+        __NR_finit_module,
+#endif
+#ifdef __NR_delete_module
+        __NR_delete_module,
+#endif
+#ifdef __NR_bpf
+        __NR_bpf,
+#endif
+#ifdef __NR_perf_event_open
+        __NR_perf_event_open,
+#endif
+#ifdef __NR_fanotify_init
+        __NR_fanotify_init,
+#endif
+#ifdef __NR_keyctl
+        __NR_keyctl,
+#endif
+#ifdef __NR_add_key
+        __NR_add_key,
+#endif
+#ifdef __NR_request_key
+        __NR_request_key,
+#endif
+#ifdef __NR_lookup_dcookie
+        __NR_lookup_dcookie,
+#endif
+    };
+    for (long blocked : kBlocked) {
+        if (number == blocked) {
+            errno = EPERM;
+            return -1;
+        }
+    }
+#ifdef __NR_uname
+    if (number == __NR_uname) {
+        struct Uts { char sysname[65]; char nodename[65];
+            char release[65]; char version[65];
+            char machine[65]; char domainname[65]; };
+        Uts *u = (Uts*)(uintptr_t)a1;
+        if (u == nullptr) { errno = EFAULT; return -1; }
+        memset(u, 0, sizeof(*u));
+        strncpy(u->sysname, "Linux", 64);
+        strncpy(u->nodename, "localhost", 64);
+        strncpy(u->release, "5.15.94-android13-8", 64);
+        strncpy(u->version, "#1 SMP PREEMPT", 64);
+#if defined(__aarch64__)
+        strncpy(u->machine, "aarch64", 64);
+#elif defined(__arm__)
+        strncpy(u->machine, "armv7l", 64);
+#else
+        strncpy(u->machine, "unknown", 64);
+#endif
+        return 0;
+    }
+#endif
+    if (real_syscall_fn == nullptr) { errno = ENOSYS; return -1; }
+    return real_syscall_fn(number, a1, a2, a3, a4, a5, a6);
+}
+
 void *my_dlsym(void *handle, const char *name);
 void *my_dlvsym(void *handle, const char *name,
                 const char *version);
@@ -3349,6 +3530,7 @@ HookEntry g_entries[] = {
         {"system",           (void *) my_system,             (void **) &real_system},
         {"popen",            (void *) my_popen,              (void **) &real_popen},
         // Patch 153: dlsym/dlvsym symbol-resolution closure.
+        {"syscall",          (void *) my_syscall,            (void **) &real_syscall_fn},
         {"dlsym",            (void *) my_dlsym,              (void **) &real_dlsym},
         {"dlvsym",           (void *) my_dlvsym,             (void **) &real_dlvsym},
 };

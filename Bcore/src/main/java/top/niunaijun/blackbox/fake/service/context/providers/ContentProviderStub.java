@@ -882,7 +882,39 @@ public class ContentProviderStub extends ClassInvocationStub implements BContent
                 || a.equals("com.android.voicemail")
                 || a.equals("blockednumber")
                 || a.equals("com.android.blockednumber")
-                || a.equals("com.android.providers.blockednumber");
+                || a.equals("com.android.providers.blockednumber")
+                || a.equals("icc")
+                || a.equals("com.android.icc")
+                || a.equals("carrier_config")
+                || a.equals("com.android.carrier_config")
+                || a.equals("browser")
+                || a.equals("com.android.browser")
+                || a.equals("com.android.providers.browser");
+    }
+
+    private static boolean isTelephonyColumnAllowed(
+            String col) {
+        String c = col.toLowerCase(java.util.Locale.US);
+        return c.equals("_id") || c.equals("name")
+                || c.equals("numeric") || c.equals("mcc")
+                || c.equals("mnc") || c.equals("apn")
+                || c.equals("type") || c.equals("current")
+                || c.equals("protocol")
+                || c.equals("roaming_protocol")
+                || c.equals("carrier_enabled")
+                || c.equals("bearer") || c.equals("sub_id")
+                || c.equals("sim_id") || c.equals("slot_id")
+                || c.equals("display_name")
+                || c.equals("carrier_name")
+                || c.equals("data_roaming")
+                || c.equals("network_type")
+                || c.equals("user") || c.equals("password")
+                || c.equals("server") || c.equals("proxy")
+                || c.equals("port") || c.equals("mmsc")
+                || c.equals("mmsproxy") || c.equals("mmsport")
+                || c.equals("authtype")
+                || c.equals("mvno_type")
+                || c.equals("mvno_match_data");
     }
 
     static Object sensitiveAuthorityGuard(Method method,
@@ -899,7 +931,16 @@ public class ContentProviderStub extends ClassInvocationStub implements BContent
             Uri uri = args == null ? null : firstUri(args);
             String authority = uri == null ? authorityHint
                     : uri.getAuthority();
-            boolean sensitive = isSensitiveAuthority(authority);
+            // Audit fix: a Uri whose authority differs from
+            // the acquired provider hint is a guessed-Uri
+            // reach into another provider; block it here
+            // instead of delegating to the real binder.
+            boolean hintMismatch = uri != null
+                    && authorityHint != null
+                    && authority != null
+                    && !authorityHint.equalsIgnoreCase(authority);
+            boolean sensitive = hintMismatch
+                    || isSensitiveAuthority(authority);
             boolean telephonyBadPath = false;
             if (!sensitive && authority != null
                     && "telephony".equalsIgnoreCase(authority)) {
@@ -916,6 +957,54 @@ public class ContentProviderStub extends ClassInvocationStub implements BContent
                         || "canonicalize".equals(op)
                         || "uncanonicalize".equals(op);
                 telephonyBadPath = !(okPath && okOp);
+                // Audit fix: telephony projection allowlist.
+                // Null projection returns every column
+                // (iccid included), and any alias/expression
+                // or non-allowlisted column blocks. Selection
+                // naming identity columns also blocks.
+                if (!telephonyBadPath && "query".equals(op)) {
+                    String[] projection = null;
+                    boolean sawProjection = false;
+                    if (args != null) {
+                        for (Object arg : args) {
+                            if (arg instanceof String[]) {
+                                projection = (String[]) arg;
+                                sawProjection = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (!sawProjection || projection == null
+                            || projection.length == 0) {
+                        telephonyBadPath = true;
+                    } else {
+                        for (String col : projection) {
+                            if (col == null
+                                    || !col.matches(
+                                            "[A-Za-z_][A-Za-z0-9_]*")
+                                    || !isTelephonyColumnAllowed(
+                                            col)) {
+                                telephonyBadPath = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (args != null) {
+                        for (Object arg : args) {
+                            if (arg instanceof String) {
+                                String s = ((String) arg)
+                                        .toLowerCase(
+                                                java.util.Locale.US);
+                                if (s.contains("iccid")
+                                        || s.contains("imsi")
+                                        || s.contains(
+                                                "subscriber")) {
+                                    telephonyBadPath = true;
+                                }
+                            }
+                        }
+                    }
+                }
             }
             if (!sensitive && !telephonyBadPath) {
                 return SHARED_PASS;

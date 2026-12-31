@@ -1094,13 +1094,9 @@ const char *IO::redirectPath(const char *__path) {
     if (best == nullptr) {
         // Patch 163 step 3c: /proc, /sys, *.prop default-deny.
         bool ownMaps = canonical == "/proc/self/maps"
-                || canonical == "/proc/thread-self/maps";
-        if (!ownMaps && canonical.rfind("/proc/", 0) == 0
-                && canonical.size() > 11
-                && canonical.compare(canonical.size() - 5, 5,
-                        "/maps") == 0) {
-            ownMaps = true;
-        }
+                || canonical == "/proc/thread-self/maps"
+                || canonical == "/proc/"
+                        + std::to_string(getpid()) + "/maps";
         if (g_scopeSet
                 && !ownMaps
                 && (canonical == "/proc"

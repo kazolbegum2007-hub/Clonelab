@@ -171,6 +171,7 @@ public class BActivityThread extends IBActivityThread.Stub {
     private AppBindData mBoundApplication;
     private Application mInitialApplication;
     private AppConfig mAppConfig;
+    private String mBoundPackageName;
     private final List<ProviderInfo> mProviders = new ArrayList<>();
     private final Handler mH = BlackBoxCore.get().getHandler();
     private static final Object mConfigLock = new Object();
@@ -356,8 +357,14 @@ public class BActivityThread extends IBActivityThread.Stub {
         // Patch 139 watchdog can dump the stuck binder stack.
         synchronized (mInitLock) {
             synchronized (mConfigLock) {
-                if (this.mAppConfig != null && !this.mAppConfig.packageName.equals(appConfig.packageName)) {
-                    // 该进程已被attach
+                if (this.mAppConfig != null
+                        && (!this.mAppConfig.packageName.equals(appConfig.packageName)
+                                || this.mAppConfig.userId != appConfig.userId)) {
+                    // Patch164 step2: recycled slot for another
+                    // package/user must never run with prior
+                    // profile holder. Kill; server respawns.
+                    android.os.Process.killProcess(
+                            android.os.Process.myPid());
                     throw new RuntimeException("reject init process: " + appConfig.processName + ", this process is : " + this.mAppConfig.processName);
                 }
             }
@@ -688,8 +695,18 @@ public class BActivityThread extends IBActivityThread.Stub {
     }
 
     public synchronized void handleBindApplication(String packageName, String processName) {
-        if (isInit())
+        if (isInit()) {
+            // Patch164 step2: bound process reused for a
+            // different package: kill instead of running
+            // guest code under prior profile.
+            if (mBoundPackageName != null
+                    && !mBoundPackageName.equals(packageName)) {
+                android.os.Process.killProcess(
+                        android.os.Process.myPid());
+            }
             return;
+        }
+        mBoundPackageName = packageName;
         // Patch 132: WebView renderer/infra bind. This process
         // binds as the WebView package in a sandboxed process;
         // its HookHealth begin() used to overwrite the guest

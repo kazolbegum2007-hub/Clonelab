@@ -454,12 +454,30 @@ public final class Patch132Gate {
                 String status = tab >= 0 ? value.substring(0, tab) : value;
                 String reason = tab >= 0 ? value.substring(tab + 1) : "";
                 if (HookHealth.STATUS_FAILED.equals(status)) {
-                    if (CRITICAL.contains(e.getKey())
-                            || CRITICAL_IF_PRESENT.contains(e.getKey())
-                            || e.getKey().startsWith("proxy.")) {
-                        criticalFailed.add(e.getKey());
+                    // Patch164 step4: any FAILED identity hook
+                    // blocks, except keys proven normal-FAILED
+                    // in Diagnostics #31 (DataPath probe,
+                    // FileSpace, PickerUriHook) and mako.*.
+                    String k = e.getKey();
+                    boolean normalFailed =
+                            k.startsWith("fake.DataPath.")
+                            || k.startsWith("fake.FileSpace.")
+                            || k.startsWith("fake.Patch136PickerUriHook")
+                            || k.startsWith("mako.");
+                    // Audit fix: any-FAILED blocks only for
+                    // identity surfaces; unrelated FAILED
+                    // keys (functional hooks) stay warnings
+                    // so a normal start cannot false-block.
+                    boolean identityKey =
+                            k.startsWith("fake.")
+                            || k.startsWith("proxy.")
+                            || k.startsWith("native.")
+                            || k.startsWith("build.")
+                            || k.startsWith("pine.");
+                    if (!normalFailed && identityKey) {
+                        criticalFailed.add(k);
                     } else {
-                        warningFailed.add(e.getKey());
+                        warningFailed.add(k);
                     }
                 } else if (HookHealth.STATUS_SKIPPED.equals(status)
                         && CRITICAL.contains(e.getKey())
