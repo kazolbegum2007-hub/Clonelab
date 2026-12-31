@@ -618,7 +618,7 @@ public final class Patch111NetworkCallbackHook {
                         List<RouteInfo> routes =
                                 new ArrayList<RouteInfo>();
                         routes.add(newRouteInfo(
-                                new IpPrefix("0.0.0.0/0"),
+                                newIpPrefix("0.0.0.0/0"),
                                 parseIp(gatewayOf(ip)),
                                 "wlan0"));
                         setField(result, "mDnsServers", dns);
@@ -754,6 +754,14 @@ public final class Patch111NetworkCallbackHook {
 
     // Hidden constructors, reflection only (SDK 28 stubs hide them;
     // same pattern as IConnectivityManagerProxy).
+    private static IpPrefix newIpPrefix(String prefix)
+            throws Throwable {
+        Constructor<IpPrefix> ctor = IpPrefix.class
+                .getDeclaredConstructor(String.class);
+        ctor.setAccessible(true);
+        return ctor.newInstance(prefix);
+    }
+
     private static LinkAddress newLinkAddress(InetAddress address,
             int prefixLength) throws Throwable {
         Constructor<LinkAddress> ctor = LinkAddress.class
