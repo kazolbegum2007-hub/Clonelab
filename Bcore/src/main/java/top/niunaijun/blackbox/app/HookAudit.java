@@ -84,7 +84,11 @@ public class HookAudit {
 
     private static final String ROTATED_NAME = FILE_NAME + ".1";
     private static final long MAX_BYTES = 2 * 1024 * 1024L;
-    private static final int PREVIEW_MAX = 48;
+    // Patch 167: 48 truncated declaring-class + method names in
+    // unknown-method markers (e.g. IWindowManager.getDefaultDi...),
+    // so the exact blocked method could not be identified from a
+    // diagnostics export. 160 matches the marker detail cap.
+    private static final int PREVIEW_MAX = 160;
 
     private static final String HEADER =
             "# HookAudit — one line per first-seen / source-changed identity-API call.\n"

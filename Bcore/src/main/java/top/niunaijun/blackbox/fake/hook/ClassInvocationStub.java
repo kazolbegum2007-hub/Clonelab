@@ -18,6 +18,7 @@ import java.util.Map;
 
 import top.niunaijun.blackbox.app.HookAudit;
 import top.niunaijun.blackbox.app.HookHealth;
+import top.niunaijun.blackbox.app.VirtualUserSettings;
 import top.niunaijun.blackbox.utils.MethodParameterUtils;
 import top.niunaijun.blackbox.utils.Slog;
 
@@ -494,7 +495,8 @@ public abstract class ClassInvocationStub implements InvocationHandler, IInjectH
                             && !"android.os.IInterface".equals(declaringName)
                             && !"android.os.IBinder".equals(declaringName)) {
                         if (isGetterLike(method.getName())
-                                && !isFunctionalGetter(getClass().getSimpleName(), method.getName())) {
+                                && !isFunctionalGetter(getClass().getSimpleName(), method.getName())
+                                && !isProfileBrandMethod(method.getName())) {
                             Patch132Marker.mark(
                                     "Patch137UnknownGetterFailClosed",
                                     "FAKE",
@@ -522,7 +524,8 @@ public abstract class ClassInvocationStub implements InvocationHandler, IInjectH
                                         getClass().getSimpleName());
                         if (!excludedLifecycle
                                 && !isFunctionalGetter(getClass().getSimpleName(), method.getName())
-                                && !isLifecycleDelegate(getClass().getSimpleName(), method.getName())) {
+                                && !isLifecycleDelegate(getClass().getSimpleName(), method.getName())
+                                && !isProfileBrandMethod(method.getName())) {
                             Patch132Marker.mark(
                                     "Patch148UnknownMethodBlocked",
                                     "FAKE",
@@ -862,6 +865,24 @@ public abstract class ClassInvocationStub implements InvocationHandler, IInjectH
                 // clones (diagnostics: getCurrentAnimatorScale
                 // unknown-getter blocked).
                 {"IWindowManagerProxy", "getCurrentAnimatorScale"},
+                // Patch 166: functional state with no identity
+                // value, diagnostics-proven unknown-getter
+                // blocked in clones. hasNavigationBar is layout
+                // state; getNotificationDelegate's package arg
+                // is rewritten to the host package by
+                // INotificationManagerProxy.invoke before this
+                // runs, so it answers the clone's own delegate;
+                // getVibratorIds is hardware presence only;
+                // getProfileType answers the primary user type.
+                {"IWindowManagerProxy", "hasNavigationBar"},
+                {"INotificationManagerProxy",
+                        "getNotificationDelegate"},
+                {"IVibratorServiceProxy", "getVibratorIds"},
+                {"IUserManagerProxy", "getProfileType"},
+                // Patch 167: rotation is live functional state,
+                // not a profile value and not identity.
+                {"IWindowManagerProxy", "getDefaultDisplayRotation"},
+                {"IWindowManagerProxy", "getRotation"},
                 {"IActivityManagerProxy", "getActivityClientController"},
                 {"IActivityTaskManagerProxy", "getActivityClientController"},
         };
@@ -910,6 +931,15 @@ public abstract class ClassInvocationStub implements InvocationHandler, IInjectH
                 {"IActivityManagerProxy", "removeContentProvider"},
                 {"INotificationManagerProxy", "setNotificationDelegate"},
                 {"IPackageManagerProxy", "notifyPackageUse"},
+                // Patch 166: framework bookkeeping notifications
+                // with no identity return value, diagnostics-
+                // proven blocked (refContentProvider 50x in one
+                // Mako start). Blocking them only desyncs AMS/
+                // WMS bookkeeping from the guest's real window
+                // and provider lifecycle.
+                {"IActivityManagerProxy", "refContentProvider"},
+                {"IActivityManagerProxy", "addPackageDependency"},
+                {"IWindowManagerProxy", "informActivityCreated"},
         };
         for (String[] e : lifecycle) {
             LIFECYCLE_DELEGATES.add(e[0] + "." + e[1]);
@@ -924,6 +954,67 @@ public abstract class ClassInvocationStub implements InvocationHandler, IInjectH
     private static boolean isLifecycleDelegate(String proxyClass,
             String name) {
         return LIFECYCLE_DELEGATES.contains(proxyClass + "." + name);
+    }
+
+    // Patch 168: brand-feature gate. The phone is part of the
+    // profile, so a brand-specific framework method must answer
+    // only when the PROFILE phone is that brand: a Vivo method
+    // on a Samsung profile gets the empty/false a real Samsung
+    // gives (the method does not exist there), and on a Vivo
+    // profile it delegates -- the method only exists on the
+    // proxy interface when the host framework defines it, so a
+    // matching-brand delegate is the real brand answer. Brand
+    // is read at call time from the current profile, never
+    // cached, so changing the profile phone changes the gate.
+    private static final String[][] BRAND_METHOD_TOKENS = {
+            {"vivo", "vivo"},
+            {"samsung", "samsung"}, {"knox", "samsung"},
+            {"xiaomi", "xiaomi"}, {"miui", "xiaomi"},
+            {"redmi", "redmi"}, {"poco", "poco"},
+            {"oppo", "oppo"}, {"coloros", "oppo"},
+            {"oneplus", "oneplus"}, {"oxygenos", "oneplus"},
+            {"realme", "realme"},
+            {"huawei", "huawei"}, {"emui", "huawei"},
+            {"honor", "honor"},
+            {"motorola", "motorola"},
+            {"pixel", "google"},
+            {"nothing", "nothing"},
+            {"infinix", "infinix"}, {"tecno", "tecno"},
+            {"itel", "itel"},
+    };
+
+    /** Brand token in a method name, or null if brand-neutral. */
+    private static String methodBrand(String name) {
+        if (name == null) {
+            return null;
+        }
+        String lower = name.toLowerCase(java.util.Locale.US);
+        for (String[] e : BRAND_METHOD_TOKENS) {
+            if (lower.contains(e[0])) {
+                return e[1];
+            }
+        }
+        return null;
+    }
+
+    /**
+     * True when the method is brand-specific AND the current
+     * profile phone is that brand, so it may delegate. A
+     * brand-specific method for another brand stays fail-closed
+     * empty, exactly as on a real phone of the profile brand.
+     */
+    private static boolean isProfileBrandMethod(String name) {
+        String brand = methodBrand(name);
+        if (brand == null) {
+            return false;
+        }
+        try {
+            String profile = VirtualUserSettings.effectiveBrand();
+            return profile != null
+                    && brand.equalsIgnoreCase(profile.trim());
+        } catch (Throwable ignored) {
+            return false;
+        }
     }
 
     /** Patch 148 audit: callback-register shaped names; a

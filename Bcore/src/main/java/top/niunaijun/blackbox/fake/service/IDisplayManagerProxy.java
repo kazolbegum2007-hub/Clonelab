@@ -1,5 +1,6 @@
 package top.niunaijun.blackbox.fake.service;
 
+import android.graphics.Point;
 import android.os.IInterface;
 
 import java.lang.reflect.Method;
@@ -45,6 +46,24 @@ public class IDisplayManagerProxy extends ClassInvocationStub {
         return mDm != getProxyInvocation();
     }
 
+
+    // Patch 167: stable display size from the CURRENT
+    // profile's effective screen, same getters as
+    // getDisplayInfo below; no profile screen delegates real.
+    @ProxyMethod("getStableDisplaySize")
+    public static class GetStableDisplaySize extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            Integer width = VirtualUserSettings.effectiveScreenWidth();
+            Integer height = VirtualUserSettings.effectiveScreenHeight();
+            if (width != null && height != null && args != null
+                    && args.length > 0 && args[0] instanceof Point) {
+                ((Point) args[0]).set(width, height);
+                return null;
+            }
+            return method.invoke(who, args);
+        }
+    }
 
     @ProxyMethod("createVirtualDisplay")
     public static class CreateVirtualDisplay extends MethodHook {

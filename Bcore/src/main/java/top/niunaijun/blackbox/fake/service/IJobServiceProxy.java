@@ -2,16 +2,24 @@ package top.niunaijun.blackbox.fake.service;
 
 import android.app.job.JobInfo;
 import android.app.job.JobScheduler;
+import android.content.ComponentName;
 import android.content.Context;
 import android.os.IBinder;
 
 import java.lang.reflect.Method;
+import java.util.ArrayList;
+import java.util.List;
 
+import black.android.app.job.BRJobInfo;
 import black.android.app.job.BRIJobSchedulerStub;
+import black.android.content.pm.BRParceledListSlice;
 import black.android.os.BRServiceManager;
 import top.niunaijun.blackbox.BlackBoxCore;
 import top.niunaijun.blackbox.app.BActivityThread;
 import top.niunaijun.blackbox.entity.AppConfig;
+import top.niunaijun.blackbox.entity.JobRecord;
+import top.niunaijun.blackbox.proxy.ProxyManifest;
+import top.niunaijun.blackbox.utils.compat.ParceledListSliceCompat;
 import top.niunaijun.blackbox.fake.hook.BinderInvocationStub;
 import top.niunaijun.blackbox.fake.hook.MethodHook;
 import top.niunaijun.blackbox.fake.hook.ProxyMethod;
@@ -156,6 +164,78 @@ public class IJobServiceProxy extends BinderInvocationStub {
             }
             args[index] = proxyJobInfo;
             return method.invoke(who, args);
+        }
+    }
+
+    // Patch 166: getAllPendingJobs/getPendingJob hit the
+    // unknown-getter fail-closed, so a clone always saw zero
+    // pending jobs even for jobs it scheduled itself. The real
+    // scheduler keys jobs by the host uid and returns every
+    // clone's and the host's jobs with the proxy service
+    // component, so delegate-then-filter: keep only jobs whose
+    // service is this clone slot's proxy job service, and
+    // restore the guest's original service component from the
+    // job record before returning. A job with no record is
+    // not this clone's and is dropped, never leaked.
+    private static JobInfo restoreOwnJob(JobInfo job) {
+        if (job == null || job.getService() == null) {
+            return null;
+        }
+        AppConfig config = BActivityThread.getAppConfig();
+        if (config == null) {
+            return null;
+        }
+        ComponentName service = job.getService();
+        if (!BlackBoxCore.getHostPkg().equals(service.getPackageName())
+                || !ProxyManifest.getProxyJobService(config.bpid)
+                        .equals(service.getClassName())) {
+            return null;
+        }
+        JobRecord record = BlackBoxCore.getBJobManager()
+                .queryJobRecord(getProcessName(), job.getId());
+        if (record == null || record.mServiceInfo == null) {
+            return null;
+        }
+        BRJobInfo.get(job)._set_service(new ComponentName(
+                record.mServiceInfo.packageName,
+                record.mServiceInfo.name));
+        return job;
+    }
+
+    @ProxyMethod("getAllPendingJobs")
+    public static class GetAllPendingJobs extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            Object result = method.invoke(who, args);
+            List<JobInfo> own = new ArrayList<>();
+            if (result != null
+                    && ParceledListSliceCompat.isParceledListSlice(result)) {
+                List<?> jobs = BRParceledListSlice.get(result).getList();
+                if (jobs != null) {
+                    for (Object item : jobs) {
+                        if (item instanceof JobInfo) {
+                            JobInfo restored =
+                                    restoreOwnJob((JobInfo) item);
+                            if (restored != null) {
+                                own.add(restored);
+                            }
+                        }
+                    }
+                }
+            }
+            return ParceledListSliceCompat.create(own);
+        }
+    }
+
+    @ProxyMethod("getPendingJob")
+    public static class GetPendingJob extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            Object result = method.invoke(who, args);
+            if (result instanceof JobInfo) {
+                return restoreOwnJob((JobInfo) result);
+            }
+            return null;
         }
     }
 

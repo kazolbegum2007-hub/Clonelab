@@ -29,6 +29,7 @@ import black.android.content.pm.BRUserInfo;
 import black.android.util.BRSingleton;
 import top.niunaijun.blackbox.BlackBoxCore;
 import top.niunaijun.blackbox.app.BActivityThread;
+import top.niunaijun.blackbox.app.VirtualUserSettings;
 import top.niunaijun.blackbox.core.env.AppSystemEnv;
 import top.niunaijun.blackbox.entity.AppConfig;
 import top.niunaijun.blackbox.entity.am.RunningAppProcessInfo;
@@ -1145,6 +1146,36 @@ public class IActivityManagerProxy extends ClassInvocationStub {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             return ParceledListSliceCompat.create(new ArrayList<>());
+        }
+    }
+
+    // Patch 166: IActivityManager.getMemoryInfo fills the out
+    // MemoryInfo. The public ActivityManager.getMemoryInfo is
+    // profile-faked by Patch125, but a direct AIDL caller hit
+    // the unknown-getter fail-closed and got an untouched
+    // (zero) MemoryInfo. Fill the same profile values here;
+    // never delegate, the real answer is the host's RAM.
+    @ProxyMethod("getMemoryInfo")
+    public static class getMemoryInfo extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            if (args != null && args.length > 0
+                    && args[0] instanceof ActivityManager.MemoryInfo) {
+                ActivityManager.MemoryInfo info =
+                        (ActivityManager.MemoryInfo) args[0];
+                int totalMb = VirtualUserSettings.effectiveTotalRamMB();
+                if (totalMb > 0) {
+                    long fakeTotal =
+                            ((long) totalMb * 1024L - 262144L) * 1024L;
+                    if (fakeTotal > 0) {
+                        info.totalMem = fakeTotal;
+                        info.availMem = (long) (fakeTotal * 0.45d);
+                        info.threshold = fakeTotal / 16L;
+                        info.lowMemory = false;
+                    }
+                }
+            }
+            return null;
         }
     }
 
