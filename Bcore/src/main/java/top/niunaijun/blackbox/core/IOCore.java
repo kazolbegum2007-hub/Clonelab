@@ -515,7 +515,7 @@ public class IOCore {
             // No non-framework caller at all: only the
             // SharedPreferencesImpl background load thread
             // (host profile prefs) is exempt.
-            String ownThreadName = Thread.currentThread().getName();
+            String threadName = Thread.currentThread().getName();
             return threadName != null && threadName.startsWith(
                     "SharedPreferencesImpl-load");
         } catch (Throwable ignored) {
