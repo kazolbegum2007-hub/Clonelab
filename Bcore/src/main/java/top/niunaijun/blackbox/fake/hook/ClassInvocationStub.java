@@ -857,6 +857,11 @@ public abstract class ClassInvocationStub implements InvocationHandler, IInjectH
                 {"IWifiManagerProxy", "isWifiEnabled"},
                 {"IWifiManagerProxy", "getWifiState"},
                 {"IDisplayManagerProxy", "getDisplayIds"},
+                // Patch 165: pure functional state, no identity
+                // value; fail-closed 0.0 froze animations in
+                // clones (diagnostics: getCurrentAnimatorScale
+                // unknown-getter blocked).
+                {"IWindowManagerProxy", "getCurrentAnimatorScale"},
                 {"IActivityManagerProxy", "getActivityClientController"},
                 {"IActivityTaskManagerProxy", "getActivityClientController"},
         };
@@ -1025,6 +1030,12 @@ public abstract class ClassInvocationStub implements InvocationHandler, IInjectH
         }
         if (Map.class.isAssignableFrom(type)) {
             return new HashMap<Object, Object>();
+        }
+        // Patch 165: Bundle-returning AIDL getters are
+        // non-null on Android (empty Bundle when nothing to
+        // report); null here NPEs callers that read keys.
+        if ("android.os.Bundle".equals(type.getName())) {
+            return new android.os.Bundle();
         }
         if ("android.content.pm.ParceledListSlice".equals(type.getName())) {
             try {

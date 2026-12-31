@@ -850,22 +850,40 @@ static const int kInstallDelayMs = 10000;
 // "mako.Gate.hooks" only.
 // ---------------------------------------------------------------------------
 
+// Patch 165: cached HookHealth class/method, resolved in
+// initTrace() on the Java caller thread. The old per-call
+// FindClass ran on the watcher pthread / Dart thread, where
+// FindClass resolves against the boot loader and never finds
+// the app class -- every native-recorded HookHealth row
+// (libapp/hooks/startup/MAIN-*/GSTOR-*) stayed SKIPPED even
+// when the marker demonstrably fired in LiveTrace.
+static jclass g_makoHookHealthClass = nullptr;  // global ref
+static jmethodID g_makoHookHealthRecordMid = nullptr;
+
 static void recordHookHealth(JNIEnv *env, const char *key,
                              const char *status, const char *reason) {
     if (env == nullptr || key == nullptr || status == nullptr) {
         return;
     }
-    jclass cls = env->FindClass("top/niunaijun/blackbox/app/HookHealth");
-    if (cls == nullptr) {
-        env->ExceptionClear();
-        return;
-    }
-    jmethodID mid = env->GetStaticMethodID(cls, "record",
-            "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V");
-    if (mid == nullptr) {
-        env->ExceptionClear();
-        env->DeleteLocalRef(cls);
-        return;
+    jclass cls = g_makoHookHealthClass;
+    jmethodID mid = g_makoHookHealthRecordMid;
+    bool localCls = false;
+    if (cls == nullptr || mid == nullptr) {
+        // Fallback for a Java-thread caller before initTrace
+        // cached the class; still fail-silent on native threads.
+        cls = env->FindClass("top/niunaijun/blackbox/app/HookHealth");
+        if (cls == nullptr) {
+            env->ExceptionClear();
+            return;
+        }
+        localCls = true;
+        mid = env->GetStaticMethodID(cls, "record",
+                "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V");
+        if (mid == nullptr) {
+            env->ExceptionClear();
+            env->DeleteLocalRef(cls);
+            return;
+        }
     }
     jstring jkey = env->NewStringUTF(key);
     jstring jstatus = env->NewStringUTF(status);
@@ -879,7 +897,7 @@ static void recordHookHealth(JNIEnv *env, const char *key,
     if (jkey != nullptr) env->DeleteLocalRef(jkey);
     if (jstatus != nullptr) env->DeleteLocalRef(jstatus);
     if (jreason != nullptr) env->DeleteLocalRef(jreason);
-    env->DeleteLocalRef(cls);
+    if (localCls) env->DeleteLocalRef(cls);
 }
 
 #if defined(__aarch64__)
@@ -996,6 +1014,30 @@ static void emitMakoTrace(const char *api, const char *source,
 // install() call.
 static void initTrace(JNIEnv *env) {
     if (env == nullptr) return;
+    // Patch 165: cache HookHealth first, on this Java thread,
+    // even if LiveTrace setup below bails out.
+    if (g_makoHookHealthClass == nullptr) {
+        jclass hh = env->FindClass(
+                "top/niunaijun/blackbox/app/HookHealth");
+        if (hh == nullptr) {
+            env->ExceptionClear();
+        } else {
+            jmethodID hhMid = env->GetStaticMethodID(hh, "record",
+                    "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V");
+            if (hhMid == nullptr) {
+                env->ExceptionClear();
+            } else {
+                g_makoHookHealthClass =
+                        (jclass) env->NewGlobalRef(hh);
+                if (g_makoHookHealthClass == nullptr) {
+                    env->ExceptionClear();
+                } else {
+                    g_makoHookHealthRecordMid = hhMid;
+                }
+            }
+            env->DeleteLocalRef(hh);
+        }
+    }
     if (s_makoTraceReady.load(std::memory_order_acquire)) return;
     jclass bbClass = env->FindClass("top/niunaijun/blackbox/BlackBoxCore");
     if (bbClass == nullptr) {
@@ -2306,8 +2348,12 @@ static void doSetBackup(shadowhook_cpu_context_t *ctx) {
             value = "[MAKO-BASE] SETBACKUP (undecoded)";
         }
     }
+    // Patch 165: sampled (1/sec fold). Unsampled, this one
+    // marker filled 429 of the 500-line trace cap in
+    // diagnostics and blinded later DIO-ERROR /
+    // PROCEED-COLLAPSE evidence.
     emitMakoTrace("Mako.Gate.BASE-SETBACKUP", "BY_DESIGN", value, true,
-                  "ok", nullptr);
+                  "ok", "Mako.Gate.BASE-SETBACKUP");
 }
 
 // Patch 69: the steps inside AppInterceptor.onRequest — ENTRY-ONLY

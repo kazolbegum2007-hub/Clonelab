@@ -55,15 +55,19 @@ public class IAppWidgetManagerProxy extends BinderInvocationStub {
         addMethodHook(new ValueMethodProxy("deleteHost", 0));
         addMethodHook(new ValueMethodProxy("deleteAllHosts", 0));
         addMethodHook(new ValueMethodProxy("getAppWidgetViews", null));
-        addMethodHook(new ValueMethodProxy("getAppWidgetIdsForHost", null));
+        // Patch 165: Android returns int[] (never null) here,
+        // Bundle (never null) from getAppWidgetOptions and a
+        // ParceledListSlice from getInstalledProvidersForProfile.
+        // Widgets stay unsupported; only the empty shapes are
+        // corrected so callers do not NPE.
+        addMethodHook(new ValueMethodProxy("getAppWidgetIdsForHost", new int[0]));
         addMethodHook(new ValueMethodProxy("createAppWidgetConfigIntentSender", null));
         addMethodHook(new ValueMethodProxy("updateAppWidgetIds", 0));
         addMethodHook(new ValueMethodProxy("updateAppWidgetOptions", 0));
-        addMethodHook(new ValueMethodProxy("getAppWidgetOptions", null));
+        addMethodHook(new ValueMethodProxy("getAppWidgetOptions", new android.os.Bundle()));
         addMethodHook(new ValueMethodProxy("partiallyUpdateAppWidgetIds", 0));
         addMethodHook(new ValueMethodProxy("updateAppWidgetProvider", 0));
         addMethodHook(new ValueMethodProxy("notifyAppWidgetViewDataChanged", 0));
-        addMethodHook(new ValueMethodProxy("getInstalledProvidersForProfile", null));
         addMethodHook(new ValueMethodProxy("getAppWidgetInfo", null));
         addMethodHook(new ValueMethodProxy("hasBindAppWidgetPermission", false));
         addMethodHook(new ValueMethodProxy("setBindAppWidgetPermission", 0));

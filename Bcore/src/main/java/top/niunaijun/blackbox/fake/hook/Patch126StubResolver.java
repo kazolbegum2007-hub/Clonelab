@@ -64,8 +64,11 @@ public final class Patch126StubResolver {
                                 "asInterface", IBinder.class);
                         Object who = asInterface.invoke(null, binder);
                         if (who != null) {
+                            // Patch 165: BY_DESIGN, not PROFILE
+                            // -- the real service binder is
+                            // wrapped; no profile value is served.
                             Patch126Marker.mark("ProxyStub.served",
-                                    "PROFILE",
+                                    "BY_DESIGN",
                                     serviceName + " " + candidate);
                             return who;
                         }

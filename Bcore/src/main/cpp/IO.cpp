@@ -1029,6 +1029,14 @@ char *IO::blockedSinkPath() {
     return out;
 }
 
+bool IO::isBlockedSink(const char *path) {
+    if (path == nullptr) {
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(g_relocateMutex);
+    return g_scopeSet && g_blockedSink == path;
+}
+
 const char *IO::redirectPath(const char *__path) {
     if (__path == nullptr || __path[0] == '\0') {
         return __path;
@@ -1093,10 +1101,17 @@ const char *IO::redirectPath(const char *__path) {
     }
     if (best == nullptr) {
         // Patch 163 step 3c: /proc, /sys, *.prop default-deny.
+        // Patch 165: align with Java IOCore.isOwnMaps, which
+        // also exempts own /proc/self/task/<tid>/maps.
         bool ownMaps = canonical == "/proc/self/maps"
                 || canonical == "/proc/thread-self/maps"
                 || canonical == "/proc/"
-                        + std::to_string(getpid()) + "/maps";
+                        + std::to_string(getpid()) + "/maps"
+                || (canonical.rfind("/proc/self/task/", 0) == 0
+                        && canonical.size() > 5
+                        && canonical.compare(
+                                canonical.size() - 5, 5,
+                                "/maps") == 0);
         if (g_scopeSet
                 && !ownMaps
                 && (canonical == "/proc"

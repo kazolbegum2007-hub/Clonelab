@@ -367,12 +367,46 @@ public class IOCore {
     private static String blockedSink(String ownPkg, int userId) {
         try {
             if (ownPkg != null && !ownPkg.isEmpty()) {
+                // Compatibility audit (Patch 165): the sink is
+                // a CHILD of a never-created directory, not a
+                // direct child of the writable data dir. A
+                // direct child could be created by a guest
+                // write/mkdir on a blocked path, after which
+                // every blocked path reported exists()==true.
+                // With the parent absent, stat/open still fail
+                // ENOENT (absent parent, not ENOTDIR), and
+                // open(O_CREAT)/mkdir/createNewFile on the sink
+                // itself fail ENOENT instead of materialising
+                // it. Only an explicit mkdirs() could create
+                // both levels; enableRedirect removes a stale
+                // sink tree at clone start (see below).
                 return BEnvironment.getDataDir(ownPkg, userId)
-                        .getAbsolutePath() + "/.patch137-absent";
+                        .getAbsolutePath()
+                        + "/.patch137-absent/absent";
             }
         } catch (Throwable ignored) {
         }
         return BLOCKED_SINK;
+    }
+
+    /** Remove a sink tree a previous run may have created
+     *  (mkdirs on a blocked path, or the pre-Patch165 direct
+     *  child sink file), so blocked paths answer ENOENT
+     *  again. Host-side cleanup of our own known name inside
+     *  the guest data dir only; never follows symlinks. */
+    private static void clearBlockedSink(String ownPkg,
+            int userId) {
+        try {
+            java.io.File parent = new java.io.File(
+                    BEnvironment.getDataDir(ownPkg, userId),
+                    ".patch137-absent");
+            java.io.File child = new java.io.File(parent,
+                    "absent");
+            // delete() on a symlink removes the link itself.
+            child.delete();
+            parent.delete();
+        } catch (Throwable ignored) {
+        }
     }
 
     /**
@@ -1306,8 +1340,14 @@ public class IOCore {
                 // out-of-scope target sinks, system read-only
                 // targets (lib symlinks) pass.
                 if (symlinkEscapesScope(current, ownPkg, userId)) {
-                    Patch126Marker.mark("BlackboxScope.symlink",
-                            "EMPTY", "user=" + userId);
+                    // Patch 165: do not mark here. The caller
+                    // marks once, after the host-code exemption
+                    // decision, so exempt host IO is not counted
+                    // as blocked and one guest block is not
+                    // counted under two detail keys.
+                    if (holder.length > 1) {
+                        holder[1] = "symlink";
+                    }
                     return blockedSink(ownPkg, userId);
                 }
                 return current;
@@ -1320,11 +1360,15 @@ public class IOCore {
             }
             if (resolved.equals(blockedSink(ownPkg, userId))) {
                 holder[0] = current;
-                // Count-gated marker; no second stack walk
-                // here (the exemption decision in
-                // redirectCanonical walks once).
-                Patch126Marker.mark("BlackboxScope.blocked",
-                        "EMPTY", "alias root user=" + userId);
+                // Patch 165: reason only; redirectCanonical
+                // marks once after the host-code exemption
+                // check (previously this mark fired even for
+                // exempt host IO, inflating the blocked count
+                // into the thousands, and guest alias blocks
+                // were counted again under "user=" there).
+                if (holder.length > 1) {
+                    holder[1] = "alias root";
+                }
                 return resolved;
             }
             String normalised = canonicaliseAliasAware(
@@ -1397,7 +1441,7 @@ public class IOCore {
             }
         }
         if (ownPkg != null && canonical.startsWith("/")) {
-            String[] holder = new String[]{canonical};
+            String[] holder = new String[]{canonical, null};
             String decided = scopeAliasDecision(
                     canonical, ownPkg, userId, holder);
             canonical = holder[0];
@@ -1410,9 +1454,17 @@ public class IOCore {
                     if (isHostCodeCaller()) {
                         return path;
                     }
-                    Patch126Marker.mark(
-                            "BlackboxScope.blocked", "EMPTY",
-                            "user=" + userId);
+                    if ("symlink".equals(holder[1])) {
+                        Patch126Marker.mark(
+                                "BlackboxScope.symlink", "EMPTY",
+                                "user=" + userId);
+                    } else {
+                        Patch126Marker.mark(
+                                "BlackboxScope.blocked", "EMPTY",
+                                (holder[1] == null ? ""
+                                        : holder[1] + " ")
+                                        + "user=" + userId);
+                    }
                 }
                 return decided;
             }
@@ -1435,7 +1487,7 @@ public class IOCore {
                 }
             }
             if (ownPkg != null) {
-                String[] holder = new String[]{result};
+                String[] holder = new String[]{result, null};
                 String decided = scopeAliasDecision(
                         result, ownPkg, userId, holder);
                 if (decided != null) {
@@ -1443,6 +1495,12 @@ public class IOCore {
                     // whose target lands out of scope is a
                     // configuration error and stays fail-closed
                     // for every caller (Patch 137 step 1).
+                    if (decided.equals(
+                            blockedSink(ownPkg, userId))) {
+                        Patch126Marker.mark(
+                                "BlackboxScope.blocked", "EMPTY",
+                                "redirect target user=" + userId);
+                    }
                     return decided;
                 }
                 result = holder[0];
@@ -1758,6 +1816,7 @@ public class IOCore {
                                 + e.getClass().getSimpleName());
             }
             setScopeExtraPkgs(extra);
+            clearBlockedSink(packageName, userId);
             scopePublished = NativeCore.setIOScope(
                     BEnvironment.getVirtualRoot()
                             .getAbsolutePath(),

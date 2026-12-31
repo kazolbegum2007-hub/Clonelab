@@ -93,7 +93,35 @@ public class IStorageManagerProxy extends BinderInvocationStub {
     public static class mkdirs extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            return 0;
+            // Patch 165: was fake-success (returned 0, created
+            // nothing), so callers proceeded and failed later
+            // with a confusing ENOENT on write. Create the
+            // IOCore-redirected path (never the raw host path:
+            // redirectPath sinks out-of-scope paths to the
+            // absent sink, whose parent does not exist, so
+            // mkdirs there must not materialise it) and return
+            // a real errno: 0 on success, ENOENT otherwise.
+            try {
+                if (args == null || args.length == 0
+                        || !(args[0] instanceof String)) {
+                    return 2; // ENOENT
+                }
+                String redirected = top.niunaijun.blackbox.core
+                        .IOCore.get().redirectPath((String) args[0]);
+                if (redirected == null
+                        || redirected.contains(
+                                ".patch137-absent")) {
+                    return 2; // ENOENT: out of scope / absent
+                }
+                java.io.File dir = new java.io.File(redirected);
+                if (dir.isDirectory()) {
+                    return 0;
+                }
+                dir.mkdirs();
+                return dir.isDirectory() ? 0 : 2;
+            } catch (Throwable ignored) {
+                return 2; // ENOENT
+            }
         }
     }
 }

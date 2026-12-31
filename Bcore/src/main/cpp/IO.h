@@ -59,6 +59,12 @@ public:
     // it when a dirfd-relative escape cannot be resolved.
     static char *blockedSinkPath();
 
+    // Patch 165: true when path is exactly the blocked sink.
+    // Creating/mutating wrappers refuse with ENOENT instead of
+    // materialising the sink (which would make every blocked
+    // path report exists()==true afterwards).
+    static bool isBlockedSink(const char *path);
+
     static jstring redirectPath(JNIEnv *env, jstring path);
 
     static jobject redirectPath(JNIEnv *env, jobject path);

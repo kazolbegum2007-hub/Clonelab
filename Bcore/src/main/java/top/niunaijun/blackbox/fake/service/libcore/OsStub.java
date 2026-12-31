@@ -283,17 +283,133 @@ public class OsStub extends ClassInvocationStub {
                 }
             }
         }
-        if (sharedPaths == null) {
-            return super.invoke(proxy, method, args);
+        // Patch 165: creating/mutating a blocked path must
+        // fail ENOENT without materialising the sink (native
+        // mirror: NativeIOHook sinkCreateBlocked). Read/stat
+        // keep the natural ENOENT of the absent sink.
+        if (method != null && args != null
+                && isSinkCreate(method.getName(), args)) {
+            throw new android.system.ErrnoException(
+                    method.getName(), 2); // ENOENT
         }
         String methodName = method == null ? "?" : method.getName();
         try {
             Object result = super.invoke(proxy, method, args);
-            recordSharedAccess(methodName, sharedPaths, result, null);
+            if (sharedPaths != null) {
+                recordSharedAccess(methodName, sharedPaths,
+                        result, null);
+            }
+            // Patch 165: readlink/realpath/getcwd results were
+            // returned raw, leaking the real blackbox path to
+            // Java callers (native readlink/getcwd already
+            // reverse-rewrite; File.getCanonicalPath is
+            // Pine-rewritten). Reverse-rewrite String results
+            // the same way.
+            if (result instanceof String
+                    && ("readlink".equals(methodName)
+                            || "readlinkat".equals(methodName)
+                            || "realpath".equals(methodName)
+                            || "getcwd".equals(methodName))) {
+                return reversePath((String) result);
+            }
             return result;
         } catch (Throwable e) {
-            recordSharedAccess(methodName, sharedPaths, null, e);
+            if (sharedPaths != null) {
+                recordSharedAccess(methodName, sharedPaths,
+                        null, e);
+            }
             throw e;
+        }
+    }
+
+    /** True when this call would create/mutate the blocked
+     *  sink (a redirected arg is the sink path). */
+    private static boolean isSinkCreate(String name,
+            Object[] args) {
+        boolean creating;
+        if ("open".equals(name) || "openat".equals(name)) {
+            int flagsIndex = "open".equals(name) ? 1 : 2;
+            int flags = args.length > flagsIndex
+                    && args[flagsIndex] instanceof Integer
+                    ? ((Integer) args[flagsIndex]).intValue()
+                    : 0;
+            creating = (flags & 64) != 0; // O_CREAT
+        } else {
+            creating = "mkdir".equals(name)
+                    || "mkdirat".equals(name)
+                    || "mkfifo".equals(name)
+                    || "mknod".equals(name)
+                    || "mknodat".equals(name)
+                    || "symlink".equals(name)
+                    || "symlinkat".equals(name)
+                    || "link".equals(name)
+                    || "linkat".equals(name)
+                    || "rename".equals(name)
+                    || "renameat".equals(name)
+                    || "renameat2".equals(name)
+                    || "truncate".equals(name)
+                    || "chmod".equals(name)
+                    || "fchmodat".equals(name)
+                    || "chown".equals(name)
+                    || "lchown".equals(name)
+                    || "fchownat".equals(name)
+                    || "utimensat".equals(name);
+        }
+        if (!creating) {
+            return false;
+        }
+        for (Object arg : args) {
+            if (arg instanceof String
+                    && ((String) arg).endsWith(
+                            "/.patch137-absent/absent")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Map a real blackbox path back to the fake spelling a
+     *  real phone would show, or return it unchanged. */
+    private static String reversePath(String path) {
+        try {
+            if (path == null) {
+                return null;
+            }
+            String virtual = top.niunaijun.blackbox.core.env
+                    .BEnvironment.getVirtualRoot()
+                    .getAbsolutePath();
+            if (path.equals(virtual)
+                    || path.startsWith(virtual + "/")) {
+                String rel = path.substring(virtual.length());
+                // /data/user/<uid>/<pkg>/... and
+                // /data/user_de/<uid>/<pkg>/... present as
+                // the host-user spelling; /data/app/... and
+                // external storage keep their shape.
+                java.util.regex.Matcher m =
+                        java.util.regex.Pattern.compile(
+                                "^(/data/user(?:_de)?)/[0-9]+(/.*)?$")
+                                .matcher(rel);
+                if (m.matches()) {
+                    return m.group(1) + "/"
+                            + BlackBoxCore.getHostUserId()
+                            + (m.group(2) == null ? ""
+                                    : m.group(2));
+                }
+                if (rel.startsWith("/data/app/")
+                        || rel.startsWith("/storage/")) {
+                    return rel;
+                }
+                return path;
+            }
+            String external = top.niunaijun.blackbox.core.env
+                    .BEnvironment.getExternalVirtualRoot()
+                    .getAbsolutePath();
+            if (path.startsWith(external + "/storage/")) {
+                return path.substring(external.length());
+            }
+            return path;
+        } catch (Throwable ignored) {
+            return path;
         }
     }
 

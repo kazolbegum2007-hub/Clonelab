@@ -812,6 +812,23 @@ inline void releaseRedirect(const char *orig, const char *redirected) {
     }
 }
 
+// Patch 165: a creating/mutating operation whose target
+// resolved to the blocked sink must fail ENOENT without
+// touching the sink. Diagnostics evidence: access() on a
+// sunk /proc/<pid>/status and fopen() on sunk
+// /proc/self/statm returned OK, i.e. the sink had been
+// created and every blocked path then existed. Read/stat
+// operations are untouched: absent sink already gives the
+// correct ENOENT for a path that does not exist.
+inline bool sinkCreateBlocked(const char *redir, bool creating) {
+    return creating && IO::isBlockedSink(redir);
+}
+
+inline bool fopenModeCreates(const char *mode) {
+    return mode != nullptr
+            && (mode[0] == 'w' || mode[0] == 'a' || mode[0] == 'x');
+}
+
 // ---------------------------------------------------------------------------
 // Patch 26: openat dirfd 分辨 + 返回路径改写
 //
@@ -949,6 +966,12 @@ int my_open(const char *path, int flags, ...) {
         va_end(ap);
     }
     const char *redir = tryRedirect(path);
+    if (sinkCreateBlocked(redir,
+            (flags & (O_CREAT | O_TMPFILE)) != 0)) {
+        releaseRedirect(path, redir);
+        errno = ENOENT;
+        return -1;
+    }
     int r = real_open(redir, flags, mode);
     int savedErrno = errno;  // Patch 49: logging below may clobber errno
     if (r < 0 && savedErrno == EACCES) logDenied("open", path);
@@ -981,6 +1004,13 @@ int my_openat(int dirfd, const char *path, int flags, ...) {
     const char *effective = resolved != nullptr ? resolved : path;
     int useDirfd = resolved != nullptr ? AT_FDCWD : dirfd;
     const char *redir = tryRedirect(effective);
+    if (sinkCreateBlocked(redir,
+            (flags & (O_CREAT | O_TMPFILE)) != 0)) {
+        releaseRedirect(effective, redir);
+        free(resolved);
+        errno = ENOENT;
+        return -1;
+    }
     int r = real_openat(useDirfd, redir, flags, mode);
     int savedErrno = errno;  // Patch 49: logging below may clobber errno
     if (r < 0 && savedErrno == EACCES) logDenied("openat", path);
@@ -994,6 +1024,12 @@ int my_openat(int dirfd, const char *path, int flags, ...) {
 
 int my___open_2(const char *path, int flags) {
     const char *redir = tryRedirect(path);
+    if (sinkCreateBlocked(redir,
+            (flags & (O_CREAT | O_TMPFILE)) != 0)) {
+        releaseRedirect(path, redir);
+        errno = ENOENT;
+        return -1;
+    }
     int r = real___open_2(redir, flags);
     int savedErrno = errno;  // Patch 49: logging below may clobber errno
     if (r < 0 && savedErrno == EACCES) logDenied("__open_2", path);
@@ -1013,6 +1049,13 @@ int my___openat_2(int dirfd, const char *path, int flags) {
     const char *effective = resolved != nullptr ? resolved : path;
     int useDirfd = resolved != nullptr ? AT_FDCWD : dirfd;
     const char *redir = tryRedirect(effective);
+    if (sinkCreateBlocked(redir,
+            (flags & (O_CREAT | O_TMPFILE)) != 0)) {
+        releaseRedirect(effective, redir);
+        free(resolved);
+        errno = ENOENT;
+        return -1;
+    }
     int r = real___openat_2(useDirfd, redir, flags);
     int savedErrno = errno;  // Patch 49: logging below may clobber errno
     if (r < 0 && savedErrno == EACCES) logDenied("__openat_2", path);
@@ -1026,6 +1069,11 @@ int my___openat_2(int dirfd, const char *path, int flags) {
 
 FILE *my_fopen(const char *path, const char *mode) {
     const char *redir = tryRedirect(path);
+    if (sinkCreateBlocked(redir, fopenModeCreates(mode))) {
+        releaseRedirect(path, redir);
+        errno = ENOENT;
+        return nullptr;
+    }
     FILE *f = real_fopen(redir, mode);
     int savedErrno = errno;  // Patch 49: logging below may clobber errno
     if (f == nullptr && savedErrno == EACCES) logDenied("fopen", path);
@@ -1087,6 +1135,11 @@ int my_mkdir(const char *path, mode_t mode) {
     // All parents are inside the clone's own blackbox tree; an
     // unredirected path (redir == path) is never touched, so nothing
     // is ever created under host /data/user/0.
+    if (sinkCreateBlocked(redir, true)) {
+        releaseRedirect(path, redir);
+        errno = ENOENT;
+        return -1;
+    }
     if (redir != nullptr && redir != path) {
         ensureRedirectedParents(redir);
     }
@@ -1116,6 +1169,12 @@ int my_mkdirat(int dirfd, const char *path, mode_t mode) {
     // really an update, which never runs CreateUserExecutor), the
     // redirected call fails ENOENT and Dart's main() dies before any
     // UI builds. Create the redirected parents first (fail-open).
+    if (sinkCreateBlocked(redir, true)) {
+        releaseRedirect(effective, redir);
+        free(resolved);
+        errno = ENOENT;
+        return -1;
+    }
     if (redir != nullptr && redir != effective) {
         ensureRedirectedParents(redir);
     }
@@ -1232,6 +1291,12 @@ int my_unlinkat(int dirfd, const char *path, int flags) {
 int my_rename(const char *oldp, const char *newp) {
     const char *ro = tryRedirect(oldp);
     const char *rn = tryRedirect(newp);
+    if (sinkCreateBlocked(rn, true)) {
+        releaseRedirect(oldp, ro);
+        releaseRedirect(newp, rn);
+        errno = ENOENT;
+        return -1;
+    }
     int r = real_rename(ro, rn);
     releaseRedirect(oldp, ro);
     releaseRedirect(newp, rn);
@@ -1252,6 +1317,14 @@ int my_renameat(int olddirfd, const char *oldp, int newdirfd, const char *newp) 
     int useNewDirfd = resolvedNew != nullptr ? AT_FDCWD : newdirfd;
     const char *ro = tryRedirect(effectiveOld);
     const char *rn = tryRedirect(effectiveNew);
+    if (sinkCreateBlocked(rn, true)) {
+        releaseRedirect(effectiveOld, ro);
+        releaseRedirect(effectiveNew, rn);
+        free(resolvedOld);
+        free(resolvedNew);
+        errno = ENOENT;
+        return -1;
+    }
     int r = real_renameat(useOldDirfd, ro, useNewDirfd, rn);
     releaseRedirect(effectiveOld, ro);
     releaseRedirect(effectiveNew, rn);
@@ -1276,6 +1349,11 @@ int my_remove(const char *path) {
 
 int my_chmod(const char *path, mode_t mode) {
     const char *redir = tryRedirect(path);
+    if (sinkCreateBlocked(redir, true)) {
+        releaseRedirect(path, redir);
+        errno = ENOENT;
+        return -1;
+    }
     int r = real_chmod(redir, mode);
     releaseRedirect(path, redir);
     return r;
@@ -1283,6 +1361,11 @@ int my_chmod(const char *path, mode_t mode) {
 
 int my_truncate(const char *path, off_t length) {
     const char *redir = tryRedirect(path);
+    if (sinkCreateBlocked(redir, true)) {
+        releaseRedirect(path, redir);
+        errno = ENOENT;
+        return -1;
+    }
     int r = real_truncate(redir, length);
     releaseRedirect(path, redir);
     return r;
@@ -1460,6 +1543,11 @@ int my_creat(const char *path, mode_t mode) {
         return -1;
     }
     const char *redir = tryRedirect(path);
+    if (sinkCreateBlocked(redir, true)) {
+        releaseRedirect(path, redir);
+        errno = ENOENT;
+        return -1;
+    }
     int r = real_creat(redir, mode);
     int savedErrno = errno;  // Patch 49: logging below may clobber errno
     if (r < 0 && savedErrno == EACCES) logDenied("creat", path);
@@ -1476,6 +1564,11 @@ FILE *my_freopen(const char *path, const char *mode, FILE *stream) {
         return real_freopen(nullptr, mode, stream);
     }
     const char *redir = tryRedirect(path);
+    if (sinkCreateBlocked(redir, fopenModeCreates(mode))) {
+        releaseRedirect(path, redir);
+        errno = ENOENT;
+        return nullptr;
+    }
     FILE *f = real_freopen(redir, mode, stream);
     int savedErrno = errno;  // Patch 49: logging below may clobber errno
     if (f == nullptr && savedErrno == EACCES) logDenied("freopen", path);

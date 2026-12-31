@@ -35,22 +35,39 @@ public abstract class BinderInvocationStub extends ClassInvocationStub implement
     @Nullable
     @Override
     public String getInterfaceDescriptor() throws RemoteException {
-        return mBaseBinder.getInterfaceDescriptor();
+        // Patch 165: absent-service proxies are constructed
+        // with a null base binder; answer like a dead binder
+        // instead of NPE-ing the caller.
+        return mBaseBinder == null ? null
+                : mBaseBinder.getInterfaceDescriptor();
     }
 
     @Override
     public boolean pingBinder() {
-        return mBaseBinder.pingBinder();
+        return mBaseBinder != null && mBaseBinder.pingBinder();
     }
 
     @Override
     public boolean isBinderAlive() {
-        return mBaseBinder.isBinderAlive();
+        return mBaseBinder != null && mBaseBinder.isBinderAlive();
     }
 
     @Nullable
     @Override
     public IInterface queryLocalInterface(@NonNull String descriptor) {
+        // Patch 165: Android contract is null on descriptor
+        // mismatch. Returning the proxy for any descriptor
+        // made asInterface() hand back a wrong-interface
+        // object (ClassCastException downstream).
+        try {
+            String mine = getInterfaceDescriptor();
+            if (descriptor == null || mine == null
+                    || !descriptor.equals(mine)) {
+                return null;
+            }
+        } catch (Throwable ignored) {
+            return null;
+        }
         return (IInterface) getProxyInvocation();
     }
 
@@ -78,12 +95,16 @@ public abstract class BinderInvocationStub extends ClassInvocationStub implement
 
     @Override
     public void linkToDeath(@NonNull DeathRecipient recipient, int flags) throws RemoteException {
+        if (mBaseBinder == null) {
+            throw new android.os.DeadObjectException();
+        }
         mBaseBinder.linkToDeath(recipient, flags);
     }
 
     @Override
     public boolean unlinkToDeath(@NonNull DeathRecipient recipient, int flags) {
-        return mBaseBinder.unlinkToDeath(recipient, flags);
+        return mBaseBinder != null
+                && mBaseBinder.unlinkToDeath(recipient, flags);
     }
 
 

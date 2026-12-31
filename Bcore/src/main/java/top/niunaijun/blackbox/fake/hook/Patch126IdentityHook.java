@@ -92,10 +92,23 @@ public final class Patch126IdentityHook {
         }
     }
 
-    private static void hook(Class<?> clazz, final String group,
+    private static boolean hook(Class<?> clazz, final String group,
             final String name, Class<?>[] params, final Body body) {
+        return hook(clazz, group, name, params, body, false);
+    }
+
+    private static boolean hook(Class<?> clazz, final String group,
+            final String name, Class<?>[] params, final Body body,
+            boolean declared) {
         try {
-            Method method = clazz.getMethod(name, params);
+            // Patch 165: declared=true for non-public framework
+            // methods (ServiceManager.getIServiceManager is not
+            // public, so getMethod always threw
+            // NoSuchMethodException and that guard never
+            // installed -- diagnostics ServiceManager.skipped).
+            Method method = declared
+                    ? clazz.getDeclaredMethod(name, params)
+                    : clazz.getMethod(name, params);
             if (Modifier.isFinal(method.getModifiers())
                     || Modifier.isAbstract(method.getModifiers())) {
                 Patch126Marker.mark(group + ".skipped", "REAL",
@@ -103,7 +116,7 @@ public final class Patch126IdentityHook {
                 // Final/abstract = real value served: an
                 // install failure for gate purposes.
                 HookAudit.noteInstallFailure(group + "." + name);
-                return;
+                return false;
             }
             Pine.hook(method, new MethodHook() {
                 @Override
@@ -120,6 +133,7 @@ public final class Patch126IdentityHook {
                 }
             });
             Patch126Marker.mark(group + ".installed", "FAKE", name);
+            return true;
         } catch (Throwable e) {
             Slog.w(TAG, "hook " + group + "." + name + " skipped: " + e);
             Patch126Marker.mark(group + ".skipped", "REAL",
@@ -130,6 +144,7 @@ public final class Patch126IdentityHook {
                     && !(e instanceof ClassNotFoundException)) {
                 HookAudit.noteInstallFailure(group + "." + name);
             }
+            return false;
         }
     }
 
@@ -199,9 +214,12 @@ public final class Patch126IdentityHook {
                     "ServiceManager class absent");
             return;
         }
-        top.niunaijun.blackbox.app.HookHealth.recordOk(
-                "fake.ServiceManagerGuard", "installed");
-        hook(sm, "ServiceManager", "getService",
+        // Patch 165: HookHealth is recorded AFTER the install
+        // attempts below, with the real count. It used to say
+        // OK before any hook ran, hiding the missing
+        // getIServiceManager guard.
+        int installed = 0;
+        if (hook(sm, "ServiceManager", "getService",
                 new Class<?>[]{String.class}, new Body() {
                     @Override
                     public boolean before(Pine.CallFrame frame) {
@@ -229,31 +247,43 @@ public final class Patch126IdentityHook {
                         frame.setResult(null);
                         return true;
                     }
-                });
+                })) {
+            installed++;
+        }
         // Same guard for checkService/getServiceOrThrow;
         // listServices guest-direct gets empty.
-        hook(sm, "ServiceManager", "checkService",
+        if (hook(sm, "ServiceManager", "checkService",
                 new Class<?>[]{String.class}, new Body() {
                     @Override
                     public boolean before(Pine.CallFrame frame) {
-                        return serviceManagerGuard(frame);
+                        return serviceManagerGuard(frame, false);
                     }
-                });
-        hook(sm, "ServiceManager", "getServiceOrThrow",
+                })) {
+            installed++;
+        }
+        if (hook(sm, "ServiceManager", "getServiceOrThrow",
                 new Class<?>[]{String.class}, new Body() {
                     @Override
                     public boolean before(Pine.CallFrame frame) {
-                        return serviceManagerGuard(frame);
+                        // Patch 165: getServiceOrThrow must throw
+                        // ServiceNotFoundException for a missing
+                        // service, not return null (callers that
+                        // rely on the contract NPEd instead).
+                        return serviceManagerGuard(frame, true);
                     }
-                });
-        hook(sm, "ServiceManager", "waitForService",
+                })) {
+            installed++;
+        }
+        if (hook(sm, "ServiceManager", "waitForService",
                 new Class<?>[]{String.class}, new Body() {
                     @Override
                     public boolean before(Pine.CallFrame frame) {
-                        return serviceManagerGuard(frame);
+                        return serviceManagerGuard(frame, false);
                     }
-                });
-        hook(sm, "ServiceManager", "getIServiceManager",
+                })) {
+            installed++;
+        }
+        if (hook(sm, "ServiceManager", "getIServiceManager",
                 new Class<?>[0], new Body() {
                     @Override
                     public boolean before(Pine.CallFrame frame) {
@@ -263,8 +293,10 @@ public final class Patch126IdentityHook {
                         frame.setResult(null);
                         return true;
                     }
-                });
-        hook(sm, "ServiceManager", "listServices",
+                }, true)) {
+            installed++;
+        }
+        if (hook(sm, "ServiceManager", "listServices",
                 new Class<?>[0], new Body() {
                     @Override
                     public boolean before(Pine.CallFrame frame) {
@@ -274,7 +306,20 @@ public final class Patch126IdentityHook {
                         frame.setResult(new String[0]);
                         return true;
                     }
-                });
+                })) {
+            installed++;
+        }
+        if (installed == 6) {
+            top.niunaijun.blackbox.app.HookHealth.recordOk(
+                    "fake.ServiceManagerGuard",
+                    "installed 6/6 guards");
+        } else {
+            top.niunaijun.blackbox.app.HookHealth.record(
+                    "fake.ServiceManagerGuard",
+                    top.niunaijun.blackbox.app.HookHealth
+                            .STATUS_FAILED,
+                    "installed " + installed + "/6 guards");
+        }
     }
 
     private static boolean isFrameworkCaller() {
@@ -294,7 +339,7 @@ public final class Patch126IdentityHook {
     }
 
     private static boolean serviceManagerGuard(
-            Pine.CallFrame frame) {
+            Pine.CallFrame frame, boolean throwIfMissing) {
         if (isFrameworkCaller()) {
             return false;
         }
@@ -314,8 +359,32 @@ public final class Patch126IdentityHook {
         }
         Patch126Marker.mark("ServiceManager.blocked",
                 "EMPTY", name);
+        if (throwIfMissing) {
+            Throwable notFound = serviceNotFound(name);
+            if (notFound != null) {
+                frame.setThrowable(notFound);
+                return true;
+            }
+        }
         frame.setResult(null);
         return true;
+    }
+
+    /** android.os.ServiceManager.ServiceNotFoundException via
+     *  reflection (hidden API), or null if it cannot be built
+     *  on this Android version. */
+    private static Throwable serviceNotFound(String name) {
+        try {
+            Class<?> cls = Class.forName(
+                    "android.os.ServiceManager"
+                            + "$ServiceNotFoundException");
+            java.lang.reflect.Constructor<?> ctor =
+                    cls.getDeclaredConstructor(String.class);
+            ctor.setAccessible(true);
+            return (Throwable) ctor.newInstance(name);
+        } catch (Throwable ignored) {
+            return null;
+        }
     }
 
     private static void installTimezoneLocale() {
@@ -1127,9 +1196,20 @@ public final class Patch126IdentityHook {
                             java.net.InetAddress.getByName(ip);
                     java.util.List<java.net.InterfaceAddress> list =
                             new ArrayList<java.net.InterfaceAddress>();
-                    // InterfaceAddress has no public ctor;
-                    // return empty list rather than real IPs
-                    // if construction unavailable.
+                    // Patch 165: actually add the profile
+                    // address. This used to construct addr and
+                    // return an always-empty list, contradicting
+                    // getInetAddresses() (same interface, profile
+                    // IP there, no address here). InterfaceAddress
+                    // has no public ctor, so build it by
+                    // reflection (libcore ctor: InetAddress,
+                    // short prefixLength, InetAddress broadcast);
+                    // empty list only if construction fails.
+                    java.net.InterfaceAddress ia =
+                            makeInterfaceAddress(addr);
+                    if (ia != null) {
+                        list.add(ia);
+                    }
                     frame.setResult(list);
                 } catch (Throwable e) {
                     frame.setResult(new ArrayList<Object>());
@@ -1160,9 +1240,44 @@ public final class Patch126IdentityHook {
                         return true;
                     }
                 });
+        // (makeInterfaceAddress below)
         // Audit fix: getHardwareAddress has exactly one
         // hook (BActivityThread.fakeWlanMac, profile MAC);
         // the constant-MAC duplicate here raced it.
+    }
+
+    /** InterfaceAddress for the profile IP via the libcore
+     *  package-private constructor, or null on failure.
+     *  IPv4: /24 with .255 broadcast (same subnet shape the
+     *  profile gateway derivation assumes). IPv6: /64, no
+     *  broadcast. */
+    private static java.net.InterfaceAddress makeInterfaceAddress(
+            java.net.InetAddress addr) {
+        try {
+            if (addr == null || addr.isLoopbackAddress()
+                    || addr.isAnyLocalAddress()) {
+                return null;
+            }
+            boolean v4 = addr instanceof java.net.Inet4Address;
+            short prefix = (short) (v4 ? 24 : 64);
+            java.net.InetAddress broadcast = null;
+            if (v4) {
+                byte[] b = addr.getAddress().clone();
+                b[3] = (byte) 255;
+                broadcast = java.net.InetAddress.getByAddress(b);
+            }
+            java.lang.reflect.Constructor<
+                    java.net.InterfaceAddress> ctor =
+                    java.net.InterfaceAddress.class
+                            .getDeclaredConstructor(
+                                    java.net.InetAddress.class,
+                                    Short.TYPE,
+                                    java.net.InetAddress.class);
+            ctor.setAccessible(true);
+            return ctor.newInstance(addr, prefix, broadcast);
+        } catch (Throwable ignored) {
+            return null;
+        }
     }
 
     private static void installNetworkInfo() {

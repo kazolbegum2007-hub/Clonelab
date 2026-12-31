@@ -6349,6 +6349,25 @@ public class BActivityThread extends IBActivityThread.Stub {
                     e.getClass().getSimpleName());
             noteInnerHookFailure("/proc/cmdline", e);
         }
+        // Patch 165 (compatibility audit): known-readable
+        // /proc/sys keys and own-process /proc/self files.
+        // Diagnostics proof: fopen /proc/sys/vm/max_map_count
+        // -> ENOENT, /proc/self/statm and /proc/<pid>/status
+        // sunk (access/fopen only "worked" via a created sink).
+        // On a real phone all of these exist and are readable
+        // by the owning app, so ENOENT breaks legitimate
+        // readers (Chromium/V8/Dart memory sizing, process
+        // state checks). Unknown /proc/sys keys still sink to
+        // ENOENT; no arbitrary values are invented.
+        try {
+            redirectProcCompatFiles(userId);
+        } catch (Throwable e) {
+            Slog.e(TAG, "fake proc compat files failed", e);
+            HookAudit.recordPine(
+                    "IOCore.addRedirect(/proc/sys+self)",
+                    "ERROR", "install failed: " + e);
+            noteInnerHookFailure("/proc/sys+self", e);
+        }
         for (String sysPath : SYS_SERIAL_PATHS) {
             try {
                 redirectSysSerial(userId, sysPath);
@@ -6357,6 +6376,128 @@ public class BActivityThread extends IBActivityThread.Stub {
                 HookAudit.recordPine("IOCore.addRedirect(" + sysPath + ")", "ERROR", "install failed: " + e); noteInnerHookFailure(sysPath, e);
             }
         }
+    }
+
+    /**
+     * Patch 165: /proc/sys known keys + own-process files.
+     * Values are profile-consistent where the profile has a
+     * value (kernel osrelease = effectiveKernelVersion, the
+     * same token /proc/version serves; statm/status memory
+     * from effectiveTotalRamMB, the same total /proc/meminfo
+     * serves; uid = fake buid; pid = Process.myPid(), which
+     * is what the app itself sees). max_map_count is the
+     * Linux/Android default 65530 -- a kernel tuning value,
+     * not a device identity, and the value Chromium-class
+     * readers expect. Content is static per clone start
+     * (like meminfo's fractions): existence, shape and
+     * cross-file consistency are correct; live variation is
+     * not claimed. Write attempts still land on the fake
+     * file in the user dir, never on real /proc/sys.
+     */
+    private void redirectProcCompatFiles(int userId)
+            throws Throwable {
+        File userDir = BEnvironment.getUserDir(userId);
+        File maxMap = new File(userDir,
+                "fake_proc_sys_max_map_count");
+        writeFakeFile(maxMap, "65530\n");
+        IOCore.get().addRedirect("/proc/sys/vm/max_map_count",
+                maxMap.getAbsolutePath());
+        String kernel = VirtualUserSettings
+                .effectiveKernelVersion();
+        if (kernel != null && !kernel.isEmpty()) {
+            File osrelease = new File(userDir,
+                    "fake_proc_sys_osrelease");
+            writeFakeFile(osrelease, kernel + "\n");
+            IOCore.get().addRedirect(
+                    "/proc/sys/kernel/osrelease",
+                    osrelease.getAbsolutePath());
+        }
+        int totalMB = VirtualUserSettings
+                .effectiveTotalRamMB();
+        if (totalMB <= 0) {
+            totalMB = 6144;
+        }
+        long totalPages = (long) totalMB * 256L;
+        long residentPages = Math.min(totalPages / 8L,
+                65536L);
+        long sharedPages = residentPages / 4L;
+        String statm = totalPages + " " + residentPages + " "
+                + sharedPages + " 0 0 " + residentPages
+                + " 0\n";
+        int pid = android.os.Process.myPid();
+        int uid = getBUid();
+        String comm = getAppProcessName();
+        if (comm == null || comm.isEmpty()) {
+            comm = getAppPackageName();
+        }
+        if (comm == null || comm.isEmpty()) {
+            comm = "app";
+        }
+        // Kernel comm is truncated to 15 visible chars.
+        String comm15 = comm.length() > 15
+                ? comm.substring(0, 15) : comm;
+        int threads = Math.max(1, Thread.activeCount());
+        String status = "Name:\t" + comm15 + "\n"
+                + "Umask:\t0077\n"
+                + "State:\tS (sleeping)\n"
+                + "Tgid:\t" + pid + "\n"
+                + "Ngid:\t0\n"
+                + "Pid:\t" + pid + "\n"
+                + "PPid:\t1\n"
+                + "TracerPid:\t0\n"
+                + "Uid:\t" + uid + "\t" + uid + "\t" + uid
+                + "\t" + uid + "\n"
+                + "Gid:\t" + uid + "\t" + uid + "\t" + uid
+                + "\t" + uid + "\n"
+                + "FDSize:\t256\n"
+                + "Groups:\t\n"
+                + "VmSize:\t" + (totalPages * 4L) + " kB\n"
+                + "VmRSS:\t" + (residentPages * 4L) + " kB\n"
+                + "Threads:\t" + threads + "\n"
+                + "SigQ:\t0/25624\n"
+                + "CapInh:\t0000000000000000\n"
+                + "CapPrm:\t0000000000000000\n"
+                + "CapEff:\t0000000000000000\n"
+                + "CapBnd:\t00000000ffffffff\n"
+                + "NoNewPrivs:\t0\n"
+                + "Seccomp:\t2\n"
+                + "Cpus_allowed_list:\t0-"
+                + Math.max(0, Runtime.getRuntime()
+                        .availableProcessors() - 1) + "\n";
+        // /proc/<pid>/stat: 52 fields; parsers read pid, comm,
+        // state, ppid, utime/stime, num_threads, starttime,
+        // vsize, rss. Zeros for times are a fresh-process
+        // shape, consistent with a just-started clone.
+        StringBuilder stat = new StringBuilder();
+        stat.append(pid).append(" (").append(comm15)
+                .append(") S 1 ").append(pid).append(' ')
+                .append(pid).append(" 0 -1 4194304 0 0 0 0 0 0 0 0")
+                .append(" 20 0 ").append(threads)
+                .append(" 0 0 ").append(totalPages * 4096L)
+                .append(' ').append(residentPages);
+        for (int i = 0; i < 28; i++) {
+            stat.append(" 0");
+        }
+        stat.append("\n");
+        String[][] files = {
+                {"fake_proc_self_statm", statm, "statm"},
+                {"fake_proc_self_status", status, "status"},
+                {"fake_proc_self_stat", stat.toString(), "stat"},
+        };
+        for (String[] f : files) {
+            File fakeFile = new File(userDir, f[0]);
+            writeFakeFile(fakeFile, f[1]);
+            IOCore.get().addRedirect("/proc/self/" + f[2],
+                    fakeFile.getAbsolutePath());
+            IOCore.get().addRedirect("/proc/" + pid + "/" + f[2],
+                    fakeFile.getAbsolutePath());
+        }
+        HookAudit.recordPine(
+                "IOCore.addRedirect(/proc/sys+self)", "PROFILE",
+                "max_map_count=65530 osrelease="
+                        + (kernel == null || kernel.isEmpty()
+                                ? "skipped" : kernel)
+                        + " statm/status/stat pid=" + pid);
     }
 
     /**
