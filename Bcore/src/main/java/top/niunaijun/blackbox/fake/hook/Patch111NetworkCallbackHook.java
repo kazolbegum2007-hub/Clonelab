@@ -286,6 +286,9 @@ public final class Patch111NetworkCallbackHook {
             // Absent on this Android version (e.g. TX/RX speed
             // before API 29): skipped, never fatal.
             Slog.w(TAG, "hook WifiInfo." + methodName + " skipped: " + e);
+            if (!(e instanceof NoSuchMethodException)) {
+                HookAudit.noteInstallFailure("WifiInfo." + methodName);
+            }
         }
     }
 
@@ -549,6 +552,10 @@ public final class Patch111NetworkCallbackHook {
         } catch (Throwable e) {
             Slog.w(TAG, "hook LinkProperties." + methodName
                     + " skipped: " + e);
+            if (!(e instanceof NoSuchMethodException)) {
+                HookAudit.noteInstallFailure(
+                        "LinkProperties." + methodName);
+            }
         }
     }
 
@@ -689,6 +696,10 @@ public final class Patch111NetworkCallbackHook {
             });
         } catch (Throwable e) {
             Slog.w(TAG, "hook LinkProperties.CREATOR skipped: " + e);
+            if (!(e instanceof NoSuchMethodException)
+                    && !(e instanceof NoSuchFieldException)) {
+                HookAudit.noteInstallFailure("LinkProperties.CREATOR");
+            }
         }
     }
 

@@ -19,6 +19,7 @@ import java.util.UUID;
 
 import top.canyie.pine.Pine;
 import top.canyie.pine.callback.MethodHook;
+import top.niunaijun.blackbox.app.HookAudit;
 import top.niunaijun.blackbox.app.Patch126Profile;
 import top.niunaijun.blackbox.app.VirtualUserSettings;
 import top.niunaijun.blackbox.utils.Slog;
@@ -99,6 +100,9 @@ public final class Patch126IdentityHook {
                     || Modifier.isAbstract(method.getModifiers())) {
                 Patch126Marker.mark(group + ".skipped", "REAL",
                         name + " final or abstract");
+                // Final/abstract = real value served: an
+                // install failure for gate purposes.
+                HookAudit.noteInstallFailure(group + "." + name);
                 return;
             }
             Pine.hook(method, new MethodHook() {
@@ -120,6 +124,12 @@ public final class Patch126IdentityHook {
             Slog.w(TAG, "hook " + group + "." + name + " skipped: " + e);
             Patch126Marker.mark(group + ".skipped", "REAL",
                     name + " " + e.getClass().getSimpleName());
+            // Absent method on this Android = legitimate skip;
+            // anything else = inner install failure.
+            if (!(e instanceof NoSuchMethodException)
+                    && !(e instanceof ClassNotFoundException)) {
+                HookAudit.noteInstallFailure(group + "." + name);
+            }
         }
     }
 
@@ -131,6 +141,9 @@ public final class Patch126IdentityHook {
                     || Modifier.isAbstract(method.getModifiers())) {
                 Patch126Marker.mark(group + ".skipped", "REAL",
                         name + " final or abstract");
+                // Final/abstract = real value served: an
+                // install failure for gate purposes.
+                HookAudit.noteInstallFailure(group + "." + name);
                 return;
             }
             Pine.hook(method, new MethodHook() {
@@ -152,6 +165,12 @@ public final class Patch126IdentityHook {
             Slog.w(TAG, "hook " + group + "." + name + " skipped: " + e);
             Patch126Marker.mark(group + ".skipped", "REAL",
                     name + " " + e.getClass().getSimpleName());
+            // Absent method on this Android = legitimate skip;
+            // anything else = inner install failure.
+            if (!(e instanceof NoSuchMethodException)
+                    && !(e instanceof ClassNotFoundException)) {
+                HookAudit.noteInstallFailure(group + "." + name);
+            }
         }
     }
 

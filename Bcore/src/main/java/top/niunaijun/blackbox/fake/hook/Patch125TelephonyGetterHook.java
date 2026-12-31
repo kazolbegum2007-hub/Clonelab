@@ -3,6 +3,7 @@ package top.niunaijun.blackbox.fake.hook;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 
+import top.niunaijun.blackbox.app.HookAudit;
 import top.canyie.pine.Pine;
 import top.canyie.pine.callback.MethodHook;
 import top.niunaijun.blackbox.app.VirtualUserSettings;
@@ -278,6 +279,8 @@ public final class Patch125TelephonyGetterHook {
             if (Modifier.isFinal(method.getModifiers())) {
                 Patch125Marker.mark("TelephonyGetter.skip", "REAL",
                         className + "." + methodName + " final");
+                HookAudit.noteInstallFailure(
+                        className + "." + methodName);
                 return;
             }
             Pine.hook(method, new MethodHook() {
@@ -308,6 +311,11 @@ public final class Patch125TelephonyGetterHook {
             Patch125Marker.mark("TelephonyGetter.skip", "REAL",
                     className + "." + methodName + " "
                             + e.getClass().getSimpleName());
+            if (!(e instanceof NoSuchMethodException)
+                    && !(e instanceof ClassNotFoundException)) {
+                HookAudit.noteInstallFailure(
+                        className + "." + methodName);
+            }
         }
     }
 }

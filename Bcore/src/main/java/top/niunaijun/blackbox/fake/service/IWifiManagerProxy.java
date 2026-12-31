@@ -446,9 +446,11 @@ public class IWifiManagerProxy extends BinderInvocationStub {
             // when set (a random private address), otherwise the fixed
             // private default (VirtualUserSettings.DEFAULT_FAKE_IP):
             // it is shared by millions of networks, and never the
-            // phone's real local IP. Best effort — if the field moves
-            // on some Android version, the MAC/SSID above still hold
-            // and the real IP simply stays. Note: apps that use the
+            // phone's real local IP. Fail closed (final audit
+            // 2026-12-31): if the field moves on some Android
+            // version, return null (the normal no-connection
+            // answer) instead of serving the real local IP.
+            // Note: apps that use the
             // local IP for real LAN discovery (casting, local play)
             // will see this address instead of the real one.
             try {
@@ -471,7 +473,8 @@ public class IWifiManagerProxy extends BinderInvocationStub {
                 // WifiInfo even when the IP set above failed, so
                 // record the failure explicitly as ERROR.
                 HookAudit.recordPine("IWifiManagerProxy.getConnectionInfo", "ERROR",
-                        "mIpAddress reflection failed; real local IP visible");
+                        "mIpAddress reflection failed; returning null, real local IP not served");
+                return null;
             }
             return wifiInfo;
         }

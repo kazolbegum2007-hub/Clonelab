@@ -455,15 +455,23 @@ public final class Patch132Gate {
                 String reason = tab >= 0 ? value.substring(tab + 1) : "";
                 if (HookHealth.STATUS_FAILED.equals(status)) {
                     // Patch164 step4: any FAILED identity hook
-                    // blocks, except keys proven normal-FAILED
-                    // in Diagnostics #31 (DataPath probe,
-                    // FileSpace, PickerUriHook) and mako.*.
+                    // blocks. Final-audit tightening
+                    // (2026-12-31): DataPath/FileSpace/Picker
+                    // were exempted when they FAILED on every
+                    // normal start; runtime diagnostics now
+                    // prove all three install OK (DataPath via
+                    // self-heal, Picker 6/6), so a FAILED there
+                    // is a real failure -- DataPath FAILED
+                    // would present the real blackbox path,
+                    // Picker FAILED leaves picker delivery
+                    // unrecorded/unverified. Per the user rule
+                    // (any chance of a real value = clone must
+                    // not open), they block like every other
+                    // identity key. Only mako.* diagnostic
+                    // markers stay exempt: they serve no value.
                     String k = e.getKey();
                     boolean normalFailed =
-                            k.startsWith("fake.DataPath.")
-                            || k.startsWith("fake.FileSpace.")
-                            || k.startsWith("fake.Patch136PickerUriHook")
-                            || k.startsWith("mako.");
+                            k.startsWith("mako.");
                     // Audit fix: any-FAILED blocks only for
                     // identity surfaces; unrelated FAILED
                     // keys (functional hooks) stay warnings

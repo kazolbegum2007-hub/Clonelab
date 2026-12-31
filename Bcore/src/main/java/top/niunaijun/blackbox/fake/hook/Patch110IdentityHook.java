@@ -80,14 +80,27 @@ public final class Patch110IdentityHook {
     private Patch110IdentityHook() {
     }
 
-    /** Install all Patch 110 hooks. Idempotent. Never throws. */
+    private static ClassLoader sGuestLoader;
+
+    /**
+     * Install all Patch 110 hooks. Never throws. Framework
+     * hooks install once; guest-dex hooks (AppSet/FCM/
+     * Analytics) re-run and re-record when a reused slot
+     * process binds a different guest loader, so their
+     * HookHealth rows never keep the previous guest's
+     * status (stale SKIPPED passing an unhooked guest, or
+     * stale FAILED blocking a normal one).
+     */
     public static synchronized void install(ClassLoader guestLoader) {
-        if (sInstalled) {
+        if (!sInstalled) {
+            sInstalled = true;
+            hookScreenPaths();
+            hookSystemFeatures();
+        }
+        if (guestLoader != null && guestLoader == sGuestLoader) {
             return;
         }
-        sInstalled = true;
-        hookScreenPaths();
-        hookSystemFeatures();
+        sGuestLoader = guestLoader;
         hookAppSetId(guestLoader);
         hookFcmToken(guestLoader);
         hookAnalyticsInstanceId(guestLoader);

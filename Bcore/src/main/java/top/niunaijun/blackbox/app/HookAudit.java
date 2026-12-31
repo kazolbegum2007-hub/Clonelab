@@ -406,10 +406,34 @@ public class HookAudit {
      * @param source       one of PROFILE / FAKE / REAL / EMPTY / ERROR
      * @param valuePreview short preview of the returned value (may be null)
      */
+    // Final-audit inner honesty: wrapper install() methods
+    // swallow inner Pine failures, so their HookHealth row
+    // used to read OK ("install() returned") even when an
+    // inner identity hook never installed and the real value
+    // would be served. Every inner install failure notes
+    // itself here; the install site snapshots the count
+    // before/after and records FAILED when it grew, so the
+    // launch gate blocks the clone.
+    private static final java.util.concurrent.atomic.AtomicInteger
+            sInstallFailureCount =
+            new java.util.concurrent.atomic.AtomicInteger();
+
+    public static void noteInstallFailure(String api) {
+        sInstallFailureCount.incrementAndGet();
+    }
+
+    public static int installFailureCount() {
+        return sInstallFailureCount.get();
+    }
+
     public static void recordPine(String api, String source, String valuePreview) {
         try {
             if (api == null || source == null) {
                 return;
+            }
+            if ("ERROR".equals(source) && valuePreview != null
+                    && valuePreview.contains("install failed")) {
+                noteInstallFailure(api);
             }
             // Patch 46: live trace gets EVERY call, no dedup — this is
             // also the path Worker 2's OsStub.open-shared.* lines take,

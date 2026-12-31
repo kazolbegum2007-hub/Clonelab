@@ -244,6 +244,27 @@ public class BActivityThread extends IBActivityThread.Stub {
         mInnerHookFailures.clear();
     }
 
+    /**
+     * Final-audit inner honesty for wrapper install() sites:
+     * snapshot HookAudit's inner install-failure count before
+     * install(), then record FAILED (gate-blocking) when it
+     * grew, OK only when no inner hook failed.
+     */
+    private int innerFailureSnapshot() {
+        return HookAudit.installFailureCount();
+    }
+
+    private void recordWrapperInstallResult(String key, int before) {
+        int failed = HookAudit.installFailureCount() - before;
+        if (failed > 0) {
+            HookHealth.recordFailed(key, new IllegalStateException(
+                    failed + " inner install failure(s); see Hook audit"));
+        } else {
+            HookHealth.recordOk(key,
+                    "install() returned, no inner install failures");
+        }
+    }
+
     public static boolean isThreadInit() {
         return sBActivityThread != null;
     }
@@ -1048,17 +1069,17 @@ public class BActivityThread extends IBActivityThread.Stub {
         // Install before any WebView creation so the first
         // Context.getPackageName() Chromium reads is the guest.
         try {
+            int innerBefore = innerFailureSnapshot();
             Patch124ChromiumPackageHook.install();
-            HookHealth.recordOk("pine.Patch124ChromiumPackageHook.install",
-                    "install() returned");
+            recordWrapperInstallResult("pine.Patch124ChromiumPackageHook.install", innerBefore);
         } catch (Throwable e) {
             HookHealth.recordFailed(
                     "pine.Patch124ChromiumPackageHook.install", e);
         }
         try {
+            int innerBefore = innerFailureSnapshot();
             WebViewUserAgentHook.install();
-            HookHealth.recordOk("pine.WebViewUserAgentHook.install",
-                    "install() returned");
+            recordWrapperInstallResult("pine.WebViewUserAgentHook.install", innerBefore);
         } catch (Throwable e) {
             HookHealth.recordFailed("pine.WebViewUserAgentHook.install", e);
         }
@@ -1072,16 +1093,16 @@ public class BActivityThread extends IBActivityThread.Stub {
         // means only "install() returned", not that every inner Pine
         // hook succeeded — the reason says so.
         try {
+            int innerBefore = innerFailureSnapshot();
             CameraCharacteristicsHook.install();
-            HookHealth.recordOk("pine.CameraCharacteristicsHook.install",
-                    "install() returned");
+            recordWrapperInstallResult("pine.CameraCharacteristicsHook.install", innerBefore);
         } catch (Throwable e) {
             HookHealth.recordFailed("pine.CameraCharacteristicsHook.install", e);
         }
         try {
+            int innerBefore = innerFailureSnapshot();
             MicrophoneCharacteristicsHook.install();
-            HookHealth.recordOk("pine.MicrophoneCharacteristicsHook.install",
-                    "install() returned");
+            recordWrapperInstallResult("pine.MicrophoneCharacteristicsHook.install", innerBefore);
         } catch (Throwable e) {
             HookHealth.recordFailed("pine.MicrophoneCharacteristicsHook.install", e);
         }
@@ -1091,9 +1112,9 @@ public class BActivityThread extends IBActivityThread.Stub {
         // Patch 39 (HookHealth phase-2 wiring): same "install()
         // returned" limit as the camera/mic hooks above.
         try {
+            int innerBefore = innerFailureSnapshot();
             SensorHook.install();
-            HookHealth.recordOk("pine.SensorHook.install",
-                    "install() returned");
+            recordWrapperInstallResult("pine.SensorHook.install", innerBefore);
         } catch (Throwable e) {
             HookHealth.recordFailed("pine.SensorHook.install", e);
         }
@@ -1113,9 +1134,9 @@ public class BActivityThread extends IBActivityThread.Stub {
         // unregistration untouched). Hooks only; values resolve
         // at call time.
         try {
+            int innerBefore = innerFailureSnapshot();
             Patch111NetworkCallbackHook.install();
-            HookHealth.recordOk("fake.Patch111NetworkCallbackHook.install",
-                    "install() returned");
+            recordWrapperInstallResult("fake.Patch111NetworkCallbackHook.install", innerBefore);
         } catch (Throwable e) {
             HookHealth.recordFailed(
                     "fake.Patch111NetworkCallbackHook.install", e);
@@ -1125,17 +1146,17 @@ public class BActivityThread extends IBActivityThread.Stub {
         // and every inner hook installs or skips on its own, so
         // a failure here cannot break bind, login or calls.
         try {
+            int innerBefore = innerFailureSnapshot();
             Patch125TelephonyGetterHook.install();
-            HookHealth.recordOk("fake.Patch125TelephonyGetterHook.install",
-                    "install() returned");
+            recordWrapperInstallResult("fake.Patch125TelephonyGetterHook.install", innerBefore);
         } catch (Throwable e) {
             HookHealth.recordFailed(
                     "fake.Patch125TelephonyGetterHook.install", e);
         }
         try {
+            int innerBefore = innerFailureSnapshot();
             Patch125BatteryRamHook.install();
-            HookHealth.recordOk("fake.Patch125BatteryRamHook.install",
-                    "install() returned");
+            recordWrapperInstallResult("fake.Patch125BatteryRamHook.install", innerBefore);
         } catch (Throwable e) {
             HookHealth.recordFailed(
                     "fake.Patch125BatteryRamHook.install", e);
@@ -1149,9 +1170,9 @@ public class BActivityThread extends IBActivityThread.Stub {
         // installs or skips on its own and values resolve at
         // call time, so a failure cannot break bind or calls.
         try {
+            int innerBefore = innerFailureSnapshot();
             Patch126IdentityHook.install();
-            HookHealth.recordOk("fake.Patch126IdentityHook.install",
-                    "install() returned");
+            recordWrapperInstallResult("fake.Patch126IdentityHook.install", innerBefore);
         } catch (Throwable e) {
             HookHealth.recordFailed(
                     "fake.Patch126IdentityHook.install", e);

@@ -8,6 +8,7 @@ import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.util.Calendar;
 
+import top.niunaijun.blackbox.app.HookAudit;
 import top.canyie.pine.Pine;
 import top.canyie.pine.callback.MethodHook;
 import top.niunaijun.blackbox.app.VirtualUserSettings;
@@ -338,6 +339,7 @@ public final class Patch125BatteryRamHook {
             if (Modifier.isFinal(method.getModifiers())) {
                 Patch125Marker.mark("Battery.skip", "REAL",
                         name + " final");
+                HookAudit.noteInstallFailure("Battery." + name);
                 return;
             }
             Pine.hook(method, new MethodHook() {
@@ -374,6 +376,9 @@ public final class Patch125BatteryRamHook {
             Slog.w(TAG, "hook BatteryManager." + name + " skipped: " + e);
             Patch125Marker.mark("Battery.skip", "REAL",
                     name + " " + e.getClass().getSimpleName());
+            if (!(e instanceof NoSuchMethodException)) {
+                HookAudit.noteInstallFailure("Battery." + name);
+            }
         }
     }
 }
