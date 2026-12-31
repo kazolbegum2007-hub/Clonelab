@@ -509,6 +509,13 @@ public abstract class ClassInvocationStub implements InvocationHandler, IInjectH
                 || "isWifiEnabled".equals(name)
                 || "getWifiState".equals(name)
                 || "getDisplayIds".equals(name)
+                // Patch 155 (Diagnostics #20 black screen):
+                // framework launch plumbing, returns the
+                // activity-client controller binder, no
+                // identity. Blocking it nulls the controller
+                // and ActivityClient.getDisplayId NPEs at
+                // performLaunchActivity.
+                || "getActivityClientController".equals(name)
                 || "getSystemService".equals(name);
     }
 
@@ -532,7 +539,9 @@ public abstract class ClassInvocationStub implements InvocationHandler, IInjectH
                 || "bindRemoteViewsService".equals(name)) {
             return true;
         }
-        if ("publishContentProviders".equals(name)
+        if ("handleApplicationCrash".equals(name)
+                || "serviceDoneExecuting".equals(name)
+                || "publishContentProviders".equals(name)
                 || "fixupAppDir".equals(name)
                 || "reportStart".equals(name)
                 || "serviceDone".equals(name)
