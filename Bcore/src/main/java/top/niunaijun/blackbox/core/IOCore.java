@@ -354,7 +354,24 @@ public class IOCore {
     private static final String BLOCKED_SINK =
             "/dev/null/.patch137-blocked";
 
+    /**
+     * Final-audit (2026-12-31): "blocked" must look like
+     * "absent". The old sink under /dev/null answers ENOTDIR
+     * (not a directory) where a real phone answers ENOENT
+     * (no such file) for a path that does not exist — an
+     * errno-checking probe can tell clone from real phone.
+     * Sink instead to a never-created name inside the
+     * guest's own data dir: open/stat/exists all answer
+     * exactly like an absent file (ENOENT / false).
+     */
     private static String blockedSink(String ownPkg, int userId) {
+        try {
+            if (ownPkg != null && !ownPkg.isEmpty()) {
+                return BEnvironment.getDataDir(ownPkg, userId)
+                        .getAbsolutePath() + "/.patch137-absent";
+            }
+        } catch (Throwable ignored) {
+        }
         return BLOCKED_SINK;
     }
 
