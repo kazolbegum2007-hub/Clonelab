@@ -1002,10 +1002,6 @@ int my_openat(int dirfd, const char *path, int flags, ...) {
     // 的缺口）。解析失败（resolved == nullptr）时原样走真实函数。
     char *resolved = resolveAtPath(dirfd, path);
     const char *effective = resolved != nullptr ? resolved : path;
-    if (isSelfExePath(effective)) {
-        free(resolved);
-        return serveSelfExe(buf, bufsiz);
-    }
     int useDirfd = resolved != nullptr ? AT_FDCWD : dirfd;
     const char *redir = tryRedirect(effective);
     if (sinkCreateBlocked(redir,
@@ -1752,6 +1748,10 @@ ssize_t my_readlinkat(int dirfd, const char *path, char *buf, size_t bufsiz) {
     }
     char *resolved = resolveAtPath(dirfd, path);
     const char *effective = resolved != nullptr ? resolved : path;
+    if (isSelfExePath(effective)) {
+        free(resolved);
+        return serveSelfExe(buf, bufsiz);
+    }
     int useDirfd = resolved != nullptr ? AT_FDCWD : dirfd;
     const char *redir = tryRedirect(effective);
     ssize_t r = real_readlinkat(useDirfd, redir, buf, bufsiz);
