@@ -446,6 +446,16 @@ public class IOCore {
      * thread always carries a guest frame and stays sunk.
      */
     private static boolean isHostCodeCaller() {
+        // Patch183: CloneLab's own named threads are host code
+        // by construction. Answer without a stack walk:
+        // getStackTrace() through Pine-hooked frames aborted
+        // ART (WalkStack CHECK, SIGABRT in CloneLab-LiveTr
+        // thread, diagnostics __17 21:58).
+        String threadName = Thread.currentThread().getName();
+        if (threadName != null
+                && threadName.startsWith("CloneLab-")) {
+            return true;
+        }
         try {
             StackTraceElement[] frames =
                     Thread.currentThread().getStackTrace();
@@ -1398,18 +1408,32 @@ public class IOCore {
                         "/proc/self/task/[0-9]+/maps");
     }
 
-    // Patch179: Chromium renderer sandbox (proc_util) opens
-    // own /proc/self/fd and exe at startup; default-deny
+    // Patch179-182: Chromium renderer sandbox opens /proc/
+    // itself (proc_util OpenProc), then own fd/task/fdinfo;
+    // default-deny
     // ENOENT there aborts the renderer (white screen,
     // diagnostics __15). Own-process fd/exe are not identity.
     private static boolean isOwnProcFdExe(String canonical) {
         int pid = android.os.Process.myPid();
-        return canonical.equals("/proc/self/fd")
+        return canonical.equals("/proc")
+                || canonical.equals("/proc/self/fd")
                 || canonical.matches("/proc/self/fd/[0-9]+")
                 || canonical.equals("/proc/" + pid + "/fd")
                 || canonical.matches("/proc/" + pid + "/fd/[0-9]+")
                 || canonical.equals("/proc/self/exe")
-                || canonical.equals("/proc/" + pid + "/exe");
+                || canonical.equals("/proc/" + pid + "/exe")
+                // Patch182: Chromium sandbox ThreadHelpers
+                // opens own task dir; fdinfo for fd accounting.
+                || canonical.equals("/proc/self/task")
+                || canonical.matches("/proc/self/task/[0-9]+")
+                || canonical.equals("/proc/" + pid + "/task")
+                || canonical.matches(
+                        "/proc/" + pid + "/task/[0-9]+")
+                || canonical.equals("/proc/self/fdinfo")
+                || canonical.matches("/proc/self/fdinfo/[0-9]+")
+                || canonical.equals("/proc/" + pid + "/fdinfo")
+                || canonical.matches(
+                        "/proc/" + pid + "/fdinfo/[0-9]+");
     }
 
     private String redirectCanonical(String path,

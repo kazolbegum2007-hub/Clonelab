@@ -1118,12 +1118,23 @@ const char *IO::redirectPath(const char *__path) {
         // IOCore.isOwnProcFdExe -- Patch179 only fixed the
         // Java side, renderer opens are native.
         std::string pidStr = std::to_string(getpid());
-        bool ownFdExe = canonical == "/proc/self/fd"
+        bool ownFdExe = canonical == "/proc"
+                || canonical == "/proc/self/fd"
                 || canonical.rfind("/proc/self/fd/", 0) == 0
                 || canonical == "/proc/" + pidStr + "/fd"
                 || canonical.rfind("/proc/" + pidStr + "/fd/", 0) == 0
                 || canonical == "/proc/self/exe"
-                || canonical == "/proc/" + pidStr + "/exe";
+                || canonical == "/proc/" + pidStr + "/exe"
+                || canonical == "/proc/self/task"
+                || canonical.rfind("/proc/self/task/", 0) == 0
+                || canonical == "/proc/" + pidStr + "/task"
+                || canonical.rfind(
+                        "/proc/" + pidStr + "/task/", 0) == 0
+                || canonical == "/proc/self/fdinfo"
+                || canonical.rfind("/proc/self/fdinfo/", 0) == 0
+                || canonical == "/proc/" + pidStr + "/fdinfo"
+                || canonical.rfind(
+                        "/proc/" + pidStr + "/fdinfo/", 0) == 0;
         if (g_scopeSet
                 && !ownMaps
                 && !ownFdExe
