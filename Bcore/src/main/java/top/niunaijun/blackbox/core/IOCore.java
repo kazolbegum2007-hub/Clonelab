@@ -1457,13 +1457,15 @@ public class IOCore {
                     if ("symlink".equals(holder[1])) {
                         Patch126Marker.mark(
                                 "BlackboxScope.symlink", "EMPTY",
-                                "user=" + userId);
+                                "user=" + userId + " path="
+                                        + canonical);
                     } else {
                         Patch126Marker.mark(
                                 "BlackboxScope.blocked", "EMPTY",
                                 (holder[1] == null ? ""
                                         : holder[1] + " ")
-                                        + "user=" + userId);
+                                        + "user=" + userId
+                                        + " path=" + canonical);
                     }
                 }
                 return decided;
@@ -1499,7 +1501,8 @@ public class IOCore {
                             blockedSink(ownPkg, userId))) {
                         Patch126Marker.mark(
                                 "BlackboxScope.blocked", "EMPTY",
-                                "redirect target user=" + userId);
+                                "redirect target user=" + userId
+                                        + " path=" + canonical);
                     }
                     return decided;
                 }
@@ -1528,8 +1531,11 @@ public class IOCore {
             if (isHostCodeCaller()) {
                 return path;
             }
+            // Patch 171: exact path in the marker, so each
+            // unknown /proc//sys key is its own counted line
+            // instead of one anonymous aggregate.
             Patch126Marker.mark("ProcSys.blocked", "EMPTY",
-                    "user=" + userId);
+                    "user=" + userId + " path=" + canonical);
             return blockedSink(ownPkg, userId);
         }
         // No rule: an alias-rewritten absolute path stands

@@ -97,7 +97,10 @@ public final class LiveTrace {
 
     private static final String ROTATED_NAME = FILE_NAME + ".1";
     private static final long MAX_BYTES = 2 * 1024 * 1024L;
-    private static final int PREVIEW_MAX = 48;
+    // Patch 170: 48 truncated blocked method names in LiveTrace
+    // (HookAudit was raised to 160 in Patch 167; this cap hid the
+    // rest). 160 matches HookAudit and the marker detail cap.
+    private static final int PREVIEW_MAX = 160;
 
     /** Native lines (Patch 49): value is "path -> redirected path", so the
      * 48-char cap would cut the redirect target off. 120 keeps both halves. */

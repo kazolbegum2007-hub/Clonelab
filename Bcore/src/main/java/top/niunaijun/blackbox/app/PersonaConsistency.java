@@ -1557,7 +1557,9 @@ public final class PersonaConsistency {
                 .append(" (").append(btAddress == null ? "(null)" : btAddress).append(")")
                 .append(" (valid MAC, distinct from Wi-Fi MAC and scan BSSIDs: ")
                 .append(btAddrOk ? "yes" : "NO")
-                .append(") (name delivered clone-side via getRemoteName/getRemoteAlias hooks, not read back here) | adapter address 02:00:00:00:00:00 (placeholder constant, assert-only — not a pass)")
+                .append(") (name delivered clone-side via getRemoteName/getRemoteAlias hooks, not read back here) | adapter address ")
+                .append(Patch126Profile.bluetoothMac())
+                .append(" (profile Wi-Fi MAC + 1, changes with the profile; derived, not read back from a clone)")
                 .append("\n");
         if (btMatch) {
             matchCount++;

@@ -883,6 +883,11 @@ public abstract class ClassInvocationStub implements InvocationHandler, IInjectH
                 // not a profile value and not identity.
                 {"IWindowManagerProxy", "getDefaultDisplayRotation"},
                 {"IWindowManagerProxy", "getRotation"},
+                // Patch 170: window insets are live layout state
+                // (status/nav bar, keyboard); an empty InsetsState
+                // breaks layout and keyboard handling. Functional
+                // delegate, not a profile value.
+                {"IWindowManagerProxy", "getWindowInsets"},
                 {"IActivityManagerProxy", "getActivityClientController"},
                 {"IActivityTaskManagerProxy", "getActivityClientController"},
         };
@@ -940,6 +945,10 @@ public abstract class ClassInvocationStub implements InvocationHandler, IInjectH
                 {"IActivityManagerProxy", "refContentProvider"},
                 {"IActivityManagerProxy", "addPackageDependency"},
                 {"IWindowManagerProxy", "informActivityCreated"},
+                // Patch 170: framework bookkeeping, no identity
+                // return (diagnostics __9/__10 remaining blocked).
+                {"IPackageManagerProxy", "notifyDexLoad"},
+                {"IActivityManagerProxy", "setRenderThread"},
         };
         for (String[] e : lifecycle) {
             LIFECYCLE_DELEGATES.add(e[0] + "." + e[1]);
@@ -966,11 +975,16 @@ public abstract class ClassInvocationStub implements InvocationHandler, IInjectH
     // matching-brand delegate is the real brand answer. Brand
     // is read at call time from the current profile, never
     // cached, so changing the profile phone changes the gate.
+    // Patch 169: sub-brands map to their framework family, both
+    // ways. The profile table's Redmi Note 12 row reports brand
+    // "Xiaomi", so a redmi/poco-named method must answer on that
+    // profile (and a miui method on a custom "Redmi" brand);
+    // likewise iQOO is Vivo's framework and Pixel is Google's.
     private static final String[][] BRAND_METHOD_TOKENS = {
-            {"vivo", "vivo"},
+            {"vivo", "vivo"}, {"iqoo", "vivo"},
             {"samsung", "samsung"}, {"knox", "samsung"},
             {"xiaomi", "xiaomi"}, {"miui", "xiaomi"},
-            {"redmi", "redmi"}, {"poco", "poco"},
+            {"redmi", "xiaomi"}, {"poco", "xiaomi"},
             {"oppo", "oppo"}, {"coloros", "oppo"},
             {"oneplus", "oneplus"}, {"oxygenos", "oneplus"},
             {"realme", "realme"},
@@ -1011,10 +1025,25 @@ public abstract class ClassInvocationStub implements InvocationHandler, IInjectH
         try {
             String profile = VirtualUserSettings.effectiveBrand();
             return profile != null
-                    && brand.equalsIgnoreCase(profile.trim());
+                    && brand.equals(normalizeBrandFamily(profile));
         } catch (Throwable ignored) {
             return false;
         }
+    }
+
+    /** Profile brand -> framework family (Patch 169). */
+    private static String normalizeBrandFamily(String profile) {
+        String p = profile.trim().toLowerCase(java.util.Locale.US);
+        if ("redmi".equals(p) || "poco".equals(p)) {
+            return "xiaomi";
+        }
+        if ("iqoo".equals(p)) {
+            return "vivo";
+        }
+        if ("pixel".equals(p)) {
+            return "google";
+        }
+        return p;
     }
 
     /** Patch 148 audit: callback-register shaped names; a

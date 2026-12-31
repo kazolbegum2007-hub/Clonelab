@@ -24,6 +24,14 @@ public final class Patch126Marker {
     public static void mark(String event, String source, String detail) {
         try {
             String safeDetail = detail == null ? "" : detail;
+            // Patch 170: label file/path blocks separately from
+            // API-method blocks so a diagnostics reader can tell
+            // "path answered ENOENT" apart from "method answered
+            // empty" at a glance.
+            if (event != null && (event.contains("blocked")
+                    || event.contains("symlink"))) {
+                safeDetail = "file/path " + safeDetail;
+            }
             if (safeDetail.length() > 128) {
                 safeDetail = safeDetail.substring(0, 128);
             }
