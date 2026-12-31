@@ -227,6 +227,33 @@ public class IJobServiceProxy extends BinderInvocationStub {
         }
     }
 
+    // Patch 172: API 34 namespace variant of getAllPendingJobs,
+    // same delegate-filter-restore as above.
+    @ProxyMethod("getAllPendingJobsInNamespace")
+    public static class GetAllPendingJobsInNamespace extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            Object result = method.invoke(who, args);
+            List<JobInfo> own = new ArrayList<>();
+            if (result != null
+                    && ParceledListSliceCompat.isParceledListSlice(result)) {
+                List<?> jobs = BRParceledListSlice.get(result).getList();
+                if (jobs != null) {
+                    for (Object item : jobs) {
+                        if (item instanceof JobInfo) {
+                            JobInfo restored =
+                                    restoreOwnJob((JobInfo) item);
+                            if (restored != null) {
+                                own.add(restored);
+                            }
+                        }
+                    }
+                }
+            }
+            return ParceledListSliceCompat.create(own);
+        }
+    }
+
     @ProxyMethod("getPendingJob")
     public static class GetPendingJob extends MethodHook {
         @Override

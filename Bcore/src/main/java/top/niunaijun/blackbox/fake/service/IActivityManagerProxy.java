@@ -1179,6 +1179,35 @@ public class IActivityManagerProxy extends ClassInvocationStub {
         }
     }
 
+    // Patch 172: getMyMemoryState fills the out
+    // RunningAppProcessInfo with the clone's own identity
+    // (guest package, own pid, fake uid, foreground), never
+    // the host process the real service would report.
+    @ProxyMethod("getMyMemoryState")
+    public static class getMyMemoryState extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            if (args != null && args.length > 0
+                    && args[0] instanceof ActivityManager
+                            .RunningAppProcessInfo) {
+                ActivityManager.RunningAppProcessInfo info =
+                        (ActivityManager.RunningAppProcessInfo) args[0];
+                String pkg = BActivityThread.getAppPackageName();
+                info.pid = android.os.Process.myPid();
+                info.uid = BActivityThread.getBUid();
+                info.processName = pkg;
+                info.pkgList = pkg == null
+                        ? new String[0] : new String[]{pkg};
+                info.importance = ActivityManager
+                        .RunningAppProcessInfo.IMPORTANCE_FOREGROUND;
+                info.importanceReasonCode = ActivityManager
+                        .RunningAppProcessInfo.REASON_UNKNOWN;
+                info.lru = 0;
+            }
+            return null;
+        }
+    }
+
     @ProxyMethod("getCurrentUser")
     public static class getCurrentUser extends MethodHook {
         @Override

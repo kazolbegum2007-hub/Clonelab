@@ -888,6 +888,17 @@ public abstract class ClassInvocationStub implements InvocationHandler, IInjectH
                 // breaks layout and keyboard handling. Functional
                 // delegate, not a profile value.
                 {"IWindowManagerProxy", "getWindowInsets"},
+                // Patch 172 (diagnostics __11 full names):
+                // functional state, no identity value.
+                {"IActivityManagerProxy", "getTaskForActivity"},
+                {"IActivityClientProxy", "getTaskForActivity"},
+                {"IActivityClientProxy", "getDisplayId"},
+                {"IVibratorServiceProxy", "queryMotorInfo"},
+                {"IAccessibilityManagerProxy", "getFocusColor"},
+                {"IAccessibilityManagerProxy",
+                        "getFocusStrokeWidth"},
+                {"IAccessibilityManagerProxy",
+                        "getRecommendedTimeoutMillis"},
                 {"IActivityManagerProxy", "getActivityClientController"},
                 {"IActivityTaskManagerProxy", "getActivityClientController"},
         };
@@ -949,6 +960,19 @@ public abstract class ClassInvocationStub implements InvocationHandler, IInjectH
                 // return (diagnostics __9/__10 remaining blocked).
                 {"IPackageManagerProxy", "notifyDexLoad"},
                 {"IActivityManagerProxy", "setRenderThread"},
+                // Patch 172: framework bookkeeping / teardown /
+                // client registration, no identity return.
+                {"IActivityManagerProxy",
+                        "reportStartInfoViewTimestamps"},
+                {"IActivityManagerProxy",
+                        "setProcessStateSummary"},
+                {"IWindowManagerProxy",
+                        "attachWindowContextToDisplayArea"},
+                {"IAutofillManagerProxy", "addClient"},
+                {"IDisplayManagerProxy",
+                        "registerCallbackWithEventMask"},
+                {"ContentServiceStub",
+                        "unregisterContentObserver"},
         };
         for (String[] e : lifecycle) {
             LIFECYCLE_DELEGATES.add(e[0] + "." + e[1]);
