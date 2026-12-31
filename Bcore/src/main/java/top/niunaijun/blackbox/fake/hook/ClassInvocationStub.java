@@ -212,6 +212,14 @@ public abstract class ClassInvocationStub implements InvocationHandler, IInjectH
                                     "FAKE",
                                     declaringName + "."
                                             + method.getName());
+                            // Patch 158: a blocked call carrying
+                            // a ResultReceiver must still answer
+                            // it, or the caller (often main
+                            // thread, SyncResultReceiver) parks
+                            // until timeout — Diagnostics #22/23
+                            // autofill lag. Empty result, no
+                            // identity value.
+                            answerReceivers(args);
                             return emptyValue(method.getReturnType());
                         }
                         Patch132Marker.mark("Patch136UnknownMethod", "REAL",
@@ -575,6 +583,20 @@ public abstract class ClassInvocationStub implements InvocationHandler, IInjectH
                 || name.startsWith("subscribe")
                 || name.contains("LocationUpdates")
                 || name.contains("Callback");
+    }
+
+    private static void answerReceivers(Object[] args) {
+        if (args == null) {
+            return;
+        }
+        for (Object arg : args) {
+            if (arg instanceof android.os.ResultReceiver) {
+                try {
+                    ((android.os.ResultReceiver) arg).send(0, null);
+                } catch (Throwable ignored) {
+                }
+            }
+        }
     }
 
     /** Patch 137 step 3: getter-shaped method name. */

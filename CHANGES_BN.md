@@ -4755,3 +4755,6 @@ Host package cache; symlink verdict cache 10s bounded, key includes user+package
 
 ## Patch 157 — autofill lag fix (Diagnostics #22)
 addServiceClient lifecycle delegate; blocked SyncResultReceiver stalled main thread ~5s per text focus.
+
+## Patch 158 — receiver answer on block (Diagnostics #23)
+Blocked unknown method answers any ResultReceiver arg empty; caller never parks to timeout.
