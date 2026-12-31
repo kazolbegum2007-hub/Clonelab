@@ -856,15 +856,11 @@ public abstract class ClassInvocationStub implements InvocationHandler, IInjectH
                 {"IPackageManagerProxy", "getPermissionInfo"},
                 {"IConnectivityManagerProxy", "getAllNetworks"},
                 {"IConnectivityManagerProxy", "getActiveNetwork"},
-                {"IConnectivityManagerProxy", "isActiveNetworkMetered"},
-                {"IWifiManagerProxy", "isWifiEnabled"},
-                {"IWifiManagerProxy", "getWifiState"},
                 {"IDisplayManagerProxy", "getDisplayIds"},
                 // Patch 165: pure functional state, no identity
                 // value; fail-closed 0.0 froze animations in
                 // clones (diagnostics: getCurrentAnimatorScale
                 // unknown-getter blocked).
-                {"IWindowManagerProxy", "getCurrentAnimatorScale"},
                 // Patch 166: functional state with no identity
                 // value, diagnostics-proven unknown-getter
                 // blocked in clones. hasNavigationBar is layout
@@ -874,10 +870,8 @@ public abstract class ClassInvocationStub implements InvocationHandler, IInjectH
                 // runs, so it answers the clone's own delegate;
                 // getVibratorIds is hardware presence only;
                 // getProfileType answers the primary user type.
-                {"IWindowManagerProxy", "hasNavigationBar"},
                 {"INotificationManagerProxy",
                         "getNotificationDelegate"},
-                {"IVibratorServiceProxy", "getVibratorIds"},
                 {"IUserManagerProxy", "getProfileType"},
                 // Patch 167: rotation is live functional state,
                 // not a profile value and not identity.
@@ -887,7 +881,6 @@ public abstract class ClassInvocationStub implements InvocationHandler, IInjectH
                 // (status/nav bar, keyboard); an empty InsetsState
                 // breaks layout and keyboard handling. Functional
                 // delegate, not a profile value.
-                {"IWindowManagerProxy", "getWindowInsets"},
                 // Patch 172 (diagnostics __11 full names):
                 // functional state, no identity value.
                 {"IActivityManagerProxy", "getTaskForActivity"},
@@ -897,8 +890,6 @@ public abstract class ClassInvocationStub implements InvocationHandler, IInjectH
                 {"IAccessibilityManagerProxy", "getFocusColor"},
                 {"IAccessibilityManagerProxy",
                         "getFocusStrokeWidth"},
-                {"IAccessibilityManagerProxy",
-                        "getRecommendedTimeoutMillis"},
                 {"IActivityManagerProxy", "getActivityClientController"},
                 {"IActivityTaskManagerProxy", "getActivityClientController"},
         };
@@ -973,6 +964,10 @@ public abstract class ClassInvocationStub implements InvocationHandler, IInjectH
                         "registerCallbackWithEventMask"},
                 {"ContentServiceStub",
                         "unregisterContentObserver"},
+                // Patch 173 (diagnostics __12): bookkeeping.
+                {"IActivityTaskManagerProxy",
+                        "reportAssistContextExtras"},
+                {"IAutofillManagerProxy", "updateSession"},
         };
         for (String[] e : lifecycle) {
             LIFECYCLE_DELEGATES.add(e[0] + "." + e[1]);

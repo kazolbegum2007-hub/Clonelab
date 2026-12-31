@@ -88,6 +88,89 @@ public class IWindowManagerProxy extends BinderInvocationStub {
         }
     }
 
+    // Patch 174: profile-default functional values instead of
+    // host state. Every profile phone is a modern gesture-nav
+    // device with a navigation bar, and the profile animator
+    // scale is the platform default 1.0 (host developer-option
+    // scale no longer leaks or freezes clone animations).
+    @ProxyMethod("hasNavigationBar")
+    public static class HasNavigationBar extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            return Boolean.TRUE;
+        }
+    }
+
+    @ProxyMethod("getCurrentAnimatorScale")
+    public static class GetCurrentAnimatorScale extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            return Float.valueOf(1.0f);
+        }
+    }
+
+    // Patch 175: profile insets. Delegate the real
+    // InsetsState (live keyboard/visibility state stays
+    // correct), then rewrite only the status-bar and
+    // navigation-bar source frames to the profile density's
+    // platform heights (status 24dp, gesture nav 16dp), so
+    // bar heights follow the profile phone, not the host.
+    // Best-effort reflection on hidden InsetsState internals;
+    // any failure returns the delegated state unchanged.
+    @ProxyMethod("getWindowInsets")
+    public static class GetWindowInsets extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            Object state = method.invoke(who, args);
+            try {
+                Integer dpi = VirtualUserSettings
+                        .effectiveScreenDensityDpi();
+                if (state == null || dpi == null || dpi <= 0) {
+                    return state;
+                }
+                int statusPx = Math.round(24f * dpi / 160f);
+                int navPx = Math.round(16f * dpi / 160f);
+                java.lang.reflect.Field sourcesField = state
+                        .getClass().getDeclaredField("mSources");
+                sourcesField.setAccessible(true);
+                Object sources = sourcesField.get(state);
+                if (!(sources instanceof android.util.SparseArray)) {
+                    return state;
+                }
+                android.util.SparseArray<?> array =
+                        (android.util.SparseArray<?>) sources;
+                for (int i = 0; i < array.size(); i++) {
+                    Object source = array.valueAt(i);
+                    if (source == null) {
+                        continue;
+                    }
+                    java.lang.reflect.Field typeField = source
+                            .getClass().getDeclaredField("mType");
+                    typeField.setAccessible(true);
+                    int type = typeField.getInt(source);
+                    java.lang.reflect.Field frameField = source
+                            .getClass().getDeclaredField("mFrame");
+                    frameField.setAccessible(true);
+                    Object frameObj = frameField.get(source);
+                    if (!(frameObj instanceof android.graphics.Rect)) {
+                        continue;
+                    }
+                    android.graphics.Rect frame =
+                            (android.graphics.Rect) frameObj;
+                    // ITYPE_STATUS_BAR=1, ITYPE_NAVIGATION_BAR=2
+                    if (type == 1 && frame.height() > 0) {
+                        frame.bottom = frame.top + statusPx;
+                    } else if (type == 2 && frame.height() > 0) {
+                        frame.top = frame.bottom - navPx;
+                    }
+                }
+            } catch (Throwable ignored) {
+                // Delegated state stands.
+            }
+            return state;
+        }
+    }
+
     @ProxyMethod("openSession")
     public static class OpenSession extends MethodHook {
         @Override

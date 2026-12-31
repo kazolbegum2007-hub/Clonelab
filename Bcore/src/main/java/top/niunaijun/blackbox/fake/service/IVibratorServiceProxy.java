@@ -9,6 +9,8 @@ import black.android.os.BRIVibratorManagerServiceStub;
 import black.android.os.BRServiceManager;
 import black.com.android.internal.os.BRIVibratorServiceStub;
 import top.niunaijun.blackbox.fake.hook.BinderInvocationStub;
+import top.niunaijun.blackbox.fake.hook.MethodHook;
+import top.niunaijun.blackbox.fake.hook.ProxyMethod;
 import top.niunaijun.blackbox.utils.MethodParameterUtils;
 import top.niunaijun.blackbox.utils.compat.BuildCompat;
 
@@ -46,6 +48,16 @@ public class IVibratorServiceProxy extends BinderInvocationStub {
     @Override
     public boolean isBadEnv() {
         return false;
+    }
+
+    // Patch 174: every profile phone has one vibrator (id 0);
+    // host vibrator count no longer leaks.
+    @ProxyMethod("getVibratorIds")
+    public static class GetVibratorIds extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            return new int[]{0};
+        }
     }
 
     @Override

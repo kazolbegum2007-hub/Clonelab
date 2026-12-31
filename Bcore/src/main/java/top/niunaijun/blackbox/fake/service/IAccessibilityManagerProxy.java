@@ -12,6 +12,7 @@ import top.niunaijun.blackbox.core.system.user.BUserHandle;
 import top.niunaijun.blackbox.fake.hook.BinderInvocationStub;
 import top.niunaijun.blackbox.fake.hook.MethodHook;
 import top.niunaijun.blackbox.fake.hook.Patch126Marker;
+import top.niunaijun.blackbox.fake.hook.ProxyMethod;
 import top.niunaijun.blackbox.fake.hook.ProxyMethods;
 
 import java.util.ArrayList;
@@ -43,6 +44,21 @@ public class IAccessibilityManagerProxy extends BinderInvocationStub {
     @Override
     public boolean isBadEnv() {
         return false;
+    }
+
+    // Patch 174: profile accessibility default is no extra
+    // interactive timeout, so the caller's original timeout
+    // stands; host accessibility settings no longer leak.
+    @ProxyMethod("getRecommendedTimeoutMillis")
+    public static class GetRecommendedTimeoutMillis extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            if (args != null && args.length > 0
+                    && args[0] instanceof Integer) {
+                return args[0];
+            }
+            return Integer.valueOf(0);
+        }
     }
 
     // Patch 126 item 1.34: enabled and installed service

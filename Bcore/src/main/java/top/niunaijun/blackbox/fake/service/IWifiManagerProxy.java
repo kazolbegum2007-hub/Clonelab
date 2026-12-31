@@ -363,6 +363,25 @@ public class IWifiManagerProxy extends BinderInvocationStub {
         return ip.substring(0, lastDot + 1) + "1";
     }
 
+    // Patch 176: profile Wi-Fi is on and connected (profile
+    // WifiInfo/LinkProperties say so); host Wi-Fi switch state
+    // no longer contradicts the profile or leaks.
+    @ProxyMethod("isWifiEnabled")
+    public static class IsWifiEnabled extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            return Boolean.TRUE;
+        }
+    }
+
+    @ProxyMethod("getWifiState")
+    public static class GetWifiState extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            return Integer.valueOf(3); // WIFI_STATE_ENABLED
+        }
+    }
+
     @ProxyMethod("getConnectionInfo")
     public static class GetConnectionInfo extends MethodHook {
         /*

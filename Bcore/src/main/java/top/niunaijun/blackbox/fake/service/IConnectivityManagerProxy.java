@@ -67,6 +67,18 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
         return false;
     }
 
+    // Patch 176: the profile network is Wi-Fi (profile local
+    // IP/gateway/LinkProperties), so the active network is
+    // unmetered in profile terms; host metered state no
+    // longer leaks. Live reachability is untouched.
+    @ProxyMethod("isActiveNetworkMetered")
+    public static class IsActiveNetworkMetered extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            return Boolean.FALSE;
+        }
+    }
+
     /**
      * The gateway of a profile IP: same subnet, last octet 1
      * (e.g. 192.168.1.100 -&gt; 192.168.1.1). This is the one shared
