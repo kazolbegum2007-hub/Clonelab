@@ -1294,6 +1294,18 @@ public class IOCore {
      * both redirectPath spellings; ruleMap null = the
      * installed redirect map.
      */
+    private static final ThreadLocal<Boolean> sInternalResolve =
+            new ThreadLocal<Boolean>();
+
+    private static boolean isOwnMaps(String canonical) {
+        return canonical.equals("/proc/self/maps")
+                || canonical.equals("/proc/thread-self/maps")
+                || canonical.matches(
+                        "/proc/[0-9]+/maps")
+                || canonical.matches(
+                        "/proc/self/task/[0-9]+/maps");
+    }
+
     private String redirectCanonical(String path,
             Map<String, String> ruleMap) {
         String ownPkg = ownPackage();
@@ -1396,7 +1408,12 @@ public class IOCore {
         // Patch 163 step 3c: /proc, /sys and *.prop are
         // default-deny. Only exact fake redirect rules
         // above pass; every other spelling sinks.
+        // /proc/self/maps stays real: Pine initialize
+        // fopens it and aborts on null FILE* (Diagnostics
+        // #29 SIGABRT). Declared residual.
         if (ownPkg != null
+                && !isOwnMaps(canonical)
+                && !Boolean.TRUE.equals(sInternalResolve.get())
                 && (canonical.equals("/proc")
                         || canonical.startsWith("/proc/")
                         || canonical.equals("/sys")
@@ -1442,8 +1459,13 @@ public class IOCore {
         try {
             String link = dirfd == -100 ? "/proc/self/cwd"
                     : "/proc/self/fd/" + dirfd;
-            String canonical = new File(link)
-                    .getCanonicalPath();
+            String canonical;
+            try {
+                sInternalResolve.set(Boolean.TRUE);
+                canonical = new File(link).getCanonicalPath();
+            } finally {
+                sInternalResolve.set(Boolean.FALSE);
+            }
             if (canonical != null && canonical.startsWith("/")
                     && !canonical.endsWith(" (deleted)")) {
                 base = canonical;

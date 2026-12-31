@@ -414,7 +414,15 @@ public abstract class ClassInvocationStub implements InvocationHandler, IInjectH
                         // evidence: publishContentProviders,
                         // fixupAppDir, reportStart, serviceDone).
                         // Patch 162: teardown prefixes block too.
-                        if (!isFunctionalGetter(getClass().getSimpleName(), method.getName())
+                        boolean excludedLifecycle =
+                                "IActivityClientProxy".equals(
+                                        getClass().getSimpleName())
+                                || "IWindowSessionProxy".equals(
+                                        getClass().getSimpleName())
+                                || "IJobServiceProxy".equals(
+                                        getClass().getSimpleName());
+                        if (!excludedLifecycle
+                                && !isFunctionalGetter(getClass().getSimpleName(), method.getName())
                                 && !isLifecycleDelegate(getClass().getSimpleName(), method.getName())) {
                             Patch132Marker.mark(
                                     "Patch148UnknownMethodBlocked",
@@ -476,7 +484,14 @@ public abstract class ClassInvocationStub implements InvocationHandler, IInjectH
                 // (HCallback/IActivityClient/IWindowSession/
                 // IJobService) keep the real-call fallback.
                 if (guestProcess
-                        && (isGetterLike(method.getName())
+                        && ((isGetterLike(method.getName())
+                                && !isFunctionalGetter(
+                                        getClass().getSimpleName(),
+                                        method.getName())
+                                && !"checkPermission".equals(
+                                        method.getName())
+                                && !"checkUidPermission".equals(
+                                        method.getName()))
                         || isIdentityMethod(getClass().getSimpleName(), method.getName())
                         || (isIdentityProxy(getClass().getSimpleName())
                                 && !isFunctionalGetter(getClass().getSimpleName(), method.getName())
@@ -784,6 +799,11 @@ public abstract class ClassInvocationStub implements InvocationHandler, IInjectH
                 {"IDisplayManagerProxy", "releaseVirtualDisplay"},
                 {"IActivityManagerProxy", "revokeUriPermission"},
                 {"IActivityManagerProxy", "revokeUriPermissionAsUser"},
+                {"IStorageManagerProxy", "fixupAppDir"},
+                {"IPackageManagerProxy", "checkPermission"},
+                {"IPackageManagerProxy", "checkUidPermission"},
+                {"IPermissionManagerProxy", "checkPermission"},
+                {"IPermissionManagerProxy", "checkUidPermission"},
         };
         for (String[] e : lifecycle) {
             LIFECYCLE_DELEGATES.add(e[0] + "." + e[1]);

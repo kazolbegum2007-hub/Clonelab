@@ -249,11 +249,6 @@ public class IActivityManagerProxy extends ClassInvocationStub {
                     args[1] = BlackBoxCore.getHostPkg();
                 }
 
-                if (ContentProviderStub.isSensitiveAuthority((String) auth)) {
-                    Patch126Marker.mark("SensitiveProvider.blocked",
-                            "EMPTY", auth + " getContentProvider denied");
-                    return null;
-                }
                 if (ContentProviderStub.isIdentityAuthority((String) auth)) {
                     // Patch136 audit fix: GAID/OAID/GSF provider
                     // never acquired, host pass-through included;
@@ -375,11 +370,8 @@ public class IActivityManagerProxy extends ClassInvocationStub {
             if (auth == null) {
                 return method.invoke(who, args);
             }
-            if (ContentProviderStub.isSensitiveAuthority(auth)) {
-                Patch126Marker.mark("SensitiveProvider.blocked",
-                        "EMPTY", auth + " getContentProviderExternal denied");
-                return null;
-            }
+                // Patch163: sensitive provider acquire passes;
+                // stub guard serves empty, null crashed callers.
             if (ContentProviderStub.isIdentityAuthority(auth)) {
                 Patch126Marker.mark("GaidPaths.blocked", "EMPTY",
                         auth + " getContentProviderExternal denied");

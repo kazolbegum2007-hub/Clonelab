@@ -455,8 +455,6 @@ public final class Patch132Gate {
                 if (HookHealth.STATUS_FAILED.equals(status)) {
                     if (CRITICAL.contains(e.getKey())
                             || CRITICAL_IF_PRESENT.contains(e.getKey())
-                            || e.getKey().startsWith("fake.DataPath.")
-                            || e.getKey().startsWith("fake.FileSpace.")
                             || e.getKey().startsWith("proxy.")) {
                         criticalFailed.add(e.getKey());
                     } else {
@@ -546,9 +544,11 @@ public final class Patch132Gate {
                 // recreates the renderer on next use).
                 boolean renderer = false;
                 try {
-                    // Patch 163: WebView main process too.
                     renderer = AppSystemEnv.isWebViewPackage(
-                            packageName);
+                            packageName)
+                            && processName != null
+                            && !processName.equals(packageName)
+                            && HookHealth.isSuppressed();
                 } catch (Throwable ignored) {
                 }
                 if (renderer) {
