@@ -451,9 +451,9 @@ public class IOCore {
         // getStackTrace() through Pine-hooked frames aborted
         // ART (WalkStack CHECK, SIGABRT in CloneLab-LiveTr
         // thread, diagnostics __17 21:58).
-        String threadName = Thread.currentThread().getName();
-        if (threadName != null
-                && threadName.startsWith("CloneLab-")) {
+        String ownThreadName = Thread.currentThread().getName();
+        if (ownThreadName != null
+                && ownThreadName.startsWith("CloneLab-")) {
             return true;
         }
         try {
@@ -515,7 +515,7 @@ public class IOCore {
             // No non-framework caller at all: only the
             // SharedPreferencesImpl background load thread
             // (host profile prefs) is exempt.
-            String threadName = Thread.currentThread().getName();
+            String ownThreadName = Thread.currentThread().getName();
             return threadName != null && threadName.startsWith(
                     "SharedPreferencesImpl-load");
         } catch (Throwable ignored) {
