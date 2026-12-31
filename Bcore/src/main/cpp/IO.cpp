@@ -1139,11 +1139,24 @@ const char *IO::redirectPath(const char *__path) {
         // are actually exercised (first 3 opens per process),
         // so unneeded ones can be closed with evidence.
         if (ownFdExe) {
-            static int exemptLogCount186 = 0;
-            if (exemptLogCount186 < 3) {
-                exemptLogCount186++;
-                ALOGE("Patch186 exempt-open %s pid=%d",
-                        canonical.c_str(), (int) getpid());
+            // Patch187: per-category sampling (186 sampled
+            // first 3 overall, all task, hiding other kinds).
+            static int exemptCounts187[6] = {0, 0, 0, 0, 0, 0};
+            int exemptKind187 = 5;
+            if (canonical == "/proc") exemptKind187 = 0;
+            else if (canonical.find("/fdinfo") != std::string::npos)
+                exemptKind187 = 1;
+            else if (canonical.find("/task") != std::string::npos)
+                exemptKind187 = 2;
+            else if (canonical.find("/fd") != std::string::npos)
+                exemptKind187 = 3;
+            else if (canonical.find("/exe") != std::string::npos)
+                exemptKind187 = 4;
+            if (exemptCounts187[exemptKind187] < 2) {
+                exemptCounts187[exemptKind187]++;
+                ALOGE("Patch187 exempt-open kind=%d %s pid=%d",
+                        exemptKind187, canonical.c_str(),
+                        (int) getpid());
             }
         }
         if (g_scopeSet
