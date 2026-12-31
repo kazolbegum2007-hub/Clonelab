@@ -240,8 +240,9 @@ public class ActivityManagerCommonProxy {
     public static class GetAppTasks extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            MethodParameterUtils.replaceFirstAppPkg(args);
-            return method.invoke(who, args);
+            // Patch 163 step 2c: real AMS tasks carry real
+            // component/recents identity; clone sees none.
+            return new java.util.ArrayList<Object>();
         }
     }
 

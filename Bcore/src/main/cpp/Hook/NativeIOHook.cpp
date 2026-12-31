@@ -3018,6 +3018,11 @@ static bool execPathUnderData(const char *path) {
 }
 
 static bool execBlocked(const char *path, char *const argv[]) {
+    // Patch 163 step 3a: guest exec fully blocked. A child
+    // process runs unhooked and reads real values; own
+    // /data helper exception removed (doubt = block).
+    (void) path; (void) argv;
+    return true;
     if (path == nullptr || path[0] == '\0') return true;
     static const char *const kBlocked[] = {
             "sh", "bash", "mksh", "ash", "dash", "zsh", "toybox",
@@ -3167,6 +3172,8 @@ int my_posix_spawnp(pid_t *pid, const char *path,
 // classified. Identity words / sensitive paths block; a plain
 // own-helper invocation under /data/ without them may run.
 static bool shellCommandBlocked(const char *cmd) {
+    (void) cmd;
+    return true;
     if (cmd == nullptr || cmd[0] == '\0') return true;
     if (execArgSensitive(cmd)) return true;
     // Only an absolute /data/ helper with no shell chaining.

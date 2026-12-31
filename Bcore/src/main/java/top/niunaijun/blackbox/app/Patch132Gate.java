@@ -454,7 +454,10 @@ public final class Patch132Gate {
                 String reason = tab >= 0 ? value.substring(tab + 1) : "";
                 if (HookHealth.STATUS_FAILED.equals(status)) {
                     if (CRITICAL.contains(e.getKey())
-                            || CRITICAL_IF_PRESENT.contains(e.getKey())) {
+                            || CRITICAL_IF_PRESENT.contains(e.getKey())
+                            || e.getKey().startsWith("fake.DataPath.")
+                            || e.getKey().startsWith("fake.FileSpace.")
+                            || e.getKey().startsWith("proxy.")) {
                         criticalFailed.add(e.getKey());
                     } else {
                         warningFailed.add(e.getKey());
@@ -469,19 +472,10 @@ public final class Patch132Gate {
                     // (the thing does not exist on this Android,
                     // so nothing real can be served through it)
                     // may pass.
-                    if (("native.NativeIOHook.install".equals(e.getKey())
-                            || "native.NativePropertyHook.install"
-                                    .equals(e.getKey()))
-                            && reason.contains(
-                                    "disabled for this app")) {
-                        // Patch 137 step 4: the user's explicit
-                        // per-app libc-disable is a warning,
-                        // never a block.
-                        warningFailed.add(e.getKey()
-                                + "(SKIPPED user libc-disable)");
-                    } else {
-                        criticalFailed.add(e.getKey() + "(SKIPPED)");
-                    }
+                    // Patch 163 step 4: libc-disable blocks.
+                    // Without native hooks real values are
+                    // served; doubt = block, not warning.
+                    criticalFailed.add(e.getKey() + "(SKIPPED)");
                 } else if (HookHealth.STATUS_SKIPPED.equals(status)
                         && CRITICAL_IF_PRESENT.contains(e.getKey())
                         && !isAbsentInGuest(reason)) {
@@ -506,6 +500,14 @@ public final class Patch132Gate {
             // Patch 146 audit: no identity salt seeded means
             // derived values cannot be proven unique to this
             // profile — block before guest code runs.
+            if ((eligible || secondaryGuest)
+                    && !VirtualUserSettings.isProfileLoaded()) {
+                criticalFailed.add("profile-not-loaded");
+            }
+            if ((eligible || secondaryGuest)
+                    && !VirtualUserSettings.isIdentityReady()) {
+                criticalFailed.add("identity-not-ready");
+            }
             if ((eligible || secondaryGuest)
                     && (VirtualUserSettings.getIdentitySalt() == null
                             || VirtualUserSettings.getIdentitySalt()
@@ -544,11 +546,9 @@ public final class Patch132Gate {
                 // recreates the renderer on next use).
                 boolean renderer = false;
                 try {
+                    // Patch 163: WebView main process too.
                     renderer = AppSystemEnv.isWebViewPackage(
-                            packageName)
-                            && processName != null
-                            && !processName.equals(packageName)
-                            && HookHealth.isSuppressed();
+                            packageName);
                 } catch (Throwable ignored) {
                 }
                 if (renderer) {
@@ -711,9 +711,10 @@ public final class Patch132Gate {
                         value == null ? null : String.valueOf(value),
                         props[i][1]);
             }
-        } catch (Throwable ignored) {
-            // Reflection path unavailable: fakeSystemProperties
-            // status above is the verdict for that hook.
+        } catch (Throwable e) {
+            // Patch 163: unverifiable = block.
+            criticalFailed.add("verify:SystemProperties:"
+                    + e.getClass().getSimpleName());
         }
     }
 

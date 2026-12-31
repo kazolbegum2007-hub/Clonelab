@@ -98,6 +98,20 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
 
     @Override
     public ApplicationInfo getApplicationInfo(String packageName, int flags, int userId) {
+        // Patch 163 step 1b: guest caller is bound to its own
+        // user and never gets the real host record from the
+        // server (pre-bind/Chromium host answers are served
+        // in the guest proxy from the real PM, not here).
+        userId = top.niunaijun.blackbox.core.system
+                .BProcessManagerService.get()
+                .effectiveCallerUserId(userId);
+        if (userId < 0 && userId != BUserHandle.USER_XPOSED) return null;
+        if (Objects.equals(packageName, BlackBoxCore.getHostPkg())
+                && !top.niunaijun.blackbox.core.system
+                        .BProcessManagerService.get()
+                        .isTrustedCaller()) {
+            return null;
+        }
         if (!sUserManager.exists(userId)) return null;
         if (Objects.equals(packageName, BlackBoxCore.getHostPkg())) {
             try {
@@ -150,6 +164,9 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
 
     @Override
     public ResolveInfo resolveService(Intent intent, int flags, String resolvedType, int userId) {
+        // Patch 163 step 1d: guest bound to own user.
+        userId = BProcessManagerService.get().effectiveCallerUserIdStrict(userId);
+        if (userId < 0) { return null; }
         if (!sUserManager.exists(userId)) return null;
         List<ResolveInfo> query = queryIntentServicesInternal(
                 intent, resolvedType, flags, userId);
@@ -207,6 +224,9 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
 
     @Override
     public ResolveInfo resolveActivity(Intent intent, int flags, String resolvedType, int userId) {
+        // Patch 163 step 1d: guest bound to own user.
+        userId = BProcessManagerService.get().effectiveCallerUserIdStrict(userId);
+        if (userId < 0) { return null; }
         if (!sUserManager.exists(userId)) return null;
         List<ResolveInfo> resolves = queryIntentActivities(intent, resolvedType, flags, userId);
         return chooseBestActivity(intent, resolvedType, flags, resolves);
@@ -214,12 +234,18 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
 
     @Override
     public ProviderInfo resolveContentProvider(String authority, int flags, int userId) {
+        // Patch 163 step 1d: guest bound to own user.
+        userId = BProcessManagerService.get().effectiveCallerUserIdStrict(userId);
+        if (userId < 0) { return null; }
         if (!sUserManager.exists(userId)) return null;
         return mComponentResolver.queryProvider(authority, flags, userId);
     }
 
     @Override
     public ResolveInfo resolveIntent(Intent intent, String resolvedType, int flags, int userId) {
+        // Patch 163 step 1d: guest bound to own user.
+        userId = BProcessManagerService.get().effectiveCallerUserIdStrict(userId);
+        if (userId < 0) { return null; }
         if (!sUserManager.exists(userId)) return null;
         List<ResolveInfo> resolves = queryIntentActivities(intent, resolvedType, flags, userId);
         return chooseBestActivity(intent, resolvedType, flags, resolves);
@@ -282,6 +308,8 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
     @Override
     public List<ResolveInfo> queryIntentServices(
             Intent intent, int flags, int userId) {
+        userId = BProcessManagerService.get().effectiveCallerUserIdStrict(userId);
+        if (userId < 0) { return Collections.emptyList(); }
         // Patch 125: a null intent is no services, not a crash
         // in resolveTypeIfNeeded. The internal path already
         // guards null and its result is normalised to a list.
@@ -311,6 +339,20 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
 
     @Override
     public PackageInfo getPackageInfo(String packageName, int flags, int userId) {
+        // Patch 163 step 1b: guest caller is bound to its own
+        // user and never gets the real host record from the
+        // server (pre-bind/Chromium host answers are served
+        // in the guest proxy from the real PM, not here).
+        userId = top.niunaijun.blackbox.core.system
+                .BProcessManagerService.get()
+                .effectiveCallerUserId(userId);
+        if (userId < 0 && userId != BUserHandle.USER_XPOSED) return null;
+        if (Objects.equals(packageName, BlackBoxCore.getHostPkg())
+                && !top.niunaijun.blackbox.core.system
+                        .BProcessManagerService.get()
+                        .isTrustedCaller()) {
+            return null;
+        }
         if (!sUserManager.exists(userId)) return null;
         if (Objects.equals(packageName, BlackBoxCore.getHostPkg())) {
             try {
@@ -336,6 +378,9 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
 
     @Override
     public ServiceInfo getServiceInfo(ComponentName component, int flags, int userId) {
+        // Patch 163 step 1d: guest bound to own user.
+        userId = BProcessManagerService.get().effectiveCallerUserIdStrict(userId);
+        if (userId < 0) { return null; }
         if (!sUserManager.exists(userId)) return null;
         synchronized (mPackages) {
             BPackage.Service s = mComponentResolver.getService(component);
@@ -351,6 +396,9 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
 
     @Override
     public ActivityInfo getReceiverInfo(ComponentName component, int flags, int userId) {
+        // Patch 163 step 1d: guest bound to own user.
+        userId = BProcessManagerService.get().effectiveCallerUserIdStrict(userId);
+        if (userId < 0) { return null; }
         if (!sUserManager.exists(userId)) return null;
         synchronized (mPackages) {
             BPackage.Activity a = mComponentResolver.getReceiver(component);
@@ -366,6 +414,9 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
 
     @Override
     public ActivityInfo getActivityInfo(ComponentName component, int flags, int userId) {
+        // Patch 163 step 1d: guest bound to own user.
+        userId = BProcessManagerService.get().effectiveCallerUserIdStrict(userId);
+        if (userId < 0) { return null; }
         if (!sUserManager.exists(userId)) return null;
         synchronized (mPackages) {
             BPackage.Activity a = mComponentResolver.getActivity(component);
@@ -382,6 +433,9 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
 
     @Override
     public ProviderInfo getProviderInfo(ComponentName component, int flags, int userId) {
+        // Patch 163 step 1d: guest bound to own user.
+        userId = BProcessManagerService.get().effectiveCallerUserIdStrict(userId);
+        if (userId < 0) { return null; }
         if (!sUserManager.exists(userId)) return null;
         synchronized (mPackages) {
             BPackage.Provider p = mComponentResolver.getProvider(component);
@@ -397,11 +451,19 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
 
     @Override
     public List<ApplicationInfo> getInstalledApplications(int flags, int userId) {
+        userId = top.niunaijun.blackbox.core.system
+                .BProcessManagerService.get()
+                .effectiveCallerUserId(userId);
+        if (userId < 0 && userId != BUserHandle.USER_XPOSED) return Collections.emptyList();
         return getInstalledApplicationsListInternal(flags, userId, Binder.getCallingUid());
     }
 
     @Override
     public List<PackageInfo> getInstalledPackages(int flags, int userId) {
+        userId = top.niunaijun.blackbox.core.system
+                .BProcessManagerService.get()
+                .effectiveCallerUserId(userId);
+        if (userId < 0 && userId != BUserHandle.USER_XPOSED) return Collections.emptyList();
         final int callingUid = Binder.getCallingUid();
 //        if (getInstantAppPackageName(callingUid) != null) {
 //            return ParceledListSlice.emptyList();
@@ -476,6 +538,9 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
 
     @Override
     public List<ResolveInfo> queryIntentActivities(Intent intent, int flags, String resolvedType, int userId) throws RemoteException {
+        // Patch 163 step 1d: guest bound to own user.
+        userId = BProcessManagerService.get().effectiveCallerUserIdStrict(userId);
+        if (userId < 0) { return Collections.emptyList(); }
         if (!sUserManager.exists(userId)) return Collections.emptyList();
         // Patch 125: null intent is an empty answer, never a crash.
         if (intent == null) return Collections.emptyList();
@@ -540,6 +605,9 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
 
     @Override
     public List<ResolveInfo> queryBroadcastReceivers(Intent intent, int flags, String resolvedType, int userId) throws RemoteException {
+        // Patch 163 step 1d: guest bound to own user.
+        userId = BProcessManagerService.get().effectiveCallerUserIdStrict(userId);
+        if (userId < 0) { return Collections.emptyList(); }
         if (!sUserManager.exists(userId)) return Collections.emptyList();
 
         ComponentName comp = intent.getComponent();
@@ -580,6 +648,9 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
 
     @Override
     public List<ProviderInfo> queryContentProviders(String processName, int uid, int flags, int userId) throws RemoteException {
+        // Patch 163 step 1d: guest bound to own user.
+        userId = BProcessManagerService.get().effectiveCallerUserIdStrict(userId);
+        if (userId < 0) { return Collections.emptyList(); }
         if (!sUserManager.exists(userId)) return Collections.emptyList();
 
         List<ProviderInfo> providers = new ArrayList<>();
@@ -600,6 +671,8 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
     public List<ResolveInfo> queryIntentContentProviders(
             Intent intent, int flags, String resolvedType, int userId)
             throws RemoteException {
+        userId = BProcessManagerService.get().effectiveCallerUserIdStrict(userId);
+        if (userId < 0) { return Collections.emptyList(); }
         if (!sUserManager.exists(userId) || intent == null) {
             return Collections.emptyList();
         }
@@ -639,6 +712,13 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
 
     @Override
     public InstallResult installPackageAsUser(String file, InstallOption option, int userId) {
+        // Patch 163 step 1c: management/destructive server
+        // methods are host-only; a guest binder holder must
+        // not install/uninstall/clear/stop/delete for any
+        // user, including itself, through the server.
+        if (!BProcessManagerService.get().isTrustedCaller()) {
+            return new InstallResult().installError("not permitted for guest caller");
+        }
         synchronized (mInstallLock) {
             // Patch 90: USER_ALL (-1) is not a real user — expand it to
             // every real virtual user (getUsers() filters id >= 0).
@@ -672,6 +752,13 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
 
     @Override
     public void uninstallPackageAsUser(String packageName, int userId) throws RemoteException {
+        // Patch 163 step 1c: management/destructive server
+        // methods are host-only; a guest binder holder must
+        // not install/uninstall/clear/stop/delete for any
+        // user, including itself, through the server.
+        if (!BProcessManagerService.get().isTrustedCaller()) {
+            return;
+        }
         synchronized (mInstallLock) {
             synchronized (mPackages) {
                 BPackageSettings ps = mPackages.get(packageName);
@@ -704,6 +791,13 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
 
     @Override
     public void uninstallPackage(String packageName) {
+        // Patch 163 step 1c: management/destructive server
+        // methods are host-only; a guest binder holder must
+        // not install/uninstall/clear/stop/delete for any
+        // user, including itself, through the server.
+        if (!BProcessManagerService.get().isTrustedCaller()) {
+            return;
+        }
         synchronized (mInstallLock) {
             synchronized (mPackages) {
                 BPackageSettings ps = mPackages.get(packageName);
@@ -735,6 +829,13 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
 
     @Override
     public void clearPackage(String packageName, int userId) {
+        // Patch 163 step 1c: management/destructive server
+        // methods are host-only; a guest binder holder must
+        // not install/uninstall/clear/stop/delete for any
+        // user, including itself, through the server.
+        if (!BProcessManagerService.get().isTrustedCaller()) {
+            return;
+        }
         if (!isInstalled(packageName, userId)) {
             return;
         }
@@ -756,6 +857,13 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
 
     @Override
     public void stopPackage(String packageName, int userId) {
+        // Patch 163 step 1c: management/destructive server
+        // methods are host-only; a guest binder holder must
+        // not install/uninstall/clear/stop/delete for any
+        // user, including itself, through the server.
+        if (!BProcessManagerService.get().isTrustedCaller()) {
+            return;
+        }
         BProcessManagerService.get().killPackageAsUser(packageName, userId);
     }
 
@@ -764,18 +872,35 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
     // BProcessManagerService.killAllByUserId.
     @Override
     public int stopAllPackagesAsUser(int userId) {
+        // Patch 163 step 1c: management/destructive server
+        // methods are host-only; a guest binder holder must
+        // not install/uninstall/clear/stop/delete for any
+        // user, including itself, through the server.
+        if (!BProcessManagerService.get().isTrustedCaller()) {
+            return 0;
+        }
         return BProcessManagerService.get().killAllByUserId(userId);
     }
 
     // Patch136 gap4: stop verification for the profile wipe.
     @Override
     public int countRunningPackagesAsUser(int userId) {
+        userId = BProcessManagerService.get()
+                .effectiveCallerUserId(userId);
+        if (userId < 0) return 0;
         return BProcessManagerService.get()
                 .countRunningPackagesByUserId(userId);
     }
 
     @Override
     public void deleteUser(int userId) throws RemoteException {
+        // Patch 163 step 1c: management/destructive server
+        // methods are host-only; a guest binder holder must
+        // not install/uninstall/clear/stop/delete for any
+        // user, including itself, through the server.
+        if (!BProcessManagerService.get().isTrustedCaller()) {
+            return;
+        }
         synchronized (mPackages) {
             for (BPackageSettings ps : mPackages.values()) {
                 uninstallPackageAsUser(ps.pkg.packageName, userId);
@@ -785,6 +910,9 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
 
     @Override
     public boolean isInstalled(String packageName, int userId) {
+        userId = BProcessManagerService.get()
+                .effectiveCallerUserId(userId);
+        if (userId < 0 && userId != BUserHandle.USER_XPOSED) return false;
         if (!sUserManager.exists(userId)) return false;
         synchronized (mPackages) {
             BPackageSettings ps = mPackages.get(packageName);
@@ -796,6 +924,10 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
 
     @Override
     public List<InstalledPackage> getInstalledPackagesAsUser(int userId) {
+        userId = top.niunaijun.blackbox.core.system
+                .BProcessManagerService.get()
+                .effectiveCallerUserId(userId);
+        if (userId < 0 && userId != BUserHandle.USER_XPOSED) return Collections.emptyList();
         if (!sUserManager.exists(userId)) return Collections.emptyList();
         synchronized (mPackages) {
             List<InstalledPackage> installedPackages = new ArrayList<>();
@@ -814,6 +946,9 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
 
     @Override
     public String[] getPackagesForUid(int uid, int userId) throws RemoteException {
+        // Patch 163 step 1d: guest bound to own user.
+        userId = BProcessManagerService.get().effectiveCallerUserIdStrict(userId);
+        if (userId < 0) { return new String[0]; }
         if (!sUserManager.exists(userId)) return new String[]{};
         synchronized (mPackages) {
             List<String> packages = new ArrayList<>();

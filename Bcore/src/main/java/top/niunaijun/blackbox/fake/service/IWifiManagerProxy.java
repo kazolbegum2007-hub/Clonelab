@@ -723,24 +723,6 @@ public class IWifiManagerProxy extends BinderInvocationStub {
             // above used to reach the dispatcher, which runs the REAL
             // call and leaks the real local IP / gateway / DNS.
             try {
-                // Patch 94: the real DHCP reply's DNS servers — read
-                // ONLY dns1/dns2 (network config, not identity; the
-                // system resolver already uses them). The real IP /
-                // gateway / server address are never used and never
-                // returned. If the real call fails, dns1/dns2 stay the
-                // gateway (the old behaviour).
-                int realDns1 = 0;
-                int realDns2 = 0;
-                try {
-                    Object realResult = method.invoke(who, args);
-                    if (realResult instanceof DhcpInfo) {
-                        DhcpInfo realDhcp = (DhcpInfo) realResult;
-                        realDns1 = realDhcp.dns1;
-                        realDns2 = realDhcp.dns2;
-                    }
-                } catch (Throwable ignored) {
-                    // Real DHCP unreadable — gateway-only DNS stands.
-                }
                 String ip = VirtualUserSettings.effectiveLocalIp(VirtualUserSettings.getLocalIp());
                 String gateway = gatewayOf(ip);
                 int gatewayInt = GetConnectionInfo.ip2Int(gateway);
@@ -748,24 +730,11 @@ public class IWifiManagerProxy extends BinderInvocationStub {
                 dhcp.ipAddress = GetConnectionInfo.ip2Int(ip);
                 dhcp.gateway = gatewayInt;
                 dhcp.netmask = GetConnectionInfo.ip2Int("255.255.255.0");
-                // Patch 111 item 5: DNS order aligned with
-                // LinkProperties (Patch 94 rule): the REAL DNS
-                // servers first (they are the ones proven to work —
-                // a fake gateway DNS broke Chromium/WebView,
-                // Diagnostics #30), the profile gateway appended
-                // after them. DhcpInfo has only two slots, so:
-                // dns1 = real primary (else real secondary, else
-                // gateway), dns2 = gateway when a real server took
-                // dns1, else gateway again. Real DNS is NEVER
-                // removed when it exists.
-                int realPrimary = realDns1 != 0 ? realDns1 : realDns2;
-                if (realPrimary != 0 && realPrimary != gatewayInt) {
-                    dhcp.dns1 = realPrimary;
-                    dhcp.dns2 = gatewayInt;
-                } else {
-                    dhcp.dns1 = gatewayInt;
-                    dhcp.dns2 = gatewayInt;
-                }
+                // Patch 163 step 2b: public resolver first,
+                // profile gateway second; real DNS never
+                // served (real DHCP not even read).
+                dhcp.dns1 = GetConnectionInfo.ip2Int("8.8.8.8");
+                dhcp.dns2 = gatewayInt;
                 dhcp.serverAddress = gatewayInt;
                 dhcp.leaseDuration = 86400;
                 return dhcp;
@@ -777,7 +746,7 @@ public class IWifiManagerProxy extends BinderInvocationStub {
                     dhcp.ipAddress = GetConnectionInfo.ip2Int(VirtualUserSettings.DEFAULT_FAKE_IP);
                     dhcp.gateway = GetConnectionInfo.ip2Int(gateway);
                     dhcp.netmask = GetConnectionInfo.ip2Int("255.255.255.0");
-                    dhcp.dns1 = GetConnectionInfo.ip2Int(gateway);
+                    dhcp.dns1 = GetConnectionInfo.ip2Int("8.8.8.8");
                     dhcp.dns2 = GetConnectionInfo.ip2Int(gateway);
                     dhcp.serverAddress = GetConnectionInfo.ip2Int(gateway);
                     dhcp.leaseDuration = 86400;

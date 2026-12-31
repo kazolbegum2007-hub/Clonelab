@@ -64,6 +64,12 @@ public class BXposedManagerService extends IBXposedManagerService.Stub implement
 
     @Override
     public void setXPEnable(boolean enable) {
+        // Patch 163 step 1c: Xposed management is host-only;
+        // a guest must not enable/disable modules, change
+        // scope, or kill clones through the server binder.
+        if (!BProcessManagerService.get().isTrustedCaller()) {
+            return;
+        }
         synchronized (mLock) {
             mXposedConfig.enable = enable;
             saveModuleStateLw();
@@ -82,6 +88,12 @@ public class BXposedManagerService extends IBXposedManagerService.Stub implement
 
     @Override
     public void setModuleEnable(String packageName, boolean enable) {
+        // Patch 163 step 1c: Xposed management is host-only;
+        // a guest must not enable/disable modules, change
+        // scope, or kill clones through the server binder.
+        if (!BProcessManagerService.get().isTrustedCaller()) {
+            return;
+        }
         synchronized (mLock) {
             if (!mPms.isInstalled(packageName, BUserHandle.USER_XPOSED)) {
                 return;
@@ -114,11 +126,23 @@ public class BXposedManagerService extends IBXposedManagerService.Stub implement
 
     @Override
     public void killAllProcesses() {
+        // Patch 163 step 1c: Xposed management is host-only;
+        // a guest must not enable/disable modules, change
+        // scope, or kill clones through the server binder.
+        if (!BProcessManagerService.get().isTrustedCaller()) {
+            return;
+        }
         BProcessManagerService.get().killAllProcesses();
     }
 
     @Override
     public void killPackageAsUser(String packageName, int userId) {
+        // Patch 163 step 1c: Xposed management is host-only;
+        // a guest must not enable/disable modules, change
+        // scope, or kill clones through the server binder.
+        if (!BProcessManagerService.get().isTrustedCaller()) {
+            return;
+        }
         BProcessManagerService.get().killPackageAsUser(packageName, userId);
     }
 
@@ -194,6 +218,12 @@ public class BXposedManagerService extends IBXposedManagerService.Stub implement
 
     @Override
     public void setModuleScope(String modulePkg, int userId, String clonePkg, boolean scoped) {
+        // Patch 163 step 1c: Xposed management is host-only;
+        // a guest must not enable/disable modules, change
+        // scope, or kill clones through the server binder.
+        if (!BProcessManagerService.get().isTrustedCaller()) {
+            return;
+        }
         if (modulePkg == null || clonePkg == null) {
             return;
         }
@@ -230,6 +260,12 @@ public class BXposedManagerService extends IBXposedManagerService.Stub implement
 
     @Override
     public void setModuleScopeAllClones(String modulePkg, int userId, boolean scoped) {
+        // Patch 163 step 1c: Xposed management is host-only;
+        // a guest must not enable/disable modules, change
+        // scope, or kill clones through the server binder.
+        if (!BProcessManagerService.get().isTrustedCaller()) {
+            return;
+        }
         if (modulePkg == null) {
             return;
         }

@@ -11,6 +11,7 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.util.HashMap;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Executor;
@@ -66,6 +67,11 @@ public class BLocationManagerService extends IBLocationManagerService.Stub imple
     }
 
     public int getPattern(int userId, String pkg) {
+        userId = top.niunaijun.blackbox.core.system.BProcessManagerService.get().effectiveCallerUserIdStrict(userId);
+        if (userId < 0) { return 0; }
+        { top.niunaijun.blackbox.core.system.ProcessRecord _r =
+                top.niunaijun.blackbox.core.system.BProcessManagerService.get().callingGuestRecord();
+          if (_r != null) pkg = _r.getPackageName(); }
         synchronized (mLocationConfigs) {
             BLocationConfig config = getOrCreateConfig(userId, pkg);
             return config.pattern;
@@ -74,6 +80,7 @@ public class BLocationManagerService extends IBLocationManagerService.Stub imple
 
     @Override
     public void setPattern(int userId, String pkg, int pattern) {
+        if (!top.niunaijun.blackbox.core.system.BProcessManagerService.get().isTrustedCaller()) { return; }
         synchronized (mLocationConfigs) {
             getOrCreateConfig(userId, pkg).pattern = pattern;
             save();
@@ -82,6 +89,7 @@ public class BLocationManagerService extends IBLocationManagerService.Stub imple
 
     @Override
     public void setCell(int userId, String pkg, BCell cell) {
+        if (!top.niunaijun.blackbox.core.system.BProcessManagerService.get().isTrustedCaller()) { return; }
         synchronized (mLocationConfigs) {
             getOrCreateConfig(userId, pkg).cell = cell;
             save();
@@ -90,6 +98,7 @@ public class BLocationManagerService extends IBLocationManagerService.Stub imple
 
     @Override
     public void setAllCell(int userId, String pkg, List<BCell> cells) {
+        if (!top.niunaijun.blackbox.core.system.BProcessManagerService.get().isTrustedCaller()) { return; }
         synchronized (mLocationConfigs) {
             getOrCreateConfig(userId, pkg).allCell = cells;
             save();
@@ -98,6 +107,7 @@ public class BLocationManagerService extends IBLocationManagerService.Stub imple
 
     @Override
     public void setNeighboringCell(int userId, String pkg, List<BCell> cells) {
+        if (!top.niunaijun.blackbox.core.system.BProcessManagerService.get().isTrustedCaller()) { return; }
         synchronized (mLocationConfigs) {
             getOrCreateConfig(userId, pkg).allCell = cells;
             save();
@@ -106,6 +116,11 @@ public class BLocationManagerService extends IBLocationManagerService.Stub imple
 
     @Override
     public List<BCell> getNeighboringCell(int userId, String pkg) {
+        userId = top.niunaijun.blackbox.core.system.BProcessManagerService.get().effectiveCallerUserIdStrict(userId);
+        if (userId < 0) { return Collections.emptyList(); }
+        { top.niunaijun.blackbox.core.system.ProcessRecord _r =
+                top.niunaijun.blackbox.core.system.BProcessManagerService.get().callingGuestRecord();
+          if (_r != null) pkg = _r.getPackageName(); }
         synchronized (mLocationConfigs) {
             return getOrCreateConfig(userId, pkg).allCell;
         }
@@ -113,6 +128,7 @@ public class BLocationManagerService extends IBLocationManagerService.Stub imple
 
     @Override
     public void setGlobalCell(BCell cell) {
+        if (!top.niunaijun.blackbox.core.system.BProcessManagerService.get().isTrustedCaller()) { return; }
         synchronized (mGlobalConfig) {
             mGlobalConfig.cell = cell;
             save();
@@ -121,6 +137,7 @@ public class BLocationManagerService extends IBLocationManagerService.Stub imple
 
     @Override
     public void setGlobalAllCell(List<BCell> cells) {
+        if (!top.niunaijun.blackbox.core.system.BProcessManagerService.get().isTrustedCaller()) { return; }
         synchronized (mGlobalConfig) {
             mGlobalConfig.allCell = cells;
             save();
@@ -129,6 +146,7 @@ public class BLocationManagerService extends IBLocationManagerService.Stub imple
 
     @Override
     public void setGlobalNeighboringCell(List<BCell> cells) {
+        if (!top.niunaijun.blackbox.core.system.BProcessManagerService.get().isTrustedCaller()) { return; }
         synchronized (mGlobalConfig) {
             mGlobalConfig.neighboringCellInfo = cells;
             save();
@@ -137,6 +155,7 @@ public class BLocationManagerService extends IBLocationManagerService.Stub imple
 
     @Override
     public List<BCell> getGlobalNeighboringCell() {
+        if (!top.niunaijun.blackbox.core.system.BProcessManagerService.get().isTrustedCaller()) { return Collections.emptyList(); }
         synchronized (mGlobalConfig) {
             return mGlobalConfig.neighboringCellInfo;
         }
@@ -144,6 +163,11 @@ public class BLocationManagerService extends IBLocationManagerService.Stub imple
 
     @Override
     public BCell getCell(int userId, String pkg) {
+        userId = top.niunaijun.blackbox.core.system.BProcessManagerService.get().effectiveCallerUserIdStrict(userId);
+        if (userId < 0) { return null; }
+        { top.niunaijun.blackbox.core.system.ProcessRecord _r =
+                top.niunaijun.blackbox.core.system.BProcessManagerService.get().callingGuestRecord();
+          if (_r != null) pkg = _r.getPackageName(); }
         BLocationConfig config = getOrCreateConfig(userId, pkg);
         switch (config.pattern) {
             case BLocationManager.OWN_MODE:
@@ -158,6 +182,11 @@ public class BLocationManagerService extends IBLocationManagerService.Stub imple
 
     @Override
     public List<BCell> getAllCell(int userId, String pkg) {
+        userId = top.niunaijun.blackbox.core.system.BProcessManagerService.get().effectiveCallerUserIdStrict(userId);
+        if (userId < 0) { return Collections.emptyList(); }
+        { top.niunaijun.blackbox.core.system.ProcessRecord _r =
+                top.niunaijun.blackbox.core.system.BProcessManagerService.get().callingGuestRecord();
+          if (_r != null) pkg = _r.getPackageName(); }
         BLocationConfig config = getOrCreateConfig(userId, pkg);
         switch (config.pattern) {
             case BLocationManager.OWN_MODE:
@@ -172,6 +201,7 @@ public class BLocationManagerService extends IBLocationManagerService.Stub imple
 
     @Override
     public void setLocation(int userId, String pkg, BLocation location) {
+        if (!top.niunaijun.blackbox.core.system.BProcessManagerService.get().isTrustedCaller()) { return; }
         synchronized (mLocationConfigs) {
             getOrCreateConfig(userId, pkg).location = location;
             save();
@@ -180,6 +210,11 @@ public class BLocationManagerService extends IBLocationManagerService.Stub imple
 
     @Override
     public BLocation getLocation(int userId, String pkg) {
+        userId = top.niunaijun.blackbox.core.system.BProcessManagerService.get().effectiveCallerUserIdStrict(userId);
+        if (userId < 0) { return null; }
+        { top.niunaijun.blackbox.core.system.ProcessRecord _r =
+                top.niunaijun.blackbox.core.system.BProcessManagerService.get().callingGuestRecord();
+          if (_r != null) pkg = _r.getPackageName(); }
         BLocationConfig config = getOrCreateConfig(userId, pkg);
         switch (config.pattern) {
             case BLocationManager.OWN_MODE:
@@ -196,11 +231,17 @@ public class BLocationManagerService extends IBLocationManagerService.Stub imple
     // AIDL comment. Never creates a location, only reports one.
     @Override
     public BLocation getStoredLocation(int userId, String pkg) {
+        userId = top.niunaijun.blackbox.core.system.BProcessManagerService.get().effectiveCallerUserIdStrict(userId);
+        if (userId < 0) { return null; }
+        { top.niunaijun.blackbox.core.system.ProcessRecord _r =
+                top.niunaijun.blackbox.core.system.BProcessManagerService.get().callingGuestRecord();
+          if (_r != null) pkg = _r.getPackageName(); }
         return getOrCreateConfig(userId, pkg).location;
     }
 
     @Override
     public void setGlobalLocation(BLocation location) {
+        if (!top.niunaijun.blackbox.core.system.BProcessManagerService.get().isTrustedCaller()) { return; }
         synchronized (mGlobalConfig) {
             mGlobalConfig.location = location;
             save();
@@ -209,6 +250,7 @@ public class BLocationManagerService extends IBLocationManagerService.Stub imple
 
     @Override
     public BLocation getGlobalLocation() {
+        if (!top.niunaijun.blackbox.core.system.BProcessManagerService.get().isTrustedCaller()) { return null; }
         synchronized (mGlobalConfig) {
             return mGlobalConfig.location;
         }
@@ -216,6 +258,11 @@ public class BLocationManagerService extends IBLocationManagerService.Stub imple
 
     @Override
     public void requestLocationUpdates(IBinder listener, String packageName, int userId) throws RemoteException {
+        userId = top.niunaijun.blackbox.core.system.BProcessManagerService.get().effectiveCallerUserIdStrict(userId);
+        if (userId < 0) { return; }
+        { top.niunaijun.blackbox.core.system.ProcessRecord _r =
+                top.niunaijun.blackbox.core.system.BProcessManagerService.get().callingGuestRecord();
+          if (_r != null) packageName = _r.getPackageName(); }
         if (listener == null || !listener.pingBinder()) {
             return;
         }

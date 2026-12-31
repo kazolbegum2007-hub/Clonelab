@@ -1,5 +1,10 @@
 package top.niunaijun.blackbox.fake.hook;
 
+import android.os.Binder;
+import android.os.IBinder;
+import android.os.IInterface;
+import android.os.Parcel;
+import android.os.RemoteException;
 import android.text.TextUtils;
 
 import java.lang.reflect.InvocationHandler;
@@ -31,6 +36,10 @@ public abstract class ClassInvocationStub implements InvocationHandler, IInjectH
     private Object mBase;
     private Object mProxyInvocation;
     private boolean onlyProxy;
+    // Patch 163 step 1: cached guest-safe binder handed out by
+    // asBinder() in the guest process instead of the real
+    // service binder (see guestSafeBinderOrReal).
+    private volatile IBinder mGuestSafeBinder;
 
     protected abstract Object getWho();
 
@@ -145,6 +154,129 @@ public abstract class ClassInvocationStub implements InvocationHandler, IInjectH
         mMethodHookMap.put(name, methodHook);
     }
 
+    // Patch 163 step 1 (leak audit 1.1): asBinder() on a guest
+    // proxy used to fall through classification (Object/
+    // IInterface/IBinder declaring classes were exempt) and
+    // return the REAL service binder. Guest code could then
+    // raw-transact() every method, bypassing all hooks, and
+    // the real value would already be out before any log.
+    // Rule from the user: if a real value could go out, block
+    // BEFORE it goes. So in the guest process asBinder()
+    // returns a wrapper binder whose queryLocalInterface()
+    // hands back this sanitized proxy (Stub.asInterface keeps
+    // working through invoke()) and whose transact() refuses.
+    // The :black server and host main process are trusted and
+    // depend on real answers (Patch 161/162 lesson), so they
+    // keep the real binder. One internal exception:
+    // BActivityThread.acquireContentProviderClient must return
+    // a transactable binder to the server for a guest-hosted
+    // provider; a ThreadLocal token around that single line
+    // (no guest code inside the window) keeps the real
+    // binder there only.
+    protected boolean isGuestProcessForBinder() {
+        try {
+            // Patch 163 audit B2: mProcessType is null until
+            // init sets it, and isBlackProcess() then returns
+            // false -- "unknown" must not mean trusted. Guest
+            // unless positively main or server.
+            top.niunaijun.blackbox.BlackBoxCore core =
+                    top.niunaijun.blackbox.BlackBoxCore.get();
+            return !(core.isMainProcess()
+                    || core.isServerProcess());
+        } catch (Throwable t) {
+            // Cannot tell: fail closed, treat as guest.
+            return true;
+        }
+    }
+
+    // Patch 163 audit B1: the internal provider-acquire
+    // exception is a ThreadLocal token set by
+    // BActivityThread around the single asBinder() line it
+    // must return transactable to the server. No guest code
+    // runs inside that window. (A stack scan was too broad:
+    // bindApplication/provider onCreate run guest code under
+    // the acquireContentProviderClient frame.)
+    private static final ThreadLocal<Boolean>
+            sRealBinderToken = new ThreadLocal<>();
+
+    public static void allowRealBinderOnce() {
+        sRealBinderToken.set(Boolean.TRUE);
+    }
+
+    public static void clearRealBinderToken() {
+        sRealBinderToken.remove();
+    }
+
+
+
+    protected Object guestSafeBinderOrReal(Object proxy,
+            Method method, Object[] args) throws Throwable {
+        if (!isGuestProcessForBinder()
+                || Boolean.TRUE.equals(sRealBinderToken.get())) {
+            return method.invoke(mBase, args);
+        }
+        Patch132Marker.mark("Patch163AsBinderBlocked", "FAKE",
+                getClass().getSimpleName() + ".asBinder");
+        if (this instanceof IBinder) {
+            // BinderInvocationStub already is the wrapper in
+            // ServiceManager.sCache: queryLocalInterface
+            // returns the proxy, transact refuses, dump is
+            // blocked. Handing out `this` is safe.
+            return this;
+        }
+        if (mGuestSafeBinder == null) {
+          synchronized (this) {
+            if (mGuestSafeBinder == null) {
+            final Object proxyRef = proxy;
+            String descriptor = null;
+            try {
+                if (mBase instanceof IInterface) {
+                    IBinder real = ((IInterface) mBase).asBinder();
+                    if (real != null) {
+                        // Interface name only; the guest already
+                        // holds the proxy implementing it.
+                        descriptor = real.getInterfaceDescriptor();
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+            final String descriptorRef = descriptor;
+            mGuestSafeBinder = new Binder() {
+                @Override
+                public IInterface queryLocalInterface(
+                        String requestedDescriptor) {
+                    if (descriptorRef != null
+                            && requestedDescriptor != null
+                            && !descriptorRef.equals(
+                                    requestedDescriptor)) {
+                        return null;
+                    }
+                    return proxyRef instanceof IInterface
+                            ? (IInterface) proxyRef : null;
+                }
+
+                @Override
+                public String getInterfaceDescriptor() {
+                    return descriptorRef;
+                }
+
+                @Override
+                protected boolean onTransact(int code, Parcel data,
+                        Parcel reply, int flags)
+                        throws RemoteException {
+                    Patch132Marker.mark(
+                            "Patch163BinderTransactBlocked", "FAKE",
+                            getClass().getSimpleName()
+                                    + " code=" + code);
+                    return false;
+                }
+            };
+            }
+          }
+        }
+        return mGuestSafeBinder;
+    }
+
     @Override
     public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
         MethodHook methodHook = mMethodHookMap.get(method.getName());
@@ -166,12 +298,33 @@ public abstract class ClassInvocationStub implements InvocationHandler, IInjectH
             // synchronizeTasks wipe all virtual tasks). Guest
             // behaviour is unchanged. If the process cannot be
             // determined, fail closed (treat as guest).
-            boolean guestProcess;
-            try {
-                guestProcess = top.niunaijun.blackbox.BlackBoxCore
-                        .get().isBlackProcess();
-            } catch (Throwable t) {
-                guestProcess = true;
+            // Patch 163 audit B2: unknown process type is
+            // guest (fail closed), not trusted.
+            boolean guestProcess = isGuestProcessForBinder();
+            // Patch 163 step 1: plumbing methods are answered
+            // locally in the guest process, before any
+            // classification or hook. asBinder must never hand
+            // out the real binder (raw transact bypass);
+            // toString/equals/hashCode must not reach the real
+            // object (its toString can carry real state).
+            if (guestProcess) {
+                String plumbing = method.getName();
+                if ("asBinder".equals(plumbing)) {
+                    return guestSafeBinderOrReal(proxy, method, args);
+                }
+                if ("toString".equals(plumbing)
+                        && (args == null || args.length == 0)) {
+                    return "CloneLabProxy{"
+                            + getClass().getSimpleName() + "}";
+                }
+                if ("hashCode".equals(plumbing)
+                        && (args == null || args.length == 0)) {
+                    return System.identityHashCode(proxy);
+                }
+                if ("equals".equals(plumbing) && args != null
+                        && args.length == 1) {
+                    return proxy == args[0];
+                }
             }
             if (methodHook == null || !methodHook.isEnable()) {
                 // Patch 132: an identity getter with no hook
@@ -223,8 +376,18 @@ public abstract class ClassInvocationStub implements InvocationHandler, IInjectH
                 // unknown getter (getRecentTasks) was emptied
                 // and synchronizeTasks wiped the virtual tasks;
                 // the trusted server delegates unknowns too.
+                // Patch 163 step 5: excluded lifecycle proxies
+                // also fail closed on unknown getters; known
+                // bind/window hooks are unaffected (methodHook
+                // present path above).
                 if (guestProcess
-                        && isIdentityProxy(getClass().getSimpleName())) {
+                        && (isIdentityProxy(getClass().getSimpleName())
+                                || "IActivityClientProxy".equals(
+                                        getClass().getSimpleName())
+                                || "IWindowSessionProxy".equals(
+                                        getClass().getSimpleName())
+                                || "IJobServiceProxy".equals(
+                                        getClass().getSimpleName()))) {
                     Class<?> declaring = method.getDeclaringClass();
                     String declaringName = declaring == null
                             ? "" : declaring.getName();
@@ -232,7 +395,7 @@ public abstract class ClassInvocationStub implements InvocationHandler, IInjectH
                             && !"android.os.IInterface".equals(declaringName)
                             && !"android.os.IBinder".equals(declaringName)) {
                         if (isGetterLike(method.getName())
-                                && !isFunctionalGetter(method.getName())) {
+                                && !isFunctionalGetter(getClass().getSimpleName(), method.getName())) {
                             Patch132Marker.mark(
                                     "Patch137UnknownGetterFailClosed",
                                     "FAKE",
@@ -251,8 +414,8 @@ public abstract class ClassInvocationStub implements InvocationHandler, IInjectH
                         // evidence: publishContentProviders,
                         // fixupAppDir, reportStart, serviceDone).
                         // Patch 162: teardown prefixes block too.
-                        if (!isFunctionalGetter(method.getName())
-                                && !isLifecycleDelegate(method.getName())) {
+                        if (!isFunctionalGetter(getClass().getSimpleName(), method.getName())
+                                && !isLifecycleDelegate(getClass().getSimpleName(), method.getName())) {
                             Patch132Marker.mark(
                                     "Patch148UnknownMethodBlocked",
                                     "FAKE",
@@ -313,10 +476,11 @@ public abstract class ClassInvocationStub implements InvocationHandler, IInjectH
                 // (HCallback/IActivityClient/IWindowSession/
                 // IJobService) keep the real-call fallback.
                 if (guestProcess
-                        && (isIdentityMethod(getClass().getSimpleName(), method.getName())
+                        && (isGetterLike(method.getName())
+                        || isIdentityMethod(getClass().getSimpleName(), method.getName())
                         || (isIdentityProxy(getClass().getSimpleName())
-                                && !isFunctionalGetter(method.getName())
-                                && !isLifecycleDelegate(
+                                && !isFunctionalGetter(getClass().getSimpleName(), method.getName())
+                                && !isLifecycleDelegate(getClass().getSimpleName(),
                                         method.getName())))) {
                     Slog.e(TAG, "Patch132 identity hook failed for "
                             + method.getName()
@@ -561,95 +725,79 @@ public abstract class ClassInvocationStub implements InvocationHandler, IInjectH
      * profile-filtered by the Pine afterCall hook on top of
      * the real answer, so the original must run.
      */
-    private static boolean isFunctionalGetter(String name) {
-        return "hasSystemFeature".equals(name)
-                || "getSystemAvailableFeatures".equals(name)
-                || "getPermissionInfo".equals(name)
-                || "getAllNetworks".equals(name)
-                || "getActiveNetwork".equals(name)
-                || "isActiveNetworkMetered".equals(name)
-                || "isWifiEnabled".equals(name)
-                || "getWifiState".equals(name)
-                || "getDisplayIds".equals(name)
-                // Patch 155 (Diagnostics #20 black screen):
-                // framework launch plumbing, returns the
-                // activity-client controller binder, no
-                // identity. Blocking it nulls the controller
-                // and ActivityClient.getDisplayId NPEs at
-                // performLaunchActivity.
-                || "getActivityClientController".equals(name)
-                || "getSystemService".equals(name);
+    // Patch 163 step 5: delegates bound to (proxy, method).
+    // A name-only delegate let a renamed identity method on
+    // another proxy pass by matching a functional name.
+    private static final HashSet<String> FUNCTIONAL_DELEGATES =
+            new HashSet<String>();
+    private static final HashSet<String> LIFECYCLE_DELEGATES =
+            new HashSet<String>();
+    static {
+        String[][] functional = {
+                {"IPackageManagerProxy", "hasSystemFeature"},
+                {"IPackageManagerProxy", "getSystemAvailableFeatures"},
+                {"IPackageManagerProxy", "getPermissionInfo"},
+                {"IConnectivityManagerProxy", "getAllNetworks"},
+                {"IConnectivityManagerProxy", "getActiveNetwork"},
+                {"IConnectivityManagerProxy", "isActiveNetworkMetered"},
+                {"IWifiManagerProxy", "isWifiEnabled"},
+                {"IWifiManagerProxy", "getWifiState"},
+                {"IDisplayManagerProxy", "getDisplayIds"},
+                {"IActivityManagerProxy", "getActivityClientController"},
+                {"IActivityTaskManagerProxy", "getActivityClientController"},
+                {"IActivityManagerProxy", "getSystemService"},
+        };
+        for (String[] e : functional) {
+            FUNCTIONAL_DELEGATES.add(e[0] + "." + e[1]);
+        }
+        String[][] lifecycle = {
+                {"IVibratorServiceProxy", "vibrate"},
+                {"IVibratorServiceProxy", "cancelVibrate"},
+                {"IPowerManagerProxy", "acquireWakeLock"},
+                {"IFingerprintManagerProxy", "authenticate"},
+                {"IVpnManagerProxy", "prepare"},
+                {"IAppWidgetManagerProxy", "bindAppWidgetId"},
+                {"IAppWidgetManagerProxy", "bindRemoteViewsService"},
+                {"IAutofillManagerProxy", "addServiceClient"},
+                {"IAutofillManagerProxy", "finishSession"},
+                {"IAutofillManagerProxy", "cancelSession"},
+                {"IActivityManagerProxy", "handleApplicationCrash"},
+                {"IActivityManagerProxy", "serviceDoneExecuting"},
+                {"IActivityManagerProxy", "publishContentProviders"},
+                {"IActivityManagerProxy", "fixupAppDir"},
+                {"IActivityManagerProxy", "reportStart"},
+                {"IActivityManagerProxy", "serviceDone"},
+                {"IActivityManagerProxy", "checkPermission"},
+                {"IActivityManagerProxy", "checkUidPermission"},
+                {"IActivityTaskManagerProxy", "handleApplicationCrash"},
+                {"IActivityTaskManagerProxy", "serviceDoneExecuting"},
+                {"IActivityTaskManagerProxy", "publishContentProviders"},
+                {"IActivityTaskManagerProxy", "reportStart"},
+                {"IActivityTaskManagerProxy", "serviceDone"},
+                {"IConnectivityManagerProxy", "unregisterNetworkCallback"},
+                {"IConnectivityManagerProxy", "releaseNetworkRequest"},
+                {"IWifiManagerProxy", "unregisterClient"},
+                {"IWifiManagerProxy", "removeClient"},
+                {"IMediaRouterServiceProxy", "unregisterRouter2"},
+                {"IAccessibilityManagerProxy",
+                        "removeAccessibilityInteractionConnection"},
+                {"IDisplayManagerProxy", "releaseVirtualDisplay"},
+                {"IActivityManagerProxy", "revokeUriPermission"},
+                {"IActivityManagerProxy", "revokeUriPermissionAsUser"},
+        };
+        for (String[] e : lifecycle) {
+            LIFECYCLE_DELEGATES.add(e[0] + "." + e[1]);
+        }
     }
 
-    /**
-     * Patch 148: lifecycle unknowns that may delegate, exact
-     * names seen in Diagnostics. Patch 162: teardown PREFIXES
-     * (unregister/remove/stop/cancel/close/release/detach/
-     * abandon/finish) no longer delegate in the guest — an
-     * unknown teardown-shaped method could be a renamed
-     * identity method, and known teardown methods have their
-     * own hooks (unregisterReceiver, stopService,
-     * cancelNotificationWithTag, removeUpdates...). Unknown
-     * teardown now gets the fail-closed empty answer (with
-     * answerReceivers) in classification above.
-     */
-    private static boolean isLifecycleDelegate(String name) {
-        // Patch 148 audit: functional unknowns with no
-        // identity return (vibrate/wakelock/biometric/vpn
-        // prepare/appwidget bind) delegate; identity-bearing
-        // unknowns still block.
-        if ("vibrate".equals(name)
-                || "acquireWakeLock".equals(name)
-                || "authenticate".equals(name)
-                || "prepare".equals(name)
-                || "bindAppWidgetId".equals(name)
-                || "bindRemoteViewsService".equals(name)) {
-            return true;
-        }
-        // Patch 157 (Diagnostics #22 lag): autofill client
-        // registration carries a SyncResultReceiver the main
-        // thread waits on; blocking it stalls every text
-        // field focus ~5s. No identity return.
-        if ("addServiceClient".equals(name)
-                || "handleApplicationCrash".equals(name)
-                || "serviceDoneExecuting".equals(name)
-                || "publishContentProviders".equals(name)
-                || "fixupAppDir".equals(name)
-                || "reportStart".equals(name)
-                || "serviceDone".equals(name)
-                || "checkPermission".equals(name)
-                || "checkUidPermission".equals(name)) {
-            return true;
-        }
-        // Patch 162 audit: exact-name unregister counterparts
-        // whose register hook delegates to the real service
-        // (registerNetworkCallback/requestNetwork,
-        // registerClientAsUser/registerRouter2). Blocking
-        // these would strand the real registration and keep
-        // real-value delivery alive; they return no identity.
-        if ("unregisterNetworkCallback".equals(name)
-                || "unregisterClient".equals(name)
-                || "unregisterRouter2".equals(name)
-                // Same shape, re-audit: register side delegates
-                // to the real service, teardown has no hook.
-                || "removeClient".equals(name)
-                || "removeAccessibilityInteractionConnection"
-                        .equals(name)
-                || "finishSession".equals(name)
-                || "cancelSession".equals(name)
-                || "releaseVirtualDisplay".equals(name)
-                || "cancelVibrate".equals(name)
-                // Binder-level teardown names (framework
-                // unregisterNetworkCallback calls
-                // releaseNetworkRequest; grantUriPermission
-                // delegates, revoke counterpart has no hook).
-                || "releaseNetworkRequest".equals(name)
-                || "revokeUriPermission".equals(name)
-                || "revokeUriPermissionAsUser".equals(name)) {
-            return true;
-        }
-        // Patch 162: no teardown-prefix delegation (see above).
-        return false;
+    private static boolean isFunctionalGetter(String proxyClass,
+            String name) {
+        return FUNCTIONAL_DELEGATES.contains(proxyClass + "." + name);
+    }
+
+    private static boolean isLifecycleDelegate(String proxyClass,
+            String name) {
+        return LIFECYCLE_DELEGATES.contains(proxyClass + "." + name);
     }
 
     /** Patch 148 audit: callback-register shaped names; a

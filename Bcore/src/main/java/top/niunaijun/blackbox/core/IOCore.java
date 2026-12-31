@@ -1160,20 +1160,53 @@ public class IOCore {
         if (Boolean.TRUE.equals(sResolvingLink.get())) {
             return false;
         }
-        long nowMs = System.currentTimeMillis();
-        String cacheKey = userId + ":" + ownPkg + ":" + current;
-        long[] cached = sLinkVerdictCache.get(cacheKey);
-        if (cached != null && nowMs - cached[1] < 10_000L) {
-            return cached[0] != 0L;
-        }
-        boolean verdict = symlinkEscapesScopeUncached(
+        // Patch 163 step 3b: no verdict cache. A cached pass
+        // let a swapped symlink escape for 10s.
+        return symlinkEscapesScopeUncached(
                 current, ownPkg, userId);
-        if (sLinkVerdictCache.size() > 512) {
-            sLinkVerdictCache.clear();
+    }
+
+    /** Patch 163: symlink target outside scope passes only
+     * for a real library file under a system lib dir, or
+     * the clone's own /data/app dir. build.prop and every
+     * other system file sink. */
+    private static boolean isLegitLibTarget(String resolved,
+            String ownPkg) {
+        if (resolved == null) {
+            return false;
         }
-        sLinkVerdictCache.put(cacheKey,
-                new long[]{verdict ? 1L : 0L, nowMs});
-        return verdict;
+        if (ownPkg != null
+                && (resolved.equals("/data/app/" + ownPkg)
+                        || resolved.startsWith(
+                                "/data/app/" + ownPkg + "/"))) {
+            return true;
+        }
+        if (ownPkg != null
+                && resolved.startsWith(
+                        "/data/app/" + ownPkg + "-")) {
+            // Install dir hash suffix ends with ==; a
+            // sibling package com.foo-evil has no ==.
+            String rest = resolved.substring(
+                    ("/data/app/" + ownPkg + "-").length());
+            int slash = rest.indexOf('/');
+            String segment = slash < 0 ? rest
+                    : rest.substring(0, slash);
+            if (segment.endsWith("==")) {
+                return true;
+            }
+        }
+        boolean systemRoot = resolved.startsWith("/system/")
+                || resolved.startsWith("/apex/")
+                || resolved.startsWith("/vendor/")
+                || resolved.startsWith("/product/");
+        if (!systemRoot) {
+            return false;
+        }
+        boolean libDir = resolved.contains("/lib/")
+                || resolved.contains("/lib64/");
+        boolean libFile = resolved.endsWith(".so")
+                || resolved.matches(".*\\.so\\.[0-9]+");
+        return libDir && libFile;
     }
 
     private static boolean symlinkEscapesScopeUncached(
@@ -1201,13 +1234,10 @@ public class IOCore {
             // Outside blackbox roots: read-only system targets
             // are legit lib symlinks; anything else (host data,
             // another app, real storage) is an escape.
-            return !(resolved.startsWith("/system/")
-                    || resolved.startsWith("/apex/")
-                    || resolved.startsWith("/vendor/")
-                    || resolved.startsWith("/product/")
-                    || resolved.startsWith("/data/app/"));
+            return !isLegitLibTarget(resolved, ownPkg);
         } catch (Throwable ignored) {
-            return false;
+            // Doubt = block.
+            return true;
         } finally {
             sResolvingLink.set(Boolean.FALSE);
         }
@@ -1362,6 +1392,22 @@ public class IOCore {
                         "PROFILE", "prefix after normalise");
             }
             return result;
+        }
+        // Patch 163 step 3c: /proc, /sys and *.prop are
+        // default-deny. Only exact fake redirect rules
+        // above pass; every other spelling sinks.
+        if (ownPkg != null
+                && (canonical.equals("/proc")
+                        || canonical.startsWith("/proc/")
+                        || canonical.equals("/sys")
+                        || canonical.startsWith("/sys/")
+                        || canonical.endsWith(".prop"))) {
+            if (isHostCodeCaller()) {
+                return path;
+            }
+            Patch126Marker.mark("ProcSys.blocked", "EMPTY",
+                    "user=" + userId);
+            return blockedSink(ownPkg, userId);
         }
         // No rule: an alias-rewritten absolute path stands
         // (it names the same file canonically); a plain

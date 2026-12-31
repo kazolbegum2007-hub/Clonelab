@@ -59,6 +59,11 @@ public class BProcessManagerService implements ISystemService {
     // process (checked at use), so a reused slot belonging to
     // another clone is never stopped through a stale entry.
     private final Map<String, Integer> mIntentionalStopBpid = new HashMap<>();
+    // Patch 163 step 1d: bpid -> {package, process, user}
+    // tombstone so a record-less stub slot can restart only
+    // the exact clone that last occupied its slot.
+    private final Map<Integer, String[]> mSlotTombstone =
+            new HashMap<>();
 
     public static BProcessManagerService get() {
         return sBProcessManagerService;
@@ -133,6 +138,9 @@ public class BProcessManagerService implements ISystemService {
                 app = null;
             } else {
                 app.pid = getPid(BlackBoxCore.getContext(), ProxyManifest.getProcessName(app.bpid));
+                mSlotTombstone.put(app.bpid, new String[]{
+                        packageName, processName,
+                        String.valueOf(userId)});
             }
         }
         return app;
@@ -169,6 +177,19 @@ public class BProcessManagerService implements ISystemService {
             if (app == null) {
                 String stubProcessName = getProcessName(BlackBoxCore.getContext(), callingPid);
                 int bpid = parseBPid(stubProcessName);
+                // Patch 163 step 1d: record-less slot may
+                // restart only its tombstone clone, exact
+                // package/process/user, consumed once.
+                String[] tomb = bpid >= 0
+                        ? mSlotTombstone.get(bpid) : null;
+                if (tomb == null
+                        || !tomb[0].equals(packageName)
+                        || !tomb[1].equals(processName)
+                        || !tomb[2].equals(
+                                String.valueOf(userId))) {
+                    return;
+                }
+                mSlotTombstone.remove(bpid);
                 startProcessLocked(packageName, processName, userId, bpid, callingPid);
             }
         }
@@ -486,6 +507,82 @@ public class BProcessManagerService implements ISystemService {
             }
             return null;
         }
+    }
+
+    // Patch 163 step 1b (leak audit 1.1/1.3): server methods
+    // trusted their userId/packageName parameters, so a guest
+    // holding a server binder (SystemCallProvider "VM") could
+    // ask for another user/package/host record and the real
+    // value went out before any check. Caller identity now
+    // comes from Binder.getCallingPid() -> ProcessRecord.
+    // Trusted = this server process itself (local calls) or
+    // the host main process (CloneLab UI). A guest caller is
+    // bound to its own user/package; an unknown caller (no
+    // record, not host main/server) is untrusted and gets
+    // empty/denied from identity-returning methods. Doubt =
+    // block, before the value goes out.
+    public ProcessRecord callingGuestRecord() {
+        return findProcessByPid(Binder.getCallingPid());
+    }
+
+    public boolean isTrustedCaller() {
+        int callingPid = Binder.getCallingPid();
+        if (callingPid == Process.myPid()) {
+            return true;
+        }
+        if (findProcessByPid(callingPid) != null) {
+            return false;
+        }
+        // Patch 163 step 5: process-name spoof by another
+        // app (different uid) is not trusted.
+        if (Binder.getCallingUid() != Process.myUid()) {
+            return false;
+        }
+        try {
+            String processName = getProcessName(
+                    BlackBoxCore.getContext(), callingPid);
+            return BlackBoxCore.getHostPkg().equals(processName)
+                    || (BlackBoxCore.getHostPkg() + ":black")
+                            .equals(processName);
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    /** Effective userId for a server call: trusted callers
+     * keep the requested user, guest callers are forced to
+     * their own, unknown callers get -1 (deny). */
+    public int effectiveCallerUserId(int requestedUserId) {
+        if (isTrustedCaller()) {
+            return requestedUserId;
+        }
+        ProcessRecord record = callingGuestRecord();
+        if (record == null) {
+            return -1;
+        }
+        // USER_XPOSED is the shared module domain: a known
+        // guest loads module code from it during bind
+        // (BActivityThread.loadXposed ->
+        // InstalledModule.getApplication), so reading module
+        // records there is intentional sharing, not another
+        // clone's data. Unknown callers still denied above.
+        if (requestedUserId == BUserHandle.USER_XPOSED) {
+            return BUserHandle.USER_XPOSED;
+        }
+        return record.userId;
+    }
+
+    /** Strict variant without the USER_XPOSED module-domain
+     * exception, for sensitive per-user stores (accounts):
+     * a guest asking for -4 there would reach a store shared
+     * by every clone. Guest is forced to its own user,
+     * unknown denied, trusted unchanged. */
+    public int effectiveCallerUserIdStrict(int requestedUserId) {
+        if (isTrustedCaller()) {
+            return requestedUserId;
+        }
+        ProcessRecord record = callingGuestRecord();
+        return record != null ? record.userId : -1;
     }
 
     private static String getProcessName(Context context, int pid) {

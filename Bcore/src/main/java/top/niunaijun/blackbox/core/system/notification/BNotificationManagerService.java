@@ -13,6 +13,7 @@ import android.os.RemoteException;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 
@@ -74,6 +75,8 @@ public class BNotificationManagerService extends IBNotificationManagerService.St
     @Override
     @TargetApi(Build.VERSION_CODES.O)
     public NotificationChannel getNotificationChannel(String channelId, int userId) throws RemoteException {
+        userId = BProcessManagerService.get().effectiveCallerUserIdStrict(userId);
+        if (userId < 0) { return null; }
         int callingPid = getCallingPid();
         ProcessRecord processByPid = BProcessManagerService.get().findProcessByPid(callingPid);
         if (processByPid == null)
@@ -86,6 +89,11 @@ public class BNotificationManagerService extends IBNotificationManagerService.St
 
     @Override
     public List<NotificationChannel> getNotificationChannels(String packageName, int userId) throws RemoteException {
+        { ProcessRecord _r = BProcessManagerService.get()
+                .callingGuestRecord();
+          if (_r != null) packageName = _r.getPackageName(); }
+        userId = BProcessManagerService.get().effectiveCallerUserIdStrict(userId);
+        if (userId < 0) { return Collections.emptyList(); }
         NotificationRecord notificationRecord = getNotificationRecord(packageName, userId);
         synchronized (notificationRecord.mNotificationChannels) {
             return new ArrayList<>(notificationRecord.mNotificationChannels.values());
@@ -94,6 +102,11 @@ public class BNotificationManagerService extends IBNotificationManagerService.St
 
     @Override
     public List<NotificationChannelGroup> getNotificationChannelGroups(String packageName, int userId) throws RemoteException {
+        { ProcessRecord _r = BProcessManagerService.get()
+                .callingGuestRecord();
+          if (_r != null) packageName = _r.getPackageName(); }
+        userId = BProcessManagerService.get().effectiveCallerUserIdStrict(userId);
+        if (userId < 0) { return Collections.emptyList(); }
         NotificationRecord notificationRecord = getNotificationRecord(packageName, userId);
         synchronized (notificationRecord.mNotificationChannelGroups) {
             return new ArrayList<>(notificationRecord.mNotificationChannelGroups.values());
@@ -103,6 +116,8 @@ public class BNotificationManagerService extends IBNotificationManagerService.St
     @Override
     @TargetApi(Build.VERSION_CODES.O)
     public void createNotificationChannel(NotificationChannel notificationChannel, int userId) {
+        userId = BProcessManagerService.get().effectiveCallerUserIdStrict(userId);
+        if (userId < 0) { return; }
         int callingPid = getCallingPid();
         ProcessRecord processByPid = BProcessManagerService.get().findProcessByPid(callingPid);
         if (processByPid == null)
@@ -120,6 +135,8 @@ public class BNotificationManagerService extends IBNotificationManagerService.St
     @Override
     @TargetApi(Build.VERSION_CODES.O)
     public void deleteNotificationChannel(String channelId, int userId) {
+        userId = BProcessManagerService.get().effectiveCallerUserIdStrict(userId);
+        if (userId < 0) { return; }
         int callingPid = getCallingPid();
         ProcessRecord processByPid = BProcessManagerService.get().findProcessByPid(callingPid);
         if (processByPid == null)
@@ -137,6 +154,8 @@ public class BNotificationManagerService extends IBNotificationManagerService.St
     @Override
     @TargetApi(Build.VERSION_CODES.O)
     public void createNotificationChannelGroup(NotificationChannelGroup notificationChannelGroup, int userId) {
+        userId = BProcessManagerService.get().effectiveCallerUserIdStrict(userId);
+        if (userId < 0) { return; }
         int callingPid = getCallingPid();
         ProcessRecord processByPid = BProcessManagerService.get().findProcessByPid(callingPid);
         if (processByPid == null)
@@ -154,6 +173,8 @@ public class BNotificationManagerService extends IBNotificationManagerService.St
     @Override
     @TargetApi(Build.VERSION_CODES.O)
     public void deleteNotificationChannelGroup(String groupId, int userId) {
+        userId = BProcessManagerService.get().effectiveCallerUserIdStrict(userId);
+        if (userId < 0) { return; }
         int callingPid = getCallingPid();
         ProcessRecord processByPid = BProcessManagerService.get().findProcessByPid(callingPid);
         if (processByPid == null)
@@ -170,6 +191,8 @@ public class BNotificationManagerService extends IBNotificationManagerService.St
 
     @Override
     public void enqueueNotificationWithTag(int id, String tag, Notification notification, int userId) {
+        userId = BProcessManagerService.get().effectiveCallerUserIdStrict(userId);
+        if (userId < 0) { return; }
         ProcessRecord processByPid = BProcessManagerService.get().findProcessByPid(Binder.getCallingPid());
         if (processByPid == null)
             return;
@@ -197,6 +220,8 @@ public class BNotificationManagerService extends IBNotificationManagerService.St
 
     @Override
     public void cancelNotificationWithTag(int id, String tag, int userId) throws RemoteException {
+        userId = BProcessManagerService.get().effectiveCallerUserIdStrict(userId);
+        if (userId < 0) { return; }
         ProcessRecord processByPid = BProcessManagerService.get().findProcessByPid(Binder.getCallingPid());
         if (processByPid == null)
             return;
@@ -256,6 +281,11 @@ public class BNotificationManagerService extends IBNotificationManagerService.St
 
     @SuppressLint("NewApi")
     public void deletePackageNotification(String packageName, int userId) {
+        { ProcessRecord _r = BProcessManagerService.get()
+                .callingGuestRecord();
+          if (_r != null) packageName = _r.getPackageName(); }
+        userId = BProcessManagerService.get().effectiveCallerUserIdStrict(userId);
+        if (userId < 0) { return; }
         NotificationRecord notificationRecord = getNotificationRecord(packageName, userId);
         if (BuildCompat.isOreo()) {
             for (NotificationChannelGroup value : notificationRecord.mNotificationChannelGroups.values()) {
@@ -274,10 +304,14 @@ public class BNotificationManagerService extends IBNotificationManagerService.St
     }
 
     private String getBlackChannelId(String channelId, int userId) {
-        if (channelId == null || channelId.contains(CHANNEL_BLACK)) {
-            return channelId;
+        if (channelId == null) {
+            return null;
         }
-        return channelId + CHANNEL_BLACK + userId;
+        // Patch 163 step 1d audit: never trust a guest-supplied
+        // black suffix; strip it and always append the
+        // effective (own) user.
+        String base = channelId.split(CHANNEL_BLACK)[0];
+        return base + CHANNEL_BLACK + userId;
     }
 
     private String getRealChannelId(String channelId) {
@@ -288,9 +322,10 @@ public class BNotificationManagerService extends IBNotificationManagerService.St
     }
 
     private String getBlackGroupId(String groupId, int userId) {
-        if (groupId == null || groupId.contains(GROUP_BLACK))
-            return groupId;
-        return groupId + GROUP_BLACK + userId;
+        if (groupId == null)
+            return null;
+        String base = groupId.split(GROUP_BLACK)[0];
+        return base + GROUP_BLACK + userId;
     }
 
     private String getRealGroupId(String groupId) {

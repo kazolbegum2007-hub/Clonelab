@@ -50,6 +50,8 @@ public class BJobManagerService extends IBJobManagerService.Stub implements ISys
 
     @Override
     public JobInfo schedule(JobInfo info, int userId) throws RemoteException {
+        userId = top.niunaijun.blackbox.core.system.BProcessManagerService.get().effectiveCallerUserIdStrict(userId);
+        if (userId < 0) { return null; }
         // A null JobInfo (or one without a service) used to NPE here at
         // info.getService() and kill the calling clone process — WhatsApp
         // Business hit this during startup init. Return null, not the
@@ -60,6 +62,12 @@ public class BJobManagerService extends IBJobManagerService.Stub implements ISys
         if (info == null || info.getService() == null) {
             return null;
         }
+        { top.niunaijun.blackbox.core.system.ProcessRecord _r =
+                top.niunaijun.blackbox.core.system.BProcessManagerService.get().callingGuestRecord();
+          if (_r != null && !_r.getPackageName().equals(
+                  info.getService().getPackageName())) {
+              return null;
+          } }
         ComponentName componentName = info.getService();
         Intent intent = new Intent();
         intent.setComponent(componentName);
@@ -94,6 +102,11 @@ public class BJobManagerService extends IBJobManagerService.Stub implements ISys
 
     @Override
     public JobRecord queryJobRecord(String processName, int jobId, int userId) throws RemoteException {
+        { top.niunaijun.blackbox.core.system.ProcessRecord _r =
+                top.niunaijun.blackbox.core.system.BProcessManagerService.get().callingGuestRecord();
+          if (_r != null) processName = _r.processName; }
+        userId = top.niunaijun.blackbox.core.system.BProcessManagerService.get().effectiveCallerUserIdStrict(userId);
+        if (userId < 0) { return null; }
         synchronized (mJobRecords) {
             return mJobRecords.get(formatKey(userId, processName, jobId));
         }
@@ -121,6 +134,11 @@ public class BJobManagerService extends IBJobManagerService.Stub implements ISys
 
     @Override
     public void cancelAll(String processName, int userId) throws RemoteException {
+        { top.niunaijun.blackbox.core.system.ProcessRecord _r =
+                top.niunaijun.blackbox.core.system.BProcessManagerService.get().callingGuestRecord();
+          if (_r != null) processName = _r.processName; }
+        userId = top.niunaijun.blackbox.core.system.BProcessManagerService.get().effectiveCallerUserIdStrict(userId);
+        if (userId < 0) { return; }
         if (TextUtils.isEmpty(processName)) return;
         int matched = 0;
         synchronized (mJobRecords) {
@@ -142,6 +160,11 @@ public class BJobManagerService extends IBJobManagerService.Stub implements ISys
 
     @Override
     public int cancel(String processName, int jobId, int userId) throws RemoteException {
+        { top.niunaijun.blackbox.core.system.ProcessRecord _r =
+                top.niunaijun.blackbox.core.system.BProcessManagerService.get().callingGuestRecord();
+          if (_r != null) processName = _r.processName; }
+        userId = top.niunaijun.blackbox.core.system.BProcessManagerService.get().effectiveCallerUserIdStrict(userId);
+        if (userId < 0) { return 0; }
         return jobId;
     }
 

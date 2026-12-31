@@ -3272,10 +3272,9 @@ public class VirtualUserSettings {
         // so the UA agrees with the WebView package record.
         // The lang value is still derived above for the stale
         // checks that read stored UAs; it is not served.
-        String chromeVersion = sRealWebViewChromeVersion;
-        if (chromeVersion == null || chromeVersion.isEmpty()) {
-            chromeVersion = major + ".0." + build + "." + patch;
-        }
+        // Patch 163 step 7: derived only, never real
+        // WebView Chrome version.
+        String chromeVersion = major + ".0." + build + "." + patch;
         return "Mozilla/5.0 (Linux; Android " + version + "; " + fakeModel
                 + " Build/" + fakeBuildId + "; wv) AppleWebKit/537.36"
                 + " (KHTML, like Gecko) Version/4.0 Chrome/" + chromeVersion

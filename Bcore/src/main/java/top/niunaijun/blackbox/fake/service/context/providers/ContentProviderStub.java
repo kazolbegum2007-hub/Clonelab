@@ -86,7 +86,28 @@ public class ContentProviderStub extends ClassInvocationStub implements BContent
     @Override
     public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
         if ("asBinder".equals(method.getName())) {
-            return method.invoke(mBase, args);
+            // Patch 163 step 1: never hand the guest the real
+            // provider binder (raw transact bypasses every
+            // provider guard). Guest gets the wrapper binder
+            // whose queryLocalInterface returns this sanitized
+            // proxy; trusted server/main and the internal
+            // acquireContentProviderClient frame keep real.
+            return guestSafeBinderOrReal(proxy, method, args);
+        }
+        if (isGuestProcessForBinder()) {
+            String plumbing = method.getName();
+            if ("toString".equals(plumbing)
+                    && (args == null || args.length == 0)) {
+                return "CloneLabProxy{" + TAG + "}";
+            }
+            if ("hashCode".equals(plumbing)
+                    && (args == null || args.length == 0)) {
+                return System.identityHashCode(proxy);
+            }
+            if ("equals".equals(plumbing) && args != null
+                    && args.length == 1) {
+                return proxy == args[0];
+            }
         }
         // Patch 40 (Diagnostics #18 LoginActivity crash): the old code
         // only inspected args[0] for an AttributionSource, but on
@@ -112,6 +133,11 @@ public class ContentProviderStub extends ClassInvocationStub implements BContent
         // Patch136 gap2: shared-storage guard -- query
         // empty, non-query fail-safe, picker-granted exact
         // Uri only passes (see sharedStorageGuard).
+        Object sensitiveResult = sensitiveAuthorityGuard(
+                method, args, mAuthority);
+        if (sensitiveResult != SHARED_PASS) {
+            return sensitiveResult;
+        }
         Object mediaResult = sharedStorageGuard(
                 method, args, mAuthority);
         if (mediaResult != SHARED_PASS) {
@@ -822,6 +848,125 @@ public class ContentProviderStub extends ClassInvocationStub implements BContent
             return false;
         }
         return hasSystemGrant(uri, write);
+    }
+
+
+    /**
+     * Patch 163 step 2a: personal-data providers are
+     * default-deny in the clone, at acquire time and again
+     * here if a binder was somehow obtained. Contacts,
+     * call log, SMS/MMS, calendar, user dictionary,
+     * voicemail and blocked numbers answer empty; the
+     * telephony authority passes only carriers/siminfo
+     * paths (copy-filtered downstream), every other
+     * telephony path or call() is denied. Returns
+     * SHARED_PASS to proceed.
+     */
+    public static boolean isSensitiveAuthority(String authority) {
+        if (authority == null) {
+            return false;
+        }
+        String a = authority.toLowerCase(java.util.Locale.US);
+        return a.equals("contacts")
+                || a.equals("com.android.contacts")
+                || a.startsWith("com.android.contacts.")
+                || a.equals("com.android.providers.contacts")
+                || a.equals("call_log")
+                || a.equals("com.android.calllog")
+                || a.equals("sms") || a.equals("mms")
+                || a.equals("mms-sms")
+                || a.equals("com.android.calendar")
+                || a.equals("calendar")
+                || a.equals("user_dictionary")
+                || a.equals("voicemail")
+                || a.equals("com.android.voicemail")
+                || a.equals("blockednumber")
+                || a.equals("com.android.blockednumber")
+                || a.equals("com.android.providers.blockednumber");
+    }
+
+    static Object sensitiveAuthorityGuard(Method method,
+            Object[] args, String authorityHint) {
+        try {
+            if (method == null) {
+                return SHARED_PASS;
+            }
+            String op = method.getName();
+            if ("asBinder".equals(op)
+                    || "createCancellationSignal".equals(op)) {
+                return SHARED_PASS;
+            }
+            Uri uri = args == null ? null : firstUri(args);
+            String authority = uri == null ? authorityHint
+                    : uri.getAuthority();
+            boolean sensitive = isSensitiveAuthority(authority);
+            boolean telephonyBadPath = false;
+            if (!sensitive && authority != null
+                    && "telephony".equalsIgnoreCase(authority)) {
+                String path = uri == null ? null : uri.getPath();
+                boolean okPath = path != null
+                        && (path.equals("/carriers")
+                                || path.startsWith("/carriers/")
+                                || path.equals("/siminfo")
+                                || path.startsWith("/siminfo/"));
+                // Read-only: writes never reach the real
+                // TelephonyProvider.
+                boolean okOp = "query".equals(op)
+                        || "getType".equals(op)
+                        || "canonicalize".equals(op)
+                        || "uncanonicalize".equals(op);
+                telephonyBadPath = !(okPath && okOp);
+            }
+            if (!sensitive && !telephonyBadPath) {
+                return SHARED_PASS;
+            }
+            Patch126Marker.mark("SensitiveProvider.blocked",
+                    "EMPTY", authority + " " + op);
+            if ("query".equals(op)) {
+                String[] projection = null;
+                if (args != null) {
+                    for (Object arg : args) {
+                        if (arg instanceof String[]
+                                && ((String[]) arg).length > 0) {
+                            projection = (String[]) arg;
+                            break;
+                        }
+                    }
+                }
+                return new MatrixCursor(projection == null
+                        ? new String[]{"_id"} : projection);
+            }
+            if ("applyBatch".equals(op)) {
+                int count = 0;
+                if (args != null) {
+                    for (Object arg : args) {
+                        if (arg instanceof java.util.List) {
+                            count = ((java.util.List<?>) arg)
+                                    .size();
+                        }
+                    }
+                }
+                ContentProviderResult[] results =
+                        new ContentProviderResult[count];
+                for (int i = 0; i < count; i++) {
+                    results[i] = new ContentProviderResult(0);
+                }
+                return results;
+            }
+            if ("canonicalize".equals(op)
+                    || "uncanonicalize".equals(op)) {
+                return uri;
+            }
+            return safeDefault(method);
+        } catch (Throwable e) {
+            // Doubt = block for a sensitive hint.
+            if (isSensitiveAuthority(authorityHint)
+                    || "telephony".equalsIgnoreCase(
+                            authorityHint)) {
+                return safeDefault(method);
+            }
+            return SHARED_PASS;
+        }
     }
 
     /**

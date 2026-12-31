@@ -419,7 +419,7 @@ public final class Patch136GetpropExecHook {
                     }
                 }
             }
-            if (containsGetpropVariant(text.toString())
+            if (true || containsGetpropVariant(text.toString())
                     || scriptReadsSensitivePath(text.toString())
                     || text.toString().contains("/proc/")
                     || text.toString().contains("/sys/")
@@ -519,6 +519,13 @@ public final class Patch136GetpropExecHook {
 
     static Verdict classifyArgv(List<String> argv, int depth) {
         Verdict verdict = classifyArgvInner(argv, depth);
+        // Patch 163 step 3a: guest exec fully blocked except
+        // getprop profile answers (SERVE verdicts). Any PASS
+        // becomes BLOCK: a child process is unhooked.
+        if (verdict.kind == PASS) {
+            return new Verdict(BLOCK, null, null,
+                    "Patch163 guest exec blocked");
+        }
         if (verdict.kind == PASS && argv != null
                 && !argv.isEmpty()
                 && !isSafeKnownCommand(basename(argv.get(0)))

@@ -317,6 +317,10 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
      */
     @Override
     public boolean wipeUserAccounts(int userId) {
+        // Patch 163 step 1c: wiping accounts is host-only.
+        if (!top.niunaijun.blackbox.core.system.BProcessManagerService.get().isTrustedCaller()) {
+            return false;
+        }
         if (userId < 0) {
             return false;
         }
@@ -1417,6 +1421,18 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
     }
 
     public BUserAccounts getUserAccounts(int userId) {
+        // Patch 163 step 1c: choke point for every account
+        // method (getPassword/peekAuthToken/getAccounts...).
+        // Guest caller is bound to its own virtual user
+        // whatever userId it passes; unknown caller gets an
+        // empty, unstored store. Trusted unchanged. The
+        // value is blocked before it can go out.
+        userId = top.niunaijun.blackbox.core.system.BProcessManagerService.get().effectiveCallerUserIdStrict(userId);
+        if (userId < 0) {
+            BUserAccounts empty = new BUserAccounts();
+            empty.userId = -1;
+            return empty;
+        }
         synchronized (mUserAccountsMap) {
             BUserAccounts bUserAccounts = mUserAccountsMap.get(userId);
             if (bUserAccounts == null) {

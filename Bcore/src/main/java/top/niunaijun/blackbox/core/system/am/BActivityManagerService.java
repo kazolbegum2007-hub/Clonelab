@@ -56,6 +56,9 @@ public class BActivityManagerService extends IBActivityManagerService.Stub imple
 
     @Override
     public ComponentName startService(Intent intent, String resolvedType, boolean requireForeground, int userId) {
+        // Patch 163 step 1d: guest bound to own user.
+        userId = BProcessManagerService.get().effectiveCallerUserIdStrict(userId);
+        if (userId < 0) { return null; }
         UserSpace userSpace = getOrCreateSpaceLocked(userId);
         synchronized (userSpace.mActiveServices) {
             userSpace.mActiveServices.startService(intent, resolvedType, requireForeground, userId);
@@ -66,9 +69,18 @@ public class BActivityManagerService extends IBActivityManagerService.Stub imple
     @Override
     public IBinder acquireContentProviderClient(ProviderInfo providerInfo) throws RemoteException {
         int callingPid = Binder.getCallingPid();
+        // Patch 163 step 1d audit: unknown caller denied,
+        // never defaulted to user 0.
+        int callerUserId = BProcessManagerService.get()
+                .effectiveCallerUserIdStrict(
+                        BProcessManagerService.get()
+                                .getUserIdByCallingPid(callingPid));
+        if (callerUserId < 0) {
+            return null;
+        }
         ProcessRecord processRecord = BProcessManagerService.get().startProcessLocked(providerInfo.packageName,
                 providerInfo.processName,
-                BProcessManagerService.get().getUserIdByCallingPid(callingPid),
+                callerUserId,
                 -1,
                 Binder.getCallingPid());
         if (processRecord == null) {
@@ -84,6 +96,9 @@ public class BActivityManagerService extends IBActivityManagerService.Stub imple
 
     @Override
     public Intent sendBroadcast(Intent intent, String resolvedType, int userId) throws RemoteException {
+        // Patch 163 step 1d: guest bound to own user.
+        userId = BProcessManagerService.get().effectiveCallerUserIdStrict(userId);
+        if (userId < 0) { return null; }
         List<ResolveInfo> resolves = BPackageManagerService.get().queryBroadcastReceivers(intent, GET_META_DATA, resolvedType, userId);
 
         for (ResolveInfo resolve : resolves) {
@@ -106,6 +121,9 @@ public class BActivityManagerService extends IBActivityManagerService.Stub imple
 
     @Override
     public IBinder peekService(Intent intent, String resolvedType, int userId) throws RemoteException {
+        // Patch 163 step 1d: guest bound to own user.
+        userId = BProcessManagerService.get().effectiveCallerUserIdStrict(userId);
+        if (userId < 0) { return null; }
         UserSpace userSpace = getOrCreateSpaceLocked(userId);
         synchronized (userSpace.mActiveServices) {
             return userSpace.mActiveServices.peekService(intent, resolvedType, userId);
@@ -167,6 +185,16 @@ public class BActivityManagerService extends IBActivityManagerService.Stub imple
 
     @Override
     public RunningAppProcessInfo getRunningAppProcesses(String callerPackage, int userId) throws RemoteException {
+        // Patch 163 step 1b: bind to the calling guest.
+        if (!BProcessManagerService.get().isTrustedCaller()) {
+            ProcessRecord caller = BProcessManagerService.get()
+                    .callingGuestRecord();
+            if (caller == null) {
+                return new RunningAppProcessInfo();
+            }
+            callerPackage = caller.getPackageName();
+            userId = caller.userId;
+        }
         ActivityManager manager = (ActivityManager)
                 BlackBoxCore.getContext().getSystemService(Context.ACTIVITY_SERVICE);
         List<ActivityManager.RunningAppProcessInfo> runningAppProcesses = manager.getRunningAppProcesses();
@@ -202,12 +230,25 @@ public class BActivityManagerService extends IBActivityManagerService.Stub imple
 
     @Override
     public RunningServiceInfo getRunningServices(String callerPackage, int userId) throws RemoteException {
+        // Patch 163 step 1b: bind to the calling guest.
+        if (!BProcessManagerService.get().isTrustedCaller()) {
+            ProcessRecord caller = BProcessManagerService.get()
+                    .callingGuestRecord();
+            if (caller == null) {
+                return new RunningServiceInfo();
+            }
+            callerPackage = caller.getPackageName();
+            userId = caller.userId;
+        }
         UserSpace userSpace = getOrCreateSpaceLocked(userId);
         return userSpace.mActiveServices.getRunningServiceInfo(callerPackage, userId);
     }
 
     @Override
     public void scheduleBroadcastReceiver(Intent intent, PendingResultData pendingResultData, int userId) throws RemoteException {
+        // Patch 163 step 1d: guest bound to own user.
+        userId = BProcessManagerService.get().effectiveCallerUserIdStrict(userId);
+        if (userId < 0) { return; }
         List<ResolveInfo> resolves = BPackageManagerService.get().queryBroadcastReceivers(intent, GET_META_DATA, null, userId);
 
         if (resolves.isEmpty()) {
@@ -235,6 +276,9 @@ public class BActivityManagerService extends IBActivityManagerService.Stub imple
 
     @Override
     public String getCallingPackage(IBinder token, int userId) throws RemoteException {
+        // Patch 163 step 1d: guest bound to own user.
+        userId = BProcessManagerService.get().effectiveCallerUserIdStrict(userId);
+        if (userId < 0) { return null; }
         UserSpace userSpace = getOrCreateSpaceLocked(userId);
         synchronized (userSpace.mStack) {
             return userSpace.mStack.getCallingPackage(token, userId);
@@ -243,6 +287,9 @@ public class BActivityManagerService extends IBActivityManagerService.Stub imple
 
     @Override
     public ComponentName getCallingActivity(IBinder token, int userId) throws RemoteException {
+        // Patch 163 step 1d: guest bound to own user.
+        userId = BProcessManagerService.get().effectiveCallerUserIdStrict(userId);
+        if (userId < 0) { return null; }
         UserSpace userSpace = getOrCreateSpaceLocked(userId);
         synchronized (userSpace.mStack) {
             return userSpace.mStack.getCallingActivity(token, userId);
@@ -251,6 +298,8 @@ public class BActivityManagerService extends IBActivityManagerService.Stub imple
 
     @Override
     public void getIntentSender(IBinder target, String packageName, int uid, int userId) {
+        userId = BProcessManagerService.get().effectiveCallerUserIdStrict(userId);
+        if (userId < 0) { return; }
         UserSpace userSpace = getOrCreateSpaceLocked(userId);
         synchronized (userSpace.mIntentSenderRecords) {
             PendingIntentRecord record = new PendingIntentRecord();
@@ -262,6 +311,9 @@ public class BActivityManagerService extends IBActivityManagerService.Stub imple
 
     @Override
     public String getPackageForIntentSender(IBinder target, int userId) throws RemoteException {
+        // Patch 163 step 1d: guest bound to own user.
+        userId = BProcessManagerService.get().effectiveCallerUserIdStrict(userId);
+        if (userId < 0) { return null; }
         UserSpace userSpace = getOrCreateSpaceLocked(userId);
         synchronized (userSpace.mIntentSenderRecords) {
             PendingIntentRecord record = userSpace.mIntentSenderRecords.get(target);
@@ -274,6 +326,9 @@ public class BActivityManagerService extends IBActivityManagerService.Stub imple
 
     @Override
     public int getUidForIntentSender(IBinder target, int userId) throws RemoteException {
+        // Patch 163 step 1d: guest bound to own user.
+        userId = BProcessManagerService.get().effectiveCallerUserIdStrict(userId);
+        if (userId < 0) { return -1; }
         UserSpace userSpace = getOrCreateSpaceLocked(userId);
         synchronized (userSpace.mIntentSenderRecords) {
             PendingIntentRecord record = userSpace.mIntentSenderRecords.get(target);
@@ -286,6 +341,9 @@ public class BActivityManagerService extends IBActivityManagerService.Stub imple
 
     @Override
     public void onStartCommand(Intent intent, int userId) throws RemoteException {
+        // Patch 163 step 1d: guest bound to own user.
+        userId = BProcessManagerService.get().effectiveCallerUserIdStrict(userId);
+        if (userId < 0) { return; }
         UserSpace userSpace = getOrCreateSpaceLocked(userId);
         synchronized (userSpace.mActiveServices) {
             userSpace.mActiveServices.onStartCommand(intent, userId);
@@ -294,6 +352,9 @@ public class BActivityManagerService extends IBActivityManagerService.Stub imple
 
     @Override
     public UnbindRecord onServiceUnbind(Intent proxyIntent, int userId) throws RemoteException {
+        // Patch 163 step 1d: guest bound to own user.
+        userId = BProcessManagerService.get().effectiveCallerUserIdStrict(userId);
+        if (userId < 0) { return null; }
         UserSpace userSpace = getOrCreateSpaceLocked(userId);
         synchronized (userSpace.mActiveServices) {
             return userSpace.mActiveServices.onServiceUnbind(proxyIntent, userId);
@@ -302,6 +363,9 @@ public class BActivityManagerService extends IBActivityManagerService.Stub imple
 
     @Override
     public void onServiceDestroy(Intent proxyIntent, int userId) throws RemoteException {
+        // Patch 163 step 1d: guest bound to own user.
+        userId = BProcessManagerService.get().effectiveCallerUserIdStrict(userId);
+        if (userId < 0) { return; }
         UserSpace userSpace = getOrCreateSpaceLocked(userId);
         synchronized (userSpace.mActiveServices) {
             userSpace.mActiveServices.onServiceDestroy(proxyIntent, userId);
@@ -310,6 +374,9 @@ public class BActivityManagerService extends IBActivityManagerService.Stub imple
 
     @Override
     public int stopService(Intent intent, String resolvedType, int userId) {
+        // Patch 163 step 1d: guest bound to own user.
+        userId = BProcessManagerService.get().effectiveCallerUserIdStrict(userId);
+        if (userId < 0) { return 0; }
         UserSpace userSpace = getOrCreateSpaceLocked(userId);
         synchronized (userSpace.mActiveServices) {
             return userSpace.mActiveServices.stopService(intent, resolvedType, userId);
@@ -318,6 +385,9 @@ public class BActivityManagerService extends IBActivityManagerService.Stub imple
 
     @Override
     public Intent bindService(Intent service, IBinder binder, String resolvedType, int userId) throws RemoteException {
+        // Patch 163 step 1d: guest bound to own user.
+        userId = BProcessManagerService.get().effectiveCallerUserIdStrict(userId);
+        if (userId < 0) { return null; }
         UserSpace userSpace = getOrCreateSpaceLocked(userId);
         synchronized (userSpace.mActiveServices) {
             return userSpace.mActiveServices.bindService(service, binder, resolvedType, userId);
@@ -326,6 +396,9 @@ public class BActivityManagerService extends IBActivityManagerService.Stub imple
 
     @Override
     public void unbindService(IBinder binder, int userId) throws RemoteException {
+        // Patch 163 step 1d: guest bound to own user.
+        userId = BProcessManagerService.get().effectiveCallerUserIdStrict(userId);
+        if (userId < 0) { return; }
         UserSpace userSpace = getOrCreateSpaceLocked(userId);
         synchronized (userSpace.mActiveServices) {
             userSpace.mActiveServices.unbindService(binder, userId);
@@ -334,6 +407,9 @@ public class BActivityManagerService extends IBActivityManagerService.Stub imple
 
     @Override
     public void stopServiceToken(ComponentName className, IBinder token, int userId) throws RemoteException {
+        // Patch 163 step 1d: guest bound to own user.
+        userId = BProcessManagerService.get().effectiveCallerUserIdStrict(userId);
+        if (userId < 0) { return; }
         UserSpace userSpace = getOrCreateSpaceLocked(userId);
         synchronized (userSpace.mActiveServices) {
             userSpace.mActiveServices.stopServiceToken(className, token, userId);
@@ -342,6 +418,13 @@ public class BActivityManagerService extends IBActivityManagerService.Stub imple
 
     @Override
     public AppConfig initProcess(String packageName, String processName, int userId) throws RemoteException {
+        // Patch 163 step 1d audit: guest bound to own user;
+        // unknown caller cannot spawn any clone.
+        userId = BProcessManagerService.get()
+                .effectiveCallerUserIdStrict(userId);
+        if (userId < 0) {
+            return null;
+        }
         ProcessRecord processRecord = BProcessManagerService.get().startProcessLocked(packageName, processName, userId, -1, Binder.getCallingPid());
         if (processRecord == null)
             return null;
@@ -368,11 +451,31 @@ public class BActivityManagerService extends IBActivityManagerService.Stub imple
 
     @Override
     public void restartProcess(String packageName, String processName, int userId) throws RemoteException {
-        BProcessManagerService.get().restartAppProcess(packageName, processName, userId);
+        ProcessRecord caller = BProcessManagerService.get()
+                .callingGuestRecord();
+        if (caller != null) {
+            // Bound guest: own package/process/user only.
+            BProcessManagerService.get().restartAppProcess(
+                    caller.getPackageName(),
+                    caller.processName, caller.userId);
+            return;
+        }
+        if (BProcessManagerService.get().isTrustedCaller()) {
+            BProcessManagerService.get().restartAppProcess(
+                    packageName, processName, userId);
+            return;
+        }
+        // Record-less stub slot: restartAppProcess validates
+        // the slot tombstone exactly before spawning.
+        BProcessManagerService.get().restartAppProcess(
+                packageName, processName, userId);
     }
 
     @Override
     public void startActivity(Intent intent, int userId) {
+        // Patch 163 step 1d: guest bound to own user.
+        userId = BProcessManagerService.get().effectiveCallerUserIdStrict(userId);
+        if (userId < 0) { return; }
         UserSpace userSpace = getOrCreateSpaceLocked(userId);
         synchronized (userSpace.mStack) {
             userSpace.mStack.startActivityLocked(userId, intent, null, null, null, -1, -1, null);
@@ -381,6 +484,8 @@ public class BActivityManagerService extends IBActivityManagerService.Stub imple
 
     @Override
     public int startActivityAms(int userId, Intent intent, String resolvedType, IBinder resultTo, String resultWho, int requestCode, int flags, Bundle options) throws RemoteException {
+        userId = BProcessManagerService.get().effectiveCallerUserIdStrict(userId);
+        if (userId < 0) { return -1; }
         UserSpace space = getOrCreateSpaceLocked(userId);
         synchronized (space.mStack) {
             return space.mStack.startActivityLocked(userId, intent, resolvedType, resultTo, resultWho, requestCode, flags, options);
@@ -389,6 +494,8 @@ public class BActivityManagerService extends IBActivityManagerService.Stub imple
 
     @Override
     public int startActivities(int userId, Intent[] intent, String[] resolvedType, IBinder resultTo, Bundle options) throws RemoteException {
+        userId = BProcessManagerService.get().effectiveCallerUserIdStrict(userId);
+        if (userId < 0) { return -1; }
         UserSpace space = getOrCreateSpaceLocked(userId);
         synchronized (space.mStack) {
             return space.mStack.startActivitiesLocked(userId, intent, resolvedType, resultTo, options);

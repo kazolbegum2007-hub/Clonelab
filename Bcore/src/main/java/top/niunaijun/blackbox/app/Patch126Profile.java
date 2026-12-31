@@ -207,13 +207,10 @@ public final class Patch126Profile {
     }
 
     private static void restoreHostZone() {
+        // Patch 163: neutral UTC, never host zone.
         try {
-            String host = sHostTimezoneBeforeSeed != null
-                    ? sHostTimezoneBeforeSeed
-                    : (sPreLoaderNoted ? sPreLoaderTimezoneId : null);
-            if (host != null && !host.isEmpty()
-                    && !host.equals(currentZoneId())) {
-                TimeZone.setDefault(TimeZone.getTimeZone(host));
+            if (!"UTC".equals(currentZoneId())) {
+                TimeZone.setDefault(TimeZone.getTimeZone("UTC"));
             }
         } catch (Throwable ignored) {
         }
@@ -221,10 +218,9 @@ public final class Patch126Profile {
 
     private static void restoreHostLocale() {
         try {
-            if (sHostLocaleBeforeSeed != null
-                    && !sHostLocaleBeforeSeed.equals(
-                            Locale.getDefault())) {
-                Locale.setDefault(sHostLocaleBeforeSeed);
+            Locale neutral = Locale.forLanguageTag("en-US");
+            if (!neutral.equals(Locale.getDefault())) {
+                Locale.setDefault(neutral);
             }
         } catch (Throwable ignored) {
         }

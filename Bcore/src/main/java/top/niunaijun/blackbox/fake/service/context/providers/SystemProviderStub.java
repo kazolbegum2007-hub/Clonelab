@@ -68,13 +68,39 @@ public class SystemProviderStub extends ClassInvocationStub implements BContentP
     @Override
     public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
         if ("asBinder".equals(method.getName())) {
-            return method.invoke(mBase, args);
+            // Patch 163 step 1: never hand the guest the real
+            // provider binder (raw transact bypasses every
+            // provider guard). Guest gets the wrapper binder
+            // whose queryLocalInterface returns this sanitized
+            // proxy; trusted server/main and the internal
+            // acquireContentProviderClient frame keep real.
+            return guestSafeBinderOrReal(proxy, method, args);
+        }
+        if (isGuestProcessForBinder()) {
+            String plumbing = method.getName();
+            if ("toString".equals(plumbing)
+                    && (args == null || args.length == 0)) {
+                return "CloneLabProxy{" + getClass().getSimpleName() + "}";
+            }
+            if ("hashCode".equals(plumbing)
+                    && (args == null || args.length == 0)) {
+                return System.identityHashCode(proxy);
+            }
+            if ("equals".equals(plumbing) && args != null
+                    && args.length == 1) {
+                return proxy == args[0];
+            }
         }
         // Patch136 gap2: shared-storage guard (query empty,
         // non-query fail-safe, picker-granted exact Uri
         // only). This stub is the normal media path; the
         // other stub covers a media provider already in
         // mProviderMap at init.
+        Object sensitiveResult = ContentProviderStub
+                .sensitiveAuthorityGuard(method, args, mAuthority);
+        if (sensitiveResult != ContentProviderStub.SHARED_PASS) {
+            return sensitiveResult;
+        }
         Object mediaResult = ContentProviderStub
                 .sharedStorageGuard(method, args, mAuthority);
         if (mediaResult != ContentProviderStub.SHARED_PASS) {

@@ -48,6 +48,11 @@ public class BUserManagerService extends IBUserManagerService.Stub implements IS
 
     @Override
     public BUserInfo getUserInfo(int userId) {
+        // Patch 163 step 1c: guest sees only its own user.
+        userId = top.niunaijun.blackbox.core.system
+                .BProcessManagerService.get()
+                .effectiveCallerUserId(userId);
+        if (userId < 0) return null;
         synchronized (mUserLock) {
             return mUsers.get(userId);
         }
@@ -62,6 +67,14 @@ public class BUserManagerService extends IBUserManagerService.Stub implements IS
 
     @Override
     public BUserInfo createUser(int userId) throws RemoteException {
+        // Patch 163 step 1c: user management is host-only.
+        // Internal server creation (module install creating
+        // USER_XPOSED, startup) runs with trusted identity:
+        // local server call or host UI install flow.
+        if (!top.niunaijun.blackbox.core.system
+                .BProcessManagerService.get().isTrustedCaller()) {
+            return null;
+        }
         BUserInfo created;
         synchronized (mUserLock) {
             if (exists(userId)) {
@@ -118,10 +131,24 @@ public class BUserManagerService extends IBUserManagerService.Stub implements IS
 
     @Override
     public List<BUserInfo> getUsers() {
+        // Patch 163 step 1b: a guest caller sees only its own
+        // virtual user, never the full user list; unknown
+        // caller sees none. Trusted (host UI/server) unchanged.
+        top.niunaijun.blackbox.core.system.BProcessManagerService
+                processManager = top.niunaijun.blackbox.core
+                        .system.BProcessManagerService.get();
+        boolean trusted = processManager.isTrustedCaller();
+        top.niunaijun.blackbox.core.system.ProcessRecord caller =
+                trusted ? null
+                        : processManager.callingGuestRecord();
         synchronized (mUsers) {
             ArrayList<BUserInfo> bUsers = new ArrayList<>();
             for (BUserInfo value : mUsers.values()) {
-                if (value.id >= 0) {
+                if (value.id < 0) {
+                    continue;
+                }
+                if (trusted || (caller != null
+                        && value.id == caller.userId)) {
                     bUsers.add(value);
                 }
             }
@@ -137,6 +164,10 @@ public class BUserManagerService extends IBUserManagerService.Stub implements IS
 
     @Override
     public void deleteUser(int userId) throws RemoteException {
+        if (!top.niunaijun.blackbox.core.system
+                .BProcessManagerService.get().isTrustedCaller()) {
+            return;
+        }
         synchronized (mUserLock) {
             synchronized (mUsers) {
                 BPackageManagerService.get().deleteUser(userId);

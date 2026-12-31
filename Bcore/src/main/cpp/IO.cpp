@@ -813,23 +813,6 @@ static int scopeAliasDecision(std::string &current,
     for (int step = 0; step < 6; step++) {
         int verdict = blackboxScopeVerdict(current);
         if (verdict == 1) {
-            // Patch 156: bounded verdict cache (10s TTL),
-            // guarded by g_relocateMutex like the decision.
-            static std::unordered_map<std::string,
-                    std::pair<bool, long>> sLinkCache;
-            long nowSec = (long) time(nullptr);
-            std::string cacheKey = std::to_string(g_scopeUserId)
-                    + ":" + g_ownPackage + ":" + current;
-            auto cachedIt = sLinkCache.find(cacheKey);
-            if (cachedIt != sLinkCache.end()
-                    && nowSec - cachedIt->second.second < 10) {
-                if (cachedIt->second.first) {
-                    decidedOut = g_blockedSink;
-                    return 1;
-                }
-                decidedOut = current;
-                return 1;
-            }
             bool linkEscapes = false;
             // Patch 152 native mirror: symlink inside own
             // scope pointing out sinks. realpath via syscall
@@ -900,20 +883,71 @@ static int scopeAliasDecision(std::string &current,
                     std::string check =
                             canonicaliseAliasAware(resolved);
                     int rv = blackboxScopeVerdict(check);
-                    bool systemTarget =
+                    // Patch 163 step 3b: lib files only.
+                    bool systemRoot =
                             resolved.rfind("/system/", 0) == 0
                             || resolved.rfind("/apex/", 0) == 0
                             || resolved.rfind("/vendor/", 0) == 0
-                            || resolved.rfind("/product/", 0) == 0
-                            || resolved.rfind("/data/app/", 0) == 0;
+                            || resolved.rfind("/product/", 0) == 0;
+                    bool libDir =
+                            resolved.find("/lib/")
+                                    != std::string::npos
+                            || resolved.find("/lib64/")
+                                    != std::string::npos;
+                    bool libFile = false;
+                    if (resolved.size() > 3
+                            && resolved.compare(
+                                    resolved.size() - 3,
+                                    3, ".so") == 0) {
+                        libFile = true;
+                    } else {
+                        size_t soPos =
+                                resolved.rfind(".so.");
+                        if (soPos != std::string::npos
+                                && soPos + 4
+                                        < resolved.size()) {
+                            libFile = true;
+                            for (size_t k = soPos + 4;
+                                    k < resolved.size();
+                                    k++) {
+                                if (resolved[k] < '0'
+                                        || resolved[k]
+                                                > '9') {
+                                    libFile = false;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    std::string ownApp =
+                            "/data/app/" + g_ownPackage;
+                    bool ownAppTarget =
+                            resolved == ownApp
+                            || resolved.rfind(ownApp + "/", 0)
+                                    == 0;
+                    if (!ownAppTarget
+                            && resolved.rfind(ownApp + "-", 0)
+                                    == 0) {
+                        std::string rest = resolved.substr(
+                                ownApp.size() + 1);
+                        size_t slash = rest.find('/');
+                        std::string segment =
+                                slash == std::string::npos
+                                        ? rest
+                                        : rest.substr(0, slash);
+                        ownAppTarget = segment.size() > 2
+                                && segment.compare(
+                                        segment.size() - 2,
+                                        2, "==") == 0;
+                    }
+                    bool systemTarget = ownAppTarget
+                            || (systemRoot && libDir
+                                    && libFile);
                     if ((rv == 0) || (rv < 0 && !systemTarget)) {
                         linkEscapes = true;
                     }
                 }
             }
-            if (sLinkCache.size() > 512) sLinkCache.clear();
-            sLinkCache[cacheKey] =
-                    std::make_pair(linkEscapes, nowSec);
             decidedOut = linkEscapes ? g_blockedSink : current;
             return 1;
         }
@@ -1022,6 +1056,18 @@ const char *IO::redirectPath(const char *__path) {
         }
     }
     if (best == nullptr) {
+        // Patch 163 step 3c: /proc, /sys, *.prop default-deny.
+        if (g_scopeSet
+                && (canonical == "/proc"
+                        || canonical.rfind("/proc/", 0) == 0
+                        || canonical == "/sys"
+                        || canonical.rfind("/sys/", 0) == 0
+                        || (canonical.size() > 5
+                                && canonical.compare(
+                                        canonical.size() - 5,
+                                        5, ".prop") == 0))) {
+            return dupString(g_blockedSink);
+        }
         // No rule: an alias-rewritten absolute path stands;
         // a plain relative path that decided nothing keeps
         // its original spelling and cwd semantics.

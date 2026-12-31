@@ -16,6 +16,7 @@ import java.util.List;
 import top.canyie.pine.Pine;
 import top.canyie.pine.callback.MethodHook;
 import top.niunaijun.blackbox.app.HookAudit;
+import top.niunaijun.blackbox.fake.hook.Patch126Marker;
 import top.niunaijun.blackbox.app.VirtualUserSettings;
 import top.niunaijun.blackbox.utils.Slog;
 
@@ -91,6 +92,7 @@ public final class Patch111NetworkCallbackHook {
         sInstalled = true;
         hookWifiInfoGetters();
         hookLinkPropertiesGetters();
+        hookLinkPropertiesCreator();
     }
 
     // ------------------------------------------------------------------
@@ -355,26 +357,15 @@ public final class Patch111NetworkCallbackHook {
         });
         hookLinkGetter("getDnsServers", new LinkValue() {
             @Override
-            @SuppressWarnings("unchecked")
             public Object get(Object realResult) throws Throwable {
-                // Patch 94 rule, identical to LinkProperties fake:
-                // real servers first, profile gateway appended.
+                // Patch 163 step 2b: public resolvers +
+                // profile gateway; real DNS never served.
                 String ip = VirtualUserSettings.effectiveLocalIp(
                         VirtualUserSettings.getLocalIp());
                 InetAddress gateway = parseIp(gatewayOf(ip));
                 List<InetAddress> dns = new ArrayList<InetAddress>();
-                if (realResult instanceof List) {
-                    for (Object item : (List<Object>) realResult) {
-                        if (item instanceof InetAddress
-                                && !dns.contains(item)) {
-                            dns.add((InetAddress) item);
-                        }
-                    }
-                }
-                // Patch 115 (item 3): same early-DNS guard as
-                // IConnectivityManagerProxy.patch94DnsServers —
-                // no empty-holder gateway before profile load;
-                // real servers stay first (Patch 94).
+                dns.add(parseIp("8.8.8.8"));
+                dns.add(parseIp("1.1.1.1"));
                 if (VirtualUserSettings.isProfileLoaded()
                         && !dns.contains(gateway)) {
                     dns.add(gateway);
@@ -387,7 +378,7 @@ public final class Patch111NetworkCallbackHook {
             @SuppressWarnings("unchecked")
             public Object get(Object realResult) throws Throwable {
                 if (!(realResult instanceof List)) {
-                    return null;
+                    return new ArrayList<RouteInfo>();
                 }
                 String ip = VirtualUserSettings.effectiveLocalIp(
                         VirtualUserSettings.getLocalIp());
@@ -410,7 +401,7 @@ public final class Patch111NetworkCallbackHook {
                         routes.add(route);
                     }
                 }
-                return routes.isEmpty() ? null : routes;
+                return routes;
             }
         });
         // Patch 125: the remaining identity carrying
@@ -424,6 +415,21 @@ public final class Patch111NetworkCallbackHook {
         hookLinkGetter("getDomains", nullLinkValue());
         hookLinkGetter("getHttpProxy", nullLinkValue());
         hookLinkGetter("getPrivateDnsServerName", nullLinkValue());
+        // Patch 163 step 2b: toString embeds DNS/addresses/
+        // routes; answer a profile summary instead.
+        hookLinkGetter("toString", new LinkValue() {
+            @Override
+            public Object get(Object realResult) throws Throwable {
+                String ip = VirtualUserSettings.effectiveLocalIp(
+                        VirtualUserSettings.getLocalIp());
+                return "LinkProperties{interface=wlan0"
+                        + " linkAddresses=[" + ip + "/24]"
+                        + " dnsServers=[8.8.8.8, 1.1.1.1, "
+                        + gatewayOf(ip) + "]"
+                        + " routes=[0.0.0.0/0 -> "
+                        + gatewayOf(ip) + "]}";
+            }
+        });
         hookLinkGetter("isPrivateDnsActive", new LinkValue() {
             @Override
             public Object get(Object realResult) {
@@ -465,8 +471,7 @@ public final class Patch111NetworkCallbackHook {
     // BY_DESIGN because the cap derives from the real value.
     private static String linkLabel(String methodName) {
         if ("getDnsServers".equals(methodName)) {
-            return VirtualUserSettings.isProfileLoaded()
-                    ? "BY_DESIGN" : "REAL";
+            return "FAKE";
         }
         if ("getRoutes".equals(methodName)
                 || "getMtu".equals(methodName)) {
@@ -487,9 +492,7 @@ public final class Patch111NetworkCallbackHook {
     private static String linkValuePreview(
             String methodName, Object fake) {
         if ("getDnsServers".equals(methodName)) {
-            return (VirtualUserSettings.isProfileLoaded()
-                    ? "dns=real+gw " : "dns=real-early ")
-                    + String.valueOf(fake);
+            return "dns=public+gw " + String.valueOf(fake);
         }
         if ("getRoutes".equals(methodName)) {
             return "routes=real-dest+profile-gw "
@@ -539,13 +542,190 @@ public final class Patch111NetworkCallbackHook {
                                     linkValuePreview(methodName, fake));
                         }
                     } catch (Throwable ignored) {
-                        // Fail-open: the real result stands.
+                        // Patch 163: fail closed, never real.
+                        try {
+                            callFrame.setResult(
+                                    neutralLinkValue(methodName));
+                        } catch (Throwable ignoredAgain) {
+                        }
                     }
                 }
             });
         } catch (Throwable e) {
             Slog.w(TAG, "hook LinkProperties." + methodName
                     + " skipped: " + e);
+        }
+    }
+
+    private static Object neutralLinkValue(String methodName) {
+        if ("getDnsServers".equals(methodName)
+                || "getLinkAddresses".equals(methodName)
+                || "getRoutes".equals(methodName)
+                || "getAllLinkAddresses".equals(methodName)
+                || "getAllRoutes".equals(methodName)) {
+            return new ArrayList<Object>();
+        }
+        if ("isPrivateDnsActive".equals(methodName)
+                || "isWakeOnLanSupported".equals(methodName)) {
+            return Boolean.FALSE;
+        }
+        if ("getMtu".equals(methodName)) {
+            return Integer.valueOf(1500);
+        }
+        if ("toString".equals(methodName)) {
+            return "LinkProperties{}";
+        }
+        return null;
+    }
+
+    /**
+     * Patch 163 step 2b: scrub identity fields on every
+     * LinkProperties unparcelled in the guest, so field
+     * reflection / writeToParcel cannot recover real DNS,
+     * domains or private-DNS name from a callback object.
+     */
+    private static void hookLinkPropertiesCreator() {
+        try {
+            java.lang.reflect.Field creatorField =
+                    LinkProperties.class.getField("CREATOR");
+            Object creator = creatorField.get(null);
+            Method create = creator.getClass().getMethod(
+                    "createFromParcel", android.os.Parcel.class);
+            Pine.hook(create, new MethodHook() {
+                @Override
+                public void afterCall(Pine.CallFrame callFrame) {
+                    try {
+                        Object result = callFrame.getResult();
+                        if (!(result instanceof LinkProperties)) {
+                            return;
+                        }
+                        String ip = VirtualUserSettings
+                                .effectiveLocalIp(
+                                        VirtualUserSettings
+                                                .getLocalIp());
+                        List<InetAddress> dns =
+                                new ArrayList<InetAddress>();
+                        dns.add(parseIp("8.8.8.8"));
+                        dns.add(parseIp("1.1.1.1"));
+                        if (VirtualUserSettings
+                                .isProfileLoaded()) {
+                            dns.add(parseIp(gatewayOf(ip)));
+                        }
+                        List<LinkAddress> addresses =
+                                new ArrayList<LinkAddress>();
+                        addresses.add(newLinkAddress(
+                                parseIp(ip), 24));
+                        List<RouteInfo> routes =
+                                new ArrayList<RouteInfo>();
+                        routes.add(newRouteInfo(
+                                new IpPrefix(parseIp("0.0.0.0"),
+                                        0),
+                                parseIp(gatewayOf(ip)),
+                                "wlan0"));
+                        setField(result, "mDnsServers", dns);
+                        setField(result, "mLinkAddresses",
+                                addresses);
+                        setField(result, "mRoutes", routes);
+                        setField(result, "mIfaceName", "wlan0");
+                        setField(result, "mDomains", null);
+                        setField(result, "mPrivateDnsServerName",
+                                null);
+                        setField(result, "mUsePrivateDns",
+                                Boolean.FALSE);
+                        setField(result, "mHttpProxy", null);
+                        setField(result, "mNat64Prefix", null);
+                        setField(result, "mCaptivePortalApiUrl",
+                                null);
+                        setField(result, "mTcpBufferSizes", null);
+                        // Read-back: scrub that did not take
+                        // replaces the object with an empty
+                        // LinkProperties, never the real one.
+                        if (!fieldEquals(result, "mDnsServers",
+                                        dns)
+                                || !fieldEquals(result,
+                                        "mLinkAddresses",
+                                        addresses)
+                                || !fieldEquals(result, "mRoutes",
+                                        routes)
+                                || !fieldEquals(result,
+                                        "mIfaceName", "wlan0")
+                                || !fieldEquals(result,
+                                        "mDomains", null)
+                                || !fieldEquals(result,
+                                        "mPrivateDnsServerName",
+                                        null)
+                                || !fieldEquals(result,
+                                        "mUsePrivateDns",
+                                        Boolean.FALSE)
+                                || !fieldEquals(result,
+                                        "mHttpProxy", null)
+                                || !fieldEquals(result,
+                                        "mNat64Prefix", null)
+                                || !fieldEquals(result,
+                                        "mCaptivePortalApiUrl",
+                                        null)
+                                || !fieldEquals(result,
+                                        "mTcpBufferSizes", null)) {
+                            Patch126Marker.mark(
+                                    "LinkCreator.scrubFail",
+                                    "EMPTY",
+                                    "replaced with empty");
+                            Constructor<LinkProperties> ctor =
+                                    LinkProperties.class
+                                            .getDeclaredConstructor();
+                            ctor.setAccessible(true);
+                            callFrame.setResult(
+                                    ctor.newInstance());
+                        }
+                    } catch (Throwable scrubFailed) {
+                        // Fail closed: empty object + marker,
+                        // never the real LinkProperties.
+                        try {
+                            Patch126Marker.mark(
+                                    "LinkCreator.scrubFail",
+                                    "EMPTY",
+                                    scrubFailed.getClass()
+                                            .getSimpleName());
+                            Constructor<LinkProperties> ctor =
+                                    LinkProperties.class
+                                            .getDeclaredConstructor();
+                            ctor.setAccessible(true);
+                            callFrame.setResult(
+                                    ctor.newInstance());
+                        } catch (Throwable ignoredAgain) {
+                        }
+                    }
+                }
+            });
+        } catch (Throwable e) {
+            Slog.w(TAG, "hook LinkProperties.CREATOR skipped: " + e);
+        }
+    }
+
+    private static boolean fieldEquals(Object target,
+            String name, Object expected) {
+        try {
+            java.lang.reflect.Field f = target.getClass()
+                    .getDeclaredField(name);
+            f.setAccessible(true);
+            Object actual = f.get(target);
+            return expected == null ? actual == null
+                    : expected.equals(actual);
+        } catch (NoSuchFieldException e) {
+            return true;
+        } catch (Throwable e) {
+            return false;
+        }
+    }
+
+    private static void setField(Object target, String name,
+            Object value) {
+        try {
+            java.lang.reflect.Field f = target.getClass()
+                    .getDeclaredField(name);
+            f.setAccessible(true);
+            f.set(target, value);
+        } catch (Throwable ignored) {
         }
     }
 

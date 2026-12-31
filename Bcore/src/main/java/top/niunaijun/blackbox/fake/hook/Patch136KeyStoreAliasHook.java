@@ -147,24 +147,24 @@ public final class Patch136KeyStoreAliasHook {
         // existing logins survive; new keys are isolated.
         installed += hookBuilderPrefix();
         installed += hookAliasArg("containsAlias",
-                new Class<?>[]{String.class}, true);
+                new Class<?>[]{String.class}, false);
         installed += hookAliasArg("getKey",
-                new Class<?>[]{String.class, char[].class}, true);
+                new Class<?>[]{String.class, char[].class}, false);
         installed += hookAliasArg("getCertificate",
-                new Class<?>[]{String.class}, true);
+                new Class<?>[]{String.class}, false);
         installed += hookAliasArg("getEntry",
                 new Class<?>[]{String.class,
-                        KeyStore.ProtectionParameter.class}, true);
+                        KeyStore.ProtectionParameter.class}, false);
         installed += hookDeleteEntry();
         installed += hookAliasArg("isKeyEntry",
-                new Class<?>[]{String.class}, true);
+                new Class<?>[]{String.class}, false);
         installed += hookAliasArg("isCertificateEntry",
-                new Class<?>[]{String.class}, true);
+                new Class<?>[]{String.class}, false);
         installed += hookAliasArg("getCreationDate",
-                new Class<?>[]{String.class}, true);
+                new Class<?>[]{String.class}, false);
         installed += hookSetEntry();
         installed += hookAliasArg("getCertificateChain",
-                new Class<?>[]{String.class}, true);
+                new Class<?>[]{String.class}, false);
         installed += hookSetKeyEntry(
                 new Class<?>[]{String.class, byte[].class,
                         Certificate[].class});
@@ -416,7 +416,7 @@ public final class Patch136KeyStoreAliasHook {
                         } finally {
                             sLegacyRetry.set(Boolean.FALSE);
                         }
-                        frame.args[0] = exists ? prefixedAlias : alias;
+                        frame.args[0] = prefixedAlias; // Patch163 legacy off
                     } catch (Throwable ignored) {
                     }
                 }
@@ -563,9 +563,8 @@ public final class Patch136KeyStoreAliasHook {
             } else if (isOtherPrefixed(alias, ownPrefix)) {
                 hidden++;
             } else {
-                // Legacy unprefixed: owner unattributable, keep
-                // it visible so existing keys keep working.
-                visible.add(alias);
+                // Patch 163: legacy unprefixed hidden.
+                hidden++;
             }
         }
         List<String> list = new ArrayList<String>(visible);
@@ -625,11 +624,9 @@ public final class Patch136KeyStoreAliasHook {
             Patch136Marker.mark(
                     "keystore.getCertificateAlias.stripped", "FAKE",
                     "own prefix stripped");
-        } else if (isOtherPrefixed(alias, ownPrefix)) {
+        } else {
+            // Patch 163: legacy/other alias hidden.
             frame.setResult(null);
-            Patch136Marker.mark(
-                    "keystore.getCertificateAlias.hidden", "FAKE",
-                    "other clone prefix hidden");
         }
     }
 }

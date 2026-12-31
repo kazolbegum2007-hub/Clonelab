@@ -231,6 +231,15 @@ public class OsStub extends ClassInvocationStub {
 
     @Override
     public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
+        // Patch 163 step 3a: libcore Os exec is guest exec.
+        // Block before delegate; a child is unhooked.
+        if (method != null
+                && ("execv".equals(method.getName())
+                        || "execve".equals(method.getName()))
+                && isGuestProcessForBinder()) {
+            throw new android.system.ErrnoException(
+                    method.getName(), 1); // EPERM
+        }
         // Patch 46: shared-outside paths touched by THIS call
         // (originals, before the redirect rewrites them).
         List<String> sharedPaths = null;

@@ -37,24 +37,88 @@ public class BStorageManagerService extends IBStorageManagerService.Stub impleme
 
     @Override
     public StorageVolume[] getVolumeList(int uid, String packageName, int flags, int userId) throws RemoteException {
+        // Patch 163 step 1b: guest caller bound to own user.
+        userId = top.niunaijun.blackbox.core.system
+                .BProcessManagerService.get()
+                .effectiveCallerUserId(userId);
+        if (userId < 0) return new StorageVolume[0];
         if (BRStorageManager.get().getVolumeList(0, 0) == null) {
             return null;
         }
         try {
             StorageVolume[] storageVolumes = BRStorageManager.get().getVolumeList(BUserHandle.getUserId(Process.myUid()), 0);
-            if (storageVolumes == null)
-                return null;
-            for (StorageVolume storageVolume : storageVolumes) {
-                BRStorageVolume.get(storageVolume)._set_mPath(BEnvironment.getExternalUserDir(userId));
-                if (BuildCompat.isPie()) {
-                    BRStorageVolume.get(storageVolume)._set_mInternalPath(BEnvironment.getExternalUserDir(userId));
-                }
+            if (storageVolumes == null || storageVolumes.length == 0)
+                return new StorageVolume[0];
+            // Patch 163 step 2c: one synthetic primary volume
+            // only; real uuid/description/label/id scrubbed.
+            StorageVolume volume = storageVolumes[0];
+            BRStorageVolume.get(volume)._set_mPath(BEnvironment.getExternalUserDir(userId));
+            if (BuildCompat.isPie()) {
+                BRStorageVolume.get(volume)._set_mInternalPath(BEnvironment.getExternalUserDir(userId));
             }
-            return storageVolumes;
+            scrubVolumeField(volume, "mUuid", null);
+            scrubVolumeField(volume, "mStorageUuid", null);
+            scrubVolumeField(volume, "mDescription", null);
+            scrubVolumeField(volume, "mUserLabel", null);
+            scrubVolumeField(volume, "mId", "emulated");
+            scrubVolumeField(volume, "mPrimary", Boolean.TRUE);
+            scrubVolumeField(volume, "mRemovable", Boolean.FALSE);
+            scrubVolumeField(volume, "mEmulated", Boolean.TRUE);
+            // Read-back verify: any scrub that did not take
+            // means empty, never the real volume.
+            if (!volumeFieldEquals(volume, "mUuid", null)
+                    || !volumeFieldEquals(volume,
+                            "mStorageUuid", null)
+                    || !volumeFieldEquals(volume,
+                            "mDescription", null)
+                    || !volumeFieldEquals(volume,
+                            "mUserLabel", null)
+                    || !volumeFieldEquals(volume, "mId",
+                            "emulated")
+                    || !volumeFieldEquals(volume, "mPrimary",
+                            Boolean.TRUE)
+                    || !volumeFieldEquals(volume, "mRemovable",
+                            Boolean.FALSE)
+                    || !volumeFieldEquals(volume, "mEmulated",
+                            Boolean.TRUE)) {
+                return new StorageVolume[0];
+            }
+            return new StorageVolume[]{volume};
         } catch (Exception e) {
             e.printStackTrace();
         }
-        return null;
+        return new StorageVolume[0];
+    }
+
+    private static boolean volumeFieldEquals(
+            StorageVolume volume, String field, Object expected) {
+        try {
+            java.lang.reflect.Field f = StorageVolume.class
+                    .getDeclaredField(field);
+            f.setAccessible(true);
+            Object actual = f.get(volume);
+            return expected == null ? actual == null
+                    : expected.equals(actual);
+        } catch (NoSuchFieldException e) {
+            // Proven absent on this build: nothing to leak
+            // through it.
+            return true;
+        } catch (Throwable e) {
+            // Field exists but could not be verified:
+            // doubt = block.
+            return false;
+        }
+    }
+
+    private static void scrubVolumeField(StorageVolume volume,
+            String field, Object value) {
+        try {
+            java.lang.reflect.Field f = StorageVolume.class
+                    .getDeclaredField(field);
+            f.setAccessible(true);
+            f.set(volume, value);
+        } catch (Throwable ignored) {
+        }
     }
 
     @Override

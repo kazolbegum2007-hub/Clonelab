@@ -178,16 +178,23 @@ public final class Patch126IdentityHook {
                                 throws Throwable {
                             String zone = Patch126Profile.timezoneId();
                             if (zone == null) {
-                                Patch126Marker.mark("Timezone.fallback",
-                                        "REAL", "ZoneId pre capture");
-                                Patch127Marker.mark("Timezone.fallback",
-                                        "REAL", "ZoneId pre capture");
-                                return false;
+                                // Patch 163: neutral UTC,
+                                // never host zone.
+                                zone = "UTC";
                             }
                             Class<?> clazz =
                                     Class.forName("java.time.ZoneId");
-                            Object value = clazz.getMethod(
-                                    "of", String.class).invoke(null, zone);
+                            Object value;
+                            try {
+                                value = clazz.getMethod(
+                                        "of", String.class)
+                                        .invoke(null, zone);
+                            } catch (Throwable badZone) {
+                                zone = "UTC";
+                                value = clazz.getMethod(
+                                        "of", String.class)
+                                        .invoke(null, zone);
+                            }
                             frame.setResult(value);
                             Patch126Marker.mark("Timezone.served",
                                     "PROFILE", "ZoneId " + zone);
@@ -206,11 +213,7 @@ public final class Patch126IdentityHook {
                                 throws Throwable {
                             String zone = Patch126Profile.timezoneId();
                             if (zone == null) {
-                                Patch126Marker.mark("Timezone.fallback",
-                                        "REAL", "ICU pre capture");
-                                Patch127Marker.mark("Timezone.fallback",
-                                        "REAL", "ICU pre capture");
-                                return false;
+                                zone = "UTC";
                             }
                             Class<?> clazz = Class.forName(
                                     "android.icu.util.TimeZone");
@@ -218,7 +221,9 @@ public final class Patch126IdentityHook {
                                     "getTimeZone", String.class)
                                     .invoke(null, zone);
                             if (value == null) {
-                                return false;
+                                value = clazz.getMethod(
+                                        "getTimeZone", String.class)
+                                        .invoke(null, "UTC");
                             }
                             frame.setResult(value);
                             Patch126Marker.mark("Timezone.served",
@@ -238,15 +243,19 @@ public final class Patch126IdentityHook {
                                 throws Throwable {
                             String tag = Patch126Profile.localeTag();
                             if (tag == null) {
-                                Patch126Marker.mark("Timezone.fallback",
-                                        "REAL", "ULocale pre capture");
-                                return false;
+                                tag = "en-US";
                             }
                             Class<?> clazz = Class.forName(
                                     "android.icu.util.ULocale");
                             Object value = clazz.getMethod(
                                     "forLanguageTag", String.class)
                                     .invoke(null, tag);
+                            if (value == null) {
+                                value = clazz.getMethod(
+                                        "forLanguageTag",
+                                        String.class)
+                                        .invoke(null, "en-US");
+                            }
                             if (value == null) {
                                 return false;
                             }
@@ -354,7 +363,9 @@ public final class Patch126IdentityHook {
                         }
                     } catch (Throwable ignored) {
                     }
-                    return false;
+                    // Patch 163: non-fake device name blocked.
+                    frame.setResult(null);
+                    return true;
                 }
             };
             hook(device, "Bluetooth", "getName", new Class<?>[0],

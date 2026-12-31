@@ -38,6 +38,73 @@ public class RemoveUserExecutor implements Executor {
                     hostDataDir, userId, packageName);
         } catch (Throwable ignored) {
         }
+        // Patch 163 step 6: shared external folders and
+        // prefixed Keystore aliases must not survive
+        // delete/clear (previous-profile resurrection).
+        try {
+            // Only when no other virtual user has this
+            // package and the real app is not installed:
+            // shared folder is package-scoped, deleting it
+            // otherwise destroys real/other-user data.
+            boolean sharedSafe = true;
+            try {
+                for (top.niunaijun.blackbox.core.system.user.BUserInfo u
+                        : top.niunaijun.blackbox.core.system.user
+                                .BUserManagerService.get()
+                                .getUsers()) {
+                    if (u.id != userId
+                            && top.niunaijun.blackbox.core.system
+                                    .pm.BPackageManagerService
+                                    .get().isInstalled(
+                                            packageName, u.id)) {
+                        sharedSafe = false;
+                    }
+                }
+            } catch (Throwable e) {
+                sharedSafe = false;
+            }
+            try {
+                BlackBoxCore.getContext().getPackageManager()
+                        .getPackageInfo(packageName, 0);
+                sharedSafe = false; // real app installed
+            } catch (Throwable notInstalled) {
+            }
+            java.io.File ext = sharedSafe ? android.os.Environment
+                    .getExternalStorageDirectory() : null;
+            if (ext != null) {
+                FileUtils.deleteDir(new java.io.File(ext,
+                        "Android/data/" + packageName));
+                FileUtils.deleteDir(new java.io.File(ext,
+                        "Android/media/" + packageName));
+                FileUtils.deleteDir(new java.io.File(ext,
+                        "Android/obb/" + packageName));
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            java.security.KeyStore ks =
+                    java.security.KeyStore.getInstance(
+                            "AndroidKeyStore");
+            ks.load(null);
+            String prefix = "cl136:u" + userId + ":"
+                    + packageName + ":";
+            java.util.List<String> doomed =
+                    new java.util.ArrayList<String>();
+            java.util.Enumeration<String> aliases = ks.aliases();
+            while (aliases.hasMoreElements()) {
+                String alias = aliases.nextElement();
+                if (alias != null && alias.startsWith(prefix)) {
+                    doomed.add(alias);
+                }
+            }
+            for (String alias : doomed) {
+                try {
+                    ks.deleteEntry(alias);
+                } catch (Throwable ignored) {
+                }
+            }
+        } catch (Throwable ignored) {
+        }
         HotfixManager.clearPatch(packageName, userId);
         return 0;
     }

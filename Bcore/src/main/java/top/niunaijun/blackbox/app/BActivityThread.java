@@ -7270,7 +7270,18 @@ public class BActivityThread extends IBActivityThread.Stub {
             IInterface iInterface = BRContentProviderClient.get(contentProviderClient).mContentProvider();
             if (iInterface == null)
                 continue;
-            return iInterface.asBinder();
+            // Patch 163 step 1: this single line must return
+            // the transactable provider binder to the server.
+            // Token window contains no guest code.
+            top.niunaijun.blackbox.fake.hook.ClassInvocationStub
+                    .allowRealBinderOnce();
+            try {
+                return iInterface.asBinder();
+            } finally {
+                top.niunaijun.blackbox.fake.hook
+                        .ClassInvocationStub
+                        .clearRealBinderToken();
+            }
         }
         return null;
     }
