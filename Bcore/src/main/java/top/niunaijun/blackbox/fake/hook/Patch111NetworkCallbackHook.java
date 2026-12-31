@@ -420,8 +420,7 @@ public final class Patch111NetworkCallbackHook {
                         VirtualUserSettings.getLocalIp());
                 return "LinkProperties{interface=wlan0"
                         + " linkAddresses=[" + ip + "/24]"
-                        +  dnsServers=[8.8.8.8, 1.1.1.1"
-                        + gatewayOf(ip) + "]"
+                        + " dnsServers=[8.8.8.8, 1.1.1.1]"
                         + " routes=[0.0.0.0/0 -> "
                         + gatewayOf(ip) + "]}";
             }
