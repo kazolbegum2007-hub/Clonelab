@@ -97,6 +97,8 @@
 
 #if defined(__aarch64__) || defined(__arm__)
 
+extern char **environ;
+
 namespace {
 
 // Patch 39: 32-bit (armeabi-v7a) GOT patcher — same code, different
@@ -3115,9 +3117,8 @@ static int execListCommon(const char *path, const char *arg0,
     }
     if (execBlocked(path, argv)) return execRefuse("execl", path);
     if (real_execve == nullptr) return execRefuse("execl-noreal", path);
-    extern char **environ;
     return real_execve(path, argv,
-                       envp != nullptr ? envp : environ);
+                       envp != nullptr ? envp : ::environ);
 }
 
 int my_execl(const char *path, const char *arg0, ...) {

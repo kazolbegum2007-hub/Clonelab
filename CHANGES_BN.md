@@ -4745,3 +4745,4 @@ Audit fixes: 151 vendor prefixes + first_api_level exempt; 152 native IO.cpp mir
 
 ## Patch 154 — renderer gate (2026-12-31)
 WebView renderer critical failure kills only renderer process before web content reads identity.
+Patch154-fix1: environ global declaration (Actions link error undefined reference anonymous namespace environ).
