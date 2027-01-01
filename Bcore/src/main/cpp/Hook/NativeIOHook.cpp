@@ -2447,7 +2447,16 @@ int my_socket(int domain, int type, int protocol) {
     return r;
 }
 
+static bool v6FailFast237(const struct sockaddr *addr, socklen_t addrlen);
 ssize_t my_sendmsg(int fd, const struct msghdr *msg, int flags) {
+    if (msg != nullptr && msg->msg_name != nullptr &&
+        v6FailFast237(
+                reinterpret_cast<const struct sockaddr *>(
+                        msg->msg_name),
+                static_cast<socklen_t>(msg->msg_namelen))) {
+        errno = ENETUNREACH;
+        return -1;
+    }
     if (real_sendmsg == nullptr) {
         errno = ENOSYS;
         return -1;
@@ -2464,6 +2473,10 @@ ssize_t my_sendmsg(int fd, const struct msghdr *msg, int flags) {
 
 ssize_t my_sendto(int fd, const void *buf, size_t len, int flags,
                   const struct sockaddr *destAddr, socklen_t addrlen) {
+    if (destAddr != nullptr && v6FailFast237(destAddr, addrlen)) {
+        errno = ENETUNREACH;
+        return -1;
+    }
     if (real_sendto == nullptr) {
         errno = ENOSYS;
         return -1;
@@ -2600,7 +2613,140 @@ static void traceConnect(int fd, const struct sockaddr *addr,
                     value, succeeded, "ok", key);
 }
 
+// Patch236.DohV6FailFast: IPv6 UDP 443/853 (QUIC/DoH/DoT) on a
+// network with no IPv6 route: log __21 shows repeated connect to
+// [2001:4860:4860::8888]:443 errno=101 while the WebView API
+// call burns its full 30000ms timeout. Fail immediately with
+// ENETUNREACH (same errno the kernel returns) so Chromium's
+// built-in resolver/QUIC falls back to IPv4/TCP at once instead
+// of retrying. Narrow: IPv6 UDP 443/853 only; TCP and all IPv4
+// untouched, IPv6-only TCP hosts unaffected.
+static bool isDohV6Udp236(int fd, const struct sockaddr *addr,
+                          socklen_t addrlen) {
+    if (addr == nullptr || addr->sa_family != AF_INET6 ||
+        addrlen < static_cast<socklen_t>(sizeof(struct sockaddr_in6))) {
+        return false;
+    }
+    const struct sockaddr_in6 *in6 =
+            reinterpret_cast<const struct sockaddr_in6 *>(addr);
+    int port = ntohs(in6->sin6_port);
+    if (port != 443 && port != 853) return false;
+    int soType = 0;
+    socklen_t optLen = sizeof(soType);
+    if (::getsockopt(fd, SOL_SOCKET, SO_TYPE, &soType, &optLen) != 0) {
+        return false;
+    }
+    return soType == SOCK_DGRAM;
+}
+
+
+// Patch237: more reliable than DoH pref (WebView may ignore
+// dns_over_https; UDP connect already ENETUNREACH by kernel).
+// If no global IPv6 interface exists, fail-fast ALL global
+// IPv6 TCP/UDP connect/send immediately so Happy Eyeballs
+// falls to IPv4 instead of burning 30s. Probe cached 30s;
+// on IPv6-capable networks nothing changes. Link-local,
+// multicast and loopback destinations are never touched.
+static std::atomic<long> s_v6ProbeMs237{0};
+static std::atomic<bool> s_hasGlobalV6_237{true};
+static bool hasGlobalV6_237() {
+    struct timespec ts237;
+    clock_gettime(CLOCK_MONOTONIC, &ts237);
+    long now237 = ts237.tv_sec * 1000L + ts237.tv_nsec / 1000000L;
+    long last237 = s_v6ProbeMs237.load();
+    if (last237 != 0 && now237 - last237 < 30000L) {
+        return s_hasGlobalV6_237.load();
+    }
+    s_v6ProbeMs237.store(now237);
+    struct ifaddrs *list237 = nullptr;
+    int r237 = real_getifaddrs != nullptr
+            ? real_getifaddrs(&list237)
+            : ::getifaddrs(&list237);
+    if (r237 != 0 || list237 == nullptr) {
+        // Patch238: fail-open, but do not cache the failure
+        // for 30s; retry on the next call.
+        s_v6ProbeMs237.store(0);
+        s_hasGlobalV6_237.store(true);
+        return true;
+    }
+    bool found237 = false;
+    for (struct ifaddrs *it237 = list237; it237 != nullptr;
+         it237 = it237->ifa_next) {
+        if (it237->ifa_addr == nullptr ||
+            it237->ifa_addr->sa_family != AF_INET6) continue;
+        const struct sockaddr_in6 *a237 =
+                reinterpret_cast<const struct sockaddr_in6 *>(
+                        it237->ifa_addr);
+        const unsigned char *b237 = a237->sin6_addr.s6_addr;
+        bool linkLocal237 = b237[0] == 0xfe &&
+                (b237[1] & 0xc0) == 0x80;
+        bool loop237 = IN6_IS_ADDR_LOOPBACK(&a237->sin6_addr);
+        bool mcast237 = IN6_IS_ADDR_MULTICAST(&a237->sin6_addr);
+        bool unspec237 = IN6_IS_ADDR_UNSPECIFIED(&a237->sin6_addr);
+        // Patch238: ULA fc00::/7 is not global reachability.
+        bool ula237 = (b237[0] & 0xfe) == 0xfc;
+        if (!linkLocal237 && !loop237 && !mcast237 && !unspec237
+                && !ula237) {
+            found237 = true;
+            break;
+        }
+    }
+    ::freeifaddrs(list237);
+    s_hasGlobalV6_237.store(found237);
+    if (traceGate()) {
+        emitNativeTrace("Patch238.V6Probe", "BY_DESIGN",
+                        found237 ? "global ipv6 present"
+                                 : "no global ipv6",
+                        true, "ok", "Patch238.V6Probe");
+    }
+    return found237;
+}
+static bool v6FailFast237(const struct sockaddr *addr,
+                          socklen_t addrlen) {
+    if (addr == nullptr || addr->sa_family != AF_INET6 ||
+        addrlen < static_cast<socklen_t>(
+                sizeof(struct sockaddr_in6))) {
+        return false;
+    }
+    const struct sockaddr_in6 *in6_237 =
+            reinterpret_cast<const struct sockaddr_in6 *>(addr);
+    const unsigned char *b237 = in6_237->sin6_addr.s6_addr;
+    // Patch238: also exempt ULA (local/VPN) and IPv4-mapped
+    // destinations; fail-fast is only for global IPv6.
+    bool v4Mapped238 = b237[0]==0 && b237[1]==0 && b237[2]==0 &&
+            b237[3]==0 && b237[4]==0 && b237[5]==0 && b237[6]==0 &&
+            b237[7]==0 && b237[8]==0 && b237[9]==0 &&
+            b237[10]==0xff && b237[11]==0xff;
+    if ((b237[0] == 0xfe && (b237[1] & 0xc0) == 0x80) ||
+        (b237[0] & 0xfe) == 0xfc || v4Mapped238 ||
+        IN6_IS_ADDR_LOOPBACK(&in6_237->sin6_addr) ||
+        IN6_IS_ADDR_MULTICAST(&in6_237->sin6_addr) ||
+        IN6_IS_ADDR_UNSPECIFIED(&in6_237->sin6_addr)) {
+        return false;
+    }
+    if (hasGlobalV6_237()) return false;
+    if (traceGate()) {
+        emitNativeTrace("Patch237.V6FailFast", "BY_DESIGN",
+                        "no global ipv6, ENETUNREACH", true,
+                        "ok", "Patch237.V6FailFast");
+    }
+    return true;
+}
+
 int my_connect(int sockfd, const struct sockaddr *addr, socklen_t addrlen) {
+    if (v6FailFast237(addr, addrlen)) {
+        errno = ENETUNREACH;
+        return -1;
+    }
+    if (isDohV6Udp236(sockfd, addr, addrlen)) {
+        if (traceGate()) {
+            emitNativeTrace("Patch236.DohV6FailFast", "BY_DESIGN",
+                            "ipv6 udp 443/853 ENETUNREACH", true,
+                            "ok", "Patch236.DohV6FailFast");
+        }
+        errno = ENETUNREACH;
+        return -1;
+    }
     if (real_connect == nullptr) {
         errno = ENOSYS;
         return -1;

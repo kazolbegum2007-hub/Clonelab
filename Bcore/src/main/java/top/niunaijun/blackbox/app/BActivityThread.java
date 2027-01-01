@@ -878,6 +878,81 @@ public class BActivityThread extends IBActivityThread.Stub {
                     .mkdirs();
             new File(webViewDir,
                     "Default/Session Storage").mkdirs();
+            // Patch236.DohOff: Chromium built-in Secure DNS
+            // (DoH) tries IPv6 UDP 443 with no IPv6 route
+            // (log __21 errno=101) and the API call times
+            // out at 30000ms. Before any WebView use, merge
+            // dns_over_https.mode=off into Default/
+            // Preferences so resolution uses the system
+            // resolver (IPv4-first hooks apply). Only this
+            // key is touched; unparseable file is left
+            // alone; write is temp+rename.
+            try {
+                File prefs236 = new File(webViewDir,
+                        "Default/Preferences");
+                org.json.JSONObject root236;
+                if (prefs236.isFile()
+                        && prefs236.length() > 0
+                        && prefs236.length() < 1048576) {
+                    java.io.ByteArrayOutputStream bos236 =
+                            new java.io
+                                    .ByteArrayOutputStream();
+                    java.io.FileInputStream fis236 =
+                            new java.io.FileInputStream(
+                                    prefs236);
+                    try {
+                        byte[] buf236 = new byte[8192];
+                        int n236;
+                        while ((n236 = fis236.read(buf236))
+                                > 0) {
+                            bos236.write(buf236, 0, n236);
+                        }
+                    } finally {
+                        fis236.close();
+                    }
+                    root236 = new org.json.JSONObject(
+                            new String(bos236.toByteArray(),
+                                    "UTF-8"));
+                } else if (!prefs236.exists()) {
+                    root236 = new org.json.JSONObject();
+                } else {
+                    root236 = null;
+                }
+                if (root236 != null) {
+                    org.json.JSONObject doh236 =
+                            root236.optJSONObject(
+                                    "dns_over_https");
+                    if (doh236 == null) {
+                        doh236 = new org.json.JSONObject();
+                        root236.put("dns_over_https", doh236);
+                    }
+                    doh236.put("mode", "off");
+                    File tmp236 = new File(webViewDir,
+                            "Default/Preferences.tmp236");
+                    java.io.FileOutputStream fos236 =
+                            new java.io.FileOutputStream(
+                                    tmp236);
+                    try {
+                        fos236.write(root236.toString()
+                                .getBytes("UTF-8"));
+                    } finally {
+                        fos236.close();
+                    }
+                    if (!tmp236.renameTo(prefs236)) {
+                        tmp236.delete();
+                        throw new java.io.IOException(
+                                "rename failed");
+                    }
+                    Patch126Marker.mark("Patch236.DohOff",
+                            "BY_DESIGN",
+                            "dns_over_https mode=off");
+                }
+            } catch (Throwable t236) {
+                Patch126Marker.mark("Patch236.DohOff",
+                        "ERROR", "failed: "
+                                + t236.getClass()
+                                        .getSimpleName());
+            }
             Slog.i(TAG, "Patch220Fix1.WebViewStorage dirs ready");
             if (!webViewDir.isDirectory()
                     || !webViewCacheDir.isDirectory()
