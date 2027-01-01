@@ -910,7 +910,30 @@ public final class Patch110IdentityHook {
                                 m211.getModifiers())
                         && m211.getParameterTypes().length == 0
                         && isTaskString211(m211);
-                if (exact211 || hint211 || sigCand211) {
+                // Patch213: log evidence FirebaseMessaging
+                // a():String b():Task<Void> f():String -
+                // Patch212 hooked sole raw Task b() (the
+                // deleteToken shape, wrong). Renamed token
+                // getter is a no-arg String method (a/f;
+                // one may be sender-id - profile token
+                // there is the lesser leak vs real token).
+                // Hook ALL no-arg String declared methods
+                // (except toString) with the profile value;
+                // same for Analytics String candidates
+                // (getFirebaseInstanceId and renamed kin).
+                boolean stringCand213 =
+                        m211.getParameterTypes().length == 0
+                        && m211.getReturnType() == String.class
+                        && !"toString".equals(n211);
+                if (stringCand213) {
+                    Patch126Marker.mark(
+                            "Patch213.FirebaseStringGetter",
+                            "PROFILE", simple211 + " "
+                                    + sig211(m211)
+                                    + " -> profile value");
+                }
+                if (exact211 || hint211 || sigCand211
+                        || stringCand213) {
                     if (!found211.contains(m211)) {
                         found211.add(m211);
                     }
@@ -918,7 +941,12 @@ public final class Patch110IdentityHook {
                                 m211.getModifiers())
                         && m211.getParameterTypes().length == 0
                         && "com.google.android.gms.tasks.Task".equals(
-                                m211.getReturnType().getName())) {
+                                m211.getReturnType().getName())
+                        // Patch213: Task<Void> (deleteToken
+                        // shape) is never a value candidate.
+                        && !String.valueOf(
+                                m211.getGenericReturnType())
+                                .contains("java.lang.Void")) {
                     rawTask211.add(m211);
                 }
             }
