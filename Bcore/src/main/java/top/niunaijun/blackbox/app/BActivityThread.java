@@ -2167,74 +2167,127 @@ public class BActivityThread extends IBActivityThread.Stub {
     }
 
 
-    // Patch214: hook FusedLocationProviderClient location getters.
+    // Patch215: FusedLocationProviderClient is abstract (Pine
+    // cannot hook abstract methods, Patch214 FAILED). Hook
+    // LocationServices.getFusedLocationProviderClient instead;
+    // when a concrete client is created, hook its concrete
+    // methods before the app can call them.
+    private static final java.util.Set<String> sPatch215HookedClasses =
+            java.util.Collections.synchronizedSet(new java.util.HashSet<String>());
+
     private void installPatch214LocationHook(final ClassLoader guestLoader) {
         try {
-            ClassLoader loader = guestLoader != null ? guestLoader
+            final ClassLoader loader = guestLoader != null ? guestLoader
                     : BActivityThread.class.getClassLoader();
-            Class<?> client = Class.forName(
-                    "com.google.android.gms.location.FusedLocationProviderClient",
-                    false, loader);
-            java.util.Set<String> names214 = new java.util.HashSet<>(
-                    java.util.Arrays.asList("getLastLocation",
-                            "getCurrentLocation", "requestLocationUpdates",
-                            "removeLocationUpdates", "flushLocations",
-                            "setMockMode", "setMockLocation"));
-            int hooked214 = 0;
-            for (final Method m214 : client.getMethods()) {
-                if (!names214.contains(m214.getName())) continue;
-                final String name214 = m214.getName();
-                final ClassLoader loader214 = loader;
-                Pine.hook(m214, new MethodHook() {
-                    @Override public void beforeCall(Pine.CallFrame cf) {
+            Class<?> services215;
+            try {
+                services215 = Class.forName(
+                        "com.google.android.gms.location.LocationServices",
+                        false, loader);
+            } catch (ClassNotFoundException absent215) {
+                HookHealth.recordSkipped("fake.LocationHook",
+                        "LocationServices not bundled: " + absent215.getMessage());
+                LiveTrace.record("Patch215.LocationInstall", "EMPTY",
+                        "skipped LocationServices absent", true, "ok");
+                return;
+            }
+            int hooked215 = 0;
+            for (Method m215 : services215.getMethods()) {
+                if (!m215.getName().equals("getFusedLocationProviderClient")) continue;
+                if (java.lang.reflect.Modifier.isAbstract(m215.getModifiers())) continue;
+                Pine.hook(m215, new MethodHook() {
+                    @Override public void afterCall(Pine.CallFrame cf) {
                         try {
-                            boolean wantsLoc214 = name214.equals("getLastLocation")
-                                    || name214.equals("getCurrentLocation");
-                            Object result214 = null;
-                            if (wantsLoc214) {
-                                Double lat214 = VirtualUserSettings.effectiveLocationLatitude();
-                                Double lon214 = VirtualUserSettings.effectiveLocationLongitude();
-                                if (lat214 != null && lon214 != null) {
-                                    Location loc214 = new Location("fused");
-                                    loc214.setLatitude(lat214);
-                                    loc214.setLongitude(lon214);
-                                    loc214.setAccuracy(10f);
-                                    loc214.setTime(System.currentTimeMillis());
-                                    try { loc214.setElapsedRealtimeNanos(android.os.SystemClock.elapsedRealtimeNanos()); } catch (Throwable ignored214) {}
-                                    result214 = loc214;
-                                }
-                            }
-                            cf.setResult(buildPatch72CompletedTask(loader214, result214));
-                            LiveTrace.record("Patch214.Location",
-                                    result214 != null ? "PROFILE" : "EMPTY",
-                                    name214 + " answered profile/empty, GMS not called",
-                                    true, "ok");
-                        } catch (Throwable e214) {
-                            // Fail closed: completed null task if possible,
-                            // never fall through to real GMS (crash/leak).
-                            try { cf.setResult(buildPatch72CompletedTask(loader214, null)); }
-                            catch (Throwable ignored214) {}
-                            LiveTrace.record("Patch214.Location", "EMPTY",
-                                    name214 + " failed closed: " + e214, true, "ok");
+                            Object client215 = cf.getResult();
+                            if (client215 == null) return;
+                            hookPatch215ConcreteClient(loader, client215.getClass());
+                        } catch (Throwable e215) {
+                            LiveTrace.record("Patch215.LocationInstall", "ERROR",
+                                    "concrete hook failed: " + e215, true, "fail");
+                            HookHealth.recordFailed("fake.LocationHook", e215);
                         }
                     }
                 });
-                hooked214++;
+                hooked215++;
             }
-            if (hooked214 == 0) {
+            if (hooked215 == 0) {
                 HookHealth.recordFailed("fake.LocationHook",
-                        new NoSuchMethodException("no FusedLocation methods"));
+                        new NoSuchMethodException("no getFusedLocationProviderClient"));
+                LiveTrace.record("Patch215.LocationInstall", "ERROR",
+                        "failed no factory method", true, "fail");
             } else {
                 HookHealth.recordOk("fake.LocationHook",
-                        "Patch214 hooked " + hooked214 + " FusedLocation methods");
-                LiveTrace.record("Patch214.Location", "BY_DESIGN",
-                        "installed hooked=" + hooked214, true, "ok");
+                        "Patch215 factory hooked=" + hooked215
+                                + " concrete hooked on creation");
+                LiveTrace.record("Patch215.LocationInstall", "BY_DESIGN",
+                        "installed factoryHooks=" + hooked215, true, "ok");
             }
-        } catch (ClassNotFoundException e) {
-            HookHealth.recordSkipped("fake.LocationHook",
-                    "FusedLocationProviderClient not bundled: " + e.getMessage());
         } catch (Throwable e) {
             HookHealth.recordFailed("fake.LocationHook", e);
+            LiveTrace.record("Patch215.LocationInstall", "ERROR",
+                    "install failed: " + e, true, "fail");
+        }
+    }
+
+    private void hookPatch215ConcreteClient(final ClassLoader loader,
+            Class<?> concrete215) {
+        if (!sPatch215HookedClasses.add(concrete215.getName())) return;
+        java.util.Set<String> names215 = new java.util.HashSet<>(
+                java.util.Arrays.asList("getLastLocation",
+                        "getCurrentLocation", "requestLocationUpdates",
+                        "removeLocationUpdates", "flushLocations",
+                        "setMockMode", "setMockLocation"));
+        int hooked215 = 0;
+        Class<?> walk215 = concrete215;
+        while (walk215 != null && !walk215.getName().equals("java.lang.Object")) {
+            for (Method m215 : walk215.getDeclaredMethods()) {
+                if (!names215.contains(m215.getName())) continue;
+                if (java.lang.reflect.Modifier.isAbstract(m215.getModifiers())) continue;
+                final String name215 = m215.getName();
+                Pine.hook(m215, new MethodHook() {
+                    @Override public void beforeCall(Pine.CallFrame cf) {
+                        try {
+                            boolean wantsLoc215 = name215.equals("getLastLocation")
+                                    || name215.equals("getCurrentLocation");
+                            Object result215 = null;
+                            if (wantsLoc215) {
+                                Double lat215 = VirtualUserSettings.effectiveLocationLatitude();
+                                Double lon215 = VirtualUserSettings.effectiveLocationLongitude();
+                                if (lat215 != null && lon215 != null) {
+                                    Location loc215 = new Location("fused");
+                                    loc215.setLatitude(lat215);
+                                    loc215.setLongitude(lon215);
+                                    loc215.setAccuracy(10f);
+                                    loc215.setTime(System.currentTimeMillis());
+                                    try { loc215.setElapsedRealtimeNanos(android.os.SystemClock.elapsedRealtimeNanos()); } catch (Throwable ignored215) {}
+                                    result215 = loc215;
+                                }
+                            }
+                            cf.setResult(buildPatch72CompletedTask(loader, result215));
+                            LiveTrace.record("Patch215.Location",
+                                    result215 != null ? "PROFILE" : "EMPTY",
+                                    name215 + " answered profile/empty, GMS not called",
+                                    true, "ok");
+                        } catch (Throwable e215) {
+                            try { cf.setResult(buildPatch72CompletedTask(loader, null)); }
+                            catch (Throwable ignored215) {}
+                            LiveTrace.record("Patch215.Location", "EMPTY",
+                                    name215 + " failed closed: " + e215, true, "ok");
+                        }
+                    }
+                });
+                hooked215++;
+            }
+            walk215 = walk215.getSuperclass();
+        }
+        LiveTrace.record("Patch215.LocationInstall",
+                hooked215 > 0 ? "BY_DESIGN" : "ERROR",
+                "concrete=" + concrete215.getName() + " hooked=" + hooked215,
+                true, hooked215 > 0 ? "ok" : "fail");
+        if (hooked215 == 0) {
+            HookHealth.recordFailed("fake.LocationHook",
+                    new NoSuchMethodException("no concrete FusedLocation methods on "
+                            + concrete215.getName()));
         }
     }
 
