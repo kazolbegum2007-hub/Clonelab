@@ -18,6 +18,7 @@ import android.content.pm.ProviderInfo;
 import android.content.pm.ServiceInfo;
 import android.database.DatabaseErrorHandler;
 import android.database.sqlite.SQLiteDatabase;
+import android.location.Location;
 import android.net.ConnectivityManager;
 import android.net.Network;
 import android.net.NetworkCapabilities;
@@ -988,6 +989,15 @@ public class BActivityThread extends IBActivityThread.Stub {
             installPatch71GaidHook(packageContext.getClassLoader());
         } catch (Throwable e) {
             HookHealth.recordFailed("fake.GaidHook", e);
+        }
+        // Patch214: FusedLocationProviderClient profile answer.
+        // GMS bind unavailable in clone (fake gms signatures) ->
+        // ApiException 17 crash in apps that getResult() without
+        // handling. Answer profile location, never real GMS.
+        try {
+            installPatch214LocationHook(packageContext.getClassLoader());
+        } catch (Throwable e) {
+            HookHealth.recordFailed("fake.LocationHook", e);
         }
         // Patch 72 FIX: answer the Firebase Installation ID (FID)
         // inside the clone without ever calling Firebase. Root
@@ -2156,6 +2166,78 @@ public class BActivityThread extends IBActivityThread.Stub {
         }
     }
 
+
+    // Patch214: hook FusedLocationProviderClient location getters.
+    private void installPatch214LocationHook(final ClassLoader guestLoader) {
+        try {
+            ClassLoader loader = guestLoader != null ? guestLoader
+                    : BActivityThread.class.getClassLoader();
+            Class<?> client = Class.forName(
+                    "com.google.android.gms.location.FusedLocationProviderClient",
+                    false, loader);
+            java.util.Set<String> names214 = new java.util.HashSet<>(
+                    java.util.Arrays.asList("getLastLocation",
+                            "getCurrentLocation", "requestLocationUpdates",
+                            "removeLocationUpdates", "flushLocations",
+                            "setMockMode", "setMockLocation"));
+            int hooked214 = 0;
+            for (final Method m214 : client.getMethods()) {
+                if (!names214.contains(m214.getName())) continue;
+                final String name214 = m214.getName();
+                final ClassLoader loader214 = loader;
+                Pine.hook(m214, new MethodHook() {
+                    @Override public void beforeCall(Pine.CallFrame cf) {
+                        try {
+                            boolean wantsLoc214 = name214.equals("getLastLocation")
+                                    || name214.equals("getCurrentLocation");
+                            Object result214 = null;
+                            if (wantsLoc214) {
+                                Double lat214 = VirtualUserSettings.effectiveLocationLatitude();
+                                Double lon214 = VirtualUserSettings.effectiveLocationLongitude();
+                                if (lat214 != null && lon214 != null) {
+                                    Location loc214 = new Location("fused");
+                                    loc214.setLatitude(lat214);
+                                    loc214.setLongitude(lon214);
+                                    loc214.setAccuracy(10f);
+                                    loc214.setTime(System.currentTimeMillis());
+                                    try { loc214.setElapsedRealtimeNanos(android.os.SystemClock.elapsedRealtimeNanos()); } catch (Throwable ignored214) {}
+                                    result214 = loc214;
+                                }
+                            }
+                            cf.setResult(buildPatch72CompletedTask(loader214, result214));
+                            LiveTrace.record("Patch214.Location",
+                                    result214 != null ? "PROFILE" : "EMPTY",
+                                    name214 + " answered profile/empty, GMS not called",
+                                    true, "ok");
+                        } catch (Throwable e214) {
+                            // Fail closed: completed null task if possible,
+                            // never fall through to real GMS (crash/leak).
+                            try { cf.setResult(buildPatch72CompletedTask(loader214, null)); }
+                            catch (Throwable ignored214) {}
+                            LiveTrace.record("Patch214.Location", "EMPTY",
+                                    name214 + " failed closed: " + e214, true, "ok");
+                        }
+                    }
+                });
+                hooked214++;
+            }
+            if (hooked214 == 0) {
+                HookHealth.recordFailed("fake.LocationHook",
+                        new NoSuchMethodException("no FusedLocation methods"));
+            } else {
+                HookHealth.recordOk("fake.LocationHook",
+                        "Patch214 hooked " + hooked214 + " FusedLocation methods");
+                LiveTrace.record("Patch214.Location", "BY_DESIGN",
+                        "installed hooked=" + hooked214, true, "ok");
+            }
+        } catch (ClassNotFoundException e) {
+            HookHealth.recordSkipped("fake.LocationHook",
+                    "FusedLocationProviderClient not bundled: " + e.getMessage());
+        } catch (Throwable e) {
+            HookHealth.recordFailed("fake.LocationHook", e);
+        }
+    }
+
     /**
      * Patch 71: derive a stable per-virtual-user GAID from the
      * profile Android ID. UUID.nameUUIDFromBytes is a deterministic
@@ -2402,7 +2484,7 @@ public class BActivityThread extends IBActivityThread.Stub {
      * is completed before any app code sees it, so listeners
      * attached later fire immediately on the attaching thread.
      */
-    private static Object buildPatch72CompletedTask(ClassLoader loader, String fid) throws Exception {
+    private static Object buildPatch72CompletedTask(ClassLoader loader, Object fid) throws Exception {
         Throwable tasksFailure = null;
         try {
             Class<?> tasksClass = Class.forName(
