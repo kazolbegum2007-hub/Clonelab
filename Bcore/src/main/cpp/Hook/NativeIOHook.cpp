@@ -3732,8 +3732,19 @@ long my_syscall(long number, ...) {
 #ifdef __NR_openat2
             if (number == __NR_openat2) refuseErrno = ENOSYS;
 #endif
-            ALOGE("NativeIOHook: Patch207Fix17 syscall %ld "
-                  "blocked errno=%d", number, refuseErrno);
+            // Patch220Fix2: sample log only, block same.
+            {
+                static std::atomic<int> s220Counts[512] = {};
+                int c220 = (number >= 0 && number < 512)
+                        ? ++s220Counts[number] : 1;
+                if (c220 == 1 || c220 == 10 || c220 == 50
+                        || c220 == 100 || c220 == 500
+                        || c220 % 1000 == 0) {
+                    ALOGE("NativeIOHook: Patch220Fix2 syscall "
+                          "%ld blocked errno=%d count=%d",
+                          number, refuseErrno, c220);
+                }
+            }
             errno = refuseErrno;
             return -1;
         }

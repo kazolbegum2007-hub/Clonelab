@@ -89,6 +89,21 @@ public class IStorageManagerProxy extends BinderInvocationStub {
 
     }
 
+    // Patch220Fix4: profile quota, was fail-closed 0.
+    @ProxyMethod("getCacheQuotaBytes")
+    public static class GetCacheQuotaBytes220 extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method,
+                Object[] args) throws Throwable {
+            long quota220 = top.niunaijun.blackbox.app
+                    .Patch126Profile.storageTotalBytes() / 50L;
+            top.niunaijun.blackbox.fake.hook.Patch126Marker.mark(
+                    "Patch220Fix4.CacheQuota", "PROFILE",
+                    "quota=" + quota220);
+            return quota220;
+        }
+    }
+
     @ProxyMethod("mkdirs")
     public static class mkdirs extends MethodHook {
         @Override

@@ -169,6 +169,14 @@ public class WebViewClientWrapper extends WebViewClient {
     @Override
     public void onPageFinished(WebView view, String url) {
         mOriginal.onPageFinished(view, url);
+        // Patch221: flush cookies to disk after every page
+        // finish; without flush a force-stop loses the login
+        // cookie (Patch220 enabled cookies but never flushed).
+        try {
+            android.webkit.CookieManager.getInstance().flush();
+            Slog.i("Patch221.CookieFlush", "flushed onPageFinished");
+        } catch (Throwable ignored221) {
+        }
     }
 
     @Override

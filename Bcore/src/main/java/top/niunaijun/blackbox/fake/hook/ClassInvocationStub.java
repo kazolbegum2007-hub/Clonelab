@@ -945,6 +945,9 @@ public abstract class ClassInvocationStub implements InvocationHandler, IInjectH
         String[][] lifecycle = {
                 {"IVibratorServiceProxy", "vibrate"},
                 {"IVibratorServiceProxy", "cancelVibrate"},
+                // Patch220Fix3: haptic feedback lifecycle
+                {"IVibratorServiceProxy",
+                        "performHapticFeedback"},
                 {"IPowerManagerProxy", "acquireWakeLock"},
                 {"IFingerprintManagerProxy", "authenticate"},
                 {"IVpnManagerProxy", "prepare"},

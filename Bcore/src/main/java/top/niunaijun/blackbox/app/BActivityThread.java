@@ -862,6 +862,11 @@ public class BActivityThread extends IBActivityThread.Stub {
             webViewDir.mkdirs();
             webViewCacheDir.mkdirs();
             sharedPrefsDir.mkdirs();
+            // Patch220Fix1: Chromium quota/cookie/indexeddb
+            // live under Default/; pre-create so quota DB
+            // open does not fail/reset (login cookie loss).
+            new File(webViewDir, "Default").mkdirs();
+            Slog.i(TAG, "Patch220Fix1.WebViewStorage dirs ready");
             if (!webViewDir.isDirectory()
                     || !webViewCacheDir.isDirectory()
                     || !sharedPrefsDir.isDirectory()) {
@@ -7951,8 +7956,16 @@ public class BActivityThread extends IBActivityThread.Stub {
      * plain write).
      */
     private static void writeFakeFile(File fakeFile, String content) throws Throwable {
+        // Patch220Fix6: startup micro-opt, same result.
+        try {
+            if (fakeFile.isFile()
+                    && content.equals(readSmallFile(fakeFile))) {
+                return;
+            }
+        } catch (Throwable ignored220) {
+        }
         File parent = fakeFile.getParentFile();
-        if (parent != null) {
+        if (parent != null && !parent.isDirectory()) {
             parent.mkdirs();
         }
         FileWriter writer = new FileWriter(fakeFile, false);

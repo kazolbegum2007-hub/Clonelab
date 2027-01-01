@@ -1255,12 +1255,23 @@ public class IOCore {
                         // stays sunk.
                         return sink;
                     }
-                    if (seg.length >= 6
+                    if (seg.length == 6
                             && "shared_prefs".equals(seg[4])
                             && ("WebViewChromiumPrefs.xml"
                                             .equals(seg[5])
                                     || "WebViewChromiumPrefs.xml.bak"
-                                            .equals(seg[5]))) {
+                                            .equals(seg[5])
+                                    // Patch220Fix1: WebView origin
+                                    // prefs same own-clone file,
+                                    // was sunk -> ENOENT spam and
+                                    // origin state never saved.
+                                    || "AwOriginVisitLoggerPrefs.xml"
+                                            .equals(seg[5])
+                                    || "AwOriginVisitLoggerPrefs.xml.bak"
+                                            .equals(seg[5])
+                                    || seg[5].startsWith(
+                                            "WebViewProfilePrefsDefault_"
+                                                    + own))) {
                         return virtual == null ? sink
                                 : virtual + "/data/user/" + userId
                                         + "/" + ownPkg

@@ -926,6 +926,27 @@ public final class WebViewUserAgentHook {
                         Object self = frame.thisObject;
                         if (self instanceof WebView) {
                             WebView view = (WebView) self;
+                            // Patch220Fix1: cookie/dom storage
+                            // on before load so login token
+                            // cookie persists (was quota/
+                            // indexeddb prevented in log).
+                            try {
+                                android.webkit.CookieManager cm220 =
+                                        android.webkit.CookieManager
+                                                .getInstance();
+                                cm220.setAcceptCookie(true);
+                                cm220.setAcceptThirdPartyCookies(
+                                        view, true);
+                                view.getSettings()
+                                        .setDomStorageEnabled(true);
+                                view.getSettings()
+                                        .setDatabaseEnabled(true);
+                                HookAudit.recordPine(
+                                        "Patch220Fix1.CookieStorage",
+                                        "BY_DESIGN", name
+                                                + " cookie/dom on");
+                            } catch (Throwable ignored220) {
+                            }
                             ensureFakeUserAgentOrBlock(view, name);
                             // Patch207Fix7: Client Hints must be
                             // round-trip verified for the CURRENT

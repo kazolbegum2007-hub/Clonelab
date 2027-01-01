@@ -100,6 +100,21 @@ public class IAppOpsManagerProxy extends BinderInvocationStub {
     public static class CheckOperation extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            // Patch220Fix5: overlay op only delegates
+            // (args already host-rewritten) so
+            // canDrawOverlays tells truth; user grant
+            // still required in system Settings.
+            if (args != null && args.length > 0
+                    && args[0] instanceof Integer
+                    && (Integer) args[0] == 24
+                    && ("checkOperation".equals(method.getName())
+                            || "noteOperation"
+                                    .equals(method.getName()))) {
+                top.niunaijun.blackbox.fake.hook.Patch126Marker.mark(
+                        "Patch220Fix5.OverlayOp", "BY_DESIGN",
+                        "op24 delegate host grant");
+                return method.invoke(who, args);
+            }
             top.niunaijun.blackbox.fake.hook.Patch126Marker.mark(
                     "Patch207Fix14.AppOps", "EMPTY",
                     method.getName() + " mode ignored");

@@ -761,11 +761,19 @@ static int resolveAliasRoot(const std::string &canonical,
                             + joinSeg(seg, 4);
                     return 2;
                 }
-                if (seg.size() >= 6
+                if (seg.size() == 6
                         && seg[4] == "shared_prefs"
                         && (seg[5] == "WebViewChromiumPrefs.xml"
                                 || seg[5]
-                                        == "WebViewChromiumPrefs.xml.bak")) {
+                                        == "WebViewChromiumPrefs.xml.bak"
+                                // Patch220Fix1 mirror
+                                || seg[5]
+                                        == "AwOriginVisitLoggerPrefs.xml"
+                                || seg[5]
+                                        == "AwOriginVisitLoggerPrefs.xml.bak"
+                                || seg[5].rfind(
+                                        "WebViewProfilePrefsDefault_"
+                                                + own, 0) == 0)) {
                     out = g_virtualRoot + "/data/user/" + uid
                             + "/" + g_ownPackage
                             + joinSeg(seg, 4);
