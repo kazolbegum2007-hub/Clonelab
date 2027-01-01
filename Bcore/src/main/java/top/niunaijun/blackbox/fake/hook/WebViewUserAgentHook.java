@@ -315,6 +315,22 @@ public final class WebViewUserAgentHook {
                                     + "could not be applied/verified");
                         }
                         registerUaGuardWatcher((WebView) target);
+                        // Patch223: cookie/dom storage on at
+                        // construction too (window.open/restore
+                        // paths bypass navigation guard).
+                        try {
+                            android.webkit.CookieManager cm223 =
+                                    android.webkit.CookieManager
+                                            .getInstance();
+                            cm223.setAcceptCookie(true);
+                            cm223.setAcceptThirdPartyCookies(
+                                    (WebView) target, true);
+                            ((WebView) target).getSettings()
+                                    .setDomStorageEnabled(true);
+                            ((WebView) target).getSettings()
+                                    .setDatabaseEnabled(true);
+                        } catch (Throwable ignored223) {
+                        }
                         applyFakeUserAgentMetadata((WebView) target);
                         // Patch 31: per-user WebView proxy override
                         // (process-wide — applied once, below).
@@ -472,6 +488,23 @@ public final class WebViewUserAgentHook {
                         + "re-verified fail-closed before every "
                         + "navigation");
         installNavigationUaGuard();
+        // Patch223: guest setDataDirectorySuffix would crash
+        // (provider already init) or overwrite clone suffix
+        // (login loss/isolation break). Swallow + marker.
+        try {
+            Method suffix223 = WebView.class.getMethod(
+                    "setDataDirectorySuffix", String.class);
+            Pine.hook(suffix223, new MethodHook() {
+                @Override
+                public void beforeCall(Pine.CallFrame frame) {
+                    HookAudit.recordPine(
+                            "Patch223.DataDirSuffix", "BY_DESIGN",
+                            "guest suffix call swallowed");
+                    frame.setResult(null);
+                }
+            });
+        } catch (Throwable ignored223) {
+        }
         try {
             Method cur = WebView.class.getMethod(
                     "getCurrentWebViewPackage");

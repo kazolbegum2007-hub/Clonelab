@@ -180,6 +180,62 @@ public class WebViewClientWrapper extends WebViewClient {
                     "BY_DESIGN", "flushed onPageFinished");
         } catch (Throwable ignored221) {
         }
+        // Patch223: privacy-safe login diagnostics (names and
+        // lengths only, never values) + delayed flush for SPA
+        // login XHR completing after onPageFinished.
+        try {
+            android.webkit.CookieManager cm223 =
+                    android.webkit.CookieManager.getInstance();
+            String host223 = url == null ? "" : url;
+            HookAudit.recordPine("Patch223.CookieNames",
+                    "BY_DESIGN", "page=" + cookieNames223(
+                            cm223.getCookie(host223))
+                            + " api=" + cookieNames223(cm223
+                                    .getCookie(
+                                            "https://api.matchu.app")));
+            view.evaluateJavascript(
+                    "(function(){try{var k=[];"
+                    + "for(var i=0;i<localStorage.length;i++)"
+                    + "{var n=localStorage.key(i);"
+                    + "k.push(n+':'+(localStorage.getItem(n)||'')"
+                    + ".length);}return k.join(',');}"
+                    + "catch(e){return 'err:'+e;}})()",
+                    value223 -> HookAudit.recordPine(
+                            "Patch223.LocalStorageKeys",
+                            "BY_DESIGN", String.valueOf(value223)));
+            new android.os.Handler(android.os.Looper.getMainLooper())
+                    .postDelayed(() -> {
+                        try {
+                            android.webkit.CookieManager
+                                    .getInstance().flush();
+                            HookAudit.recordPine(
+                                    "Patch223.DelayedFlush",
+                                    "BY_DESIGN", "flushed +5s");
+                        } catch (Throwable ignored223) {
+                        }
+                    }, 5000);
+        } catch (Throwable ignored223) {
+        }
+    }
+
+    private static String cookieNames223(String cookies) {
+        if (cookies == null || cookies.isEmpty()) {
+            return "none";
+        }
+        StringBuilder out223 = new StringBuilder();
+        for (String part223 : cookies.split(";")) {
+            String trimmed223 = part223.trim();
+            int eq223 = trimmed223.indexOf('=');
+            if (eq223 > 0) {
+                if (out223.length() > 0) {
+                    out223.append(',');
+                }
+                out223.append(trimmed223.substring(0, eq223))
+                        .append(':')
+                        .append(trimmed223.length() - eq223 - 1);
+            }
+        }
+        return out223.length() == 0 ? "none" : out223.toString();
     }
 
     @Override

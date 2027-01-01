@@ -225,6 +225,12 @@ public class FileUtils {
                 return 0;
             }
             String suffix = userId + ":" + packageName + ":";
+            // Patch223: if Chromium wrote login storage to the
+            // legacy host dir via an unhooked path, migrate
+            // Cookies/Local Storage into the virtual dir before
+            // the sweep deletes it (login lost every relaunch).
+            migrateLegacyWebView223(hostDataDir, userId,
+                    packageName, suffix);
             removed += deletePrefixedChildren(hostDataDir,
                     "app_webview_" + suffix);
             removed += deletePrefixedChildren(
@@ -233,6 +239,110 @@ public class FileUtils {
         } catch (Throwable ignored) {
         }
         return removed;
+    }
+
+    private static void migrateLegacyWebView223(File hostDataDir,
+            int userId, String packageName, String suffix) {
+        try {
+            File virtualBase223 = new File(hostDataDir,
+                    "blackbox/data/user/" + userId + "/"
+                            + packageName);
+            String[] children223 = hostDataDir.list();
+            if (children223 == null) {
+                return;
+            }
+            for (String name223 : children223) {
+                if (name223 == null || !name223.startsWith(
+                        "app_webview_" + suffix)) {
+                    continue;
+                }
+                File legacy223 = new File(hostDataDir, name223);
+                File virtual223 = new File(virtualBase223, name223);
+                String[] rels223 = {"Default/Cookies",
+                        "Default/Local Storage/leveldb"};
+                for (String rel223 : rels223) {
+                    File src223 = new File(legacy223, rel223);
+                    File dst223 = new File(virtual223, rel223);
+                    long srcSize223 = dirSize223(src223);
+                    long dstSize223 = dirSize223(dst223);
+                    android.util.Log.i("Patch224.LegacyWebView",
+                            name223 + "/" + rel223 + " legacy="
+                                    + srcSize223 + " virtual="
+                                    + dstSize223);
+                    // Patch224: never overwrite existing virtual
+                    // storage (newer login / live secondary
+                    // process DB); migrate only into absent/
+                    // empty destination, atomically via temp.
+                    if (srcSize223 > 0 && dstSize223 == 0) {
+                        File tmp224 = new File(dst223.getParentFile(),
+                                dst223.getName() + ".tmp224");
+                        deleteDir(tmp224);
+                        copyTree223(src223, tmp224);
+                        if (dirSize223(tmp224) == srcSize223
+                                && tmp224.renameTo(dst223)) {
+                            android.util.Log.i(
+                                    "Patch224.LegacyWebView",
+                                    "migrated " + rel223);
+                        } else {
+                            deleteDir(tmp224);
+                            android.util.Log.i(
+                                    "Patch224.LegacyWebView",
+                                    "migration failed " + rel223);
+                        }
+                    }
+                }
+            }
+        } catch (Throwable ignored223) {
+        }
+    }
+
+    private static long dirSize223(File file223) {
+        try {
+            if (file223 == null || !file223.exists()) {
+                return 0;
+            }
+            if (file223.isFile()) {
+                return file223.length();
+            }
+            long total223 = 0;
+            File[] kids223 = file223.listFiles();
+            if (kids223 != null) {
+                for (File kid223 : kids223) {
+                    total223 += dirSize223(kid223);
+                }
+            }
+            return total223;
+        } catch (Throwable ignored223) {
+            return 0;
+        }
+    }
+
+    private static void copyTree223(File src223, File dst223)
+            throws Exception {
+        if (src223.isDirectory()) {
+            dst223.mkdirs();
+            File[] kids223 = src223.listFiles();
+            if (kids223 != null) {
+                for (File kid223 : kids223) {
+                    copyTree223(kid223,
+                            new File(dst223, kid223.getName()));
+                }
+            }
+            return;
+        }
+        File parent223 = dst223.getParentFile();
+        if (parent223 != null) {
+            parent223.mkdirs();
+        }
+        try (FileInputStream in223 = new FileInputStream(src223);
+                FileOutputStream out223 =
+                        new FileOutputStream(dst223)) {
+            byte[] buf223 = new byte[8192];
+            int read223;
+            while ((read223 = in223.read(buf223)) > 0) {
+                out223.write(buf223, 0, read223);
+            }
+        }
     }
 
     private static int deletePrefixedChildren(File parent,
