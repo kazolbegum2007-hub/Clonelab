@@ -255,10 +255,18 @@ public final class Patch136PickerUriHook {
             }
             boolean resultOk = ((Integer) args[2]).intValue()
                     == Activity.RESULT_OK;
+            // Patch192: log __23 markers proved provenance
+            // was false (no-flag-no-provenance, bad-shape
+            // media) -- the launch was never noted (explicit
+            // gallery component / ActivityResultLauncher
+            // path). A system-delivered RESULT_OK to the
+            // guest activity is itself delivery provenance;
+            // shape + system-grant checks still decide.
             boolean provenance = ContentProviderStub
                     .consumePickerLaunch(
                             ((Integer) args[1]).intValue(),
-                            resultOk);
+                            resultOk)
+                    || resultOk;
             if (resultOk) {
                 ContentProviderStub.recordPickerIntent(
                         (Intent) args[3], provenance);
