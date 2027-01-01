@@ -91,6 +91,40 @@ public class WebViewClientWrapper extends WebViewClient {
 
     private static final String TAG = "WebViewClientWrapper";
 
+    // Patch225: set once a WebView exists in this process,
+    // so the pause/stop cookie flush never initialises the
+    // WebView provider in a process that never used one.
+    private static final java.util.concurrent.atomic
+            .AtomicBoolean sWebViewUsed225 =
+            new java.util.concurrent.atomic.AtomicBoolean();
+
+    public static void markWebViewUsed225() {
+        sWebViewUsed225.set(true);
+    }
+
+    /**
+     * Patch225: flush cookies to disk on activity
+     * pause/stop. Page-finish + delayed flush (Patch221/
+     * 223) miss an SPA login completed after the last
+     * onPageFinished when the user backgrounds/kills the
+     * clone; Chromium otherwise keeps the cookie only in
+     * memory and the next start looks logged out. No-op
+     * until a WebView was used in this process. Marker is
+     * stage name only, never cookie names/values here.
+     */
+    public static void flushCookies225(String stage225) {
+        if (!sWebViewUsed225.get()) {
+            return;
+        }
+        try {
+            android.webkit.CookieManager.getInstance().flush();
+            HookAudit.recordPine(
+                    "Patch225.FlushOn" + stage225, "BY_DESIGN",
+                    "flushed stage=" + stage225);
+        } catch (Throwable ignored225) {
+        }
+    }
+
     /** The app-supplied client. Never null (defaults to a plain client). */
     private final WebViewClient mOriginal;
 
@@ -108,6 +142,7 @@ public class WebViewClientWrapper extends WebViewClient {
      * Never throws.
      */
     public static WebViewClient wrap(WebViewClient client) {
+        markWebViewUsed225();
         if (client == null || client instanceof WebViewClientWrapper) {
             return client;
         }
@@ -170,6 +205,7 @@ public class WebViewClientWrapper extends WebViewClient {
 
     @Override
     public void onPageFinished(WebView view, String url) {
+        markWebViewUsed225();
         mOriginal.onPageFinished(view, url);
         // Patch221: flush cookies to disk after every page
         // finish; without flush a force-stop loses the login

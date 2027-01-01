@@ -800,6 +800,50 @@ static int resolveAliasRoot(const std::string &canonical,
                         + seg[2] + joinSeg(seg, 3);
                 return 2;
             }
+            // Patch225 mirror of IOCore: /data/data/<host>/
+            // app_webview_* with ONLY this clone's own
+            // suffix rewrites to the virtual data dir (same
+            // set as the /data/user branch above); host's
+            // own app_webview and other suffixes sink.
+            if (seg[2] == g_hostPackage
+                    && !g_virtualRoot.empty()) {
+                std::string own225 = uid + ":" + g_ownPackage
+                        + ":";
+                if (seg.size() >= 4
+                        && seg[3].rfind("app_webview_" + own225,
+                                0) == 0) {
+                    out = g_virtualRoot + "/data/user/" + uid
+                            + "/" + g_ownPackage
+                            + joinSeg(seg, 3);
+                    return 2;
+                }
+                if (seg.size() >= 5 && seg[3] == "cache"
+                        && seg[4].rfind("webview_" + own225, 0)
+                                == 0) {
+                    out = g_virtualRoot + "/data/user/" + uid
+                            + "/" + g_ownPackage
+                            + joinSeg(seg, 3);
+                    return 2;
+                }
+                if (seg.size() == 5
+                        && seg[3] == "shared_prefs"
+                        && (seg[4] == "WebViewChromiumPrefs.xml"
+                                || seg[4]
+                                        == "WebViewChromiumPrefs.xml.bak"
+                                || seg[4]
+                                        == "AwOriginVisitLoggerPrefs.xml"
+                                || seg[4]
+                                        == "AwOriginVisitLoggerPrefs.xml.bak"
+                                || seg[4].rfind(
+                                        "WebViewProfilePrefsDefault_"
+                                                + own225, 0)
+                                        == 0)) {
+                    out = g_virtualRoot + "/data/user/" + uid
+                            + "/" + g_ownPackage
+                            + joinSeg(seg, 3);
+                    return 2;
+                }
+            }
             return 1;
         }
         if (seg[1] == "app" && seg.size() == 3

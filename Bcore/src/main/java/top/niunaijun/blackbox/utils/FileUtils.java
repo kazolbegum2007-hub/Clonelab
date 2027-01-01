@@ -170,7 +170,9 @@ public class FileUtils {
             try {
                 link = isSymlink(dir);
             } catch (Exception e) {
-                //ignore
+                // Patch231: unknown link state must not
+                // descend into a possible symlink target.
+                return 0;
             }
             if (!link) {
                 String[] children = dir.list();
@@ -201,20 +203,69 @@ public class FileUtils {
     }
 
     /**
-     * Patch 162: delete this clone's legacy WebView folders
-     * from the HOST data dir (app_webview_&lt;uid&gt;:&lt;pkg&gt;:* and
-     * cache/webview_&lt;uid&gt;:&lt;pkg&gt;:*). Pre-162 Chromium wrote
-     * there; the native patcher only rewrites JUMP_SLOT/
-     * GLOB_DAT relocations, so an ABS64/packed-relocation
-     * path could still read the old Cookies after the
-     * virtual redirect. Strict prefix match on direct
-     * children only, canonical-parent guard, package name
-     * validated; the host's own folders and the virtual
-     * clone data are never touched. Returns folders removed.
-     * Never throws.
+     * Patch 162/223/224/225: legacy WebView folders in the
+     * HOST data dir (app_webview_&lt;uid&gt;:&lt;pkg&gt;:* and
+     * cache/webview_&lt;uid&gt;:&lt;pkg&gt;:*). Chromium can still
+     * write there through a split path (an unhooked
+     * relocation, or the /data/data/&lt;host&gt; spelling), while
+     * the redirected path reads the virtual folder: login
+     * storage then splits across both trees. Patch224 only
+     * migrated Default/Cookies + Local Storage/leveldb and
+     * only into a zero-size destination, but Chromium
+     * pre-creates an empty-schema Cookies DB (schema + meta
+     * row, zero cookie rows, size &gt; 0) and LevelDB
+     * scaffolding in the virtual tree, so the guard skipped
+     * the migration and the sweep then deleted the legacy
+     * login on every start.
+     *
+     * Patch225 merge rules, per legacy root, whole tree:
+     * absent/empty virtual file: copy. SQLite DB (Cookies,
+     * Network/Cookies, QuotaManager, ...; main + -journal/
+     * -wal/-shm as one set): replace only an empty-schema
+     * virtual (zero rows outside meta) with a legacy DB
+     * that has rows; both-with-rows or unreadable is a
+     * conflict. LevelDB dir (Local/Session Storage,
+     * IndexedDB/*.leveldb; CURRENT+MANIFEST unit): replace
+     * only empty scaffolding (no .ldb/.sst, tiny .log) with
+     * a legacy unit that has data; both-with-data is a
+     * conflict. Regular file: identical content is merged;
+     * otherwise last-writer-wins by mtime (the split write
+     * is the newer truth); equal mtime is a conflict.
+     * A legacy root is deleted ONLY when every entry was
+     * copied, replaced, identical or superseded; any
+     * conflict/failure keeps the whole legacy root for the
+     * next start and is marked Patch225.LegacyKept with
+     * names/sizes only (never values). Copies are staged
+     * to a temp sibling and renamed, verified by size.
+     * Strict prefix match on direct children only,
+     * canonical-parent guard, symlinks never followed;
+     * the host's own folders and other clones' suffixes
+     * are never touched. Callers must guarantee no process
+     * of this clone is running (BProcessManagerService
+     * gates the start path; removal kills first).
+     * Returns legacy roots removed. Never throws.
      */
     public static int deleteLegacyHostWebViewDirs(File hostDataDir,
             int userId, String packageName) {
+        return legacyHostWebView225(hostDataDir, userId,
+                packageName, true);
+    }
+
+    /**
+     * Patch225: clear-data / uninstall variant. Deletes the
+     * legacy roots WITHOUT merging: migrating here (the
+     * Patch223 behaviour, via the shared entry point) put
+     * the just-cleared login straight back into the fresh
+     * virtual dir. Caller kills the clone first.
+     */
+    public static int deleteLegacyHostWebViewDirsForRemoval225(
+            File hostDataDir, int userId, String packageName) {
+        return legacyHostWebView225(hostDataDir, userId,
+                packageName, false);
+    }
+
+    private static int legacyHostWebView225(File hostDataDir,
+            int userId, String packageName, boolean merge225) {
         int removed = 0;
         try {
             if (hostDataDir == null || userId < 0
@@ -225,80 +276,1184 @@ public class FileUtils {
                 return 0;
             }
             String suffix = userId + ":" + packageName + ":";
-            // Patch223: if Chromium wrote login storage to the
-            // legacy host dir via an unhooked path, migrate
-            // Cookies/Local Storage into the virtual dir before
-            // the sweep deletes it (login lost every relaunch).
-            migrateLegacyWebView223(hostDataDir, userId,
-                    packageName, suffix);
-            removed += deletePrefixedChildren(hostDataDir,
-                    "app_webview_" + suffix);
-            removed += deletePrefixedChildren(
+            if (!merge225) {
+                removed += deletePrefixedChildren(hostDataDir,
+                        "app_webview_" + suffix);
+                removed += deletePrefixedChildren(
+                        new File(hostDataDir, "cache"),
+                        "webview_" + suffix);
+                mark225("Patch225.LegacyRemoved", "BY_DESIGN",
+                        "roots=" + removed + " merge=0");
+                return removed;
+            }
+            File virtualBase225 = new File(hostDataDir,
+                    "blackbox/data/user/" + userId + "/"
+                            + packageName);
+            removed += mergeLegacyRoots225(hostDataDir,
+                    virtualBase225, "app_webview_" + suffix);
+            removed += mergeLegacyRoots225(
                     new File(hostDataDir, "cache"),
+                    new File(virtualBase225, "cache"),
                     "webview_" + suffix);
         } catch (Throwable ignored) {
         }
         return removed;
     }
 
-    private static void migrateLegacyWebView223(File hostDataDir,
-            int userId, String packageName, String suffix) {
+    /** Export-visible marker; detail is names/sizes only. */
+    private static void mark225(String api225, String source225,
+            String detail225) {
         try {
-            File virtualBase223 = new File(hostDataDir,
-                    "blackbox/data/user/" + userId + "/"
-                            + packageName);
-            String[] children223 = hostDataDir.list();
-            if (children223 == null) {
-                return;
+            android.util.Log.i(api225, detail225);
+        } catch (Throwable ignored225) {
+        }
+        try {
+            top.niunaijun.blackbox.app.HookAudit.recordPine(
+                    api225, source225, detail225);
+        } catch (Throwable ignored225) {
+        }
+    }
+
+    private static int mergeLegacyRoots225(File parent225,
+            File virtualParent225, String prefix225) {
+        int removed225 = 0;
+        try {
+            if (parent225 == null || !parent225.isDirectory()
+                    || isSymlink(parent225)) {
+                return 0;
             }
-            for (String name223 : children223) {
-                if (name223 == null || !name223.startsWith(
-                        "app_webview_" + suffix)) {
+            String parentCanonical225 =
+                    parent225.getCanonicalPath();
+            String[] children225 = parent225.list();
+            if (children225 == null) {
+                return 0;
+            }
+            java.util.Arrays.sort(children225);
+            for (String name225 : children225) {
+              try {
+                if (name225 == null
+                        || !name225.startsWith(prefix225)
+                        || name225.contains("/")) {
                     continue;
                 }
-                File legacy223 = new File(hostDataDir, name223);
-                File virtual223 = new File(virtualBase223, name223);
-                String[] rels223 = {"Default/Cookies",
-                        "Default/Local Storage/leveldb"};
-                for (String rel223 : rels223) {
-                    File src223 = new File(legacy223, rel223);
-                    File dst223 = new File(virtual223, rel223);
-                    long srcSize223 = dirSize223(src223);
-                    long dstSize223 = dirSize223(dst223);
-                    android.util.Log.i("Patch224.LegacyWebView",
-                            name223 + "/" + rel223 + " legacy="
-                                    + srcSize223 + " virtual="
-                                    + dstSize223);
-                    // Patch224: never overwrite existing virtual
-                    // storage (newer login / live secondary
-                    // process DB); migrate only into absent/
-                    // empty destination, atomically via temp.
-                    if (srcSize223 > 0 && dstSize223 == 0) {
-                        File tmp224 = new File(dst223.getParentFile(),
-                                dst223.getName() + ".tmp224");
-                        deleteDir(tmp224);
-                        copyTree223(src223, tmp224);
-                        if (dirSize223(tmp224) == srcSize223
-                                && tmp224.renameTo(dst223)) {
-                            android.util.Log.i(
-                                    "Patch224.LegacyWebView",
-                                    "migrated " + rel223);
-                        } else {
-                            deleteDir(tmp224);
-                            android.util.Log.i(
-                                    "Patch224.LegacyWebView",
-                                    "migration failed " + rel223);
+                File legacy225 = new File(parent225, name225);
+                File childParent225 = legacy225.getCanonicalFile()
+                        .getParentFile();
+                if (childParent225 == null
+                        || !parentCanonical225.equals(
+                                childParent225
+                                        .getCanonicalPath())) {
+                    // Symlink out of the host dir: content was
+                    // never merged, so never delete it here.
+                    mark225("Patch225.LegacyKept", "BY_DESIGN",
+                            name225 + " reason=symlink size="
+                                    + dirSize223(legacy225));
+                    continue;
+                }
+                if (!legacy225.isDirectory()
+                        || isSymlink(legacy225)) {
+                    mark225("Patch225.LegacyKept", "BY_DESIGN",
+                            name225 + " reason=notDir");
+                    continue;
+                }
+                File virtual225 =
+                        new File(virtualParent225, name225);
+                if (legacy225.getCanonicalPath().equals(
+                        virtual225.getCanonicalPath())) {
+                    mark225("Patch225.LegacyKept", "BY_DESIGN",
+                            name225 + " reason=samePath");
+                    continue;
+                }
+                long legacyBytes225 = dirSize223(legacy225);
+                long virtualBytes225 = dirSize223(virtual225);
+                MergeState225 state225 = new MergeState225();
+                boolean merged225 = mergeTree225(legacy225,
+                        virtual225, name225, state225);
+                String detail225 = name225
+                        + " legacy=" + legacyBytes225
+                        + " virtual=" + virtualBytes225
+                        + " copied=" + state225.copied
+                        + " replaced=" + state225.replaced
+                        + " identical=" + state225.identical
+                        + " superseded=" + state225.superseded
+                        + " conflicts=" + state225.conflicts
+                        + (state225.conflictNames.length() > 0
+                                ? " conflictNames="
+                                        + state225.conflictNames
+                                : "");
+                if (merged225 && state225.conflicts == 0) {
+                    deleteDir(legacy225);
+                    if (!legacy225.exists()) {
+                        removed225++;
+                        mark225("Patch225.LegacyMerged",
+                                "BY_DESIGN", detail225);
+                    } else {
+                        mark225("Patch225.LegacyKept",
+                                "BY_DESIGN",
+                                detail225 + " reason=deleteFailed");
+                    }
+                } else {
+                    mark225("Patch225.LegacyKept", "BY_DESIGN",
+                            detail225);
+                }
+              } catch (Throwable ignored231) {
+                mark225("Patch225.LegacyKept", "BY_DESIGN",
+                        name225 + " reason=error");
+              }
+            }
+        } catch (Throwable ignored225) {
+        }
+        return removed225;
+    }
+
+    private static final class MergeState225 {
+        int copied;
+        int replaced;
+        int identical;
+        int superseded;
+        int conflicts;
+        final StringBuilder conflictNames = new StringBuilder();
+
+        void conflict(String rel225, long srcSize225,
+                long dstSize225) {
+            conflicts++;
+            if (conflictNames.length() < 220) {
+                if (conflictNames.length() > 0) {
+                    conflictNames.append(',');
+                }
+                conflictNames.append(rel225).append(':')
+                        .append(srcSize225).append('/')
+                        .append(dstSize225);
+            }
+        }
+    }
+
+    /** True when src is fully merged into dst. */
+    private static boolean mergeTree225(File src225, File dst225,
+            String rel225, MergeState225 state225) {
+        try {
+            if (isSymlink(src225) || isSymlink(dst225)) {
+                // Patch226: never write through a virtual
+                // symlink into host/other-clone storage.
+                state225.conflict(rel225, dirSize223(src225),
+                        dirSize223(dst225));
+                return false;
+            }
+            if (src225.isDirectory()) {
+                if (dst225.exists() && !dst225.isDirectory()) {
+                    state225.conflict(rel225, dirSize223(src225),
+                            dst225.length());
+                    return false;
+                }
+                if (isLevelDbDir225(src225)) {
+                    return mergeLevelDb225(src225, dst225,
+                            rel225, state225);
+                }
+                if (!dst225.exists() && !dst225.mkdirs()
+                        && !dst225.isDirectory()) {
+                    state225.conflict(rel225, dirSize223(src225),
+                            0);
+                    return false;
+                }
+                File[] kids225 = src225.listFiles();
+                if (kids225 == null) {
+                    state225.conflict(rel225, dirSize223(src225),
+                            dirSize223(dst225));
+                    return false;
+                }
+                java.util.Arrays.sort(kids225,
+                        new java.util.Comparator<File>() {
+                            @Override
+                            public int compare(File a225, File b225) {
+                                return a225.getName().compareTo(
+                                        b225.getName());
+                            }
+                        });
+                boolean ok225 = true;
+                for (File kid225 : kids225) {
+                    String kidName225 = kid225.getName();
+                    if (kidName225.startsWith(".tmp225-")
+                            || kidName225.contains(
+                                    ".tmp225-")) {
+                        // Patch231: staged/probe leftover
+                        // from a dead process, not profile
+                        // data; never copy it into virtual.
+                        state225.superseded++;
+                        continue;
+                    }
+                    // SQLite companions travel with their main
+                    // DB file (handled as one set below). An
+                    // orphan companion (no legacy main file)
+                    // is superseded, never copied beside the
+                    // virtual DB where it could replay.
+                    if (isSqliteCompanion225(kidName225)) {
+                        // Patch229: companions travel with the
+                        // main DB only when the main file really
+                        // is SQLite. An empty/corrupt/non-DB main
+                        // merges as a regular file (often
+                        // superseded), so skipping its non-empty
+                        // WAL/journal here would delete the only
+                        // copy of those rows with the legacy root.
+                        File main229 = new File(src225, kidName225
+                                .substring(0, kidName225
+                                        .lastIndexOf('-')));
+                        if (main229.isFile()
+                                && isSqliteDb225(main229)) {
+                            if (kid225.exists()
+                                    && (!kid225.isFile()
+                                            || isSymlink(
+                                                    kid225))) {
+                                state225.conflict(rel225
+                                        + "/" + kidName225,
+                                        dirSize223(kid225),
+                                        0);
+                                ok225 = false;
+                            }
+                            continue;
                         }
+                        if (kid225.isFile()
+                                && !isSymlink(kid225)
+                                && (kidName225.endsWith("-shm")
+                                        || kid225.length() == 0)) {
+                            // Patch227/228: -shm is volatile,
+                            // empty orphan holds no rows;
+                            // supersede, no conflict. A
+                            // directory/symlink named like a
+                            // companion is never superseded.
+                            state225.superseded++;
+                            continue;
+                        }
+                        // Patch226: orphan WAL/journal may
+                        // hold newest rows; keep, never delete.
+                        state225.conflict(rel225 + "/"
+                                + kidName225, kid225.length(),
+                                0);
+                        ok225 = false;
+                        continue;
+                    }
+                    if (!mergeTree225(kid225,
+                            new File(dst225, kidName225),
+                            rel225 + "/" + kidName225, state225)) {
+                        ok225 = false;
+                    }
+                }
+                return ok225;
+            }
+            if (!src225.isFile()) {
+                // FIFO/socket/device: cannot merge, keep.
+                state225.conflict(rel225, 0, dirSize223(dst225));
+                return false;
+            }
+            if (dst225.exists() && dst225.isDirectory()) {
+                state225.conflict(rel225, src225.length(),
+                        dirSize223(dst225));
+                return false;
+            }
+            if (isSqliteDb225(src225)) {
+                return mergeSqliteSet225(src225, dst225,
+                        rel225, state225);
+            }
+            // Patch231: never replace a DB main alone
+            // while destination companions remain.
+            if (isSqliteDb225(dst225)
+                    || new File(dst225.getPath()
+                            + "-wal").exists()
+                    || new File(dst225.getPath()
+                            + "-journal").exists()
+                    || new File(dst225.getPath()
+                            + "-shm").exists()) {
+                state225.conflict(rel225, src225.length(),
+                        dst225.length());
+                return false;
+            }
+            return mergeRegularFile225(src225, dst225,
+                    rel225, state225);
+        } catch (Throwable ignored225) {
+            state225.conflict(rel225, dirSize223(src225),
+                    dirSize223(dst225));
+            return false;
+        }
+    }
+
+    private static boolean mergeRegularFile225(File src225,
+            File dst225, String rel225, MergeState225 state225) {
+        long srcSize225 = src225.length();
+        if (!dst225.exists() || dst225.length() == 0) {
+            if (srcSize225 == 0 && dst225.exists()) {
+                state225.identical++;
+                return true;
+            }
+            if (copyFileAtomic225(src225, dst225)) {
+                state225.copied++;
+                return true;
+            }
+            state225.conflict(rel225, srcSize225,
+                    dst225.exists() ? dst225.length() : 0);
+            return false;
+        }
+        if (srcSize225 == 0) {
+            state225.superseded++;
+            return true;
+        }
+        if (sameContent225(src225, dst225)) {
+            state225.identical++;
+            return true;
+        }
+        long srcTime225 = src225.lastModified();
+        long dstTime225 = dst225.lastModified();
+        if (srcTime225 > dstTime225) {
+            // Split write is newer than the virtual copy.
+            if (copyFileAtomic225(src225, dst225)) {
+                state225.replaced++;
+                return true;
+            }
+            state225.conflict(rel225, srcSize225,
+                    dst225.length());
+            return false;
+        }
+        if (dstTime225 > srcTime225) {
+            state225.superseded++;
+            return true;
+        }
+        state225.conflict(rel225, srcSize225, dst225.length());
+        return false;
+    }
+
+    private static boolean isSqliteCompanion225(String name225) {
+        return name225.endsWith("-journal")
+                || name225.endsWith("-wal")
+                || name225.endsWith("-shm");
+    }
+
+    private static boolean isSqliteDb225(File file225) {
+        FileInputStream in225 = null;
+        try {
+            if (!file225.isFile() || file225.length() < 16
+                    || isSqliteCompanion225(file225.getName())) {
+                return false;
+            }
+            in225 = new FileInputStream(file225);
+            byte[] head225 = new byte[16];
+            int read225 = 0;
+            while (read225 < 16) {
+                int n231 = in225.read(head225, read225,
+                        16 - read225);
+                if (n231 <= 0) {
+                    break;
+                }
+                read225 += n231;
+            }
+            return read225 == 16
+                    && head225[15] == 0
+                    && new String(head225, 0, 15, "UTF-8")
+                            .equals("SQLite format 3");
+        } catch (Throwable ignored225) {
+            return false;
+        } finally {
+            closeQuietly(in225);
+        }
+    }
+
+    /**
+     * 1 = has rows outside meta, 0 = empty schema,
+     * -1 = unreadable (never guessed). Counts only; no
+     * row values are read into any log or marker.
+     */
+    private static int sqliteHasRows225(File db225) {
+        int direct225 = sqliteHasRowsDirect225(db225, true);
+        if (direct225 >= 0) {
+            return direct225;
+        }
+        // Hot -journal/-wal from a crashed Chromium cannot
+        // always be recovered read-only in place. Probe a
+        // staged copy of the set instead; the originals are
+        // never opened read-write.
+        File probeDir225 = null;
+        try {
+            File parent225 = db225.getParentFile();
+            if (parent225 == null) {
+                return -1;
+            }
+            probeDir225 = new File(parent225,
+                    ".tmp225-probe-" + System.nanoTime());
+            if (!probeDir225.mkdirs()) {
+                return -1;
+            }
+            File probeDb225 = new File(probeDir225,
+                    db225.getName());
+            if (!copyFileVerified225(db225, probeDb225)) {
+                return -1;
+            }
+            String[] companions225 = {"-journal", "-wal",
+                    "-shm"};
+            for (String companion225 : companions225) {
+                File comp225 = new File(parent225,
+                        db225.getName() + companion225);
+                if (comp225.isFile() && comp225.length() > 0
+                        && !copyFileVerified225(comp225,
+                                new File(probeDir225,
+                                        db225.getName()
+                                                + companion225))) {
+                    return -1;
+                }
+            }
+            return sqliteHasRowsDirect225(probeDb225, false);
+        } catch (Throwable ignored225) {
+            return -1;
+        } finally {
+            if (probeDir225 != null) {
+                deleteDir(probeDir225);
+            }
+        }
+    }
+
+    private static int sqliteHasRowsDirect225(File db225,
+            boolean readOnly225) {
+        android.database.sqlite.SQLiteDatabase sql225 = null;
+        Cursor cursor225 = null;
+        try {
+            sql225 = android.database.sqlite.SQLiteDatabase
+                    .openDatabase(db225.getAbsolutePath(), null,
+                            readOnly225
+                                    ? android.database.sqlite
+                                            .SQLiteDatabase
+                                            .OPEN_READONLY
+                                    : android.database.sqlite
+                                            .SQLiteDatabase
+                                            .OPEN_READWRITE);
+            java.util.List<String> tables225 =
+                    new java.util.ArrayList<String>();
+            cursor225 = sql225.rawQuery(
+                    "SELECT name FROM sqlite_master"
+                            + " WHERE type='table'"
+                            + " AND substr(name,1,7)"
+                            + "<>'sqlite_'", null);
+            while (cursor225.moveToNext()) {
+                tables225.add(cursor225.getString(0));
+            }
+            cursor225.close();
+            cursor225 = null;
+            for (String table225 : tables225) {
+                if (table225 == null) {
+                    continue;
+                }
+                cursor225 = sql225.rawQuery(
+                        "SELECT COUNT(*) FROM \""
+                                + table225.replace("\"", "\"\"")
+                                + "\"", null);
+                long rows225 = cursor225.moveToFirst()
+                        ? cursor225.getLong(0) : 0;
+                if ("meta".equals(table225)
+                        && rows225 <= 1) {
+                    rows225 = 0;
+                }
+                cursor225.close();
+                cursor225 = null;
+                if (rows225 > 0) {
+                    return 1;
+                }
+            }
+            return 0;
+        } catch (Throwable ignored225) {
+            return -1;
+        } finally {
+            if (cursor225 != null) {
+                try {
+                    cursor225.close();
+                } catch (Throwable ignored225) {
+                }
+            }
+            if (sql225 != null) {
+                try {
+                    sql225.close();
+                } catch (Throwable ignored225) {
+                }
+            }
+        }
+    }
+
+    private static boolean mergeSqliteSet225(File src225,
+            File dst225, String rel225, MergeState225 state225) {
+        String[] companions225 = {"-journal", "-wal", "-shm"};
+        try {
+            for (String comp231 : companions225) {
+                File sc231 = new File(src225.getPath()
+                        + comp231);
+                File dc231 = new File(dst225.getPath()
+                        + comp231);
+                if ((sc231.exists() && (!sc231.isFile()
+                                || isSymlink(sc231)))
+                        || (dc231.exists()
+                                && (!dc231.isFile()
+                                        || isSymlink(
+                                                dc231)))) {
+                    state225.conflict(rel225 + comp231,
+                            dirSize223(sc231),
+                            dirSize223(dc231));
+                    return false;
+                }
+            }
+        } catch (Throwable ignored231) {
+            state225.conflict(rel225, src225.length(),
+                    dst225.length());
+            return false;
+        }
+        boolean dstUsable225 = dst225.exists()
+                && dst225.length() > 0;
+        if (dstUsable225 && sameContent225(src225, dst225)) {
+            // Patch226: identical main alone is not enough;
+            // WAL-only rows must not be deleted unmerged.
+            for (String comp226 : companions225) {
+                // Patch227: -shm is volatile shared memory,
+                // never row data; differing -shm must not
+                // block an otherwise identical set forever.
+                if ("-shm".equals(comp226)) {
+                    continue;
+                }
+                File sc226 = new File(src225.getPath()
+                        + comp226);
+                File dc226 = new File(dst225.getPath()
+                        + comp226);
+                if (sc226.isFile() && sc226.length() > 0
+                        && (!dc226.isFile()
+                        || !sameContent225(sc226, dc226))) {
+                    state225.conflict(rel225 + comp226,
+                            sc226.length(),
+                            dc226.isFile() ? dc226.length()
+                                    : 0);
+                    return false;
+                }
+            }
+            state225.identical++;
+            return true;
+        }
+        boolean replace225 = !dstUsable225;
+        if (dstUsable225) {
+            int virtualRows225 = sqliteHasRows225(dst225);
+            int legacyRows225 = sqliteHasRows225(src225);
+            if (virtualRows225 == 0 && legacyRows225 > 0) {
+                // Empty-schema virtual (the Patch224
+                // dstSize==0 guard missed exactly this).
+                replace225 = true;
+            } else if (legacyRows225 == 0
+                    && virtualRows225 >= 0) {
+                state225.superseded++;
+                return true;
+            } else {
+                // Both hold rows, or either is unreadable:
+                // never overwrite, never delete legacy.
+                state225.conflict(rel225, src225.length(),
+                        dst225.length());
+                return false;
+            }
+        }
+        if (!replace225) {
+            state225.conflict(rel225, src225.length(),
+                    dst225.length());
+            return false;
+        }
+        // Stage main + companions, then rename companions
+        // first and the main DB last; a crash mid-set keeps
+        // the legacy root (not yet deleted) for re-merge.
+        java.util.List<File[]> staged225 =
+                new java.util.ArrayList<File[]>();
+        try {
+            File parent225 = dst225.getParentFile();
+            if (parent225 != null) {
+                parent225.mkdirs();
+            }
+            String stamp225 = ".tmp225-" + System.nanoTime();
+            File tmpMain225 = new File(parent225,
+                    dst225.getName() + stamp225);
+            if (!copyFileVerified225(src225, tmpMain225)) {
+                deleteDir(tmpMain225);
+                state225.conflict(rel225, src225.length(),
+                        dst225.length());
+                return false;
+            }
+            staged225.add(new File[]{tmpMain225, dst225});
+            for (String companion225 : companions225) {
+                File srcComp225 = new File(src225.getParentFile(),
+                        src225.getName() + companion225);
+                File dstComp225 = new File(parent225,
+                        dst225.getName() + companion225);
+                if (isSymlink(srcComp225)) {
+                    throw new IOException(
+                            "symlink companion");
+                }
+                if (srcComp225.isFile()
+                        && srcComp225.length() > 0) {
+                    // Patch229: renaming the staged legacy
+                    // companion over an unprobed non-empty
+                    // virtual WAL/journal (absent/empty main)
+                    // would delete its rows unseen. Identical
+                    // companions are safe to replace.
+                    if (!dstUsable225
+                            && dstComp225.isFile()
+                            && dstComp225.length() > 0
+                            && !"-shm".equals(companion225)
+                            && !sameContent225(srcComp225,
+                                    dstComp225)) {
+                        throw new IOException(
+                                "virtual companion rows");
+                    }
+                    File tmpComp225 = new File(parent225,
+                            dst225.getName() + companion225
+                                    + stamp225);
+                    if (!copyFileVerified225(srcComp225,
+                            tmpComp225)) {
+                        throw new IOException("stage companion");
+                    }
+                    staged225.add(
+                            new File[]{tmpComp225, dstComp225});
+                } else if (dstComp225.exists()) {
+                    // Patch229: a non-empty virtual WAL/journal
+                    // beside an empty/absent main may hold the
+                    // only virtual rows; never delete it to
+                    // make room for the legacy set. Conflict
+                    // keeps both trees untouched. Empty/-shm
+                    // stale companions still must not replay
+                    // over the merged main file.
+                    if (!dstUsable225
+                            && dstComp225.isFile()
+                            && dstComp225.length() > 0
+                            && !"-shm".equals(companion225)) {
+                        throw new IOException(
+                                "virtual companion rows");
+                    }
+                    if (dstComp225.exists()
+                            && !dstComp225.delete()
+                            && dstComp225.exists()) {
+                        throw new IOException(
+                                "stale companion delete");
                     }
                 }
             }
-        } catch (Throwable ignored223) {
+            for (int i225 = staged225.size() - 1; i225 >= 0;
+                    i225--) {
+                File tmp225 = staged225.get(i225)[0];
+                File target225 = staged225.get(i225)[1];
+                if (!tmp225.renameTo(target225)) {
+                    throw new IOException("rename db set");
+                }
+            }
+            if (dstUsable225) {
+                state225.replaced++;
+            } else {
+                state225.copied++;
+            }
+            return true;
+        } catch (Throwable ignored225) {
+            for (File[] pair225 : staged225) {
+                deleteDir(pair225[0]);
+            }
+            state225.conflict(rel225, src225.length(),
+                    dst225.length());
+            return false;
         }
+    }
+
+    private static boolean isLevelDbDir225(File dir225) {
+        try {
+            if (!dir225.isDirectory()) {
+                return false;
+            }
+            File current231 = new File(dir225, "CURRENT");
+            if (!current231.isFile()
+                    || isSymlink(current231)) {
+                return false;
+            }
+            String[] names225 = dir225.list();
+            if (names225 == null) {
+                return false;
+            }
+            for (String name225 : names225) {
+                if (name225 != null
+                        && name225.matches(
+                                "MANIFEST-[0-9]+")) {
+                    File manifest231 =
+                            new File(dir225, name225);
+                    if (manifest231.isFile()
+                            && !isSymlink(manifest231)) {
+                        return true;
+                    }
+                }
+            }
+        } catch (Throwable ignored225) {
+        }
+        return false;
+    }
+
+    /** LevelDB scaffolding with no user data yet. */
+    private static boolean isEmptyLevelDb225(File dir225) {
+        try {
+            File[] kids225 = dir225.listFiles();
+            if (kids225 == null) {
+                return false;
+            }
+            for (File kid225 : kids225) {
+                String name225 = kid225.getName();
+                // Patch229: only regular non-symlink files
+                // can be empty scaffolding. A subdirectory,
+                // symlink or FIFO inside the virtual unit
+                // may hold data the size cap alone would
+                // miss, and replace deletes the whole unit.
+                if (!kid225.isFile() || isSymlink(kid225)) {
+                    return false;
+                }
+                // Patch230: a small .log can still hold a
+                // login put record, and an unknown file is
+                // not scaffolding. Only known LevelDB names
+                // with proven-empty content may be replaced;
+                // .log must parse as zero WriteBatch entries.
+                if ((name225.endsWith(".ldb")
+                        || name225.endsWith(".sst")
+                        || name225.endsWith(".dbtmp"))
+                        && kid225.length() == 0) {
+                    continue;
+                }
+                if (name225.endsWith(".log")
+                        && levelDbLogEmpty230(kid225)) {
+                    continue;
+                }
+                if (("CURRENT".equals(name225)
+                                && kid225.length() <= 4096)
+                        || ("LOCK".equals(name225)
+                                && kid225.length() == 0)
+                        || "LOG".equals(name225)
+                        || "LOG.old".equals(name225)
+                        || name225.matches("MANIFEST-[0-9]+")) {
+                    continue;
+                }
+                return false;
+            }
+            return dirSize223(dir225) <= 32768;
+        } catch (Throwable ignored225) {
+            return false;
+        }
+    }
+
+    // Patch230: true only when every record in a LevelDB
+    // .log parses and carries zero WriteBatch entries.
+    // Any uncertainty returns false (keep, never delete).
+    private static boolean levelDbLogEmpty230(File log230) {
+        try {
+            if (log230.length() == 0) {
+                return true;
+            }
+            if (log230.length() > 1048576) {
+                return false;
+            }
+            byte[] data230 = toByteArray(log230);
+            java.io.ByteArrayOutputStream frag230 =
+                    new java.io.ByteArrayOutputStream();
+            boolean inFrag230 = false;
+            int pos230 = 0;
+            while (pos230 < data230.length) {
+                int blockLeft230 = 32768 - (pos230 % 32768);
+                if (blockLeft230 < 7) {
+                    for (int i230 = 0; i230 < blockLeft230
+                            && pos230 < data230.length;
+                            i230++, pos230++) {
+                        if (data230[pos230] != 0) {
+                            return false;
+                        }
+                    }
+                    continue;
+                }
+                if (pos230 + 7 > data230.length) {
+                    for (; pos230 < data230.length; pos230++) {
+                        if (data230[pos230] != 0) {
+                            return false;
+                        }
+                    }
+                    break;
+                }
+                int len230 = (data230[pos230 + 4] & 0xff)
+                        | ((data230[pos230 + 5] & 0xff) << 8);
+                int type230 = data230[pos230 + 6] & 0xff;
+                if (len230 == 0 && type230 == 0) {
+                    // Zero padding to end of block.
+                    int skip230 = Math.min(blockLeft230,
+                            data230.length - pos230);
+                    for (int i230 = 0; i230 < skip230; i230++) {
+                        if (data230[pos230 + i230] != 0) {
+                            return false;
+                        }
+                    }
+                    pos230 += skip230;
+                    continue;
+                }
+                if (type230 < 1 || type230 > 4
+                        || len230 > blockLeft230 - 7
+                        || pos230 + 7 + len230
+                                > data230.length) {
+                    return false;
+                }
+                // Patch231: verify masked CRC32C over
+                // type+payload; torn/corrupt records are
+                // uncertainty, never proven empty.
+                long stored231 = 0;
+                for (int i231 = 0; i231 < 4; i231++) {
+                    stored231 |= (long) (data230[pos230
+                            + i231] & 0xff) << (8 * i231);
+                }
+                long crc231 = crc32c231(data230,
+                        pos230 + 6, 1 + len230);
+                long masked231 = (((crc231 >>> 15)
+                        | (crc231 << 17)) + 0xa282ead8L)
+                        & 0xffffffffL;
+                if (masked231 != stored231) {
+                    return false;
+                }
+                if (type230 == 1 || type230 == 2) {
+                    if (inFrag230) {
+                        return false;
+                    }
+                    frag230.reset();
+                    inFrag230 = type230 == 2;
+                } else if (!inFrag230) {
+                    return false;
+                }
+                frag230.write(data230, pos230 + 7, len230);
+                pos230 += 7 + len230;
+                if (type230 == 1 || type230 == 4) {
+                    inFrag230 = false;
+                    byte[] batch230 = frag230.toByteArray();
+                    if (batch230.length < 12) {
+                        return false;
+                    }
+                    long count230 = 0;
+                    for (int i230 = 0; i230 < 4; i230++) {
+                        count230 |= (long) (batch230[8 + i230]
+                                & 0xff) << (8 * i230);
+                    }
+                    // Patch231: count==0 with trailing
+                    // entry bytes is corrupt/lying, not
+                    // empty; exact header only.
+                    if (count230 > 0
+                            || batch230.length != 12) {
+                        return false;
+                    }
+                }
+            }
+            return !inFrag230;
+        } catch (Throwable ignored230) {
+            return false;
+        }
+    }
+
+    private static long crc32c231(byte[] data231,
+            int off231, int len231) {
+        long crc231 = 0xffffffffL;
+        for (int i231 = 0; i231 < len231; i231++) {
+            crc231 ^= data231[off231 + i231] & 0xffL;
+            for (int bit231 = 0; bit231 < 8; bit231++) {
+                crc231 = (crc231 & 1) != 0
+                        ? (crc231 >>> 1) ^ 0x82f63b78L
+                        : crc231 >>> 1;
+            }
+        }
+        return (crc231 ^ 0xffffffffL) & 0xffffffffL;
+    }
+
+    private static boolean levelDbHasData225(File dir225) {
+        try {
+            File[] kids225 = dir225.listFiles();
+            if (kids225 == null) {
+                return false;
+            }
+            for (File kid225 : kids225) {
+                String name225 = kid225.getName();
+                if (!kid225.isFile() || isSymlink(kid225)) {
+                    continue;
+                }
+                if ((name225.endsWith(".ldb")
+                        || name225.endsWith(".sst"))
+                        && kid225.length() > 0) {
+                    return true;
+                }
+                if (name225.endsWith(".log")
+                        && !levelDbLogEmpty230(kid225)) {
+                    return true;
+                }
+                // Patch231: .dbtmp/unknown non-empty files
+                // are data; small .log login puts counted
+                // above via the parser, not a size guess.
+                if (kid225.length() > 0
+                        && !"CURRENT".equals(name225)
+                        && !"LOCK".equals(name225)
+                        && !"LOG".equals(name225)
+                        && !"LOG.old".equals(name225)
+                        && !name225.matches(
+                                "MANIFEST-[0-9]+")) {
+                    return true;
+                }
+            }
+        } catch (Throwable ignored225) {
+        }
+        return false;
+    }
+
+    // Patch227: CURRENT/MANIFEST/LOCK only, no .log data.
+    private static boolean isScaffoldingOnly227(File dir227) {
+        try {
+            File[] kids227 = dir227.listFiles();
+            if (kids227 == null) {
+                return false;
+            }
+            for (File kid227 : kids227) {
+                String name227 = kid227.getName();
+                // Patch228: only regular non-symlink files
+                // count as scaffolding; a directory named
+                // MANIFEST*/LOCK could hide real data.
+                if (!kid227.isFile() || isSymlink(kid227)) {
+                    return false;
+                }
+                // Patch229: CURRENT holds one manifest name
+                // and LOCK is empty in LevelDB; abnormal
+                // sizes are not scaffolding to delete.
+                if (("CURRENT".equals(name227)
+                                && kid227.length() <= 4096)
+                        || ("LOCK".equals(name227)
+                                && kid227.length() == 0)
+                        || "LOG".equals(name227)
+                        || "LOG.old".equals(name227)
+                        || name227.matches("MANIFEST-[0-9]+")) {
+                    continue;
+                }
+                if (((name227.endsWith(".ldb")
+                                || name227.endsWith(".sst")
+                                || name227.endsWith(".dbtmp"))
+                                && kid227.length() == 0)
+                        || (name227.endsWith(".log")
+                                && levelDbLogEmpty230(
+                                        kid227))) {
+                    continue;
+                }
+                return false;
+            }
+            return true;
+        } catch (Throwable ignored227) {
+            return false;
+        }
+    }
+
+    private static boolean mergeLevelDb225(File src225,
+            File dst225, String rel225, MergeState225 state225) {
+        // Patch231: unreadable/zero-byte trees are not
+        // empty; only absent or a listable zero-child
+        // directory may be replaced without proof.
+        String[] dstKids231 = dst225.isDirectory()
+                ? dst225.list() : null;
+        boolean dstEmpty225 = !dst225.exists()
+                || (dstKids231 != null
+                        && dstKids231.length == 0);
+        boolean replace225 = dstEmpty225
+                || (isLevelDbDir225(dst225)
+                        && isEmptyLevelDb225(dst225)
+                        && levelDbHasData225(src225));
+        if (!replace225) {
+            if (dst225.isDirectory()
+                    && sameTree225(src225, dst225)) {
+                state225.identical++;
+                return true;
+            }
+            if (!levelDbHasData225(src225)
+                    && isLevelDbDir225(dst225)
+                    && isScaffoldingOnly227(src225)) {
+                // Patch226: small .log may hold real data;
+                // non-empty legacy is conflict, not delete.
+                state225.superseded++;
+                return true;
+            }
+            state225.conflict(rel225, dirSize223(src225),
+                    dirSize223(dst225));
+            return false;
+        }
+        // Stage the whole unit beside dst, swap by rename,
+        // roll back to the virtual unit on any failure.
+        File parent225 = dst225.getParentFile();
+        if (parent225 != null) {
+            parent225.mkdirs();
+        }
+        String stamp225 = ".tmp225-" + System.nanoTime();
+        File tmp225 = new File(parent225,
+                dst225.getName() + stamp225);
+        File bak225 = new File(parent225,
+                dst225.getName() + stamp225 + "-bak");
+        try {
+            deleteDir(tmp225);
+            copyTree223(src225, tmp225);
+            if (dirSize223(tmp225) != dirSize223(src225)
+                    || !sameTree225(src225, tmp225)) {
+                deleteDir(tmp225);
+                state225.conflict(rel225, dirSize223(src225),
+                        dirSize223(dst225));
+                return false;
+            }
+            boolean hadDst225 = dst225.exists();
+            if (hadDst225 && !dst225.renameTo(bak225)) {
+                deleteDir(tmp225);
+                state225.conflict(rel225, dirSize223(src225),
+                        dirSize223(dst225));
+                return false;
+            }
+            if (!tmp225.renameTo(dst225)) {
+                if (hadDst225) {
+                    bak225.renameTo(dst225);
+                }
+                deleteDir(tmp225);
+                state225.conflict(rel225, dirSize223(src225),
+                        dirSize223(dst225));
+                return false;
+            }
+            deleteDir(bak225);
+            if (dstEmpty225) {
+                state225.copied++;
+            } else {
+                state225.replaced++;
+            }
+            return true;
+        } catch (Throwable ignored225) {
+            deleteDir(tmp225);
+            if (!dst225.exists() && bak225.exists()) {
+                bak225.renameTo(dst225);
+            }
+            state225.conflict(rel225, dirSize223(src225),
+                    dirSize223(dst225));
+            return false;
+        }
+    }
+
+    private static boolean sameTree225(File a225, File b225) {
+        try {
+            // Patch230: identical content through a symlink
+            // is not identical storage; keeping the legacy
+            // root is safer than blessing a virtual link
+            // that later writes escape through.
+            if (isSymlink(a225) || isSymlink(b225)) {
+                return false;
+            }
+            if (a225.isDirectory() != b225.isDirectory()) {
+                return false;
+            }
+            if (a225.isFile()) {
+                return sameContent225(a225, b225);
+            }
+            String[] aNames225 = a225.list();
+            String[] bNames225 = b225.list();
+            if (aNames225 == null || bNames225 == null
+                    || aNames225.length != bNames225.length) {
+                return false;
+            }
+            java.util.Arrays.sort(aNames225);
+            java.util.Arrays.sort(bNames225);
+            for (int i225 = 0; i225 < aNames225.length; i225++) {
+                if (!aNames225[i225].equals(bNames225[i225])
+                        || !sameTree225(
+                                new File(a225, aNames225[i225]),
+                                new File(b225, bNames225[i225]))) {
+                    return false;
+                }
+            }
+            return true;
+        } catch (Throwable ignored225) {
+            return false;
+        }
+    }
+
+    private static boolean sameContent225(File a225, File b225) {
+        try {
+            if (!a225.isFile() || !b225.isFile()
+                    || isSymlink(a225) || isSymlink(b225)
+                    || a225.length() != b225.length()) {
+                return false;
+            }
+            if (a225.length() == 0) {
+                return true;
+            }
+            byte[] hashA225 = sha256225(a225);
+            byte[] hashB225 = sha256225(b225);
+            return hashA225 != null && hashB225 != null
+                    && java.util.Arrays.equals(hashA225, hashB225);
+        } catch (Throwable ignored225) {
+            return false;
+        }
+    }
+
+    private static byte[] sha256225(File file225) {
+        FileInputStream in225 = null;
+        try {
+            java.security.MessageDigest digest225 =
+                    java.security.MessageDigest
+                            .getInstance("SHA-256");
+            in225 = new FileInputStream(file225);
+            byte[] buf225 = new byte[8192];
+            int read225;
+            while ((read225 = in225.read(buf225)) > 0) {
+                digest225.update(buf225, 0, read225);
+            }
+            return digest225.digest();
+        } catch (Throwable ignored225) {
+            return null;
+        } finally {
+            closeQuietly(in225);
+        }
+    }
+
+    private static boolean copyFileVerified225(File src225,
+            File tmp225) {
+        try {
+            File parent225 = tmp225.getParentFile();
+            if (parent225 != null) {
+                parent225.mkdirs();
+            }
+            deleteDir(tmp225);
+            copyTree223(src225, tmp225);
+            // Patch229: size alone does not prove the staged
+            // DB copy; hash-compare before it replaces dst.
+            boolean verified231 = tmp225.isFile()
+                    && tmp225.length() == src225.length()
+                    && sameContent225(src225, tmp225);
+            if (!verified231) {
+                deleteDir(tmp225);
+            }
+            return verified231;
+        } catch (Throwable ignored225) {
+            deleteDir(tmp225);
+            return false;
+        }
+    }
+
+    private static boolean copyFileAtomic225(File src225,
+            File dst225) {
+        File parent225 = dst225.getParentFile();
+        if (parent225 != null) {
+            parent225.mkdirs();
+        }
+        File tmp225 = new File(parent225, dst225.getName()
+                + ".tmp225-" + System.nanoTime());
+        if (!copyFileVerified225(src225, tmp225)) {
+            return false;
+        }
+        // Preserve the source mtime so the next start sees
+        // this copy as merged, not as a newer virtual file
+        // racing a kept legacy root.
+        tmp225.setLastModified(src225.lastModified());
+        if (tmp225.renameTo(dst225)) {
+            return true;
+        }
+        deleteDir(tmp225);
+        return false;
     }
 
     private static long dirSize223(File file223) {
         try {
             if (file223 == null || !file223.exists()) {
+                return 0;
+            }
+            if (isSymlink(file223)) {
                 return 0;
             }
             if (file223.isFile()) {
@@ -319,14 +1474,21 @@ public class FileUtils {
 
     private static void copyTree223(File src223, File dst223)
             throws Exception {
+        if (isSymlink(src223) || isSymlink(dst223)) {
+            throw new IOException("symlink in webview tree");
+        }
+        if (!src223.isDirectory() && !src223.isFile()) {
+            throw new IOException("special file in tree");
+        }
         if (src223.isDirectory()) {
             dst223.mkdirs();
             File[] kids223 = src223.listFiles();
-            if (kids223 != null) {
-                for (File kid223 : kids223) {
-                    copyTree223(kid223,
-                            new File(dst223, kid223.getName()));
-                }
+            if (kids223 == null) {
+                throw new IOException("list webview tree");
+            }
+            for (File kid223 : kids223) {
+                copyTree223(kid223,
+                        new File(dst223, kid223.getName()));
             }
             return;
         }
@@ -342,14 +1504,19 @@ public class FileUtils {
             while ((read223 = in223.read(buf223)) > 0) {
                 out223.write(buf223, 0, read223);
             }
+            out223.flush();
+            out223.getFD().sync();
         }
+        dst223.setLastModified(src223.lastModified());
     }
 
     private static int deletePrefixedChildren(File parent,
             String prefix) {
         int removed = 0;
         try {
-            if (parent == null || !parent.isDirectory()
+            if (parent == null || prefix == null
+                    || prefix.isEmpty()
+                    || !parent.isDirectory()
                     || isSymlink(parent)) {
                 return 0;
             }
@@ -359,6 +1526,7 @@ public class FileUtils {
                 return 0;
             }
             for (String name : children) {
+              try {
                 if (name == null || !name.startsWith(prefix)
                         || name.contains("/")) {
                     continue;
@@ -383,6 +1551,9 @@ public class FileUtils {
                 if (deleteDir(child) > 0 && !child.exists()) {
                     removed++;
                 }
+              } catch (Throwable ignored231) {
+                // One bad child must not strand the rest.
+              }
             }
         } catch (Throwable ignored) {
         }

@@ -20,6 +20,7 @@ import top.niunaijun.blackbox.fake.hook.HookManager;
 import top.niunaijun.blackbox.fake.hook.IInjectHook;
 import top.niunaijun.blackbox.fake.hook.Patch126Marker;
 import top.niunaijun.blackbox.fake.hook.Patch210MarkerHook;
+import top.niunaijun.blackbox.fake.hook.WebViewClientWrapper;
 import top.niunaijun.blackbox.fake.service.HCallbackProxy;
 import top.niunaijun.blackbox.fake.service.IActivityClientProxy;
 import top.niunaijun.blackbox.utils.HackAppUtils;
@@ -156,6 +157,31 @@ public final class AppInstrumentation extends BaseInstrumentationDelegate implem
         super.callActivityOnResume(activity);
         Patch126Marker.mark("Patch209.Activity", "BY_DESIGN",
                 "resume-done " + activity.getClass().getName());
+    }
+
+    // Patch225: flush WebView cookies after the guest's
+    // own onPause/onStop returns (its login writes for this
+    // foreground session are done), before the process can
+    // be background-killed with cookies only in memory.
+    // Gated inside on WebView use in this process; the
+    // super call (guest lifecycle + callbacks) is first
+    // and its exceptions propagate unchanged.
+    @Override
+    public void callActivityOnPause(Activity activity) {
+        try {
+            super.callActivityOnPause(activity);
+        } finally {
+            WebViewClientWrapper.flushCookies225("Pause");
+        }
+    }
+
+    @Override
+    public void callActivityOnStop(Activity activity) {
+        try {
+            super.callActivityOnStop(activity);
+        } finally {
+            WebViewClientWrapper.flushCookies225("Stop");
+        }
     }
 
     @Override

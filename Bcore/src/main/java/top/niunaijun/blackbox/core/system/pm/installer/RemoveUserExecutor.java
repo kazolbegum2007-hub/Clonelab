@@ -23,19 +23,53 @@ public class RemoveUserExecutor implements Executor {
     @Override
     public int exec(BPackageSettings ps, InstallOption option, int userId) {
         String packageName = ps.pkg.packageName;
+        // Patch225: never delete virtual or legacy WebView
+        // data under a still-registered clone process
+        // (callers kill first; if a record survives, abort
+        // the whole removal rather than delete the virtual
+        // tree and keep a legacy tree the next start would
+        // merge back as a resurrected login).
+        try {
+            if (top.niunaijun.blackbox.core.system
+                    .BProcessManagerService.get()
+                    .isCloneRunning225(packageName, userId)) {
+                top.niunaijun.blackbox.app.HookAudit.recordPine(
+                        "Patch225.RemovalSkippedRunning",
+                        "BY_DESIGN", "processes>0");
+                // Patch226: abort must report failure, not
+                // success (callers check != 0); returning 0
+                // lied "cleared" over undeleted data.
+                return -1;
+            }
+        } catch (Throwable ignored) {
+        }
         // delete user dir
         FileUtils.deleteDir(BEnvironment.getDataDir(packageName, userId));
         FileUtils.deleteDir(BEnvironment.getDeDataDir(packageName, userId));
         FileUtils.deleteDir(BEnvironment.getExternalDataDir(packageName, userId));
-        // Patch 162: legacy host-dir WebView folders for this
-        // clone (old Cookies must not resurrect after delete
-        // + re-clone). Covers clone delete, user delete
-        // (uninstallPackageAsUser per package) and clear-data.
+        // Patch 162/225: legacy host-dir WebView folders for
+        // this clone (old Cookies must not resurrect after
+        // delete + re-clone). Covers clone delete, user
+        // delete (uninstallPackageAsUser per package) and
+        // clear-data; callers kill the clone first.
+        // Patch225: delete WITHOUT merging (the shared
+        // Patch223 entry point migrated the cleared login
+        // back into the fresh virtual dir), and only when
+        // no process of this clone is still registered.
         try {
-            File hostDataDir = BlackBoxCore.getContext()
-                    .getFilesDir().getParentFile();
-            FileUtils.deleteLegacyHostWebViewDirs(
-                    hostDataDir, userId, packageName);
+            if (top.niunaijun.blackbox.core.system
+                    .BProcessManagerService.get()
+                    .isCloneRunning225(packageName, userId)) {
+                top.niunaijun.blackbox.app.HookAudit.recordPine(
+                        "Patch225.LegacyRemovalSkippedRunning",
+                        "BY_DESIGN", "processes>0");
+            } else {
+                File hostDataDir = BlackBoxCore.getContext()
+                        .getFilesDir().getParentFile();
+                FileUtils
+                        .deleteLegacyHostWebViewDirsForRemoval225(
+                                hostDataDir, userId, packageName);
+            }
         } catch (Throwable ignored) {
         }
         // Patch 163 step 6: shared external folders and

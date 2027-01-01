@@ -1306,6 +1306,59 @@ public class IOCore {
                     return virtual + "/data/user/" + userId
                             + "/" + seg[2] + joinSeg(seg, 3);
                 }
+                // Patch225: /data/data/<host>/app_webview_*
+                // spelling of the Patch162 host-dir WebView
+                // tree. canonicaliseAliasAware normally
+                // expands /data/data to /data/user/<host>
+                // first, but a path reaching resolveAliasRoot
+                // unexpanded (redirect-result re-check, fd/
+                // dirfd-relative joins) sank here while the
+                // /data/user spelling rewrote to virtual:
+                // split WebView storage. Rewrite ONLY this
+                // clone's own suffix (app_webview/cache/
+                // WebView prefs, same set as the /data/user
+                // branch above) into its virtual data dir;
+                // the host's own app_webview and every other
+                // uid/package suffix still sink. Native
+                // mirror: IO.cpp resolveAliasRoot.
+                if (seg[2].equals(hostPackage())) {
+                    String own225 = userId + ":" + ownPkg + ":";
+                    if (seg.length >= 4
+                            && seg[3].startsWith(
+                                    "app_webview_" + own225)) {
+                        return virtual == null ? sink
+                                : virtual + "/data/user/" + userId
+                                        + "/" + ownPkg
+                                        + joinSeg(seg, 3);
+                    }
+                    if (seg.length >= 5
+                            && "cache".equals(seg[3])
+                            && seg[4].startsWith(
+                                    "webview_" + own225)) {
+                        return virtual == null ? sink
+                                : virtual + "/data/user/" + userId
+                                        + "/" + ownPkg
+                                        + joinSeg(seg, 3);
+                    }
+                    if (seg.length == 5
+                            && "shared_prefs".equals(seg[3])
+                            && ("WebViewChromiumPrefs.xml"
+                                            .equals(seg[4])
+                                    || "WebViewChromiumPrefs.xml.bak"
+                                            .equals(seg[4])
+                                    || "AwOriginVisitLoggerPrefs.xml"
+                                            .equals(seg[4])
+                                    || "AwOriginVisitLoggerPrefs.xml.bak"
+                                            .equals(seg[4])
+                                    || seg[4].startsWith(
+                                            "WebViewProfilePrefsDefault_"
+                                                    + own225))) {
+                        return virtual == null ? sink
+                                : virtual + "/data/user/" + userId
+                                        + "/" + ownPkg
+                                        + joinSeg(seg, 3);
+                    }
+                }
                 return sink;
             }
             if ("app".equals(seg[1]) && seg.length == 3

@@ -73,24 +73,47 @@ public class BProcessManagerService implements ISystemService {
         ApplicationInfo info = BPackageManagerService.get().getApplicationInfo(packageName, 0, userId);
         if (info == null)
             return null;
-        // Patch 162: sweep this clone's legacy host-dir
-        // WebView folders server-side before guest bind, so a
-        // pre-162 deleted clone re-cloned under the same
-        // uid+package cannot resurrect old Cookies through an
-        // unhooked relocation path. Server-side only: in the
-        // guest the IO redirect would rewrite the host path
-        // into the virtual folder and wipe live WebView data.
-        // Idempotent; strict uid+package prefix.
+        // Patch 162/225: merge+sweep this clone's legacy
+        // host-dir WebView folders server-side before guest
+        // bind. Server-side only: in the guest the IO
+        // redirect would rewrite the host path into the
+        // virtual folder and wipe live WebView data.
+        // Patch225: ONLY when no process of this clone is
+        // running. The old every-start sweep ran while a
+        // secondary process held the virtual DBs open and
+        // deleted legacy login storage the dstSize==0 guard
+        // had refused to migrate. The check and the sweep
+        // are serialized on mProcessLock so no process of
+        // this clone can register mid-merge; a concurrent
+        // start re-checks (and re-merges idempotently)
+        // under the same lock before it registers.
         try {
-            File hostDataDir = BlackBoxCore.getContext()
-                    .getFilesDir().getParentFile();
-            int legacyRemoved = FileUtils
-                    .deleteLegacyHostWebViewDirs(
-                            hostDataDir, userId, packageName);
-            if (legacyRemoved > 0) {
-                Slog.w(TAG, "Patch162 legacy host WebView dirs"
-                        + " removed=" + legacyRemoved
-                        + " pkg=" + packageName);
+            synchronized (mProcessLock) {
+                int running225 = countCloneProcesses225(
+                        packageName, userId);
+                if (running225 > 0) {
+                    Slog.w(TAG, "Patch225.SweepSkippedRunning"
+                            + " processes=" + running225
+                            + " pkg=" + packageName);
+                    top.niunaijun.blackbox.app.HookAudit
+                            .recordPine(
+                                    "Patch225.SweepSkippedRunning",
+                                    "BY_DESIGN",
+                                    "processes=" + running225);
+                } else {
+                    File hostDataDir = BlackBoxCore.getContext()
+                            .getFilesDir().getParentFile();
+                    int legacyRemoved = FileUtils
+                            .deleteLegacyHostWebViewDirs(
+                                    hostDataDir, userId,
+                                    packageName);
+                    if (legacyRemoved > 0) {
+                        Slog.w(TAG, "Patch225 legacy host"
+                                + " WebView roots merged+removed="
+                                + legacyRemoved
+                                + " pkg=" + packageName);
+                    }
+                }
             }
         } catch (Throwable ignored) {
         }
@@ -144,6 +167,34 @@ public class BProcessManagerService implements ISystemService {
             }
         }
         return app;
+    }
+
+    /** Patch225: live records of one clone. Caller holds
+     * mProcessLock. Any process name counts: a secondary
+     * process holds the same virtual WebView tree. */
+    private int countCloneProcesses225(String packageName,
+            int userId) {
+        int count225 = 0;
+        for (ProcessRecord record225 : mPidsSelfLocked) {
+            if (record225.userId == userId
+                    && record225.info != null
+                    && packageName != null
+                    && packageName.equals(
+                            record225.info.packageName)) {
+                count225++;
+            }
+        }
+        return count225;
+    }
+
+    /** Patch225: true while any process of this clone is
+     * registered (legacy WebView sweep/removal gate). */
+    public boolean isCloneRunning225(String packageName,
+            int userId) {
+        synchronized (mProcessLock) {
+            return countCloneProcesses225(packageName, userId)
+                    > 0;
+        }
     }
 
     private int getUsingBPidL() {

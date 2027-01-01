@@ -310,6 +310,8 @@ public final class WebViewUserAgentHook {
                 try {
                     Object target = callFrame.thisObject;
                     if (target instanceof WebView) {
+                        // Patch225: arm pause/stop cookie flush.
+                        WebViewClientWrapper.markWebViewUsed225();
                         if (!applyFakeUserAgent((WebView) target)) {
                             blockClone("WebView construction: fake UA "
                                     + "could not be applied/verified");
