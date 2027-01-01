@@ -2448,6 +2448,49 @@ int my_socket(int domain, int type, int protocol) {
 }
 
 static bool v6FailFast237(const struct sockaddr *addr, socklen_t addrlen);
+
+// Patch240.DnsUdpSend / Patch240.DnsUdpReply: log-only proof of
+// the Chromium built-in resolver path. LinkProperties hands
+// Chromium only 8.8.8.8/1.1.1.1 (Patch163), and its async
+// resolver uses unconnected UDP/53 sendto/recvfrom, which no
+// earlier marker could see (connect trace never fires for it).
+// One sampled line per DNS server IP; payload never read.
+static void traceDnsUdp240(const struct sockaddr *addr,
+                           socklen_t addrlen, const char *api240,
+                           long bytes240, int savedErrno240) {
+    if (addr == nullptr || !traceGate()) return;
+    char ip240[INET6_ADDRSTRLEN];
+    const void *src240 = nullptr;
+    int port240 = -1;
+    if (addr->sa_family == AF_INET &&
+        addrlen >= static_cast<socklen_t>(sizeof(struct sockaddr_in))) {
+        const struct sockaddr_in *in240 =
+                reinterpret_cast<const struct sockaddr_in *>(addr);
+        src240 = &in240->sin_addr;
+        port240 = ntohs(in240->sin_port);
+    } else if (addr->sa_family == AF_INET6 &&
+               addrlen >= static_cast<socklen_t>(
+                       sizeof(struct sockaddr_in6))) {
+        const struct sockaddr_in6 *in6240 =
+                reinterpret_cast<const struct sockaddr_in6 *>(addr);
+        src240 = &in6240->sin6_addr;
+        port240 = ntohs(in6240->sin6_port);
+    } else {
+        return;
+    }
+    if (port240 != 53) return;
+    if (inet_ntop(addr->sa_family, src240, ip240,
+                  sizeof(ip240)) == nullptr) {
+        return;
+    }
+    std::string value240 = std::string(ip240) + ":53 bytes=" +
+            std::to_string(bytes240);
+    if (bytes240 < 0) {
+        value240 += " errno=" + std::to_string(savedErrno240);
+    }
+    emitNativeTrace(api240, "BY_DESIGN", value240, bytes240 >= 0,
+                    "ok", std::string(api240) + "|" + ip240);
+}
 ssize_t my_sendmsg(int fd, const struct msghdr *msg, int flags) {
     if (msg != nullptr && msg->msg_name != nullptr &&
         v6FailFast237(
@@ -2463,6 +2506,14 @@ ssize_t my_sendmsg(int fd, const struct msghdr *msg, int flags) {
     }
     ssize_t r = real_sendmsg(fd, msg, flags);
     int savedErrno = errno;  // Patch 51: logging below may clobber errno
+    if (msg != nullptr && msg->msg_name != nullptr) {
+        traceDnsUdp240(
+                reinterpret_cast<const struct sockaddr *>(
+                        msg->msg_name),
+                static_cast<socklen_t>(msg->msg_namelen),
+                "Patch240.DnsUdpSend", static_cast<long>(r),
+                savedErrno);
+    }
     if (msg != nullptr && msg->msg_iov != nullptr && msg->msg_iovlen > 0) {
         traceNetlink("NativeIO.sendmsg", fd, msg->msg_iov[0].iov_base,
                      msg->msg_iov[0].iov_len, r >= 0, savedErrno, true);
@@ -2483,6 +2534,8 @@ ssize_t my_sendto(int fd, const void *buf, size_t len, int flags,
     }
     ssize_t r = real_sendto(fd, buf, len, flags, destAddr, addrlen);
     int savedErrno = errno;  // Patch 51: logging below may clobber errno
+    traceDnsUdp240(destAddr, addrlen, "Patch240.DnsUdpSend",
+                   static_cast<long>(r), savedErrno);
     traceNetlink("NativeIO.sendto", fd, buf, len, r >= 0, savedErrno, true);
     errno = savedErrno;
     return r;
@@ -2495,6 +2548,14 @@ ssize_t my_recvmsg(int fd, struct msghdr *msg, int flags) {
     }
     ssize_t r = real_recvmsg(fd, msg, flags);
     int savedErrno = errno;  // Patch 51: logging below may clobber errno
+    if (msg != nullptr && msg->msg_name != nullptr) {
+        traceDnsUdp240(
+                reinterpret_cast<const struct sockaddr *>(
+                        msg->msg_name),
+                static_cast<socklen_t>(msg->msg_namelen),
+                "Patch240.DnsUdpReply", static_cast<long>(r),
+                savedErrno);
+    }
     // Patch 111 item 1: MAC rewrite on single-iov netlink replies
     // (multi-iov scatter is left untouched, fail-open).
     if (r > 0 && msg != nullptr && msg->msg_iov != nullptr &&
@@ -2540,6 +2601,10 @@ ssize_t my_recvfrom(int fd, void *buf, size_t len, int flags,
     }
     ssize_t r = real_recvfrom(fd, buf, len, flags, srcAddr, addrlen);
     int savedErrno = errno;
+    if (srcAddr != nullptr && addrlen != nullptr) {
+        traceDnsUdp240(srcAddr, *addrlen, "Patch240.DnsUdpReply",
+                       static_cast<long>(r), savedErrno);
+    }
     if (r > 0) {
         rewriteNetlinkMacs(fd, buf, static_cast<size_t>(r));
         traceNetlink("NativeIO.recvfrom", fd, buf,
@@ -2647,13 +2712,89 @@ static bool isDohV6Udp236(int fd, const struct sockaddr *addr,
 // falls to IPv4 instead of burning 30s. Probe cached 30s;
 // on IPv6-capable networks nothing changes. Link-local,
 // multicast and loopback destinations are never touched.
-static std::atomic<long> s_v6ProbeMs237{0};
+static std::atomic<long long> s_v6ProbeMs237{0};
 static std::atomic<bool> s_hasGlobalV6_237{true};
+// Patch240: log __22 proved the Patch237 probe insufficient:
+// V6Probe said "global ipv6 present" while global IPv6 TCP
+// connect kept returning errno=101 (ENETUNREACH). A global
+// address can exist (SLAAC) with no IPv6 default route, so
+// Patch237 fail-fast never armed. Two independent layers:
+// (a) routability probe: UDP connect() performs a route
+//     lookup and sends no packet; ENETUNREACH/EADDRNOTAVAIL
+//     means no route even though an address exists.
+// (b) observed latch: a real global-IPv6 connect returning
+//     ENETUNREACH arms fail-fast for 120s; a connect that
+//     succeeds or starts (EINPROGRESS) clears it. Kernel
+//     evidence overrides the probe either way.
+static std::atomic<long long> s_v6UnreachLatchMs240{0};
+static long long nowMs240() {
+    struct timespec ts240;
+    clock_gettime(CLOCK_MONOTONIC, &ts240);
+    return static_cast<long long>(ts240.tv_sec) * 1000LL +
+            ts240.tv_nsec / 1000000LL;
+}
+static bool v6LatchFresh240() {
+    long long latch240 = s_v6UnreachLatchMs240.load();
+    return latch240 != 0 && nowMs240() - latch240 < 120000LL;
+}
+static bool isGlobalV6Dest240(const struct sockaddr *addr,
+                              socklen_t addrlen) {
+    if (addr == nullptr || addr->sa_family != AF_INET6 ||
+        addrlen < static_cast<socklen_t>(
+                sizeof(struct sockaddr_in6))) {
+        return false;
+    }
+    const struct sockaddr_in6 *in6240 =
+            reinterpret_cast<const struct sockaddr_in6 *>(addr);
+    const unsigned char *b240 = in6240->sin6_addr.s6_addr;
+    bool v4Mapped240 = b240[0]==0 && b240[1]==0 && b240[2]==0 &&
+            b240[3]==0 && b240[4]==0 && b240[5]==0 && b240[6]==0 &&
+            b240[7]==0 && b240[8]==0 && b240[9]==0 &&
+            b240[10]==0xff && b240[11]==0xff;
+    return !((b240[0] == 0xfe && (b240[1] & 0xc0) == 0x80) ||
+            (b240[0] & 0xfe) == 0xfc || v4Mapped240 ||
+            IN6_IS_ADDR_LOOPBACK(&in6240->sin6_addr) ||
+            IN6_IS_ADDR_MULTICAST(&in6240->sin6_addr) ||
+            IN6_IS_ADDR_UNSPECIFIED(&in6240->sin6_addr));
+}
+// Returns true only on proven no-route; any other outcome is
+// fail-open (route assumed usable).
+static bool v6NoRoute240() {
+    int fd240 = ::socket(AF_INET6, SOCK_DGRAM, 0);
+    if (fd240 < 0) return false;
+    patch129ClearFd(fd240);
+    struct sockaddr_in6 dst240;
+    memset(&dst240, 0, sizeof(dst240));
+    dst240.sin6_family = AF_INET6;
+    dst240.sin6_port = htons(53);
+    // 2001:4860:4860::8888, route lookup only, nothing sent.
+    static const unsigned char dns240[16] = {
+            0x20, 0x01, 0x48, 0x60, 0x48, 0x60, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x88, 0x88};
+    memcpy(&dst240.sin6_addr, dns240, sizeof(dns240));
+    int r240 = ::connect(
+            fd240,
+            reinterpret_cast<const struct sockaddr *>(&dst240),
+            sizeof(dst240));
+    int e240 = errno;
+    ::close(fd240);
+    if (r240 == 0) return false;
+    bool noRoute240 = (e240 == ENETUNREACH ||
+                       e240 == EADDRNOTAVAIL);
+    if (traceGate()) {
+        emitNativeTrace("Patch240.V6Route", "BY_DESIGN",
+                        noRoute240
+                                ? "addr present, no route errno=" +
+                                          std::to_string(e240)
+                                : "route probe inconclusive errno=" +
+                                          std::to_string(e240),
+                        true, "ok", "Patch240.V6Route");
+    }
+    return noRoute240;
+}
 static bool hasGlobalV6_237() {
-    struct timespec ts237;
-    clock_gettime(CLOCK_MONOTONIC, &ts237);
-    long now237 = ts237.tv_sec * 1000L + ts237.tv_nsec / 1000000L;
-    long last237 = s_v6ProbeMs237.load();
+    long long now237 = nowMs240();
+    long long last237 = s_v6ProbeMs237.load();
     if (last237 != 0 && now237 - last237 < 30000L) {
         return s_hasGlobalV6_237.load();
     }
@@ -2717,53 +2858,48 @@ static bool hasGlobalV6_237() {
         // once per probe rather than calling an undeclared
         // symbol; probe cache limits this to 30s intervals.
     }
-    s_hasGlobalV6_237.store(found237);
+    bool usable240 = found237 && !v6NoRoute240();
+    s_hasGlobalV6_237.store(usable240);
     if (traceGate()) {
         emitNativeTrace("Patch238.V6Probe", "BY_DESIGN",
-                        found237 ? "global ipv6 present"
-                                 : "no global ipv6",
+                        !found237 ? "no global ipv6"
+                        : usable240 ? "global ipv6 present"
+                                    : "global ipv6 addr, no route",
                         true, "ok", "Patch238.V6Probe");
     }
-    return found237;
+    return usable240;
 }
 static bool v6FailFast237(const struct sockaddr *addr,
                           socklen_t addrlen) {
-    if (addr == nullptr || addr->sa_family != AF_INET6 ||
-        addrlen < static_cast<socklen_t>(
-                sizeof(struct sockaddr_in6))) {
-        return false;
-    }
-    const struct sockaddr_in6 *in6_237 =
-            reinterpret_cast<const struct sockaddr_in6 *>(addr);
-    const unsigned char *b237 = in6_237->sin6_addr.s6_addr;
-    // Patch238: also exempt ULA (local/VPN) and IPv4-mapped
-    // destinations; fail-fast is only for global IPv6.
-    bool v4Mapped238 = b237[0]==0 && b237[1]==0 && b237[2]==0 &&
-            b237[3]==0 && b237[4]==0 && b237[5]==0 && b237[6]==0 &&
-            b237[7]==0 && b237[8]==0 && b237[9]==0 &&
-            b237[10]==0xff && b237[11]==0xff;
-    if ((b237[0] == 0xfe && (b237[1] & 0xc0) == 0x80) ||
-        (b237[0] & 0xfe) == 0xfc || v4Mapped238 ||
-        IN6_IS_ADDR_LOOPBACK(&in6_237->sin6_addr) ||
-        IN6_IS_ADDR_MULTICAST(&in6_237->sin6_addr) ||
-        IN6_IS_ADDR_UNSPECIFIED(&in6_237->sin6_addr)) {
-        return false;
+    if (!isGlobalV6Dest240(addr, addrlen)) return false;
+    if (v6LatchFresh240()) {
+        if (traceGate()) {
+            emitNativeTrace("Patch240.V6Latch", "BY_DESIGN",
+                            "observed ENETUNREACH, fail-fast",
+                            true, "ok", "Patch240.V6Latch");
+        }
+        return true;
     }
     if (hasGlobalV6_237()) return false;
     if (traceGate()) {
         emitNativeTrace("Patch237.V6FailFast", "BY_DESIGN",
-                        "no global ipv6, ENETUNREACH", true,
+                        "no usable ipv6, ENETUNREACH", true,
                         "ok", "Patch237.V6FailFast");
     }
     return true;
 }
-
 int my_connect(int sockfd, const struct sockaddr *addr, socklen_t addrlen) {
     if (v6FailFast237(addr, addrlen)) {
         errno = ENETUNREACH;
         return -1;
     }
-    if (isDohV6Udp236(sockfd, addr, addrlen)) {
+    // Patch240: Patch236 was unconditional, contradicting the
+    // Patch238 note ("IPv6-capable network: fail-fast layers
+    // inert") and breaking QUIC/DoH where IPv6 works. Gate it
+    // on the same no-usable-IPv6 evidence; the first real
+    // ENETUNREACH arms the latch for later calls.
+    if (isDohV6Udp236(sockfd, addr, addrlen) &&
+        (v6LatchFresh240() || !hasGlobalV6_237())) {
         if (traceGate()) {
             emitNativeTrace("Patch236.DohV6FailFast", "BY_DESIGN",
                             "ipv6 udp 443/853 ENETUNREACH", true,
@@ -2778,6 +2914,21 @@ int my_connect(int sockfd, const struct sockaddr *addr, socklen_t addrlen) {
     }
     int r = real_connect(sockfd, addr, addrlen);
     int savedErrno = errno;  // logging below may clobber errno
+    // Patch240 latch update from kernel evidence (see above).
+    if (isGlobalV6Dest240(addr, addrlen)) {
+        if (r != 0 && savedErrno == ENETUNREACH) {
+            s_v6UnreachLatchMs240.store(nowMs240());
+            if (traceGate()) {
+                emitNativeTrace("Patch240.V6LatchSet",
+                                "BY_DESIGN",
+                                "real connect ENETUNREACH",
+                                true, "ok",
+                                "Patch240.V6LatchSet");
+            }
+        } else if (r == 0 || savedErrno == EINPROGRESS) {
+            s_v6UnreachLatchMs240.store(0);
+        }
+    }
     // addrlen guard: only read sin_addr/sin_port when the caller
     // really passed a full sockaddr_in(6) — a short addrlen must
     // never be read past (fail-open: the call itself already ran).

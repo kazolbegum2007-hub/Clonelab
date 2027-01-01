@@ -1296,10 +1296,10 @@ public class HookAudit {
             if (existing == null) {
                 shouldWrite = true;
             } else {
-                shouldWrite = updateEntry(existing, source, value);
+                shouldWrite = updateEntry240(existing, source, value, api);
             }
         } else {
-            shouldWrite = updateEntry(entry, source, value);
+            shouldWrite = updateEntry240(entry, source, value, api);
         }
 
         if (shouldWrite) {
@@ -1307,11 +1307,32 @@ public class HookAudit {
         }
     }
 
-    /** Bumps the count; returns true iff the source changed since last write. */
+    /**
+     * Bumps the count; returns true iff the source changed since
+     * last write. Patch240: login-state markers also write when
+     * their value changes — dedup by source alone swallowed
+     * "cookie arrived after first page-finish" (page=none stayed
+     * the only exported line), which misled the Patch220-231
+     * storage investigation. Narrow allowlist, no flood risk:
+     * these fire once per page finish at most.
+     */
     private static boolean updateEntry(DedupEntry entry, String source, String value) {
+        return updateEntry240(entry, source, value, null);
+    }
+
+    private static boolean updateEntry240(DedupEntry entry, String source,
+                                          String value, String api) {
         synchronized (entry) {
             entry.count++;
             boolean changed = !source.equals(entry.lastSource);
+            if (!changed && api != null
+                    && (api.equals("Patch223.CookieNames")
+                            || api.equals("Patch223.LocalStorageKeys")
+                            || api.startsWith("Patch240.CookieRecheck"))
+                    && value != null
+                    && !value.equals(entry.lastValue)) {
+                changed = true;
+            }
             entry.lastSource = source;
             entry.lastValue = value;
             return changed;

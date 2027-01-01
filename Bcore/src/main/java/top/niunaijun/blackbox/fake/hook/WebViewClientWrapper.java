@@ -239,17 +239,52 @@ public class WebViewClientWrapper extends WebViewClient {
                     value223 -> HookAudit.recordPine(
                             "Patch223.LocalStorageKeys",
                             "BY_DESIGN", String.valueOf(value223)));
-            new android.os.Handler(android.os.Looper.getMainLooper())
-                    .postDelayed(() -> {
-                        try {
+            // Patch240: CookieNames at onPageFinished fires
+            // before the SPA login XHR returns, so "none" there
+            // never proved cookies stay absent. Recheck at +5s
+            // and +35s (past the app's 30000ms API timeout)
+            // under distinct marker names so HookAudit dedup
+            // cannot swallow the changed value. Names/lengths
+            // only, never values.
+            final String pageUrl240 = host223;
+            android.os.Handler handler240 = new android.os.Handler(
+                    android.os.Looper.getMainLooper());
+            handler240.postDelayed(() -> {
+                try {
+                    android.webkit.CookieManager
+                            .getInstance().flush();
+                    HookAudit.recordPine(
+                            "Patch223.DelayedFlush",
+                            "BY_DESIGN", "flushed +5s");
+                    android.webkit.CookieManager cm240 =
                             android.webkit.CookieManager
-                                    .getInstance().flush();
-                            HookAudit.recordPine(
-                                    "Patch223.DelayedFlush",
-                                    "BY_DESIGN", "flushed +5s");
-                        } catch (Throwable ignored223) {
-                        }
-                    }, 5000);
+                                    .getInstance();
+                    HookAudit.recordPine(
+                            "Patch240.CookieRecheck5",
+                            "BY_DESIGN", "page=" + cookieNames223(
+                                    cm240.getCookie(pageUrl240))
+                                    + " api=" + cookieNames223(cm240
+                                            .getCookie(
+                                                    "https://api.matchu.app")));
+                } catch (Throwable ignored240) {
+                }
+            }, 5000);
+            handler240.postDelayed(() -> {
+                try {
+                    android.webkit.CookieManager cm240 =
+                            android.webkit.CookieManager
+                                    .getInstance();
+                    cm240.flush();
+                    HookAudit.recordPine(
+                            "Patch240.CookieRecheck35",
+                            "BY_DESIGN", "page=" + cookieNames223(
+                                    cm240.getCookie(pageUrl240))
+                                    + " api=" + cookieNames223(cm240
+                                            .getCookie(
+                                                    "https://api.matchu.app")));
+                } catch (Throwable ignored240) {
+                }
+            }, 35000);
         } catch (Throwable ignored223) {
         }
     }
