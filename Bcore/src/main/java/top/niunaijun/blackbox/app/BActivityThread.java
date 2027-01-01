@@ -62,6 +62,7 @@ import java.util.HashSet;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Random;
+import java.util.concurrent.ConcurrentHashMap;
 
 import black.android.app.ActivityThreadAppBindDataContext;
 import black.android.app.BRActivity;
@@ -5904,21 +5905,47 @@ public class BActivityThread extends IBActivityThread.Stub {
      * holder, and an early read simply gets user-0's derived values —
      * exactly like the Pine hook installed before the profile loads.
      */
+    // Patch209: hot path (startup property reads, Chamet/
+    // Matemet packer). Static prefix table (no per-call array
+    // allocation) + bounded result cache. Results are exactly
+    // the pre-209 function's: same exemptions, same prefixes,
+    // same exact keys; cache only memoizes that pure function.
+    private static final String[] DENY_PREFIXES_209 = {
+            "ro.product.", "ro.vendor.", "ro.odm.",
+            "ro.system.", "ro.system_ext.", "ro.soc.",
+            "ro.board.", "ro.boot.", "ro.build.", "gsm.",
+            "persist.radio.", "persist.sys.usb", "net.hostname",
+            "dhcp.", "wifi.", "ro.miui.", "ro.vivo.", "ro.oppo.",
+            "ro.mediatek.", "ro.crypto.", "vendor.",
+            "persist.vendor.", "persist.sys.locale"};
+    private static final ConcurrentHashMap<String, Boolean>
+            DENY_CACHE_209 = new ConcurrentHashMap<>();
+
     private static boolean isDenyListedProperty(String key) {
-        if (key == null || key.startsWith("ro.build.version.")
+        if (key == null) {
+            return false;
+        }
+        Boolean cached209 = DENY_CACHE_209.get(key);
+        if (cached209 != null) {
+            return cached209.booleanValue();
+        }
+        boolean result209 = isDenyListedPropertyUncached209(key);
+        if (DENY_CACHE_209.size() > 512) {
+            DENY_CACHE_209.clear();
+        }
+        DENY_CACHE_209.put(key, Boolean.valueOf(result209));
+        return result209;
+    }
+
+    private static boolean isDenyListedPropertyUncached209(
+            String key) {
+        if (key.startsWith("ro.build.version.")
                 || "ro.build.type".equals(key)
                 || "ro.build.tags".equals(key)
                 || "ro.product.first_api_level".equals(key)) {
             return false;
         }
-        String[] prefixes = {"ro.product.", "ro.vendor.", "ro.odm.",
-                "ro.system.", "ro.system_ext.", "ro.soc.",
-                "ro.board.", "ro.boot.", "ro.build.", "gsm.",
-                "persist.radio.", "persist.sys.usb", "net.hostname",
-                "dhcp.", "wifi.", "ro.miui.", "ro.vivo.", "ro.oppo.",
-                "ro.mediatek.", "ro.crypto.", "vendor.",
-                "persist.vendor.", "persist.sys.locale"};
-        for (String prefix : prefixes) {
+        for (String prefix : DENY_PREFIXES_209) {
             if (key.startsWith(prefix)) {
                 return true;
             }

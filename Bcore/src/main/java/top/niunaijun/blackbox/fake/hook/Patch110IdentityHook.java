@@ -763,39 +763,108 @@ public final class Patch110IdentityHook {
         return null;
     }
 
-    private static void hookFcmToken(ClassLoader guestLoader) {
-        final ClassLoader loader = guestOrHost(guestLoader);
-        // Modern: FirebaseMessaging.getToken() -> Task<String>
+
+    // Patch209: some Firebase builds (Qingshu) have no public
+    // no-arg getToken()/getAppInstanceId() (getMethod FAILED,
+    // gate blocked clone) but do have declared variants
+    // (blockingGetToken seen in its stack). Hook every declared
+    // method with a known token/id name in the class hierarchy,
+    // any visibility/params. Result by return type: String ->
+    // profile value, object (Task) -> completed Task, primitive
+    // -> default. No such method at all = FAILED (gate blocks,
+    // never fake success); class absent = SKIPPED as before.
+    private static void hookFirebase209(ClassLoader loader,
+            String className209, String healthKey209,
+            String auditName209, final boolean token209,
+            String... names209) {
         try {
-            Class<?> messagingClass = Class.forName(
-                    "com.google.firebase.messaging.FirebaseMessaging",
-                    false, loader);
-            Method getToken = messagingClass.getMethod("getToken");
-            Pine.hook(getToken, new MethodHook() {
-                @Override
-                public void beforeCall(Pine.CallFrame callFrame) {
-                    try {
-                        String token = VirtualUserSettings.effectiveFcmToken();
-                        callFrame.setResult(completedTask(loader, token));
-                        HookAudit.recordPine("Pine.FirebaseMessaging.getToken",
-                                "PROFILE", token.substring(0, 8) + "...");
-                    } catch (Throwable e) {
-                        Slog.e(TAG, "FCM getToken hook call failed", e);
+            Class<?> cls209 = Class.forName(className209, false, loader);
+            java.util.List<Method> found209 =
+                    new java.util.ArrayList<>();
+            for (Class<?> c209 = cls209; c209 != null
+                    && c209 != Object.class;
+                    c209 = c209.getSuperclass()) {
+                for (Method m209 : c209.getDeclaredMethods()) {
+                    for (String n209 : names209) {
+                        if (n209.equals(m209.getName())
+                                && !found209.contains(m209)) {
+                            found209.add(m209);
+                        }
                     }
                 }
-            });
-            HookHealth.recordOk("fake.FcmTokenHook",
-                    "Pine hook installed on FirebaseMessaging.getToken "
-                            + "(per-profile format-valid token; never issued by "
-                            + "Firebase, so pushes to it will not arrive)");
+            }
+            if (found209.isEmpty()) {
+                throw new NoSuchMethodException(
+                        className209 + " " + names209[0]);
+            }
+            StringBuilder hooked209 = new StringBuilder();
+            for (final Method m209 : found209) {
+                Pine.hook(m209, new MethodHook() {
+                    @Override
+                    public void beforeCall(Pine.CallFrame callFrame) {
+                        try {
+                            String value209 = token209
+                                    ? VirtualUserSettings
+                                            .effectiveFcmToken()
+                                    : VirtualUserSettings
+                                            .effectiveAnalyticsAppInstanceId();
+                            Class<?> rt209 = m209.getReturnType();
+                            if (rt209 == String.class) {
+                                callFrame.setResult(value209);
+                            } else if (rt209 == void.class) {
+                                callFrame.setResult(null);
+                            } else if (rt209.isPrimitive()) {
+                                callFrame.setResult(
+                                        defaultValue(m209));
+                            } else {
+                                callFrame.setResult(
+                                        completedTask(loader, value209));
+                            }
+                            HookAudit.recordPine(auditName209,
+                                    "PROFILE", value209.length() > 8
+                                            ? value209.substring(0, 8)
+                                                    + "..."
+                                            : "...");
+                        } catch (Throwable e) {
+                            Slog.e(TAG, "Patch209 firebase hook"
+                                    + " call failed", e);
+                            // Fail closed: empty, never real.
+                            try {
+                                callFrame.setResult(
+                                        m209.getReturnType()
+                                                == String.class
+                                                ? "" : null);
+                            } catch (Throwable ignored) {
+                            }
+                        }
+                    }
+                });
+                hooked209.append(m209.getName()).append(' ');
+            }
+            Patch126Marker.mark("Patch209.Firebase", "PROFILE",
+                    healthKey209 + " hooked " + hooked209);
+            HookHealth.recordOk(healthKey209,
+                    "Pine hook installed on " + className209
+                            + " declared " + hooked209
+                            + "(per-profile value)");
         } catch (ClassNotFoundException e) {
-            HookHealth.recordSkipped("fake.FcmTokenHook",
-                    "FirebaseMessaging not bundled in this app: "
+            HookHealth.recordSkipped(healthKey209,
+                    className209 + " not bundled in this app: "
                             + e.getMessage());
         } catch (Throwable e) {
-            Slog.e(TAG, "cannot hook FirebaseMessaging.getToken", e);
-            HookHealth.recordFailed("fake.FcmTokenHook", e);
+            Slog.e(TAG, "cannot hook " + className209, e);
+            HookHealth.recordFailed(healthKey209, e);
         }
+    }
+
+    private static void hookFcmToken(ClassLoader guestLoader) {
+        final ClassLoader loader = guestOrHost(guestLoader);
+        // Modern + declared variants (Patch209).
+        hookFirebase209(loader,
+                "com.google.firebase.messaging.FirebaseMessaging",
+                "fake.FcmTokenHook",
+                "Pine.FirebaseMessaging.getToken", true,
+                "getToken", "blockingGetToken");
         // Legacy: FirebaseInstanceId.getToken() / getToken(String,String)
         try {
             Class<?> iidClass = Class.forName(
@@ -837,37 +906,10 @@ public final class Patch110IdentityHook {
 
     private static void hookAnalyticsInstanceId(ClassLoader guestLoader) {
         final ClassLoader loader = guestOrHost(guestLoader);
-        try {
-            Class<?> analyticsClass = Class.forName(
-                    "com.google.firebase.analytics.FirebaseAnalytics",
-                    false, loader);
-            Method getAppInstanceId =
-                    analyticsClass.getMethod("getAppInstanceId");
-            Pine.hook(getAppInstanceId, new MethodHook() {
-                @Override
-                public void beforeCall(Pine.CallFrame callFrame) {
-                    try {
-                        String id = VirtualUserSettings
-                                .effectiveAnalyticsAppInstanceId();
-                        callFrame.setResult(completedTask(loader, id));
-                        HookAudit.recordPine(
-                                "Pine.FirebaseAnalytics.getAppInstanceId",
-                                "PROFILE", id.substring(0, 8) + "...");
-                    } catch (Throwable e) {
-                        Slog.e(TAG, "Analytics hook call failed", e);
-                    }
-                }
-            });
-            HookHealth.recordOk("fake.AnalyticsInstanceIdHook",
-                    "Pine hook installed on FirebaseAnalytics.getAppInstanceId "
-                            + "(per-profile 32-hex id)");
-        } catch (ClassNotFoundException e) {
-            HookHealth.recordSkipped("fake.AnalyticsInstanceIdHook",
-                    "FirebaseAnalytics not bundled in this app: "
-                            + e.getMessage());
-        } catch (Throwable e) {
-            Slog.e(TAG, "cannot hook FirebaseAnalytics.getAppInstanceId", e);
-            HookHealth.recordFailed("fake.AnalyticsInstanceIdHook", e);
-        }
+        hookFirebase209(loader,
+                "com.google.firebase.analytics.FirebaseAnalytics",
+                "fake.AnalyticsInstanceIdHook",
+                "Pine.FirebaseAnalytics.getAppInstanceId", false,
+                "getAppInstanceId");
     }
 }

@@ -18,6 +18,7 @@ import top.niunaijun.blackbox.BlackBoxCore;
 import top.niunaijun.blackbox.app.BActivityThread;
 import top.niunaijun.blackbox.fake.hook.HookManager;
 import top.niunaijun.blackbox.fake.hook.IInjectHook;
+import top.niunaijun.blackbox.fake.hook.Patch126Marker;
 import top.niunaijun.blackbox.fake.service.HCallbackProxy;
 import top.niunaijun.blackbox.fake.service.IActivityClientProxy;
 import top.niunaijun.blackbox.utils.HackAppUtils;
@@ -124,14 +125,31 @@ public final class AppInstrumentation extends BaseInstrumentationDelegate implem
 
     @Override
     public void callActivityOnCreate(Activity activity, Bundle icicle, PersistableBundle persistentState) {
+        Patch126Marker.mark("Patch209.Activity", "BY_DESIGN",
+                "create-start " + activity.getClass().getName());
         checkActivity(activity);
         super.callActivityOnCreate(activity, icicle, persistentState);
+        Patch126Marker.mark("Patch209.Activity", "BY_DESIGN",
+                "create-done " + activity.getClass().getName());
     }
 
     @Override
     public void callActivityOnCreate(Activity activity, Bundle icicle) {
+        Patch126Marker.mark("Patch209.Activity", "BY_DESIGN",
+                "create-start " + activity.getClass().getName());
         checkActivity(activity);
         super.callActivityOnCreate(activity, icicle);
+        Patch126Marker.mark("Patch209.Activity", "BY_DESIGN",
+                "create-done " + activity.getClass().getName());
+    }
+
+    @Override
+    public void callActivityOnResume(Activity activity) {
+        Patch126Marker.mark("Patch209.Activity", "BY_DESIGN",
+                "resume-start " + activity.getClass().getName());
+        super.callActivityOnResume(activity);
+        Patch126Marker.mark("Patch209.Activity", "BY_DESIGN",
+                "resume-done " + activity.getClass().getName());
     }
 
     @Override
