@@ -2659,9 +2659,28 @@ static bool hasGlobalV6_237() {
     }
     s_v6ProbeMs237.store(now237);
     struct ifaddrs *list237 = nullptr;
+    // Patch239: getifaddrs/freeifaddrs are declared only from
+    // API 24 in the NDK headers (minSdk 21), so ::getifaddrs
+    // does not compile. Resolve both via dlsym (libc real
+    // entry, our GOT patch does not affect dlsym) and fail
+    // open if either is unavailable.
+    typedef int (*getifaddrsFn239)(struct ifaddrs **);
+    typedef void (*freeifaddrsFn239)(struct ifaddrs *);
+    static getifaddrsFn239 getFn239 =
+            reinterpret_cast<getifaddrsFn239>(
+                    dlsym(RTLD_DEFAULT, "getifaddrs"));
+    static freeifaddrsFn239 freeFn239 =
+            reinterpret_cast<freeifaddrsFn239>(
+                    dlsym(RTLD_DEFAULT, "freeifaddrs"));
+    if (real_getifaddrs == nullptr &&
+        (getFn239 == nullptr || freeFn239 == nullptr)) {
+        s_v6ProbeMs237.store(0);
+        s_hasGlobalV6_237.store(true);
+        return true;
+    }
     int r237 = real_getifaddrs != nullptr
             ? real_getifaddrs(&list237)
-            : ::getifaddrs(&list237);
+            : getFn239(&list237);
     if (r237 != 0 || list237 == nullptr) {
         // Patch238: fail-open, but do not cache the failure
         // for 30s; retry on the next call.
@@ -2691,7 +2710,13 @@ static bool hasGlobalV6_237() {
             break;
         }
     }
-    ::freeifaddrs(list237);
+    if (freeFn239 != nullptr) {
+        freeFn239(list237);
+    } else {
+        // No free entry resolved: list intentionally leaked
+        // once per probe rather than calling an undeclared
+        // symbol; probe cache limits this to 30s intervals.
+    }
     s_hasGlobalV6_237.store(found237);
     if (traceGate()) {
         emitNativeTrace("Patch238.V6Probe", "BY_DESIGN",
