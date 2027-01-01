@@ -5060,6 +5060,10 @@ public class BActivityThread extends IBActivityThread.Stub {
             Method getByName = InetAddress.class.getMethod("getByName", String.class);
             Pine.hook(getByName, new MethodHook() {
                 @Override
+                public void beforeCall(Pine.CallFrame callFrame) {
+                    sDnsStart244.set(System.nanoTime());
+                }
+                @Override
                 public void afterCall(Pine.CallFrame callFrame) {
                     logPatch55DnsLookup(callFrame, "Net.Dns.getByName", false);
                 }
@@ -5074,6 +5078,10 @@ public class BActivityThread extends IBActivityThread.Stub {
         try {
             Method getAllByName = InetAddress.class.getMethod("getAllByName", String.class);
             Pine.hook(getAllByName, new MethodHook() {
+                @Override
+                public void beforeCall(Pine.CallFrame callFrame) {
+                    sDnsStart244.set(System.nanoTime());
+                }
                 @Override
                 public void afterCall(Pine.CallFrame callFrame) {
                     // Patch234: IPv4-first stable reorder (the
@@ -5115,6 +5123,10 @@ public class BActivityThread extends IBActivityThread.Stub {
         try {
             Method m = Network.class.getMethod("getAllByName", String.class);
             Pine.hook(m, new MethodHook() {
+                @Override
+                public void beforeCall(Pine.CallFrame callFrame) {
+                    sDnsStart244.set(System.nanoTime());
+                }
                 @Override
                 public void afterCall(Pine.CallFrame callFrame) {
                     reorderPatch234Ipv4First(callFrame, "Network");
@@ -5267,6 +5279,11 @@ public class BActivityThread extends IBActivityThread.Stub {
         }
     }
 
+    // Patch244 amend#2: Java DNS elapsed (beforeCall stamp;
+    // nested lookups on one thread approximate, log-only).
+    private static final ThreadLocal<Long> sDnsStart244 =
+            new ThreadLocal<Long>();
+
     /** Shared DNS afterCall logging for getByName / getAllByName. */
     private static void logPatch55DnsLookup(Pine.CallFrame callFrame, String api, boolean all) {
         try {
@@ -5286,6 +5303,92 @@ public class BActivityThread extends IBActivityThread.Stub {
             LiveTrace.recordSampled(api, "BY_DESIGN", value, thrown == null,
                     thrown == null ? "ok" : thrown.getClass().getSimpleName(),
                     api + "|" + host);
+            // Patch244.DnsAnswer (Java twin of the native one):
+            // full unique answer set, family counts, elapsed,
+            // path, 0.0.0.0 flag. matchu hosts and failures go
+            // through recordPine (every call reaches LiveTrace,
+            // dedup map capped) so a changed CDN edge or a
+            // failure cannot hide in the 1/sec fold; other
+            // hosts sampled per host+answer. Comparing
+            // path=java* vs path=native/fornet answers for the
+            // same host separates Java-resolver vs Chromium/
+            // native-resolver divergence.
+            try {
+                Long t0_244 = sDnsStart244.get();
+                sDnsStart244.remove();
+                long ms244 = t0_244 == null ? -1L
+                        : (System.nanoTime() - t0_244) / 1000000L;
+                String path244 = api.contains("Network")
+                        ? "javaNet" : (all ? "javaAll" : "java");
+                String host244 = host.length() > 40
+                        ? host.substring(0, 40) : host;
+                StringBuilder v244 = new StringBuilder();
+                v244.append(host244).append(" path=").append(path244)
+                        .append(" ms=").append(ms244);
+                if (thrown != null) {
+                    v244.append(" err=")
+                            .append(thrown.getClass()
+                                    .getSimpleName());
+                } else {
+                    java.util.LinkedHashSet<String> ips244 =
+                            new java.util.LinkedHashSet<String>();
+                    int v4_244 = 0, v6_244 = 0;
+                    boolean zero244 = false;
+                    Object res244 = callFrame.getResult();
+                    InetAddress[] arr244 = res244 instanceof InetAddress[]
+                            ? (InetAddress[]) res244
+                            : (res244 instanceof InetAddress
+                                    ? new InetAddress[]{
+                                            (InetAddress) res244}
+                                    : new InetAddress[0]);
+                    for (InetAddress a244 : arr244) {
+                        if (a244 == null) continue;
+                        String ip244 = a244.getHostAddress();
+                        if (ip244 == null || !ips244.add(ip244)) {
+                            continue;
+                        }
+                        if (a244 instanceof Inet4Address) {
+                            v4_244++;
+                        } else if (a244 instanceof Inet6Address) {
+                            v6_244++;
+                        }
+                        if ("0.0.0.0".equals(ip244)
+                                || "::".equals(ip244)
+                                || "0:0:0:0:0:0:0:0".equals(ip244)) {
+                            zero244 = true;
+                        }
+                    }
+                    v244.append(" v4=").append(v4_244)
+                            .append(" v6=").append(v6_244)
+                            .append(" ips=");
+                    int shown244 = 0;
+                    for (String ip244 : ips244) {
+                        String add244 = (shown244 > 0 ? "," : "")
+                                + ip244;
+                        if (v244.length() + add244.length() > 150) {
+                            break;
+                        }
+                        v244.append(add244);
+                        shown244++;
+                    }
+                    if (shown244 < ips244.size()) {
+                        v244.append("+")
+                                .append(ips244.size() - shown244);
+                    }
+                    if (zero244) v244.append(" zero=1");
+                }
+                if (thrown != null || host.contains("matchu")) {
+                    HookAudit.recordPine("Patch244.DnsAnswer",
+                            "BY_DESIGN", v244.toString());
+                } else {
+                    LiveTrace.recordSampled("Patch244.DnsAnswer",
+                            "BY_DESIGN", v244.toString(), true,
+                            "dns", "Patch244.DnsAnswer|" + host244
+                                    + "|" + v244);
+                }
+            } catch (Throwable ignored244) {
+                // Log-only: never disturb the lookup.
+            }
         } catch (Throwable e) {
             LiveTrace.record(api, "ERROR", null, false,
                     e.getClass().getSimpleName());

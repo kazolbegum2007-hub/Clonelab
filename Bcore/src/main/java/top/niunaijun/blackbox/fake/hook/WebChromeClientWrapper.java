@@ -59,6 +59,13 @@ public class WebChromeClientWrapper extends WebChromeClient {
             new AtomicInteger();
     private static final ConcurrentHashMap<String, Long>
             sSeen243 = new ConcurrentHashMap<>();
+    // Patch244 amend: ConsoleKey bypass is uncapped by
+    // design for rare keywords; generic ones (error/fail)
+    // could flood, so the bypass itself gets a hard cap.
+    private static final AtomicInteger sKeyEmitted244 =
+            new AtomicInteger();
+    private static final AtomicInteger sDialog244 =
+            new AtomicInteger();
 
     public WebChromeClientWrapper(WebChromeClient original) {
         mOriginal = original != null ? original
@@ -89,7 +96,39 @@ public class WebChromeClientWrapper extends WebChromeClient {
                                    String source243) {
         try {
             int total243 = sTotal243.incrementAndGet();
-            if (total243 > 500 || message243 == null) {
+            if (message243 == null) {
+                return;
+            }
+            // Patch244: keyword bypass. A timeout/login/
+            // network console line must never be deduped or
+            // capped away (log __25 had no timeout line and
+            // no way to tell suppressed from absent).
+            String low244 = message243.toLowerCase(
+                    java.util.Locale.ROOT);
+            // Patch244 amend (log __25): user saw "network
+            // error try again" but neither string reached
+            // the log; widen keywords so the JS side of
+            // that UI can never be deduped/capped away.
+            if ((low244.contains("timeout")
+                    || low244.contains("30000")
+                    || low244.contains("login")
+                    || low244.contains("expire")
+                    || low244.contains("network")
+                    || low244.contains("try again")
+                    || low244.contains("offline")
+                    || low244.contains("failed")
+                    || low244.contains("fail")
+                    || low244.contains("error")
+                    || low244.contains("patch244idb")
+                    || low244.contains("patch244ls"))
+                    && sKeyEmitted244.incrementAndGet()
+                            <= 80) {
+                HookAudit.recordPine("Patch244.ConsoleKey",
+                        "BY_DESIGN", "level=" + level243
+                                + " msg=" + redact243(
+                                        message243));
+            }
+            if (total243 > 500) {
                 return;
             }
             String srcHost243 = hostOnly243(source243);
@@ -278,9 +317,28 @@ public class WebChromeClientWrapper extends WebChromeClient {
         mOriginal.onCloseWindow(window);
     }
 
+    // Patch244 amend: a JS dialog may BE the visible
+    // "network error" UI. Capture redacted text, forward
+    // unchanged (return value is the original's exactly).
+    // Native Flutter toasts do not pass here and stay
+    // invisible to this marker.
+    private static void captureDialog244(String kind244,
+                                         String message244) {
+        try {
+            if (sDialog244.incrementAndGet() <= 20) {
+                HookAudit.recordPine("Patch244.JsDialog",
+                        "BY_DESIGN", "kind=" + kind244
+                                + " msg=" + redact243(
+                                        message244));
+            }
+        } catch (Throwable ignored244) {
+        }
+    }
+
     @Override
     public boolean onJsAlert(WebView view, String url,
                              String message, JsResult result) {
+        captureDialog244("alert", message);
         return mOriginal.onJsAlert(view, url, message, result);
     }
 
@@ -288,6 +346,7 @@ public class WebChromeClientWrapper extends WebChromeClient {
     public boolean onJsConfirm(WebView view, String url,
                                String message,
                                JsResult result) {
+        captureDialog244("confirm", message);
         return mOriginal.onJsConfirm(view, url, message,
                 result);
     }
@@ -297,6 +356,7 @@ public class WebChromeClientWrapper extends WebChromeClient {
                               String message,
                               String defaultValue,
                               JsPromptResult result) {
+        captureDialog244("prompt", message);
         return mOriginal.onJsPrompt(view, url, message,
                 defaultValue, result);
     }

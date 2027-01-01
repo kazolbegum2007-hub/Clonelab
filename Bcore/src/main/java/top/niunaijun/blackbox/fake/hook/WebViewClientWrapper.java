@@ -128,6 +128,158 @@ public class WebViewClientWrapper extends WebViewClient {
             .AtomicInteger sWebError243 =
             new java.util.concurrent.atomic.AtomicInteger();
     private static volatile long sPageStartMs243 = 0L;
+    // Patch244: intercept RETURN evidence (null = Chromium
+    // network path, non-null = app served/blocked it). Log
+    // __25 could not split those; first per key only.
+    private static final java.util.Set<String> sInterceptRet244 =
+            java.util.Collections.newSetFromMap(
+                    new java.util.concurrent.ConcurrentHashMap<>());
+
+    private static void logInterceptReturn244(Uri uri244,
+            String method244, WebResourceResponse resp244) {
+        try {
+            if (uri244 == null
+                    || !"api.matchu.app".equals(
+                            uri244.getHost())) {
+                return;
+            }
+            int status244 = -1;
+            if (resp244 != null) {
+                try {
+                    status244 = resp244.getStatusCode();
+                } catch (Throwable ignored244) {
+                }
+            }
+            String key244 = safePath243(uri244.getPath())
+                    + " " + (method244 == null ? "?" : method244)
+                    + " ret=" + (resp244 == null
+                            ? "null-network" : "nonnull")
+                    + " status=" + status244;
+            if (sInterceptRet244.size() < 50
+                    && sInterceptRet244.add(key244)) {
+                HookAudit.recordPine(
+                        "Patch244.InterceptReturn", "BY_DESIGN",
+                        "api.matchu.app" + key244);
+            }
+        } catch (Throwable ignored244) {
+        }
+    }
+
+    // Patch244 amend (log __25): the app POSTed
+    // app_error_report <1s after the page API burst --
+    // fail-fast, not the 30s timeout -- but the report
+    // body is invisible (shouldInterceptRequest has no
+    // body access, by Android design). What CAN be
+    // pinned: when it fired, how long after page start,
+    // and which api call immediately preceded it. That
+    // timing splits business/empty-response failure
+    // (sub-second) from timeout (30s).
+    private static final java.util.concurrent.atomic
+            .AtomicInteger sAppErrorReport244 =
+            new java.util.concurrent.atomic.AtomicInteger();
+    private static volatile long sLastApiMs244 = 0L;
+    private static volatile String sLastApi244 = "none";
+    private static volatile java.lang.ref.WeakReference<
+            WebView> sLastView244 = null;
+
+    private static void trackApi244(Uri uri244,
+                                    String method244) {
+        try {
+            if (uri244 == null
+                    || !"api.matchu.app".equals(
+                            uri244.getHost())) {
+                return;
+            }
+            String path244 = safePath243(uri244.getPath());
+            long now244 = System.currentTimeMillis();
+            if (path244.endsWith("/app_error_report")
+                    && "POST".equals(method244)) {
+                long sincePage244 = sPageStartMs243 == 0L
+                        ? -1L : now244 - sPageStartMs243;
+                long sincePrev244 = sLastApiMs244 == 0L
+                        ? -1L : now244 - sLastApiMs244;
+                HookAudit.recordPine(
+                        "Patch244.AppErrorReport", "BY_DESIGN",
+                        "n=" + sAppErrorReport244
+                                .incrementAndGet()
+                                + " sincePageMs=" + sincePage244
+                                + " sincePrevApiMs="
+                                + sincePrev244
+                                + " prevApi=" + sLastApi244);
+                // Capture the visible error UI ~0.8s later,
+                // while it is on screen (user reloads fast).
+                java.lang.ref.WeakReference<WebView> ref244 =
+                        sLastView244;
+                final WebView view244 = ref244 == null
+                        ? null : ref244.get();
+                if (view244 != null) {
+                    new android.os.Handler(android.os.Looper
+                            .getMainLooper()).postDelayed(
+                            () -> evalVisibleError244(view244,
+                                    "Patch244.VisibleErrorOnReport"),
+                            800);
+                }
+                return;
+            }
+            if (!"OPTIONS".equals(method244)) {
+                sLastApiMs244 = now244;
+                sLastApi244 = path244 + " "
+                        + (method244 == null
+                                ? "?" : method244);
+            }
+        } catch (Throwable ignored244) {
+        }
+    }
+
+    // Patch244 amend: read-only visible-text probe. The
+    // "network error try again" string never reached any
+    // log channel in __25; this asks the page itself.
+    // Keyword + short snippet only, redacted in Java
+    // (redact243) before HookAudit, capped. No DOM
+    // mutation, no behaviour change; innerText forces a
+    // layout read at +2s/+5s/+20s and on error-report.
+    private static void evalVisibleError244(
+            WebView view244, String marker244) {
+        try {
+            if (view244 == null) return;
+            view244.evaluateJavascript(
+                    "(function(){try{var t=(document.body"
+                    + "?document.body.innerText:'')||'';"
+                    + "var low=t.toLowerCase();"
+                    + "var ks=['network error','try again',"
+                    + "'login expired','session expired',"
+                    + "'offline','failed','error'];"
+                    + "for(var i=0;i<ks.length;i++){"
+                    + "var p=low.indexOf(ks[i]);"
+                    + "if(p>=0){return ks[i]+' @'+p+' len='"
+                    + "+t.length+' ctx='+t.substring("
+                    + "Math.max(0,p-20),p+60)"
+                    + ".replace(/\\s+/g,' ');}}"
+                    + "return 'none len='+t.length;}"
+                    + "catch(e){return 'err';}})()",
+                    value244 -> {
+                        try {
+                            String v244 = String.valueOf(
+                                    value244);
+                            // evaluateJavascript returns a
+                            // JSON-quoted string; strip the
+                            // outer quotes for readability.
+                            if (v244.length() > 1
+                                    && v244.startsWith("\"")
+                                    && v244.endsWith("\"")) {
+                                v244 = v244.substring(1,
+                                        v244.length() - 1);
+                            }
+                            HookAudit.recordPine(marker244,
+                                    "BY_DESIGN",
+                                    WebChromeClientWrapper
+                                            .redact243(v244));
+                        } catch (Throwable ignored244) {
+                        }
+                    });
+        } catch (Throwable ignored244) {
+        }
+    }
 
     private static String safePath243(String path243) {
         if (path243 == null) return "";
@@ -291,9 +443,21 @@ public class WebViewClientWrapper extends WebViewClient {
                 int dnsN243 = dns243 == null ? 0
                         : dns243.size();
                 boolean public243 = dnsN243 > 0;
+                // Patch244 amend#2: DNS server family counts
+                // only (never the raw server IPs: a real DNS
+                // would be a network-identity leak; public-set
+                // boolean above already says whether the clone
+                // sees the faked 8.8.8.8/1.1.1.1 list).
+                int dnsV4_244 = 0, dnsV6_244 = 0;
                 if (dns243 != null) {
                     for (java.net.InetAddress a243 : dns243) {
                         String h243 = a243.getHostAddress();
+                        if (a243 instanceof java.net.Inet4Address) {
+                            dnsV4_244++;
+                        } else if (a243 instanceof
+                                java.net.Inet6Address) {
+                            dnsV6_244++;
+                        }
                         if (!"8.8.8.8".equals(h243)
                                 && !"1.1.1.1".equals(h243)
                                 && !"8.8.4.4".equals(h243)
@@ -303,6 +467,8 @@ public class WebViewClientWrapper extends WebViewClient {
                     }
                 }
                 out243.append(" dnsCount=").append(dnsN243)
+                        .append(" dnsV4=").append(dnsV4_244)
+                        .append(" dnsV6=").append(dnsV6_244)
                         .append(" dnsPublic=")
                         .append(public243 ? 1 : 0)
                         .append(" httpProxy=")
@@ -485,6 +651,13 @@ public class WebViewClientWrapper extends WebViewClient {
             final String pageUrl240 = host223;
             android.os.Handler handler240 = new android.os.Handler(
                     android.os.Looper.getMainLooper());
+            // Patch244 amend: error UI appears sub-second
+            // (log __25) and the user reloads fast, so
+            // probe visible text at +2s as well as in the
+            // +5s/+20s handlers below.
+            handler240.postDelayed(() ->
+                    evalVisibleError244(view,
+                            "Patch244.VisibleError2"), 2000);
             handler240.postDelayed(() -> {
                 try {
                     android.webkit.CookieManager
@@ -517,9 +690,80 @@ public class WebViewClientWrapper extends WebViewClient {
                             netState243());
                     evalLocalStorage243(view,
                             "Patch243.LocalStorageKeys5");
+                    evalVisibleError244(view,
+                            "Patch244.VisibleError5");
+                    // Patch244: settings snapshot (what Flutter
+                    // actually set) + IndexedDB/localStorage
+                    // live test via console capture. Log-only.
+                    try {
+                        android.webkit.WebSettings ws244 =
+                                view.getSettings();
+                        HookAudit.recordPine(
+                                "Patch244.Settings", "BY_DESIGN",
+                                "mixed=" + ws244
+                                        .getMixedContentMode()
+                                + " cache=" + ws244.getCacheMode()
+                                + " blockNet=" + ws244
+                                        .getBlockNetworkLoads()
+                                + " dom=" + ws244
+                                        .getDomStorageEnabled()
+                                + " js=" + ws244
+                                        .getJavaScriptEnabled()
+                                + " safeBrowsing=" + (android.os
+                                        .Build.VERSION.SDK_INT >= 26
+                                        ? String.valueOf(ws244
+                                                .getSafeBrowsingEnabled())
+                                        : "n/a"));
+                    } catch (Throwable ignored244) {
+                    }
+                    try {
+                        view.evaluateJavascript(
+                                "(function(){try{var r=indexedDB"
+                                + ".open('__cl244',1);r.onsuccess="
+                                + "function(){console.log("
+                                + "'Patch244Idb ok');r.result"
+                                + ".close();};r.onerror=function(){"
+                                + "console.log('Patch244Idb err '+"
+                                + "(r.error?r.error.name:'?'))};"
+                                + "}catch(e){console.log("
+                                + "'Patch244Idb throw '+e.name)}"
+                                + "try{localStorage.setItem("
+                                + "'__cl244','1');localStorage"
+                                + ".removeItem('__cl244');"
+                                + "console.log('Patch244Ls ok')}"
+                                + "catch(e){console.log("
+                                + "'Patch244Ls err '+e.name)}})()",
+                                null);
+                    } catch (Throwable ignored244) {
+                    }
                 } catch (Throwable ignored240) {
                 }
             }, 5000);
+            // Patch244: +20s summary too. Log __25 exported
+            // ~32s after first load, so +35s never fired and
+            // the timeout window had no summary at all.
+            handler240.postDelayed(() -> {
+                try {
+                    HookAudit.recordPine(
+                            "Patch244.InterceptSummary20",
+                            "BY_DESIGN",
+                            interceptSummary243());
+                    HookAudit.recordPine(
+                            "Patch244.ConsoleSummary20",
+                            "BY_DESIGN",
+                            WebChromeClientWrapper
+                                    .consoleSummary243());
+                    evalVisibleError244(view,
+                            "Patch244.VisibleError20");
+                    HookAudit.recordPine(
+                            "Patch244.Build", "BY_DESIGN",
+                            "stage=summary20 mss-clamp "
+                                    + "intercept-return armed"
+                                    + " visible-error"
+                                    + " app-error-report");
+                } catch (Throwable ignored244) {
+                }
+            }, 20000);
             handler240.postDelayed(() -> {
                 try {
                     android.webkit.CookieManager cm240 =
@@ -629,15 +873,23 @@ public class WebViewClientWrapper extends WebViewClient {
 
     @Override
     public WebResourceResponse shouldInterceptRequest(WebView view, String url) {
-        countIntercept243(url == null ? null : Uri.parse(url),
-                null, false);
-        return mOriginal.shouldInterceptRequest(view, url);
+        Uri uri244 = url == null ? null : Uri.parse(url);
+        if (view != null) {
+            sLastView244 = new java.lang.ref
+                    .WeakReference<>(view);
+        }
+        countIntercept243(uri244, null, false);
+        trackApi244(uri244, null);
+        WebResourceResponse resp244 =
+                mOriginal.shouldInterceptRequest(view, url);
+        logInterceptReturn244(uri244, null, resp244);
+        return resp244;
     }
 
     @Override
     public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+        String method243 = null;
         if (request != null) {
-            String method243 = null;
             boolean main243 = false;
             try {
                 method243 = request.getMethod();
@@ -647,10 +899,21 @@ public class WebViewClientWrapper extends WebViewClient {
                 main243 = request.isForMainFrame();
             } catch (Throwable ignored243) {
             }
+            if (view != null) {
+                sLastView244 = new java.lang.ref
+                        .WeakReference<>(view);
+            }
             countIntercept243(request.getUrl(), method243,
                     main243);
+            trackApi244(request.getUrl(), method243);
         }
-        return mOriginal.shouldInterceptRequest(view, request);
+        WebResourceResponse resp244 =
+                mOriginal.shouldInterceptRequest(view, request);
+        if (request != null) {
+            logInterceptReturn244(request.getUrl(),
+                    method243, resp244);
+        }
+        return resp244;
     }
 
     @Override
@@ -938,6 +1201,18 @@ public class WebViewClientWrapper extends WebViewClient {
     @Override
     public void onSafeBrowsingHit(WebView view, WebResourceRequest request,
             int threatType, SafeBrowsingResponse callback) {
+        // Patch244: was forwarded with no marker; a Safe
+        // Browsing block would have been invisible.
+        try {
+            HookAudit.recordPine("Patch244.SafeBrowsingHit",
+                    "BY_DESIGN", "threat=" + threatType
+                            + " host=" + (request == null
+                                    || request.getUrl() == null
+                                    ? "?" : String.valueOf(
+                                            request.getUrl()
+                                                    .getHost())));
+        } catch (Throwable ignored244) {
+        }
         mOriginal.onSafeBrowsingHit(view, request, threatType, callback);
     }
 }

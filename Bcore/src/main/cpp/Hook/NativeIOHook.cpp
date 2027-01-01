@@ -37,6 +37,7 @@
 #include <netdb.h>
 #include <net/if.h>
 #include <netinet/in.h>
+#include <netinet/tcp.h>  // Patch244: TCP_INFO/TCP_MAXSEG
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
@@ -327,7 +328,8 @@ static JNIEnv *getTraceEnv() {
 // already folded by Java and never reach here.
 static bool isCapExempt241(const char *api) {
     if (api == nullptr) return false;
-    return startsWithStr(api, "Patch236.") ||
+    return startsWithStr(api, "Patch244.") ||
+                     startsWithStr(api, "Patch236.") ||
            startsWithStr(api, "Patch237.") ||
            startsWithStr(api, "Patch238.") ||
            startsWithStr(api, "Patch240.") ||
@@ -1828,7 +1830,11 @@ int my_fclose(FILE *stream) {
         return EOF;
     }
     if (stream != nullptr) {
-        patch129ClearFd(fileno(stream));
+        int fd244 = fileno(stream);
+        patch129ClearFd(fd244);
+        // Patch244: fclose used to leak the flow slot.
+        flowCloseSummary241(fd244);
+        flowForget241(fd244);
     }
     return real_fclose(stream);
 }
@@ -2637,6 +2643,69 @@ static void traceDnsUdp240(const struct sockaddr *addr,
 // is not a hooked symbol (getpeername discovery removed
 // in Patch243: renderer seccomp kills it, log __24) and libblackbox.so is never GOT-patched,
 // so these calls cannot recurse into the wrappers.
+// Patch244 amend#2 DNS verification: last native DNS answers
+// (host -> up to 8 unique IPs), so NetClose can say whether the
+// connect IP came from a native getaddrinfo answer seen in this
+// process (dnsMatch=<host>) or from a resolver path we never saw
+// (dnsMatch=none: Chromium netd/DoH bypass, or answer evicted).
+// Log-only, fixed table, own mutex; lock order is flow->dns in
+// NetClose and dns-only in the update, never the reverse.
+struct DnsCache244 {
+    char host[65] = {0};
+    char ips[8][48] = {};
+    int n = 0;
+};
+static DnsCache244 s_dnsCache244[16];
+static std::mutex s_dnsMutex244;
+static void dnsCacheUpdate244(const std::string &host,
+                              const std::vector<std::string> &ips) {
+    if (host.empty() || ips.empty()) return;
+    std::string clean244 = host;
+    for (char &c244 : clean244) {
+        unsigned char u244 = static_cast<unsigned char>(c244);
+        if (u244 < 0x20 || u244 > 0x7e) c244 = '?';
+    }
+    std::lock_guard<std::mutex> lock244(s_dnsMutex244);
+    DnsCache244 *slot244 = nullptr;
+    for (DnsCache244 &e244 : s_dnsCache244) {
+        if (clean244 == e244.host) { slot244 = &e244; break; }
+        if (slot244 == nullptr && e244.host[0] == '\0') slot244 = &e244;
+    }
+    if (slot244 == nullptr) {
+        static std::atomic<int> s_rr244{0};
+        slot244 = &s_dnsCache244[
+                s_rr244.fetch_add(1, std::memory_order_relaxed) & 15];
+    }
+    snprintf(slot244->host, sizeof(slot244->host), "%s",
+             clean244.c_str());
+    slot244->n = 0;
+    for (const std::string &ip244 : ips) {
+        if (slot244->n >= 8) break;
+        snprintf(slot244->ips[slot244->n],
+                 sizeof(slot244->ips[slot244->n]), "%s", ip244.c_str());
+        slot244->n++;
+    }
+}
+static std::string dnsMatch244(const char *ip) {
+    if (ip == nullptr || ip[0] == '\0') return "none";
+    std::lock_guard<std::mutex> lock244(s_dnsMutex244);
+    std::string first244;
+    int matches244 = 0;
+    for (const DnsCache244 &e244 : s_dnsCache244) {
+        for (int i244 = 0; i244 < e244.n; i244++) {
+            if (strcmp(e244.ips[i244], ip) == 0) {
+                if (first244.empty()) first244 = e244.host;
+                matches244++;
+                break;
+            }
+        }
+    }
+    if (matches244 == 0) return "none";
+    if (matches244 > 1) {
+        first244 += "+" + std::to_string(matches244 - 1);
+    }
+    return first244;
+}
 struct Flow241 {
     int fd = -1;
     int port = 0;
@@ -2654,9 +2723,16 @@ struct Flow241 {
     int recvCalls243 = 0;
     long long firstSendMs243 = -1;
     long long firstRecvMs243 = -1;
+    // Patch244: connect outcome + repeat-connect count, so a
+    // NetClose line alone separates EINPROGRESS-pending from
+    // instant failure, and repeat connect no longer resets
+    // counters (log __25 audit confirmed reset bug).
+    int connErr244 = -1;
+    int repeat244 = 0;
     struct sockaddr_storage peer;
     socklen_t peerLen = 0;
     char peerText[80] = {0};
+    char peerIp244[48] = {0};  // Patch244 dnsMatch
 };
 static Flow241 s_flows241[64];
 static std::mutex s_flowMutex241;
@@ -2677,7 +2753,8 @@ static Flow241 *flowFind241(int fd) {
 }
 
 static void flowRemember241(int fd, const struct sockaddr *addr,
-                            socklen_t addrlen) {
+                            socklen_t addrlen,
+                            int connErr244 = -1) {
     if (fd < 0 || addr == nullptr) return;
     int port241 = -1;
     const void *src241 = nullptr;
@@ -2712,13 +2789,42 @@ static void flowRemember241(int fd, const struct sockaddr *addr,
     }
     std::lock_guard<std::mutex> lock241(s_flowMutex241);
     Flow241 *slot241 = flowFind241(fd);
+    if (slot241 != nullptr && slot241->port == port241 &&
+        slot241->peerLen == addrlen &&
+        memcmp(&slot241->peer, addr, addrlen) == 0) {
+        // Patch244: repeat connect to the SAME peer on the
+        // same fd (EISCONN probe / UDP reconnect) keeps the
+        // counters; resetting here manufactured sent=0.
+        slot241->repeat244++;
+        slot241->connErr244 = connErr244;
+        return;
+    }
     if (slot241 == nullptr) {
         for (Flow241 &f241 : s_flows241) {
             if (f241.fd < 0) { slot241 = &f241; break; }
         }
     }
+    if (slot241 == nullptr) {
+        // Patch244: table full no longer blinds tracking
+        // forever (leaked slots from unpatched closes ate
+        // all 64). Evict the oldest already-summarised or
+        // >60s-old slot; if none, fail-open untracked.
+        long long now244 = nowMs241();
+        Flow241 *oldest244 = nullptr;
+        for (Flow241 &f241 : s_flows241) {
+            if (f241.summaryLogged242 ||
+                now244 - f241.connectMs > 60000LL) {
+                if (oldest244 == nullptr ||
+                    f241.connectMs < oldest244->connectMs) {
+                    oldest244 = &f241;
+                }
+            }
+        }
+        slot241 = oldest244;
+    }
     if (slot241 == nullptr) return;  // table full: fail-open
     *slot241 = Flow241();
+    slot241->connErr244 = connErr244;
     slot241->fd = fd;
     slot241->port = port241;
     slot241->soType = soType241;
@@ -2731,6 +2837,8 @@ static void flowRemember241(int fd, const struct sockaddr *addr,
     }
     memcpy(&slot241->peer, addr, copyLen241);
     slot241->peerLen = copyLen241;
+    snprintf(slot241->peerIp244, sizeof(slot241->peerIp244),
+             "%s", ip241);
     snprintf(slot241->peerText, sizeof(slot241->peerText),
              "%s %s:%d",
              soType241 == SOCK_DGRAM ? "udp" : "tcp", ip241,
@@ -2743,7 +2851,14 @@ static void flowCopy243(int oldFd, int newFd) {
     if (oldFd < 0 || newFd < 0 || oldFd == newFd) return;
     std::lock_guard<std::mutex> lock243(s_flowMutex241);
     Flow241 *src243 = flowFind241(oldFd);
-    if (src243 == nullptr) return;
+    if (src243 == nullptr) {
+        // Patch244: dup2 onto a tracked fd from an untracked
+        // source must clear the stale :443 identity, or the
+        // new socket/file inherits the old flow's counters.
+        Flow241 *stale244 = flowFind241(newFd);
+        if (stale244 != nullptr) *stale244 = Flow241();
+        return;
+    }
     Flow241 *dst243 = flowFind241(newFd);
     if (dst243 == nullptr) {
         for (Flow241 &f243 : s_flows241) {
@@ -2777,6 +2892,9 @@ static void flowCloseSummary241(int fd) {
         if (f241->summaryLogged242) return;
         f241->summaryLogged242 = true;
         value241 = std::string(f241->peerText) +
+                " fd=" + std::to_string(fd) +
+                " connErr=" + std::to_string(f241->connErr244) +
+                " repeat=" + std::to_string(f241->repeat244) +
                 " sent=" + std::to_string(f241->sentBytes) +
                 " recv=" + std::to_string(f241->recvBytes) +
                 " sendCalls=" +
@@ -2784,21 +2902,40 @@ static void flowCloseSummary241(int fd) {
                 " recvCalls=" +
                 std::to_string(f241->recvCalls243) +
                 " lifeMs=" +
-                std::to_string(nowMs241() - f241->connectMs);
-        // Patch243: SO_ERROR read ONLY here, at close, where
-        // clearing the pending error is harmless (fd is about
-        // to close; Chromium will never read it). Reading it
-        // earlier would eat ECONNREFUSED before Chromium's
-        // own POLLOUT+SO_ERROR check. getsockopt is not a
-        // hooked symbol. soError=0 + sent>0 recv=0 means the
-        // TCP path completed and the peer simply never
-        // replied; soError!=0 names the connect failure.
-        int soErr243 = -1;
-        socklen_t soLen243 = sizeof(soErr243);
-        if (::getsockopt(fd, SOL_SOCKET, SO_ERROR, &soErr243,
-                         &soLen243) == 0) {
-            value241 += " soError=" +
-                    std::to_string(soErr243);
+                std::to_string(nowMs241() - f241->connectMs) +
+                " dnsMatch=" + dnsMatch244(f241->peerIp244);
+        // Patch244: TCP_INFO instead of SO_ERROR. Reading
+        // SO_ERROR clears the pending error, which on a
+        // dup'ed fd still in use eats ECONNREFUSED before
+        // Chromium reads it; TCP_INFO does not. State +
+        // retransmits + unacked separate SYN-blackhole
+        // (SYN-SENT, retransmits>0) from ClientHello-drop
+        // (ESTABLISHED, unacked>0) from peer silence after
+        // ACK (ESTABLISHED, unacked=0). getsockopt is the
+        // same syscall already used for SO_TYPE here; no
+        // new seccomp surface, browser process only in
+        // practice. Fail-open: absent fields on error.
+        struct tcp_info ti244;
+        socklen_t tiLen244 = sizeof(ti244);
+        memset(&ti244, 0, sizeof(ti244));
+        if (::getsockopt(fd, IPPROTO_TCP, TCP_INFO, &ti244,
+                         &tiLen244) == 0) {
+            value241 += " tcpState=" +
+                    std::to_string(
+                            static_cast<int>(ti244.tcpi_state)) +
+                    " retrans=" +
+                    std::to_string(
+                            static_cast<int>(
+                                    ti244.tcpi_retransmits)) +
+                    " unacked=" +
+                    std::to_string(
+                            static_cast<int>(ti244.tcpi_unacked)) +
+                    " sndMss=" +
+                    std::to_string(
+                            static_cast<int>(ti244.tcpi_snd_mss)) +
+                    " rttUs=" +
+                    std::to_string(
+                            static_cast<int>(ti244.tcpi_rtt));
         }
     }
     emitNativeTrace("Patch241.NetClose", "BY_DESIGN", value241,
@@ -2826,7 +2963,11 @@ static void traceFlow242(int fd, bool isSend241, ssize_t r241,
     // my_connect (flowRemember241), which is where every
     // API flow starts. Untracked fds now cost one table
     // scan and nothing else.
-    if (fd < 0 || !traceGate()) return;
+    if (fd < 0) return;
+    // Patch244: count bytes even when tracing is off; only
+    // the emit is gated. Gate-off counting manufactured
+    // sent=0 for flows that really moved bytes.
+    bool gate244 = traceGate();
     std::string api241;
     std::string value241;
     std::string tlsStage243;
@@ -2942,6 +3083,7 @@ static void traceFlow242(int fd, bool isSend241, ssize_t r241,
                     " via=" + (via242 != nullptr ? via242 : "?");
         }
     }
+    if (!gate244) return;
     if (dns241) {
         traceDnsUdp240(
                 reinterpret_cast<const struct sockaddr *>(
@@ -3181,6 +3323,10 @@ static void emitBuild242OnConnect() {
                     "stage=connect443 no-getpeername "
                     "tls-stage console intercept armed",
                     true, "ok", "Patch243.Build|connect443");
+    emitNativeTrace("Patch244.Build", "BY_DESIGN",
+                    "stage=connect443 mss-clamp tcp-info "
+                    "honest-counters armed",
+                    true, "ok", "Patch244.Build|connect443");
 }
 
 // Patch242 stale-flow sweep: a :443 flow still open 35s after
@@ -3527,6 +3673,41 @@ int my_connect(int sockfd, const struct sockaddr *addr, socklen_t addrlen) {
         errno = ENOSYS;
         return -1;
     }
+    // Patch244 MSS clamp (PMTU-blackhole layer): log __25
+    // has a :443 flow with ClientHello sent (1796B) and no
+    // ServerHello byte back, and web/api flows whose recv
+    // never completes -- the classic signature of a large
+    // ServerHello+certificate flight dropped by a path-MTU
+    // blackhole (VPN/PPPoE/TUN, ICMP PTB filtered). Clamp
+    // TCP_MAXSEG to 1200 BEFORE connect (the SYN MSS option
+    // is fixed then) on IPv4 TCP :443 only, so the peer's
+    // segments stay small enough for such paths. Fail-open:
+    // any setsockopt failure is ignored and connect proceeds
+    // unchanged. setsockopt is not a hooked symbol (no
+    // recursion); connect runs in the browser process, not
+    // the seccomp-sandboxed renderer. Marker is sampled by
+    // emitNativeTrace like other connect lines.
+    if (addr != nullptr && addr->sa_family == AF_INET &&
+        addrlen >= static_cast<socklen_t>(
+                sizeof(struct sockaddr_in)) &&
+        ntohs(reinterpret_cast<const struct sockaddr_in *>(
+                      addr)->sin_port) == 443) {
+        int soType244 = 0;
+        socklen_t soLen244 = sizeof(soType244);
+        if (::getsockopt(sockfd, SOL_SOCKET, SO_TYPE,
+                         &soType244, &soLen244) == 0 &&
+            soType244 == SOCK_STREAM) {
+            int mss244 = 1200;
+            if (::setsockopt(sockfd, IPPROTO_TCP, TCP_MAXSEG,
+                             &mss244, sizeof(mss244)) == 0 &&
+                traceGate()) {
+                emitNativeTrace(
+                        "Patch244.MssClamp", "BY_DESIGN",
+                        "tcp :443 maxseg=1200 pre-connect",
+                        true, "ok", "Patch244.MssClamp");
+            }
+        }
+    }
     int r = real_connect(sockfd, addr, addrlen);
     int savedErrno = errno;  // logging below may clobber errno
     // Patch240 latch update from kernel evidence (see above).
@@ -3559,7 +3740,8 @@ int my_connect(int sockfd, const struct sockaddr *addr, socklen_t addrlen) {
         traceConnect(sockfd, addr,
                      r == 0 || savedErrno == EINPROGRESS,
                      savedErrno);
-        flowRemember241(sockfd, addr, addrlen);
+        flowRemember241(sockfd, addr, addrlen,
+                        r == 0 ? 0 : savedErrno);
         // Patch242: build proof next to API activity + stale
         // :443 summaries (see helpers above). Port check is
         // the same sockaddr the caller passed, already
@@ -3579,7 +3761,7 @@ int my_connect(int sockfd, const struct sockaddr *addr, socklen_t addrlen) {
             // uses poll+SO_ERROR, so this is a cheap bonus
             // signal, not the main one -- first send/recv and
             // NetClose soError carry the proof).
-            if (savedErrno == EISCONN && traceGate()) {
+            if (r < 0 && savedErrno == EISCONN && traceGate()) {
                 emitNativeTrace("Patch243.TcpDone",
                                 "BY_DESIGN",
                                 "connect EISCONN tcp "
@@ -3642,8 +3824,13 @@ static const char *eaiName(int e) {
 }
 
 static void traceGetaddrinfo(const char *node, const char *service,
-                             int result, struct addrinfo *res, int savedErrno) {
-    if (!traceGate()) return;
+                             int result, struct addrinfo *res, int savedErrno,
+                             const char *path244 = "native",
+                             long long ms244 = -1) {
+    // Patch244: answer cache updates even with tracing off (same
+    // honesty rule as Patch244 byte counting); only the marker
+    // lines below are trace-gated.
+    bool gate244 = traceGate();
     // Label: node; when the caller passed node==nullptr (service-only
     // lookup, e.g. AI_PASSIVE) the service is the label instead.
     const char *label = node != nullptr ? node
@@ -3690,6 +3877,113 @@ static void traceGetaddrinfo(const char *node, const char *service,
             }
         }
     }
+    // Patch244.DnsAnswer: full unique answer set (addrinfo
+    // repeats one IP per socktype/protocol, so dedup), family
+    // counts, elapsed, resolver path, 0.0.0.0 flag. Compact to
+    // fit the 120-char native preview. matchu hosts and every
+    // failure are unsampled (bounded: first 200 per process get
+    // unique sample keys, then sampled) so a changed CDN edge
+    // or an EAI failure cannot hide in the 1/sec fold; other
+    // hosts sampled per host+answer.
+    try {
+        std::vector<std::string> ips244;
+        int v4_244 = 0, v6_244 = 0;
+        bool zero244 = false;
+        if (succeeded) {
+            int seen244 = 0;
+            for (struct addrinfo *cur244 = res;
+                 cur244 != nullptr && seen244 < 64;
+                 cur244 = cur244->ai_next, seen244++) {
+                if (cur244->ai_addr == nullptr) continue;
+                int fam244 = cur244->ai_addr->sa_family;
+                const void *src244 = nullptr;
+                if (fam244 == AF_INET) {
+                    src244 = &reinterpret_cast<const struct sockaddr_in *>(
+                            cur244->ai_addr)->sin_addr;
+                } else if (fam244 == AF_INET6) {
+                    src244 = &reinterpret_cast<const struct sockaddr_in6 *>(
+                            cur244->ai_addr)->sin6_addr;
+                } else {
+                    continue;
+                }
+                char buf244[INET6_ADDRSTRLEN];
+                if (inet_ntop(fam244, src244, buf244,
+                              sizeof(buf244)) == nullptr) {
+                    continue;
+                }
+                std::string ip244(buf244);
+                bool dup244 = false;
+                for (const std::string &e244 : ips244) {
+                    if (e244 == ip244) { dup244 = true; break; }
+                }
+                if (dup244) continue;
+                if (fam244 == AF_INET) v4_244++; else v6_244++;
+                if (ip244 == "0.0.0.0" || ip244 == "::") zero244 = true;
+                if (ips244.size() < 8u) ips244.push_back(ip244);
+            }
+            dnsCacheUpdate244(host, ips244);
+        }
+        if (gate244) {
+            std::string host244 = host;
+            if (host244.size() > 40u) host244.resize(40u);
+            for (char &c244 : host244) {
+                unsigned char u244 =
+                        static_cast<unsigned char>(c244);
+                if (u244 < 0x20 || u244 > 0x7e) c244 = '?';
+            }
+            std::string v244 = host244 + " path=" + path244 +
+                    " ms=" + std::to_string(ms244);
+            if (succeeded) {
+                v244 += " v4=" + std::to_string(v4_244) +
+                        " v6=" + std::to_string(v6_244) + " ips=";
+                size_t shown244 = 0;
+                for (size_t i244 = 0; i244 < ips244.size(); i244++) {
+                    std::string add244 =
+                            (i244 ? "," : "") + ips244[i244];
+                    if (v244.size() + add244.size() > 112u) break;
+                    v244 += add244;
+                    shown244++;
+                }
+                int total244 = v4_244 + v6_244;
+                if (static_cast<int>(shown244) < total244) {
+                    v244 += "+" +
+                            std::to_string(total244 -
+                                           static_cast<int>(shown244));
+                }
+                if (zero244) v244 += " zero=1";
+            } else {
+                const char *en244 = eaiName(result);
+                v244 += " err=";
+                v244 += en244 != nullptr
+                        ? en244
+                        : ("EAI_" + std::to_string(result));
+                if (result == EAI_SYSTEM) {
+                    v244 += " errno=" +
+                            std::to_string(savedErrno);
+                }
+            }
+            bool hot244 = !succeeded ||
+                    host.find("matchu") != std::string::npos;
+            std::string key244;
+            static std::atomic<int> s_dnsUnsampled244{0};
+            if (hot244 &&
+                s_dnsUnsampled244.fetch_add(
+                        1, std::memory_order_relaxed) < 200) {
+                key244 = "NativeIO.Patch244.DnsAnswer|u" +
+                        std::to_string(
+                                s_dnsUnsampled244.load(
+                                        std::memory_order_relaxed));
+            } else {
+                key244 = "NativeIO.Patch244.DnsAnswer|" + host244 +
+                        "|" + v244;
+            }
+            emitNativeTrace("Patch244.DnsAnswer", "BY_DESIGN", v244,
+                            succeeded, "dns", key244);
+        }
+    } catch (...) {
+        // Marker failure must never fail DNS.
+    }
+    if (!gate244) return;
     std::string key = std::string("NativeIO.getaddrinfo|") + host;
     emitNativeTrace("NativeIO.getaddrinfo", succeeded ? "NATIVE-REAL" : "NATIVE-ERROR",
                     value, succeeded, "ok", key);
@@ -3854,7 +4148,9 @@ int my_getaddrinfo(const char *node, const char *service,
             return EAI_SYSTEM;
         }
     }
+    long long t0_244 = nowMs241();
     int r = realFn(node, service, hints, res);
+    long long ms244 = nowMs241() - t0_244;
     int savedErrno = errno;  // logging below may clobber errno
     // Patch233: respect an explicit family hint even if a
     // resolver returned a mixed list anyway.
@@ -3869,7 +4165,8 @@ int my_getaddrinfo(const char *node, const char *service,
             traceIpv4First(node, service, v4, v6, "Patch232.Ipv4First");
         }
     }
-    traceGetaddrinfo(node, service, r, res != nullptr ? *res : nullptr, savedErrno);
+    traceGetaddrinfo(node, service, r, res != nullptr ? *res : nullptr,
+                     savedErrno, "native", ms244);
     errno = savedErrno;
     return r;
 }
@@ -3904,7 +4201,9 @@ int my_android_getaddrinfofornetwork(uint64_t network, const char *node,
             return EAI_SYSTEM;
         }
     }
+    long long t0_244 = nowMs241();
     int r = realFn(network, node, service, hints, res);
+    long long ms244 = nowMs241() - t0_244;
     int savedErrno = errno;
     if (r == 0 && res != nullptr &&
         (hints == nullptr || hints->ai_family == AF_UNSPEC)) {
@@ -3916,7 +4215,8 @@ int my_android_getaddrinfofornetwork(uint64_t network, const char *node,
         }
     }
     traceGetaddrinfo(node, service, r,
-                     res != nullptr ? *res : nullptr, savedErrno);
+                     res != nullptr ? *res : nullptr, savedErrno,
+                     "fornet", ms244);
     errno = savedErrno;
     return r;
 }
@@ -5262,6 +5562,12 @@ static void recordPatchLib(const char *path, const char *symbol) {
         // Patch242: which lib took the send/write slots is
         // the whole question log __24 left open.
         strcmp(symbol, "send") != 0 &&
+        strcmp(symbol, "sendto") != 0 &&
+        strcmp(symbol, "recv") != 0 &&
+        strcmp(symbol, "read") != 0 &&
+        strcmp(symbol, "close") != 0 &&
+        strcmp(symbol, "socket") != 0 &&
+        strcmp(symbol, "dup") != 0 &&
         strcmp(symbol, "write") != 0 &&
         strcmp(symbol, "writev") != 0 &&
         strcmp(symbol, "readv") != 0) {
