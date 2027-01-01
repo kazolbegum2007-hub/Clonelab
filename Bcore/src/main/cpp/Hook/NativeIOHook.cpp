@@ -794,11 +794,12 @@ ssize_t (*real_recvfrom)(int, void *, size_t, int, struct sockaddr *,
 // families never produce a line.
 int (*real_connect)(int, const struct sockaddr *, socklen_t);
 // Patch 55: getaddrinfo() — DNS hostname -> first resolved IP.
-// Same GOT patcher, log-only like the rest: the hostname + first
-// IP are the evidence for which backend the app resolves (the
-// login server's hostname is invisible to the Java hooks — OkHttp
-// lives in app dex, TLS is encrypted). Only the public symbol is
-// hooked; bionic's internal __getaddrinfo is left alone.
+// Same GOT patcher: the hostname + first IP are the evidence for
+// which backend the app resolves (the login server's hostname is
+// invisible to the Java hooks — OkHttp lives in app dex, TLS is
+// encrypted). Only the public symbol is hooked; bionic's internal
+// __getaddrinfo is left alone. Patch232 additionally relinks a
+// dual-stack result IPv4-first (see reorderAddrinfoIpv4First).
 int (*real_getaddrinfo)(const char *, const char *, const struct addrinfo *,
                         struct addrinfo **);
 // Patch 72: statvfs/statvfs64 — profile-based storage totals (see the
@@ -2604,8 +2605,9 @@ int my_connect(int sockfd, const struct sockaddr *addr, socklen_t addrlen) {
     return r;
 }
 
-// Patch 55: getaddrinfo() DNS logging — MEASUREMENT ONLY (log,
-// fakes nothing, blocks nothing). One LiveTrace line per hostname,
+// Patch 55: getaddrinfo() DNS logging (the trace itself fakes
+// nothing, blocks nothing; Patch232's relink is separate, below).
+// One LiveTrace line per hostname,
 // 1/sec, via the same emitNativeTrace cap (5000/process) as the
 // other native lines. The value is hostname + " -> " + first
 // resolved IP ONLY — no payloads, no other fields. On failure the
@@ -2614,8 +2616,10 @@ int my_connect(int sockfd, const struct sockaddr *addr, socklen_t addrlen) {
 // getaddrinfo). gai_strerror is deliberately NOT used: it returns
 // prose ("Name or service not known"), not an EAI_ token, and the
 // export is grepped for EAI_ names. Only the first addrinfo entry
-// is read (that is what the caller uses first); res is never freed
-// or modified. Hot-path cost: one inet_ntop into a stack buffer +
+// is read for the trace (that is what the caller uses first);
+// Patch232 may relink the list IPv4-first before the trace, but
+// nothing here ever frees a node. Hot-path cost: one inet_ntop
+// into a stack buffer +
 // the usual traceGate/emitNativeTrace — no allocation beyond the
 // std::string value/key (same as traceConnect), never a recursive
 // getaddrinfo (only real_getaddrinfo is ever called), never blocks.
@@ -2703,6 +2707,134 @@ static void traceGetaddrinfo(const char *node, const char *service,
                     value, succeeded, "ok", key);
 }
 
+// Patch232.Ipv4First: dual-stack result, IPv4 entries first.
+//
+// Evidence (log __19): the API host resolves to BOTH IPv4 and IPv6,
+// IPv6 connect() fails repeatedly with errno 101 (ENETUNREACH — no
+// IPv6 route), and the caller burns its full 30000ms API timeout
+// instead of falling back to the working IPv4 address promptly;
+// user/info never returns, so no cookie/localStorage auth is ever
+// stored. (The "indexeddb prevented" line is the app's own JS log,
+// not this.) Bionic/RFC6724 ordering puts IPv6 first; a sequential
+// or slow-fallback caller then stalls on an unroutable family.
+//
+// Fix choice — stable reorder, NOT filtering IPv6 out: every node
+// stays in the list, so a caller that iterates still reaches IPv6
+// if IPv4 fails, IPv6-only hosts are untouched (no IPv4 present =
+// no-op), and an explicit AF_INET6/AF_INET hint is untouched (the
+// result is single-family = no-op). Only the attempt ORDER of an
+// AF_UNSPEC-style dual-stack result changes, which is a resolver
+// preference, not a contract.
+//
+// Ownership audit (freeaddrinfo must keep working): realFn is
+// bionic's getaddrinfo, which mallocs each addrinfo node (plus its
+// ai_addr/ai_canonname) separately, and bionic's freeaddrinfo
+// walks ai_next freeing canonname/addr/node per node. This helper
+// allocates and frees NOTHING: it only rewrites ai_next links and
+// *res, keeping every original node reachable exactly once in a
+// nullptr-terminated list, so freeaddrinfo frees exactly what
+// getaddrinfo allocated — no leak, no double-free, regardless of
+// order. ai_addr/ai_socktype/etc. stay with their node. The one
+// positional field is ai_canonname (POSIX: first entry only, when
+// AI_CANONNAME was requested): if the new head has none and some
+// other node carries one, that single pointer is MOVED to the new
+// head and nulled on the donor, so it is still owned by exactly
+// one node and res->ai_canonname keeps working. A defensive bound
+// (256 nodes; real results are a handful) aborts BEFORE any
+// relinking if the list is implausibly long/cyclic, leaving the
+// original list byte-identical. Returns true iff it relinked.
+static bool reorderAddrinfoIpv4First(struct addrinfo **res,
+                                     int *outV4, int *outV6) {
+    // Patch233 audit hardening: never dereference null out-params.
+    if (outV4 == nullptr || outV6 == nullptr) return false;
+    *outV4 = 0;
+    *outV6 = 0;
+    if (res == nullptr || *res == nullptr) return false;
+    // Pass 1 (read-only): count families, find the canonname donor,
+    // and decide whether a non-IPv4 entry precedes an IPv4 one
+    // (already IPv4-first lists are left exactly as returned).
+    struct addrinfo *canonDonor = nullptr;
+    bool seenNonV4 = false;
+    bool needsReorder = false;
+    int total = 0;
+    for (struct addrinfo *cur = *res; cur != nullptr; cur = cur->ai_next) {
+        if (++total > 256) return false;  // untouched, see above
+        if (canonDonor == nullptr && cur->ai_canonname != nullptr) {
+            canonDonor = cur;
+        }
+        if (cur->ai_family == AF_INET) {
+            (*outV4)++;
+            if (seenNonV4) needsReorder = true;
+        } else {
+            if (cur->ai_family == AF_INET6) (*outV6)++;
+            seenNonV4 = true;
+        }
+    }
+    if (!needsReorder || *outV4 == 0 || *outV6 == 0) return false;
+    // Pass 2: stable partition by relinking only. Both sublists are
+    // nullptr-terminated as built (each node's ai_next is cleared
+    // before it is appended), then spliced IPv4-then-rest.
+    struct addrinfo *v4Head = nullptr;
+    struct addrinfo **v4Tail = &v4Head;
+    struct addrinfo *restHead = nullptr;
+    struct addrinfo **restTail = &restHead;
+    struct addrinfo *cur = *res;
+    while (cur != nullptr) {
+        struct addrinfo *next = cur->ai_next;
+        cur->ai_next = nullptr;
+        if (cur->ai_family == AF_INET) {
+            *v4Tail = cur;
+            v4Tail = &cur->ai_next;
+        } else {
+            *restTail = cur;
+            restTail = &cur->ai_next;
+        }
+        cur = next;
+    }
+    *v4Tail = restHead;  // v4 list is non-empty (checked above)
+    *res = v4Head;
+    if (v4Head->ai_canonname == nullptr && canonDonor != nullptr &&
+        canonDonor != v4Head) {
+        v4Head->ai_canonname = canonDonor->ai_canonname;
+        canonDonor->ai_canonname = nullptr;
+    }
+    return true;
+}
+
+// Patch232.Ipv4First marker: sampled (1/sec per host, Java-side
+// recordSampled via the sample key) export-visible native trace,
+// emitted only when a list was actually relinked. The reorder
+// itself is unconditional — traceGate only gates this line, so
+// the fix works with tracing off; marker ABSENCE in a diagnostics
+// export where the timeout persists means the resolving caller
+// never passed through this GOT hook (system WebView/libcore
+// resolver), which is the next place to look, not a failed relink.
+static void traceIpv4First(const char *node, const char *service,
+                           int v4, int v6) {
+    // Patch233: marker must never throw across the C caller
+    // (bad_alloc from std::string) or feed invalid UTF-8 to
+    // NewStringUTF; sanitize to printable ASCII, swallow all.
+    try {
+    if (!traceGate()) return;
+    const char *label = node != nullptr ? node
+                        : (service != nullptr ? service : "<null>");
+    std::string host(label);
+    if (host.size() > 48u) host.resize(48u);
+    for (char &c233 : host) {
+        unsigned char u233 = static_cast<unsigned char>(c233);
+        if (u233 < 0x20 || u233 > 0x7e) c233 = '?';
+    }
+    std::string value = "Patch232.Ipv4First " + host +
+                        " v4=" + std::to_string(v4) +
+                        " v6=" + std::to_string(v6);
+    std::string key = "NativeIO.getaddrinfo|Patch232.Ipv4First|" + host;
+    emitNativeTrace("NativeIO.getaddrinfo", "NATIVE-FAKE", value, true,
+                    "ipv4-first", key);
+    } catch (...) {
+        // Marker failure must never fail DNS (Patch233).
+    }
+}
+
 int my_getaddrinfo(const char *node, const char *service,
                    const struct addrinfo *hints, struct addrinfo **res) {
     // Patch 55: real==null must never fail the call — install-time
@@ -2735,6 +2867,19 @@ int my_getaddrinfo(const char *node, const char *service,
     }
     int r = realFn(node, service, hints, res);
     int savedErrno = errno;  // logging below may clobber errno
+    // Patch233: respect an explicit family hint even if a
+    // resolver returned a mixed list anyway.
+    if (r == 0 && res != nullptr &&
+        (hints == nullptr || hints->ai_family == AF_UNSPEC)) {
+        // Patch232.Ipv4First: relink BEFORE the trace so the
+        // getaddrinfo line shows the address the caller now tries
+        // first. Failure results (r != 0) are never touched.
+        int v4 = 0;
+        int v6 = 0;
+        if (reorderAddrinfoIpv4First(res, &v4, &v6)) {
+            traceIpv4First(node, service, v4, v6);
+        }
+    }
     traceGetaddrinfo(node, service, r, res != nullptr ? *res : nullptr, savedErrno);
     errno = savedErrno;
     return r;
