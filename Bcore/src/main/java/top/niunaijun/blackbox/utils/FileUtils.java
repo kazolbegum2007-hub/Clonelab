@@ -1891,4 +1891,177 @@ public class FileUtils {
         return "com.android.providers.media.documents".equals(uri.getAuthority());
     }
 
+    /**
+     * Patch245: QuotaManager state + one-time quarantine.
+     * Log __26 proved Chromium cannot open or reset its
+     * quota database ("Could not open the quota database"
+     * / "Failed to reset"), which breaks IndexedDB
+     * (UnknownError) while localStorage still works.
+     * Most likely split-tree conflict: legacy host root
+     * vs virtual root disagree, merge never replaces on
+     * conflict, and SweepSkippedRunning meant no merge.
+     *
+     * This runs server-side from BProcessManagerService
+     * ONLY when no process of the clone is running (same
+     * gate as the Patch225 sweep), after that sweep.
+     * It reports QuotaManager/IndexedDB presence+size in
+     * both trees (names/sizes only), then quarantines
+     * the QuotaManager file set (main/-journal/-wal/-shm)
+     * by RENAME -- never delete -- in both trees, once
+     * only (flag file in the virtual root), so Chromium
+     * recreates a fresh quota DB on next WebView use.
+     * Cookies, Local Storage, IndexedDB data and login
+     * storage are never touched; only the quota
+     * accounting DB moves aside, recoverable by rename
+     * back. Symlinks are never followed or renamed;
+     * canonical-parent guard on every root; any failure
+     * leaves files exactly as they were. Never throws.
+     */
+    public static void quotaStateAndQuarantine245(
+            File hostDataDir, int userId,
+            String packageName) {
+        try {
+            if (hostDataDir == null || userId < 0
+                    || packageName == null
+                    || packageName.isEmpty()
+                    || packageName.contains("/")
+                    || packageName.contains(":")
+                    || packageName.contains("..")) {
+                return;
+            }
+            String prefix245 = "app_webview_" + userId
+                    + ":" + packageName + ":";
+            File virtualBase245 = new File(hostDataDir,
+                    "blackbox/data/user/" + userId + "/"
+                            + packageName);
+            // Flag lives in the virtual base (not inside a
+            // webview root the sweep may replace).
+            File flag245 = new File(virtualBase245,
+                    ".cl245-quota-quarantined");
+            boolean done245 = flag245.isFile();
+            int quarantined245 = 0;
+            quarantined245 += quotaTree245(hostDataDir,
+                    prefix245, "legacy", done245);
+            quarantined245 += quotaTree245(virtualBase245,
+                    prefix245, "virtual", done245);
+            // Flag is written after the first attempt
+            // even when nothing was renamed (fresh install
+            // with no quota file yet): otherwise the next
+            // start would quarantine the healthy DB
+            // Chromium just created.
+            if (!done245) {
+                try {
+                    virtualBase245.mkdirs();
+                    java.io.FileOutputStream fos245 =
+                            new java.io.FileOutputStream(
+                                    flag245);
+                    try {
+                        fos245.write(("quarantined="
+                                + quarantined245)
+                                .getBytes("UTF-8"));
+                    } finally {
+                        fos245.close();
+                    }
+                } catch (Throwable ignored245) {
+                }
+            }
+            mark225("Patch245.QuotaQuarantine", "BY_DESIGN",
+                    "doneBefore=" + (done245 ? 1 : 0)
+                            + " renamed=" + quarantined245);
+        } catch (Throwable ignored245) {
+        }
+    }
+
+    private static int quotaTree245(File parent245,
+            String prefix245, String tree245,
+            boolean done245) {
+        int renamed245 = 0;
+        try {
+            if (parent245 == null
+                    || !parent245.isDirectory()
+                    || isSymlink(parent245)) {
+                mark225("Patch245.QuotaState", "BY_DESIGN",
+                        "tree=" + tree245 + " root=absent");
+                return 0;
+            }
+            String parentCanon245 =
+                    parent245.getCanonicalPath();
+            String[] children245 = parent245.list();
+            if (children245 == null) {
+                return 0;
+            }
+            java.util.Arrays.sort(children245);
+            for (String name245 : children245) {
+                try {
+                    if (name245 == null
+                            || !name245.startsWith(prefix245)
+                            || name245.contains("/")) {
+                        continue;
+                    }
+                    File root245 = new File(parent245,
+                            name245);
+                    File canonParent245 = root245
+                            .getCanonicalFile()
+                            .getParentFile();
+                    if (!root245.isDirectory()
+                            || isSymlink(root245)
+                            || canonParent245 == null
+                            || !parentCanon245.equals(
+                                    canonParent245
+                                            .getCanonicalPath())) {
+                        mark225("Patch245.QuotaState",
+                                "BY_DESIGN", "tree=" + tree245
+                                        + " root=" + name245
+                                        + " skipped=symlink"
+                                        + "-or-notdir");
+                        continue;
+                    }
+                    File def245 = new File(root245,
+                            "Default");
+                    File quota245 = new File(def245,
+                            "QuotaManager");
+                    File idb245 = new File(def245,
+                            "IndexedDB");
+                    mark225("Patch245.QuotaState",
+                            "BY_DESIGN", "tree=" + tree245
+                                    + " root=" + name245
+                                    + " quota=" + (quota245
+                                            .isFile()
+                                            ? quota245.length()
+                                            : -1)
+                                    + " idbBytes="
+                                    + dirSize223(idb245));
+                    if (done245 || !def245.isDirectory()
+                            || isSymlink(def245)) {
+                        continue;
+                    }
+                    String stamp245 = ".cl245-quarantine-"
+                            + System.currentTimeMillis();
+                    String[] suffixes245 = {"", "-journal",
+                            "-wal", "-shm"};
+                    for (String suf245 : suffixes245) {
+                        File f245 = new File(def245,
+                                "QuotaManager" + suf245);
+                        if (!f245.isFile()
+                                || isSymlink(f245)) {
+                            continue;
+                        }
+                        File dst245 = new File(def245,
+                                "QuotaManager" + suf245
+                                        + stamp245);
+                        if (dst245.exists()) {
+                            continue;
+                        }
+                        if (f245.renameTo(dst245)) {
+                            renamed245++;
+                        }
+                    }
+                } catch (Throwable ignored245) {
+                }
+            }
+        } catch (Throwable ignored245) {
+        }
+        return renamed245;
+    }
+
 }

@@ -107,6 +107,13 @@ public class BProcessManagerService implements ISystemService {
                             .deleteLegacyHostWebViewDirs(
                                     hostDataDir, userId,
                                     packageName);
+                    // Patch245: quota state + one-time
+                    // quarantine, same no-running-clone
+                    // gate, after the sweep. Rename only,
+                    // never delete; see FileUtils.
+                    FileUtils.quotaStateAndQuarantine245(
+                            hostDataDir, userId,
+                            packageName);
                     if (legacyRemoved > 0) {
                         Slog.w(TAG, "Patch225 legacy host"
                                 + " WebView roots merged+removed="

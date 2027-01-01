@@ -66,6 +66,8 @@ public class WebChromeClientWrapper extends WebChromeClient {
             new AtomicInteger();
     private static final AtomicInteger sDialog244 =
             new AtomicInteger();
+    private static final AtomicInteger sApiStatus245 =
+            new AtomicInteger();
 
     public WebChromeClientWrapper(WebChromeClient original) {
         mOriginal = original != null ? original
@@ -109,6 +111,15 @@ public class WebChromeClientWrapper extends WebChromeClient {
             // error try again" but neither string reached
             // the log; widen keywords so the JS side of
             // that UI can never be deduped/capped away.
+            // Patch245: ApiStatus lines get their own
+            // marker and cap; they must never be deduped
+            // or crowded out by the generic keyword cap.
+            if (low244.contains("patch245apistatus")
+                    && sApiStatus245.incrementAndGet()
+                            <= 80) {
+                HookAudit.recordPine("Patch245.ApiStatus",
+                        "BY_DESIGN", redact243(message243));
+            }
             if ((low244.contains("timeout")
                     || low244.contains("30000")
                     || low244.contains("login")

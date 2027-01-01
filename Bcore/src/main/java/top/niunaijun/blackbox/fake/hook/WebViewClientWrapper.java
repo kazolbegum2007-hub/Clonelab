@@ -231,6 +231,128 @@ public class WebViewClientWrapper extends WebViewClient {
         }
     }
 
+    // Patch245: response-status capture. shouldIntercept-
+    // Request proves a request STARTED, never its status;
+    // logs __25/__26 could not split 401 vs 200-business-
+    // error vs no-answer. This wraps fetch/XHR in-page and
+    // console.logs ONLY method+path+status+ms for the api
+    // host (no body/header/token/query). Originals are
+    // forwarded with identical this/arguments/return; any
+    // wrapper error falls through to the original call.
+    // Injected at onPageStarted (earliest client callback)
+    // and re-armed at onPageFinished; the __cl245 guard
+    // makes re-injection a no-op. Timing limit, stated
+    // honestly: a request fired by an inline script before
+    // onPageStarted's evaluateJavascript lands is missed;
+    // SPA bundle XHRs (axios) are created at call time,
+    // after load, so they are covered in practice.
+    private static void injectApiStatus245(WebView view245) {
+        try {
+            if (view245 == null) return;
+            view245.evaluateJavascript(
+                    "(function(){try{"
+                    + "if(window.__cl245)return 'armed';"
+                    + "window.__cl245=1;"
+                    + "function ok(u){try{return new URL(u,"
+                    + "location.href).hostname==="
+                    + "'api.matchu.app';}catch(e){return false;}}"
+                    + "function path(u){try{var p=new URL(u,"
+                    + "location.href).pathname;"
+                    + "return p.length>60?p.substring(0,60):p;}"
+                    + "catch(e){return '?';}}"
+                    + "function log(m,u,st,t0,via,err){try{"
+                    + "console.log('Patch245ApiStatus '+m+' '"
+                    + "+path(u)+' status='+st+' ms='"
+                    + "+(Date.now()-t0)+' via='+via"
+                    + "+(err?' err='+err:''));}catch(e){}}"
+                    + "var of=window.fetch;"
+                    + "if(of){window.fetch=function(input,init){"
+                    + "var u=(input&&input.url)?input.url:input;"
+                    + "var m=(init&&init.method)||"
+                    + "(input&&input.method)||'GET';"
+                    + "var t0=Date.now();var track=ok(u);"
+                    + "var pr=of.apply(this,arguments);"
+                    + "if(track&&pr&&pr.then){"
+                    + "pr.then(function(r){log(m,u,r.status,"
+                    + "t0,'fetch','');},function(e){"
+                    + "log(m,u,0,t0,'fetch',"
+                    + "e&&e.name?e.name:'error');});}"
+                    + "return pr;};}"
+                    + "var X=window.XMLHttpRequest;"
+                    + "if(X&&X.prototype){"
+                    + "var oo=X.prototype.open;"
+                    + "var os=X.prototype.send;"
+                    + "X.prototype.open=function(m,u){"
+                    + "try{this.__cl245m=m;this.__cl245u=u;}"
+                    + "catch(e){}"
+                    + "return oo.apply(this,arguments);};"
+                    + "X.prototype.send=function(){"
+                    + "var x=this;var t0=Date.now();"
+                    + "try{if(ok(x.__cl245u)){"
+                    + "x.addEventListener('loadend',"
+                    + "function(){log(x.__cl245m||'?',"
+                    + "x.__cl245u,x.status,t0,'xhr','');});"
+                    + "}}catch(e){}"
+                    + "return os.apply(this,arguments);};}"
+                    + "return 'armed';}catch(e){return 'err';}})()",
+                    null);
+        } catch (Throwable ignored245) {
+        }
+    }
+
+    // Patch245: token age/rotation evidence without ever
+    // logging the value. The outside answer suggested a
+    // stale native token reaching the WebView; logs prove
+    // a token cookie is set (/customer, token:711) but
+    // not whether it rotates. Value is held in memory
+    // only for equality comparison; marker carries
+    // length, first-seen age and changed flag. Cookie
+    // source only: the JS-bridge token itself is not
+    // observable from here (stated limit).
+    private static volatile String sToken245 = null;
+    private static volatile long sTokenFirstMs245 = 0L;
+
+    private static void tokenAge245(String stage245) {
+        try {
+            android.webkit.CookieManager cm245 =
+                    android.webkit.CookieManager.getInstance();
+            String cookies245 = cm245.getCookie(
+                    "https://api.matchu.app");
+            String token245 = null;
+            if (cookies245 != null) {
+                for (String part245 : cookies245.split(";")) {
+                    String t245 = part245.trim();
+                    if (t245.startsWith("token=")) {
+                        token245 = t245.substring(6);
+                        break;
+                    }
+                }
+            }
+            long now245 = System.currentTimeMillis();
+            if (token245 == null || token245.isEmpty()) {
+                HookAudit.recordPine("Patch245.TokenAge",
+                        "BY_DESIGN", "stage=" + stage245
+                                + " present=0");
+                return;
+            }
+            boolean changed245 = sToken245 != null
+                    && !sToken245.equals(token245);
+            if (sToken245 == null || changed245) {
+                sToken245 = token245;
+                sTokenFirstMs245 = now245;
+            }
+            HookAudit.recordPine("Patch245.TokenAge",
+                    "BY_DESIGN", "stage=" + stage245
+                            + " present=1 len="
+                            + token245.length()
+                            + " ageMs=" + (now245
+                                    - sTokenFirstMs245)
+                            + " changed="
+                            + (changed245 ? 1 : 0));
+        } catch (Throwable ignored245) {
+        }
+    }
+
     // Patch244 amend: read-only visible-text probe. The
     // "network error try again" string never reached any
     // log channel in __25; this asks the page itself.
@@ -603,12 +725,17 @@ public class WebViewClientWrapper extends WebViewClient {
     public void onPageStarted(WebView view, String url, Bitmap favicon) {
         sPageStartMs243 = System.currentTimeMillis();
         mOriginal.onPageStarted(view, url, favicon);
+        // Patch245: arm ApiStatus as early as the client
+        // API allows (see injectApiStatus245 timing note).
+        injectApiStatus245(view);
     }
 
     @Override
     public void onPageFinished(WebView view, String url) {
         markWebViewUsed225();
         mOriginal.onPageFinished(view, url);
+        injectApiStatus245(view);
+        tokenAge245("pageFinished");
         // Patch221: flush cookies to disk after every page
         // finish; without flush a force-stop loses the login
         // cookie (Patch220 enabled cookies but never flushed).
@@ -675,6 +802,7 @@ public class WebViewClientWrapper extends WebViewClient {
                                     + " api=" + cookieNames223(cm240
                                             .getCookie(
                                                     "https://api.matchu.app")));
+                    tokenAge245("plus5s");
                     // Patch243 summaries at +5s.
                     HookAudit.recordPine(
                             "Patch243.InterceptSummary5",
@@ -761,6 +889,10 @@ public class WebViewClientWrapper extends WebViewClient {
                                     + "intercept-return armed"
                                     + " visible-error"
                                     + " app-error-report");
+                    HookAudit.recordPine(
+                            "Patch245.Build", "BY_DESIGN",
+                            "stage=summary20 api-status"
+                                    + " token-age quota armed");
                 } catch (Throwable ignored244) {
                 }
             }, 20000);
