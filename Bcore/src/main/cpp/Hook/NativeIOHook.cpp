@@ -43,6 +43,7 @@
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <sys/syscall.h>
+#include <sys/uio.h>  // Patch242: struct iovec for writev/readv wrappers
 #include <spawn.h>
 #include <time.h>
 #include <unistd.h>
@@ -198,7 +199,10 @@ static std::atomic<int> s_capBypassEmitted241{0};
 static const int kCapBypassCap241 = 1000;
 static std::atomic<bool> s_capBypassLogged241{false};
 static void flowForget241(int fd);
+static void flowCopy243(int oldFd, int newFd);
 static void flowCloseSummary241(int fd);
+static void traceFlow242(int fd, bool isSend, ssize_t r,
+                         int savedErrno, const char *via);
 // Patch 55: must match LiveTrace.PREVIEW_MAX_NATIVE (120) — the
 // value cap recordSampled applies on the Java side. The
 // redirectTarget line is cut to this length HERE (tail kept, see
@@ -328,8 +332,29 @@ static bool isCapExempt241(const char *api) {
            startsWithStr(api, "Patch238.") ||
            startsWithStr(api, "Patch240.") ||
            startsWithStr(api, "Patch241.") ||
+           startsWithStr(api, "Patch242.") ||
+           startsWithStr(api, "Patch243.") ||
            strcmp(api, "NativeIO.connect") == 0 ||
            strcmp(api, "NativeIO.getaddrinfo") == 0;
+}
+
+// Patch243: see flood budget note in emitNativeTrace.
+static bool floodBudget243() {
+    static std::atomic<long long> s_window243{0};
+    static std::atomic<int> s_count243{0};
+    struct timespec ts243;
+    clock_gettime(CLOCK_MONOTONIC, &ts243);
+    long long sec243 = static_cast<long long>(ts243.tv_sec);
+    long long prev243 = s_window243.load(
+            std::memory_order_relaxed);
+    if (prev243 != sec243) {
+        if (s_window243.compare_exchange_strong(
+                    prev243, sec243)) {
+            s_count243.store(0, std::memory_order_relaxed);
+        }
+    }
+    return s_count243.fetch_add(1,
+            std::memory_order_relaxed) < 100;
 }
 
 static void emitNativeTrace(const char *api, const char *source,
@@ -348,6 +373,17 @@ static void emitNativeTrace(const char *api, const char *source,
                                          std::memory_order_relaxed);
             return;
         }
+    } else if (!bypass241 && !floodBudget243()) {
+        // Patch243: fopen flood (log __23: 2386 fopen lines,
+        // mostly /proc/<pid>/task/<tid>/stat polling) ate the
+        // 5000 cap AND evicted network markers from the
+        // 5000-line export ring (log __24 lost its first
+        // ~10s). Non-exempt lines get a native 100/sec
+        // budget BEFORE the JNI up-call; exempt network
+        // markers are untouched. Log-only, fail-open.
+        s_nativeSuppressed.fetch_add(1,
+                                     std::memory_order_relaxed);
+        return;
     } else if (capWasReached241) {
         s_nativeSuppressed.fetch_add(1, std::memory_order_relaxed);
         static std::atomic<bool> s_capLogged{false};
@@ -475,6 +511,24 @@ static void traceOpen(const char *api, const char *orig, const char *redir,
     std::string key;
     if (isSensitivePath(orig)) {
         key = std::string(api) + "|" + orig;
+        // Patch243: /proc/<pid>/task/<tid>/stat polling gave
+        // every thread its own 1/sec key (log __23 fopen
+        // flood). Fold tid to * so the polling folds into
+        // one key with an xN count; value still shows the
+        // real path of the sampled line.
+        size_t taskPos243 = key.find("/task/");
+        if (taskPos243 != std::string::npos &&
+            key.find("|/proc/") != std::string::npos) {
+            size_t digit243 = taskPos243 + 6;
+            size_t end243 = digit243;
+            while (end243 < key.size() &&
+                   key[end243] >= '0' && key[end243] <= '9') {
+                ++end243;
+            }
+            if (end243 > digit243) {
+                key.replace(digit243, end243 - digit243, "*");
+            }
+        }
     } else {
         key = "NativeIO.mundane";
     }
@@ -842,6 +896,16 @@ ssize_t (*real_recv)(int, void *, size_t, int);
 // (RTM_NEWLINK replies carrying the real MAC can arrive here).
 ssize_t (*real_recvfrom)(int, void *, size_t, int, struct sockaddr *,
                          socklen_t *);
+// Patch242: log __24 proved Patch241's flow markers blind on the
+// actual Chromium TCP path: SocketPosix::DoWrite uses send()
+// (MSG_NOSIGNAL), not sendmsg, and send/write/writev had no
+// wrapper at all, so NetSend could never fire; NetClose then
+// suppressed itself (sent=0 recv=0, no error logged). Dart and
+// other stacks use write/writev/read. All log-only, fail-open.
+ssize_t (*real_send242)(int, const void *, size_t, int);
+ssize_t (*real_write242)(int, const void *, size_t);
+ssize_t (*real_writev242)(int, const struct iovec *, int);
+ssize_t (*real_readv242)(int, const struct iovec *, int);
 // Patch 52: connect() — TCP/UDP destination IP:port. Same GOT patcher,
 // log-only like the rest: the destination is the socket's immediate
 // target (through the profile proxy that is the proxy's IP, not the
@@ -1682,6 +1746,9 @@ ssize_t my_read(int fd, void *buf, size_t count) {
     ssize_t r = real_read(fd, buf, count);
     int savedErrno = errno;
     patch129CaptureRead("read", fd, buf, r);
+    // Patch242: tracked :443 flows only (discover=false, so
+    // ordinary file reads never pay a getpeername).
+    traceFlow242(fd, false, r, savedErrno, "read");
     errno = savedErrno;
     return r;
 }
@@ -1773,7 +1840,7 @@ int my_dup(int oldFd) {
     }
     int r = real_dup(oldFd);
     int savedErrno = errno;
-    if (r >= 0) patch129CopyFd(oldFd, r);
+    if (r >= 0) { patch129CopyFd(oldFd, r); flowCopy243(oldFd, r); }
     errno = savedErrno;
     return r;
 }
@@ -1785,7 +1852,7 @@ int my_dup2(int oldFd, int newFd) {
     }
     int r = real_dup2(oldFd, newFd);
     int savedErrno = errno;
-    if (r >= 0 && oldFd != newFd) patch129CopyFd(oldFd, r);
+    if (r >= 0 && oldFd != newFd) { patch129CopyFd(oldFd, r); flowCopy243(oldFd, r); }
     errno = savedErrno;
     return r;
 }
@@ -1797,7 +1864,7 @@ int my_dup3(int oldFd, int newFd, int flags) {
     }
     int r = real_dup3(oldFd, newFd, flags);
     int savedErrno = errno;
-    if (r >= 0 && oldFd != newFd) patch129CopyFd(oldFd, r);
+    if (r >= 0 && oldFd != newFd) { patch129CopyFd(oldFd, r); flowCopy243(oldFd, r); }
     errno = savedErrno;
     return r;
 }
@@ -2566,8 +2633,9 @@ static void traceDnsUdp240(const struct sockaddr *addr,
 // Connected-UDP DNS (no msg_name, peer :53) also lands here and
 // is reported through the Patch240 DnsUdp markers, which only
 // saw addressed sendto/sendmsg before. All log-only, fail-open:
-// any lookup failure simply logs nothing. getpeername/getsockopt
-// are not hooked symbols and libblackbox.so is never GOT-patched,
+// any lookup failure simply logs nothing. getsockopt
+// is not a hooked symbol (getpeername discovery removed
+// in Patch243: renderer seccomp kills it, log __24) and libblackbox.so is never GOT-patched,
 // so these calls cannot recurse into the wrappers.
 struct Flow241 {
     int fd = -1;
@@ -2580,6 +2648,12 @@ struct Flow241 {
     bool recvLogged = false;
     bool sendErrLogged = false;
     bool recvErrLogged = false;
+    bool summaryLogged242 = false;  // Patch242 stale/close dedup
+    // Patch243 TLS-stage milestones (byte counts only).
+    int sendCalls243 = 0;
+    int recvCalls243 = 0;
+    long long firstSendMs243 = -1;
+    long long firstRecvMs243 = -1;
     struct sockaddr_storage peer;
     socklen_t peerLen = 0;
     char peerText[80] = {0};
@@ -2663,6 +2737,25 @@ static void flowRemember241(int fd, const struct sockaddr *addr,
              port241);
 }
 
+// Patch243: dup()ed :443 fd keeps flow tracking (was a
+// blind spot once getpeername discovery is removed).
+static void flowCopy243(int oldFd, int newFd) {
+    if (oldFd < 0 || newFd < 0 || oldFd == newFd) return;
+    std::lock_guard<std::mutex> lock243(s_flowMutex241);
+    Flow241 *src243 = flowFind241(oldFd);
+    if (src243 == nullptr) return;
+    Flow241 *dst243 = flowFind241(newFd);
+    if (dst243 == nullptr) {
+        for (Flow241 &f243 : s_flows241) {
+            if (f243.fd < 0) { dst243 = &f243; break; }
+        }
+    }
+    if (dst243 == nullptr) return;
+    *dst243 = *src243;
+    dst243->fd = newFd;
+    dst243->summaryLogged242 = false;
+}
+
 static void flowForget241(int fd) {
     if (fd < 0) return;
     std::lock_guard<std::mutex> lock241(s_flowMutex241);
@@ -2677,48 +2770,67 @@ static void flowCloseSummary241(int fd) {
         std::lock_guard<std::mutex> lock241(s_flowMutex241);
         Flow241 *f241 = flowFind241(fd);
         if (f241 == nullptr || f241->port != 443) return;
-        if (f241->sentBytes == 0 && f241->recvBytes == 0 &&
-            !f241->sendErrLogged && !f241->recvErrLogged) {
-            return;
-        }
+        // Patch242: a tracked :443 flow closing with sent=0
+        // recv=0 IS the evidence (connect never completed /
+        // nothing moved). Patch241 suppressed exactly that
+        // case, so log __24 had no NetClose at all.
+        if (f241->summaryLogged242) return;
+        f241->summaryLogged242 = true;
         value241 = std::string(f241->peerText) +
                 " sent=" + std::to_string(f241->sentBytes) +
                 " recv=" + std::to_string(f241->recvBytes) +
+                " sendCalls=" +
+                std::to_string(f241->sendCalls243) +
+                " recvCalls=" +
+                std::to_string(f241->recvCalls243) +
                 " lifeMs=" +
                 std::to_string(nowMs241() - f241->connectMs);
+        // Patch243: SO_ERROR read ONLY here, at close, where
+        // clearing the pending error is harmless (fd is about
+        // to close; Chromium will never read it). Reading it
+        // earlier would eat ECONNREFUSED before Chromium's
+        // own POLLOUT+SO_ERROR check. getsockopt is not a
+        // hooked symbol. soError=0 + sent>0 recv=0 means the
+        // TCP path completed and the peer simply never
+        // replied; soError!=0 names the connect failure.
+        int soErr243 = -1;
+        socklen_t soLen243 = sizeof(soErr243);
+        if (::getsockopt(fd, SOL_SOCKET, SO_ERROR, &soErr243,
+                         &soLen243) == 0) {
+            value241 += " soError=" +
+                    std::to_string(soErr243);
+        }
     }
     emitNativeTrace("Patch241.NetClose", "BY_DESIGN", value241,
                     true, "ok",
                     std::string("Patch241.NetClose|") + value241);
 }
 
-static void traceFlow241(int fd, bool isSend241, ssize_t r241,
-                         int savedErrno241) {
+// Patch242: via names the wrapper that saw the bytes
+// (send/write/writev/sendmsg/...); discover=false for
+// write/read-family wrappers so untracked file fds never pay
+// a getpeername -- their :443 flows are already tracked from
+// the connect() Patch241 saw in log __24. Socket-only
+// wrappers keep discovery for connects we never saw.
+static void traceFlow242(int fd, bool isSend241, ssize_t r241,
+                         int savedErrno241, const char *via242) {
+    // Patch243 CONFIRMED BUG FIX: Patch241's peer discovery
+    // called getpeername() on untracked fds. Log __24 proved
+    // Chromium's renderer seccomp policy does not allow
+    // getpeername (arm64 nr=0xcd=205): the first Mojo IPC
+    // sendmsg after sandbox lockdown killed the renderer
+    // (cr_seccomp x16, onRenderProcessGone crashed=true x12;
+    // __19-__23 had none). The filter is Chromium's, so no
+    // exemption is possible or desirable. Discovery is
+    // removed entirely; :443/:53 flows are tracked from
+    // my_connect (flowRemember241), which is where every
+    // API flow starts. Untracked fds now cost one table
+    // scan and nothing else.
     if (fd < 0 || !traceGate()) return;
-    bool tracked241;
-    {
-        std::lock_guard<std::mutex> lock241(s_flowMutex241);
-        tracked241 = flowFind241(fd) != nullptr;
-    }
-    if (!tracked241) {
-        // Connected socket whose connect() we never saw (other
-        // path / earlier stage): discover the peer once.
-        // Unconnected sockets fail here and stay untracked.
-        struct sockaddr_storage peer241;
-        socklen_t peerLen241 = sizeof(peer241);
-        if (::getpeername(
-                    fd,
-                    reinterpret_cast<struct sockaddr *>(&peer241),
-                    &peerLen241) != 0) {
-            return;
-        }
-        flowRemember241(
-                fd,
-                reinterpret_cast<const struct sockaddr *>(&peer241),
-                peerLen241);
-    }
     std::string api241;
     std::string value241;
+    std::string tlsStage243;
+    bool netLine243 = true;
     bool ok241 = r241 >= 0;
     bool dns241 = false;
     struct sockaddr_storage dnsPeer241;
@@ -2737,14 +2849,71 @@ static void traceFlow241(int fd, bool isSend241, ssize_t r241,
             return;
         } else {
             if (ok241) {
+                // Patch243: count every successful call and
+                // emit TLS-stage milestones BEFORE the
+                // first-only early return below, or counts
+                // would never grow. send1 byte count is the
+                // ClientHello size; recv1 proves the
+                // ServerHello flight arrived; send2/recv2
+                // prove the handshake continued. Byte counts
+                // and timing only, payload never read.
+                int callNo243 = 0;
                 if (isSend241) {
                     f241->sentBytes += r241;
-                    if (f241->sendLogged || r241 == 0) return;
-                    f241->sendLogged = true;
+                    if (r241 > 0) {
+                        callNo243 = ++f241->sendCalls243;
+                        if (f241->firstSendMs243 < 0) {
+                            f241->firstSendMs243 =
+                                    nowMs241() -
+                                    f241->connectMs;
+                        }
+                    }
                 } else {
                     f241->recvBytes += r241;
-                    if (f241->recvLogged || r241 == 0) return;
-                    f241->recvLogged = true;
+                    if (r241 > 0) {
+                        callNo243 = ++f241->recvCalls243;
+                        if (f241->firstRecvMs243 < 0) {
+                            f241->firstRecvMs243 =
+                                    nowMs241() -
+                                    f241->connectMs;
+                        }
+                    }
+                }
+                if (callNo243 == 1 || callNo243 == 2) {
+                    tlsStage243 = std::string(f241->peerText) +
+                            " stage=" +
+                            (isSend241 ? "send" : "recv") +
+                            std::to_string(callNo243) +
+                            " bytes=" +
+                            std::to_string(
+                                    static_cast<long long>(
+                                            r241)) +
+                            " totalSent=" +
+                            std::to_string(f241->sentBytes) +
+                            " totalRecv=" +
+                            std::to_string(f241->recvBytes) +
+                            " msSinceConnect=" +
+                            std::to_string(nowMs241() -
+                                           f241->connectMs) +
+                            " via=" +
+                            (via242 != nullptr ? via242 : "?");
+                }
+                if (isSend241) {
+                    if (f241->sendLogged || r241 == 0) {
+                        // fall through to emit tlsStage243
+                        netLine243 = false;
+                    } else {
+                        f241->sendLogged = true;
+                    }
+                } else {
+                    if (f241->recvLogged || r241 == 0) {
+                        netLine243 = false;
+                    } else {
+                        f241->recvLogged = true;
+                    }
+                }
+                if (!netLine243 && tlsStage243.empty()) {
+                    return;
                 }
             } else {
                 if (savedErrno241 == EAGAIN ||
@@ -2769,7 +2938,8 @@ static void traceFlow241(int fd, bool isSend241, ssize_t r241,
                            : " errno=" +
                                      std::to_string(savedErrno241)) +
                     " msSinceConnect=" +
-                    std::to_string(nowMs241() - f241->connectMs);
+                    std::to_string(nowMs241() - f241->connectMs) +
+                    " via=" + (via242 != nullptr ? via242 : "?");
         }
     }
     if (dns241) {
@@ -2782,8 +2952,16 @@ static void traceFlow241(int fd, bool isSend241, ssize_t r241,
                 static_cast<long>(r241), savedErrno241);
         return;
     }
-    emitNativeTrace(api241.c_str(), "BY_DESIGN", value241, ok241,
-                    "ok", api241 + "|" + value241);
+    if (netLine243 && !api241.empty()) {
+        emitNativeTrace(api241.c_str(), "BY_DESIGN", value241,
+                        ok241, "ok", api241 + "|" + value241);
+    }
+    if (!tlsStage243.empty()) {
+        emitNativeTrace("Patch243.TlsStage", "BY_DESIGN",
+                        tlsStage243, true, "ok",
+                        std::string("Patch243.TlsStage|") +
+                                tlsStage243);
+    }
 }
 
 ssize_t my_sendmsg(int fd, const struct msghdr *msg, int flags) {
@@ -2813,7 +2991,7 @@ ssize_t my_sendmsg(int fd, const struct msghdr *msg, int flags) {
         traceNetlink("NativeIO.sendmsg", fd, msg->msg_iov[0].iov_base,
                      msg->msg_iov[0].iov_len, r >= 0, savedErrno, true);
     }
-    traceFlow241(fd, true, r, savedErrno);  // Patch241
+    traceFlow242(fd, true, r, savedErrno, "sendmsg");
     errno = savedErrno;
     return r;
 }
@@ -2833,7 +3011,7 @@ ssize_t my_sendto(int fd, const void *buf, size_t len, int flags,
     traceDnsUdp240(destAddr, addrlen, "Patch240.DnsUdpSend",
                    static_cast<long>(r), savedErrno);
     traceNetlink("NativeIO.sendto", fd, buf, len, r >= 0, savedErrno, true);
-    traceFlow241(fd, true, r, savedErrno);  // Patch241
+    traceFlow242(fd, true, r, savedErrno, "sendto");
     errno = savedErrno;
     return r;
 }
@@ -2867,7 +3045,7 @@ ssize_t my_recvmsg(int fd, struct msghdr *msg, int flags) {
         traceNetlink("NativeIO.recvmsg", fd, msg->msg_iov[0].iov_base,
                      static_cast<size_t>(r), r >= 0, savedErrno, false);
     }
-    traceFlow241(fd, false, r, savedErrno);  // Patch241
+    traceFlow242(fd, false, r, savedErrno, "recvmsg");
     errno = savedErrno;
     return r;
 }
@@ -2885,7 +3063,7 @@ ssize_t my_recv(int fd, void *buf, size_t len, int flags) {
         traceNetlink("NativeIO.recv", fd, buf, static_cast<size_t>(r),
                      r >= 0, savedErrno, false);
     }
-    traceFlow241(fd, false, r, savedErrno);  // Patch241
+    traceFlow242(fd, false, r, savedErrno, "recv");
     errno = savedErrno;
     return r;
 }
@@ -2909,9 +3087,144 @@ ssize_t my_recvfrom(int fd, void *buf, size_t len, int flags,
         traceNetlink("NativeIO.recvfrom", fd, buf,
                      static_cast<size_t>(r), r >= 0, savedErrno, false);
     }
-    traceFlow241(fd, false, r, savedErrno);  // Patch241
+    traceFlow242(fd, false, r, savedErrno, "recvfrom");
     errno = savedErrno;
     return r;
+}
+
+
+// Patch242 wrappers: the paths Patch241 never saw. Chromium
+// TCP writes via send(); Dart/other stacks via write/writev;
+// reads may arrive via read (traced in my_read) or readv.
+// Byte counts only, payload never read, errno restored,
+// result untouched. write/writev/readv are tracked-only
+// (discover=false): a :443 flow is already in the table from
+// its connect(), and file fds must not pay a getpeername.
+ssize_t my_send242(int fd, const void *buf, size_t len,
+                   int flags) {
+    if (real_send242 == nullptr) {
+        errno = ENOSYS;
+        return -1;
+    }
+    ssize_t r = real_send242(fd, buf, len, flags);
+    int savedErrno = errno;
+    traceFlow242(fd, true, r, savedErrno, "send");
+    errno = savedErrno;
+    return r;
+}
+
+ssize_t my_write242(int fd, const void *buf, size_t count) {
+    if (real_write242 == nullptr) {
+        errno = ENOSYS;
+        return -1;
+    }
+    ssize_t r = real_write242(fd, buf, count);
+    int savedErrno = errno;
+    traceFlow242(fd, true, r, savedErrno, "write");
+    errno = savedErrno;
+    return r;
+}
+
+ssize_t my_writev242(int fd, const struct iovec *iov,
+                     int iovcnt) {
+    if (real_writev242 == nullptr) {
+        errno = ENOSYS;
+        return -1;
+    }
+    ssize_t r = real_writev242(fd, iov, iovcnt);
+    int savedErrno = errno;
+    traceFlow242(fd, true, r, savedErrno, "writev");
+    errno = savedErrno;
+    return r;
+}
+
+ssize_t my_readv242(int fd, const struct iovec *iov,
+                    int iovcnt) {
+    if (real_readv242 == nullptr) {
+        errno = ENOSYS;
+        return -1;
+    }
+    ssize_t r = real_readv242(fd, iov, iovcnt);
+    int savedErrno = errno;
+    traceFlow242(fd, false, r, savedErrno, "readv");
+    errno = savedErrno;
+    return r;
+}
+
+// Patch242 build proof, network-process side: once per
+// process, on the first tracked :443 connect. Log __24's
+// LiveTrace ring (5000) had already evicted the first ~10s
+// (process start 01:11:36, oldest line 01:11:46), which is
+// also why Patch240.V6Route/V6Probe were missing while the
+// repeated V6FailFast survived. An install-time-only marker
+// can be evicted the same way; this one sits next to the
+// API activity it proves. Guard is set only when tracing
+// is on, so a tracing-off start retries on the next connect.
+static std::atomic<bool> s_build242ConnectLogged{false};
+static void emitBuild242OnConnect() {
+    if (s_build242ConnectLogged.load(std::memory_order_relaxed)) {
+        return;
+    }
+    if (!traceGate()) return;
+    bool expected242 = false;
+    if (!s_build242ConnectLogged.compare_exchange_strong(
+                expected242, true)) {
+        return;
+    }
+    emitNativeTrace("Patch242.Build", "BY_DESIGN",
+                    "stage=connect443 send/write/writev/read "
+                    "flow markers armed",
+                    true, "ok", "Patch242.Build|connect443");
+    // Patch243 build proof next to API activity (same
+    // eviction reasoning as Patch242).
+    emitNativeTrace("Patch243.Build", "BY_DESIGN",
+                    "stage=connect443 no-getpeername "
+                    "tls-stage console intercept armed",
+                    true, "ok", "Patch243.Build|connect443");
+}
+
+// Patch242 stale-flow sweep: a :443 flow still open 35s after
+// connect (past the app's 30000ms API timeout) reports its
+// byte totals even if close() is never seen through a
+// patched lib. Runs from my_connect (the retry bursts in
+// log __24 guarantee later connects), collects under the
+// lock, emits outside it, once per flow.
+static void sweepStaleFlows242() {
+    if (!traceGate()) return;
+    std::string values242[8];
+    int n242 = 0;
+    {
+        std::lock_guard<std::mutex> lock242(s_flowMutex241);
+        long long now242 = nowMs241();
+        for (Flow241 &f242 : s_flows241) {
+            if (n242 >= 8) break;
+            if (f242.fd < 0 || f242.port != 443 ||
+                f242.summaryLogged242) {
+                continue;
+            }
+            if (now242 - f242.connectMs < 35000LL) continue;
+            f242.summaryLogged242 = true;
+            values242[n242++] = std::string(f242.peerText) +
+                    " sent=" + std::to_string(f242.sentBytes) +
+                    " recv=" + std::to_string(f242.recvBytes) +
+                    " sendCalls=" +
+                    std::to_string(f242.sendCalls243) +
+                    " recvCalls=" +
+                    std::to_string(f242.recvCalls243) +
+                    " firstSendMs=" +
+                    std::to_string(f242.firstSendMs243) +
+                    " firstRecvMs=" +
+                    std::to_string(f242.firstRecvMs243) +
+                    " lifeMs=" +
+                    std::to_string(now242 - f242.connectMs);
+        }
+    }
+    for (int i242 = 0; i242 < n242; ++i242) {
+        emitNativeTrace("Patch242.NetStale", "BY_DESIGN",
+                        values242[i242], true, "ok",
+                        std::string("Patch242.NetStale|") +
+                                values242[i242]);
+    }
 }
 
 // Patch 52: connect() destination logging — MEASUREMENT ONLY (log,
@@ -3247,6 +3560,34 @@ int my_connect(int sockfd, const struct sockaddr *addr, socklen_t addrlen) {
                      r == 0 || savedErrno == EINPROGRESS,
                      savedErrno);
         flowRemember241(sockfd, addr, addrlen);
+        // Patch242: build proof next to API activity + stale
+        // :443 summaries (see helpers above). Port check is
+        // the same sockaddr the caller passed, already
+        // length-guarded by the enclosing if.
+        int port242 = addr->sa_family == AF_INET6
+                ? ntohs(reinterpret_cast<
+                        const struct sockaddr_in6 *>(addr)
+                                ->sin6_port)
+                : ntohs(reinterpret_cast<
+                        const struct sockaddr_in *>(addr)
+                                ->sin_port);
+        if (port242 == 443) {
+            emitBuild242OnConnect();
+            sweepStaleFlows242();
+            // Patch243: a repeat connect() returning EISCONN
+            // is kernel proof TCP completed (Chromium usually
+            // uses poll+SO_ERROR, so this is a cheap bonus
+            // signal, not the main one -- first send/recv and
+            // NetClose soError carry the proof).
+            if (savedErrno == EISCONN && traceGate()) {
+                emitNativeTrace("Patch243.TcpDone",
+                                "BY_DESIGN",
+                                "connect EISCONN tcp "
+                                "completed",
+                                true, "ok",
+                                "Patch243.TcpDone");
+            }
+        }
     }
     errno = savedErrno;
     return r;
@@ -4758,6 +5099,13 @@ HookEntry g_entries[] = {
         {"recvmsg",          (void *) my_recvmsg,            (void **) &real_recvmsg},
         {"recv",             (void *) my_recv,               (void **) &real_recv},
         {"recvfrom",         (void *) my_recvfrom,           (void **) &real_recvfrom},
+        // Patch242: Chromium TCP write is send(); Dart/other
+        // stacks write/writev/readv. Same GOT patcher; the
+        // dlsym closure above returns these too.
+        {"send",             (void *) my_send242,            (void **) &real_send242},
+        {"write",            (void *) my_write242,           (void **) &real_write242},
+        {"writev",           (void *) my_writev242,          (void **) &real_writev242},
+        {"readv",            (void *) my_readv242,           (void **) &real_readv242},
         // Patch 52: connect() — TCP/UDP destination IP:port, log-only.
         // Same GOT patcher; coverage line carries conn=N.
         {"connect",          (void *) my_connect,            (void **) &real_connect},
@@ -4910,7 +5258,13 @@ static void recordPatchLib(const char *path, const char *symbol) {
         strcmp(symbol, "android_getaddrinfofornetwork") != 0 &&
         strcmp(symbol, "android_res_nsend") != 0 &&
         strcmp(symbol, "android_res_nquery") != 0 &&
-        strcmp(symbol, "connect") != 0) {
+        strcmp(symbol, "connect") != 0 &&
+        // Patch242: which lib took the send/write slots is
+        // the whole question log __24 left open.
+        strcmp(symbol, "send") != 0 &&
+        strcmp(symbol, "write") != 0 &&
+        strcmp(symbol, "writev") != 0 &&
+        strcmp(symbol, "readv") != 0) {
         return;
     }
     const char *base = strrchr(path, '/');
@@ -5725,6 +6079,48 @@ static void emitPatch234DnsInstallIfChanged(bool firstInstall) {
     s_lastConn234 = connN;
 }
 
+
+// Patch242 build proof, install side: one unsampled
+// Patch242.Build line per process carrying the send/write/
+// connect slot counts, so the export alone proves the build
+// AND whether the new slots landed. Retries on later scans
+// while tracing is off (snapshot rule, like coverage); the
+// connect-side marker (emitBuild242OnConnect) is the second
+// chance if this line is evicted from the 5000-line ring.
+// Caller holds g_installMutex; plain static is safe.
+static void emitBuild242InstallIfNeeded() {
+    static bool s_build242InstallLogged = false;
+    if (s_build242InstallLogged) return;
+    if (!s_traceReady.load(std::memory_order_acquire)) return;
+    auto countFor242 = [](const char *name) -> int {
+        for (size_t i = 0;
+             i < sizeof(g_entries) / sizeof(g_entries[0]); ++i) {
+            if (strcmp(g_entries[i].name, name) == 0) {
+                return g_entryPatchCounts[i].load(
+                        std::memory_order_relaxed);
+            }
+        }
+        return 0;
+    };
+    char buf242[160];
+    snprintf(buf242, sizeof(buf242),
+             "stage=install send=%d write=%d writev=%d "
+             "readv=%d conn=%d installs=%d",
+             countFor242("send"), countFor242("write"),
+             countFor242("writev"), countFor242("readv"),
+             countFor242("connect"),
+             s_installCount.load(std::memory_order_relaxed));
+    if (!emitCoverageTrace(std::string(buf242),
+                           "Patch242.Build")) {
+        return;  // tracing off -- retry on the next scan
+    }
+    // Patch243 install build proof, same slot counts.
+    emitCoverageTrace(std::string(buf242) +
+                              " patch243=no-getpeername",
+                      "Patch243.Build");
+    s_build242InstallLogged = true;
+}
+
 // 调用方必须已持有 g_installMutex
 void doInstallLocked() {
     if (real_fopen == nullptr) {
@@ -5758,6 +6154,8 @@ void doInstallLocked() {
     // Patch234: install marker (see above) — after coverage so a
     // tracing-off retry keeps both pending for the next scan.
     emitPatch234DnsInstallIfChanged(firstInstall);
+    // Patch242: build proof (see helper above).
+    emitBuild242InstallIfNeeded();
     // Patch 77: flush per-lib patch lines recorded by this scan
     // (NativeIO.patchlib — "libflutter.so mkdirat" etc.).
     emitPatchLibIfNew();

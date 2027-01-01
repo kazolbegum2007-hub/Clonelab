@@ -7,6 +7,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
+import android.webkit.WebChromeClient;
 import android.webkit.WebViewClient;
 
 import java.lang.reflect.Constructor;
@@ -525,6 +526,7 @@ public final class WebViewUserAgentHook {
             Slog.e(TAG, "hook getCurrentWebViewPackage failed", e);
         }
         installRenderProcessGoneHook();
+        installPatch243Hooks();
         // Patch 100 (F1/F3): hook LoadedApk.forgetServiceDispatcher
         // (same install point, guest/BAppClient processes only) — the
         // exact crash site of Diagnostics #17.
@@ -622,6 +624,174 @@ public final class WebViewUserAgentHook {
             HookAudit.recordPine("Pine.WebView.getWebViewClient",
                     "ERROR", "install failed: " + e);
         }
+    }
+
+    /**
+     * Patch243 hooks, all log-only / wrap-only:
+     * setWebChromeClient wrap for JS console capture
+     * (WebChromeClientWrapper), getWebChromeClient unwrap
+     * for identity, add/removeJavascriptInterface
+     * registration markers (name + class only, methods are
+     * never invoked; call names arrive via console capture),
+     * and ConnectivityManager.getDefaultProxy visibility
+     * (present/absent only, behaviour unchanged -- it was
+     * the one proxy surface with no hook at all).
+     * Each hook independent; failure never breaks WebView.
+     */
+    private static void installPatch243Hooks() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            try {
+                final Method setChrome = WebView.class.getMethod(
+                        "setWebChromeClient",
+                        WebChromeClient.class);
+                Pine.hook(setChrome, new MethodHook() {
+                    @Override
+                    public void beforeCall(
+                            Pine.CallFrame callFrame) {
+                        try {
+                            Object[] args = callFrame.args;
+                            if (args != null && args.length > 0
+                                    && args[0] instanceof
+                                            WebChromeClient) {
+                                WebChromeClient wrapped243 =
+                                        WebChromeClientWrapper
+                                                .wrap((WebChromeClient)
+                                                        args[0]);
+                                if (wrapped243 != args[0]) {
+                                    args[0] = wrapped243;
+                                    HookAudit.recordPine(
+                                            "Patch243.ChromeWrap",
+                                            "BY_DESIGN",
+                                            "chrome client "
+                                                    + "wrapped "
+                                                    + "console "
+                                                    + "capture "
+                                                    + "armed");
+                                }
+                            }
+                        } catch (Throwable ignored243) {
+                        }
+                    }
+                });
+                final Method getChrome = WebView.class.getMethod(
+                        "getWebChromeClient");
+                Pine.hook(getChrome, new MethodHook() {
+                    @Override
+                    public void afterCall(
+                            Pine.CallFrame callFrame) {
+                        try {
+                            Object result243 =
+                                    callFrame.getResult();
+                            if (result243 instanceof
+                                    WebChromeClientWrapper) {
+                                callFrame.setResult(
+                                        ((WebChromeClientWrapper)
+                                                result243)
+                                                .getOriginal());
+                            }
+                        } catch (Throwable ignored243) {
+                        }
+                    }
+                });
+                HookAudit.recordPine("Patch243.ChromeWrap",
+                        "BY_DESIGN",
+                        "hook installed, waiting for app "
+                                + "setWebChromeClient");
+            } catch (Throwable e243) {
+                HookAudit.recordPine("Patch243.ChromeWrap",
+                        "ERROR", "hook error: "
+                                + e243.getClass()
+                                        .getSimpleName());
+            }
+        }
+        try {
+            final Method addBridge = WebView.class.getMethod(
+                    "addJavascriptInterface", Object.class,
+                    String.class);
+            Pine.hook(addBridge, new MethodHook() {
+                @Override
+                public void beforeCall(Pine.CallFrame callFrame) {
+                    try {
+                        Object[] args = callFrame.args;
+                        String name243 = args != null
+                                && args.length > 1
+                                && args[1] instanceof String
+                                ? (String) args[1] : "?";
+                        if (name243.length() > 64) {
+                            name243 = name243.substring(0, 64);
+                        }
+                        String cls243 = args != null
+                                && args.length > 0
+                                && args[0] != null
+                                ? args[0].getClass().getName()
+                                : "null";
+                        HookAudit.recordPine(
+                                "Patch243.JsBridgeRegister",
+                                "BY_DESIGN", "name=" + name243
+                                        + " class=" + cls243);
+                    } catch (Throwable ignored243) {
+                    }
+                }
+            });
+            final Method removeBridge = WebView.class
+                    .getMethod("removeJavascriptInterface",
+                            String.class);
+            Pine.hook(removeBridge, new MethodHook() {
+                @Override
+                public void beforeCall(Pine.CallFrame callFrame) {
+                    try {
+                        Object[] args = callFrame.args;
+                        String name243 = args != null
+                                && args.length > 0
+                                && args[0] instanceof String
+                                ? (String) args[0] : "?";
+                        if (name243.length() > 64) {
+                            name243 = name243.substring(0, 64);
+                        }
+                        HookAudit.recordPine(
+                                "Patch243.JsBridgeRegister",
+                                "BY_DESIGN",
+                                "removed name=" + name243);
+                    } catch (Throwable ignored243) {
+                    }
+                }
+            });
+        } catch (Throwable e243) {
+            HookAudit.recordPine("Patch243.JsBridgeRegister",
+                    "ERROR", "hook error: "
+                            + e243.getClass().getSimpleName());
+        }
+        if (Build.VERSION.SDK_INT >= 23) {
+            try {
+                final Method getProxy = android.net
+                        .ConnectivityManager.class.getMethod(
+                                "getDefaultProxy");
+                Pine.hook(getProxy, new MethodHook() {
+                    @Override
+                    public void afterCall(
+                            Pine.CallFrame callFrame) {
+                        try {
+                            HookAudit.recordPine(
+                                    "Patch243.DefaultProxy",
+                                    "BY_DESIGN",
+                                    callFrame.getResult()
+                                            == null
+                                            ? "absent"
+                                            : "present");
+                        } catch (Throwable ignored243) {
+                        }
+                    }
+                });
+            } catch (Throwable e243) {
+                HookAudit.recordPine("Patch243.DefaultProxy",
+                        "ERROR", "hook error: "
+                                + e243.getClass()
+                                        .getSimpleName());
+            }
+        }
+        HookAudit.recordPine("Patch243.Build", "BY_DESIGN",
+                "stage=java-install chrome/bridge/proxy "
+                        + "hooks attempted");
     }
 
     /**

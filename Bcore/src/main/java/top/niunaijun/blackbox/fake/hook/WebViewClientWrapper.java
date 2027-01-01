@@ -102,6 +102,231 @@ public class WebViewClientWrapper extends WebViewClient {
         sWebViewUsed225.set(true);
     }
 
+    // Patch243: intercept counting + error/render markers.
+    // shouldInterceptRequest only proves Chromium STARTED a
+    // request (no status); WebError/WebHttpError/WebSslError
+    // carry the failure side. Together they split "api
+    // request never started" from "started, no answer in
+    // 30s" -- the unknown in logs __19-__24. Counting only:
+    // host+path (query/fragment/headers never logged), path
+    // segments >24 chars or all-numeric become <id>, other
+    // hosts counted by host only. First-seen emits capped;
+    // summaries ride the +5s/+35s handler. Background-thread
+    // callback, so concurrent structures only, no file IO
+    // per request.
+    private static final java.util.concurrent.ConcurrentHashMap<
+            String, java.util.concurrent.atomic.AtomicInteger>
+            sIntercept243 =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    private static final java.util.concurrent.atomic
+            .AtomicInteger sInterceptTotal243 =
+            new java.util.concurrent.atomic.AtomicInteger();
+    private static final java.util.concurrent.atomic
+            .AtomicInteger sRenderGone243 =
+            new java.util.concurrent.atomic.AtomicInteger();
+    private static final java.util.concurrent.atomic
+            .AtomicInteger sWebError243 =
+            new java.util.concurrent.atomic.AtomicInteger();
+    private static volatile long sPageStartMs243 = 0L;
+
+    private static String safePath243(String path243) {
+        if (path243 == null) return "";
+        StringBuilder out243 = new StringBuilder();
+        for (String seg243 : path243.split("/")) {
+            if (seg243.isEmpty()) continue;
+            boolean numeric243 = true;
+            for (int i243 = 0; i243 < seg243.length();
+                    i243++) {
+                if (!Character.isDigit(seg243.charAt(i243))) {
+                    numeric243 = false;
+                    break;
+                }
+            }
+            out243.append('/');
+            out243.append(seg243.length() > 24 || numeric243
+                    ? "<id>" : seg243);
+            if (out243.length() > 80) break;
+        }
+        String r243 = out243.toString();
+        return r243.length() > 80
+                ? r243.substring(0, 80) : r243;
+    }
+
+    private static void countIntercept243(Uri uri243,
+                                          String method243,
+                                          boolean main243) {
+        try {
+            if (uri243 == null) return;
+            String host243 = uri243.getHost();
+            if (host243 == null) return;
+            sInterceptTotal243.incrementAndGet();
+            boolean detailed243 =
+                    "api.matchu.app".equals(host243)
+                    || "web.matchu.app".equals(host243);
+            String key243 = detailed243
+                    ? host243 + safePath243(uri243.getPath())
+                            + " " + (method243 == null
+                                    ? "?" : method243)
+                            + (main243 ? " main" : "")
+                    : host243;
+            java.util.concurrent.atomic.AtomicInteger c243 =
+                    sIntercept243.get(key243);
+            if (c243 == null) {
+                if (sIntercept243.size() >= 200) {
+                    key243 = "overflow";
+                    c243 = sIntercept243.get(key243);
+                }
+                if (c243 == null) {
+                    c243 = new java.util.concurrent.atomic
+                            .AtomicInteger();
+                    java.util.concurrent.atomic.AtomicInteger
+                            prev243 = sIntercept243
+                                    .putIfAbsent(key243, c243);
+                    if (prev243 != null) c243 = prev243;
+                }
+            }
+            int n243 = c243.incrementAndGet();
+            if (n243 == 1 && detailed243
+                    && sIntercept243.size() <= 100) {
+                long t243 = sPageStartMs243 == 0L ? -1L
+                        : System.currentTimeMillis()
+                                - sPageStartMs243;
+                HookAudit.recordPine(
+                        "Patch243.InterceptFirst", "BY_DESIGN",
+                        key243 + " t=+" + t243 + "ms");
+            }
+        } catch (Throwable ignored243) {
+        }
+    }
+
+    private static String interceptSummary243() {
+        int api243 = 0, web243 = 0, other243 = 0;
+        StringBuilder paths243 = new StringBuilder();
+        for (java.util.Map.Entry<String,
+                java.util.concurrent.atomic.AtomicInteger>
+                e243 : sIntercept243.entrySet()) {
+            String k243 = e243.getKey();
+            int v243 = e243.getValue().get();
+            if (k243.startsWith("api.matchu.app")) {
+                api243 += v243;
+                if (paths243.length() < 80) {
+                    if (paths243.length() > 0) {
+                        paths243.append(',');
+                    }
+                    paths243.append(k243).append(':')
+                            .append(v243);
+                }
+            } else if (k243.startsWith("web.matchu.app")) {
+                web243 += v243;
+            } else {
+                other243 += v243;
+            }
+        }
+        String out243 = "api=" + api243 + " web=" + web243
+                + " other=" + other243 + " total="
+                + sInterceptTotal243.get() + " paths="
+                + paths243;
+        return out243.length() > 160
+                ? out243.substring(0, 160) : out243;
+    }
+
+    // Patch243: clone-visible network snapshot. DNS list is
+    // never logged raw (count + public-set only: a real DNS
+    // would be a network-identity leak), proxy host never
+    // logged (present/absent only). Reading through
+    // ConnectivityManager triggers the existing hooks, which
+    // is the point: this is what the clone sees.
+    private static String netState243() {
+        try {
+            android.content.Context ctx243 =
+                    BlackBoxCore.getContext();
+            if (ctx243 == null) return "no-context";
+            android.net.ConnectivityManager cm243 =
+                    (android.net.ConnectivityManager) ctx243
+                            .getSystemService(
+                                    android.content.Context
+                                            .CONNECTIVITY_SERVICE);
+            if (cm243 == null) return "no-cm";
+            long t0_243 = System.currentTimeMillis();
+            android.net.Network net243 =
+                    cm243.getActiveNetwork();
+            android.net.NetworkCapabilities caps243 =
+                    net243 == null ? null
+                            : cm243.getNetworkCapabilities(
+                                    net243);
+            android.net.LinkProperties lp243 = net243 == null
+                    ? null : cm243.getLinkProperties(net243);
+            StringBuilder out243 = new StringBuilder();
+            out243.append("net=").append(net243 == null
+                    ? "none" : "active");
+            if (caps243 != null) {
+                out243.append(" internet=").append(caps243
+                        .hasCapability(android.net
+                                .NetworkCapabilities
+                                .NET_CAPABILITY_INTERNET)
+                        ? 1 : 0);
+                if (android.os.Build.VERSION.SDK_INT >= 23) {
+                    out243.append(" validated=").append(
+                            caps243.hasCapability(android.net
+                                    .NetworkCapabilities
+                                    .NET_CAPABILITY_VALIDATED)
+                                    ? 1 : 0);
+                }
+                out243.append(" wifi=").append(caps243
+                        .hasTransport(android.net
+                                .NetworkCapabilities
+                                .TRANSPORT_WIFI) ? 1 : 0);
+                out243.append(" cell=").append(caps243
+                        .hasTransport(android.net
+                                .NetworkCapabilities
+                                .TRANSPORT_CELLULAR) ? 1 : 0);
+                out243.append(" vpn=").append(caps243
+                        .hasTransport(android.net
+                                .NetworkCapabilities
+                                .TRANSPORT_VPN) ? 1 : 0);
+            }
+            if (lp243 != null) {
+                java.util.List<java.net.InetAddress> dns243 =
+                        lp243.getDnsServers();
+                int dnsN243 = dns243 == null ? 0
+                        : dns243.size();
+                boolean public243 = dnsN243 > 0;
+                if (dns243 != null) {
+                    for (java.net.InetAddress a243 : dns243) {
+                        String h243 = a243.getHostAddress();
+                        if (!"8.8.8.8".equals(h243)
+                                && !"1.1.1.1".equals(h243)
+                                && !"8.8.4.4".equals(h243)
+                                && !"1.0.0.1".equals(h243)) {
+                            public243 = false;
+                        }
+                    }
+                }
+                out243.append(" dnsCount=").append(dnsN243)
+                        .append(" dnsPublic=")
+                        .append(public243 ? 1 : 0)
+                        .append(" httpProxy=")
+                        .append(lp243.getHttpProxy() == null
+                                ? "null" : "present")
+                        .append(" iface=")
+                        .append(lp243.getInterfaceName());
+                if (android.os.Build.VERSION.SDK_INT >= 28) {
+                    out243.append(" privDns=").append(
+                            lp243.isPrivateDnsActive()
+                                    ? 1 : 0);
+                }
+            }
+            out243.append(" elapsedMs=").append(
+                    System.currentTimeMillis() - t0_243);
+            String r243 = out243.toString();
+            return r243.length() > 160
+                    ? r243.substring(0, 160) : r243;
+        } catch (Throwable t243) {
+            return "error:"
+                    + t243.getClass().getSimpleName();
+        }
+    }
+
     /**
      * Patch225: flush cookies to disk on activity
      * pause/stop. Page-finish + delayed flush (Patch221/
@@ -174,6 +399,16 @@ public class WebViewClientWrapper extends WebViewClient {
         } catch (Throwable ignored) {
             // Audit must never break the callback.
         }
+        // Patch243: LiveTrace is tracing-gated; HookAudit
+        // always reaches the export. Count included so
+        // repeat deaths (log __24: x12) stay visible.
+        try {
+            HookAudit.recordPine("Patch243.RenderGone",
+                    "BY_DESIGN", "crashed=" + crashed
+                            + " count="
+                            + sRenderGone243.incrementAndGet());
+        } catch (Throwable ignored243) {
+        }
         return true;
     }
 
@@ -200,6 +435,7 @@ public class WebViewClientWrapper extends WebViewClient {
 
     @Override
     public void onPageStarted(WebView view, String url, Bitmap favicon) {
+        sPageStartMs243 = System.currentTimeMillis();
         mOriginal.onPageStarted(view, url, favicon);
     }
 
@@ -266,6 +502,21 @@ public class WebViewClientWrapper extends WebViewClient {
                                     + " api=" + cookieNames223(cm240
                                             .getCookie(
                                                     "https://api.matchu.app")));
+                    // Patch243 summaries at +5s.
+                    HookAudit.recordPine(
+                            "Patch243.InterceptSummary5",
+                            "BY_DESIGN",
+                            interceptSummary243());
+                    HookAudit.recordPine(
+                            "Patch243.ConsoleSummary5",
+                            "BY_DESIGN",
+                            WebChromeClientWrapper
+                                    .consoleSummary243());
+                    HookAudit.recordPine(
+                            "Patch243.NetState5", "BY_DESIGN",
+                            netState243());
+                    evalLocalStorage243(view,
+                            "Patch243.LocalStorageKeys5");
                 } catch (Throwable ignored240) {
                 }
             }, 5000);
@@ -282,10 +533,67 @@ public class WebViewClientWrapper extends WebViewClient {
                                     + " api=" + cookieNames223(cm240
                                             .getCookie(
                                                     "https://api.matchu.app")));
+                    // Patch243 summaries at +35s (past the
+                    // app's 30000ms API timeout).
+                    HookAudit.recordPine(
+                            "Patch243.InterceptSummary35",
+                            "BY_DESIGN",
+                            interceptSummary243());
+                    HookAudit.recordPine(
+                            "Patch243.ConsoleSummary35",
+                            "BY_DESIGN",
+                            WebChromeClientWrapper
+                                    .consoleSummary243());
+                    HookAudit.recordPine(
+                            "Patch243.NetState35", "BY_DESIGN",
+                            netState243());
+                    HookAudit.recordPine(
+                            "Patch243.Build", "BY_DESIGN",
+                            "stage=summary35 java layers armed");
+                    evalLocalStorage243(view,
+                            "Patch243.LocalStorageKeys35");
                 } catch (Throwable ignored240) {
                 }
             }, 35000);
         } catch (Throwable ignored223) {
+        }
+    }
+
+    // Patch243: localStorage key names + value lengths at
+    // +5s/+35s (SPA login may write after onPageFinished).
+    // Values never read into the log. Absent marker can mean
+    // destroyed WebView/dead renderer, not empty storage.
+    private static void evalLocalStorage243(
+            WebView view243, String marker243) {
+        try {
+            if (view243 == null) return;
+            final String origin243 =
+                    hostAndPath(view243.getUrl());
+            view243.evaluateJavascript(
+                    "(function(){try{var k=[];"
+                    + "for(var i=0;i<localStorage.length"
+                    + "&&k.length<20;i++)"
+                    + "{var n=localStorage.key(i);"
+                    + "k.push((n.length>32"
+                    + "?'longkey':n)+':'+"
+                    + "(localStorage.getItem(n)||'')"
+                    + ".length);}return k.join(',');}"
+                    + "catch(e){return 'err';}})()",
+                    value243 -> {
+                        try {
+                            String v243 = String.valueOf(
+                                    value243);
+                            if (v243.length() > 110) {
+                                v243 = v243.substring(0, 110);
+                            }
+                            HookAudit.recordPine(marker243,
+                                    "BY_DESIGN",
+                                    "origin=" + origin243
+                                            + " keys=" + v243);
+                        } catch (Throwable ignored243) {
+                        }
+                    });
+        } catch (Throwable ignored243) {
         }
     }
 
@@ -321,11 +629,27 @@ public class WebViewClientWrapper extends WebViewClient {
 
     @Override
     public WebResourceResponse shouldInterceptRequest(WebView view, String url) {
+        countIntercept243(url == null ? null : Uri.parse(url),
+                null, false);
         return mOriginal.shouldInterceptRequest(view, url);
     }
 
     @Override
     public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+        if (request != null) {
+            String method243 = null;
+            boolean main243 = false;
+            try {
+                method243 = request.getMethod();
+            } catch (Throwable ignored243) {
+            }
+            try {
+                main243 = request.isForMainFrame();
+            } catch (Throwable ignored243) {
+            }
+            countIntercept243(request.getUrl(), method243,
+                    main243);
+        }
         return mOriginal.shouldInterceptRequest(view, request);
     }
 
@@ -368,6 +692,12 @@ public class WebViewClientWrapper extends WebViewClient {
                     + " url=" + hostAndPath(failingUrl)
                     + " mainFrame=unknown";
             logHttpFailure(msg);
+            if (sWebError243.incrementAndGet() <= 50) {
+                HookAudit.recordPine("Patch243.WebError",
+                        "ERROR", "code=" + errorCode
+                                + " url="
+                                + hostAndPath(failingUrl));
+            }
         } catch (Throwable ignored) {
             // Diagnostic only — the forward still runs.
         }
@@ -406,6 +736,18 @@ public class WebViewClientWrapper extends WebViewClient {
                     + " url=" + hostAndPath(request == null ? null : request.getUrl())
                     + " mainFrame=" + (mainFrameKnown ? String.valueOf(mainFrame) : "unknown");
             logHttpFailure(msg);
+            if (sWebError243.incrementAndGet() <= 50) {
+                HookAudit.recordPine("Patch243.WebError",
+                        "ERROR", "code=" + code + " url="
+                                + hostAndPath(request == null
+                                        ? null
+                                        : request.getUrl())
+                                + " mainFrame="
+                                + (mainFrameKnown
+                                        ? String.valueOf(
+                                                mainFrame)
+                                        : "unknown"));
+            }
         } catch (Throwable ignored) {
             // Diagnostic only — the forward still runs.
         }
@@ -435,6 +777,18 @@ public class WebViewClientWrapper extends WebViewClient {
                     + " url=" + hostAndPath(request == null ? null : request.getUrl())
                     + " mainFrame=" + (mainFrameKnown ? String.valueOf(mainFrame) : "unknown");
             logHttpFailure(msg);
+            if (sWebError243.incrementAndGet() <= 50) {
+                HookAudit.recordPine("Patch243.WebHttpError",
+                        "ERROR", "status=" + status + " url="
+                                + hostAndPath(request == null
+                                        ? null
+                                        : request.getUrl())
+                                + " mainFrame="
+                                + (mainFrameKnown
+                                        ? String.valueOf(
+                                                mainFrame)
+                                        : "unknown"));
+            }
         } catch (Throwable ignored) {
             // Diagnostic only — the forward still runs.
         }
@@ -515,6 +869,28 @@ public class WebViewClientWrapper extends WebViewClient {
 
     @Override
     public void onReceivedSslError(WebView view, SslErrorHandler handler, SslError error) {
+        // Patch243: log only. handler.proceed()/cancel() are
+        // NEVER called here; the original's decision stands
+        // (default cancel is the safe one). Certificate is
+        // never logged.
+        try {
+            int primary243 = -1;
+            String url243 = null;
+            if (error != null) {
+                try {
+                    primary243 = error.getPrimaryError();
+                } catch (Throwable ignored243) {
+                }
+                try {
+                    url243 = error.getUrl();
+                } catch (Throwable ignored243) {
+                }
+            }
+            HookAudit.recordPine("Patch243.WebSslError",
+                    "ERROR", "primary=" + primary243
+                            + " url=" + hostAndPath(url243));
+        } catch (Throwable ignored243) {
+        }
         mOriginal.onReceivedSslError(view, handler, error);
     }
 

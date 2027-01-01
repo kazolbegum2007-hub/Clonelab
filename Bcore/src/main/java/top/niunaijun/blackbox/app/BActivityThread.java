@@ -927,6 +927,38 @@ public class BActivityThread extends IBActivityThread.Stub {
                         root236.put("dns_over_https", doh236);
                     }
                     doh236.put("mode", "off");
+                    // Patch243: same merge also writes
+                    // net.quic_allowed=false and
+                    // async_dns.enabled=false. Names are
+                    // Chromium's (kQuicAllowed /
+                    // kBuiltInDnsClientEnabled) but Android
+                    // WebView may not register these prefs
+                    // (Secure DNS/QUIC there are feature-
+                    // gated), so effect is UNVERIFIED --
+                    // unknown keys are harmless and the
+                    // merge re-applies every bind. If QUIC
+                    // does turn off, HTTP/3 falls back to
+                    // TCP+TLS HTTP/2, the standard path.
+                    // No UDP/443 fail-fast: logs show no
+                    // QUIC traffic, and blocking UDP/443
+                    // could break other clone traffic.
+                    org.json.JSONObject net243 =
+                            root236.optJSONObject("net");
+                    if (net243 == null) {
+                        net243 = new org.json.JSONObject();
+                        root236.put("net", net243);
+                    }
+                    net243.put("quic_allowed", false);
+                    org.json.JSONObject asyncDns243 =
+                            root236.optJSONObject(
+                                    "async_dns");
+                    if (asyncDns243 == null) {
+                        asyncDns243 =
+                                new org.json.JSONObject();
+                        root236.put("async_dns",
+                                asyncDns243);
+                    }
+                    asyncDns243.put("enabled", false);
                     File tmp236 = new File(webViewDir,
                             "Default/Preferences.tmp236");
                     java.io.FileOutputStream fos236 =
@@ -946,6 +978,19 @@ public class BActivityThread extends IBActivityThread.Stub {
                     Patch126Marker.mark("Patch236.DohOff",
                             "BY_DESIGN",
                             "dns_over_https mode=off");
+                    Patch126Marker.mark("Patch243.Prefs",
+                            "BY_DESIGN",
+                            "quic_allowed=false "
+                                    + "async_dns=false "
+                                    + "written, WebView "
+                                    + "effect UNVERIFIED");
+                } else {
+                    // Patch243: was a silent skip (prefs
+                    // file >1MB or unparseable shape).
+                    Patch126Marker.mark("Patch243.Prefs",
+                            "ERROR",
+                            "prefs merge skipped "
+                                    + "unparseable-or-large");
                 }
             } catch (Throwable t236) {
                 Patch126Marker.mark("Patch236.DohOff",

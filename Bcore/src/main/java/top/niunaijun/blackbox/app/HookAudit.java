@@ -1328,7 +1328,8 @@ public class HookAudit {
             if (!changed && api != null
                     && (api.equals("Patch223.CookieNames")
                             || api.equals("Patch223.LocalStorageKeys")
-                            || api.startsWith("Patch240.CookieRecheck"))
+                            || api.startsWith("Patch240.CookieRecheck")
+                            || api.startsWith("Patch243."))
                     && value != null
                     && !value.equals(entry.lastValue)) {
                 changed = true;
