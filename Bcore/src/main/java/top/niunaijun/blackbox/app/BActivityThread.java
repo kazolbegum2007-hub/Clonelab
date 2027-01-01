@@ -2191,6 +2191,49 @@ public class BActivityThread extends IBActivityThread.Stub {
                         "skipped LocationServices absent", true, "ok");
                 return;
             }
+            // Patch216: resolve concrete client class EARLY at
+            // install, before any factory call. Patch215 hooked
+            // only in factory afterCall; a client created/called
+            // before that (log 21:17:50) still hit real GMS and
+            // crashed ApiException 17. Try known concrete names.
+            String[] concreteNames216 = {
+                "com.google.android.gms.internal.location.zzbi",
+                "com.google.android.gms.internal.location.zzbj",
+                "com.google.android.gms.internal.location.zzbh",
+                "com.google.android.gms.location.internal.zzbi",
+                "com.google.android.gms.location.FusedLocationProviderClient"
+            };
+            int early216 = 0;
+            for (String cn216 : concreteNames216) {
+                try {
+                    Class<?> cc216 = Class.forName(cn216, false, loader);
+                    if (java.lang.reflect.Modifier.isAbstract(cc216.getModifiers())) {
+                        LiveTrace.record("Patch216.LocationEarly", "EMPTY",
+                                "abstract skip " + cn216, true, "ok");
+                        continue;
+                    }
+                    // Patch217: variant names may be unrelated
+                    // internal classes; only hook if fused
+                    // methods exist, else skip without FAILED
+                    // (216 would gate-block via hooked=0).
+                    if (!hasPatch217FusedMethods(cc216)) {
+                        LiveTrace.record("Patch217.LocationEarly", "EMPTY",
+                                "no fused methods skip " + cn216, true, "ok");
+                        continue;
+                    }
+                    hookPatch215ConcreteClient(loader, cc216);
+                    early216++;
+                    LiveTrace.record("Patch216.LocationEarly", "BY_DESIGN",
+                            "early hooked " + cn216 + " at install", true, "ok");
+                } catch (Throwable absent216) {
+                    LiveTrace.record("Patch216.LocationEarly", "EMPTY",
+                            "absent " + cn216, true, "ok");
+                }
+            }
+            LiveTrace.record("Patch216.LocationEarly",
+                    early216 > 0 ? "BY_DESIGN" : "EMPTY",
+                    "earlyClasses=" + early216 + " factory fallback retained",
+                    true, "ok");
             int hooked215 = 0;
             for (Method m215 : services215.getMethods()) {
                 if (!m215.getName().equals("getFusedLocationProviderClient")) continue;
@@ -2227,6 +2270,22 @@ public class BActivityThread extends IBActivityThread.Stub {
             LiveTrace.record("Patch215.LocationInstall", "ERROR",
                     "install failed: " + e, true, "fail");
         }
+    }
+
+    private boolean hasPatch217FusedMethods(Class<?> c217) {
+        Class<?> w217 = c217;
+        while (w217 != null && !w217.getName().equals("java.lang.Object")) {
+            for (Method m217 : w217.getDeclaredMethods()) {
+                String n217 = m217.getName();
+                if (n217.equals("getLastLocation")
+                        || n217.equals("getCurrentLocation")
+                        || n217.equals("requestLocationUpdates")) {
+                    return true;
+                }
+            }
+            w217 = w217.getSuperclass();
+        }
+        return false;
     }
 
     private void hookPatch215ConcreteClient(final ClassLoader loader,
