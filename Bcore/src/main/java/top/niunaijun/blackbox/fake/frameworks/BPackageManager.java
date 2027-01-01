@@ -389,8 +389,19 @@ public class BPackageManager extends BlackManager<IBPackageManagerService> {
 
     public boolean isInstalled(String packageName, int userId) {
         try {
-            return getService().isInstalled(packageName, userId);
+            // Patch190: getService() returns null when :black is
+            // dead (same as Patch95 elsewhere in this file);
+            // dereferencing it threw an NPE the RemoteException
+            // catch does not catch, killing the caller (log __21
+            // 22:49 FATAL via NotificationManager.cancel).
+            IBPackageManagerService service = getService();
+            if (service == null) {
+                return false;
+            }
+            return service.isInstalled(packageName, userId);
         } catch (RemoteException e) {
+            e.printStackTrace();
+        } catch (RuntimeException e) {
             e.printStackTrace();
         }
         return false;
