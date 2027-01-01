@@ -1575,6 +1575,8 @@ public class ContentProviderStub extends ClassInvocationStub implements BContent
                 if ("query".equals(method.getName())) {
                     return gsfQueryAnswer(uri, args);
                 }
+                Patch126Marker.mark("Patch210.GaidDenied",
+                        "EMPTY", authority + " " + method.getName());
                 Patch126Marker.mark("GaidPaths.blocked",
                         "EMPTY",
                         authority + " " + method.getName());

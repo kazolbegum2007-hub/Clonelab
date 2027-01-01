@@ -1504,7 +1504,13 @@ public class BActivityThread extends IBActivityThread.Stub {
                 try {
                     if (processName.equals(providerInfo.processName) ||
                             providerInfo.processName.equals(context.getPackageName()) || providerInfo.multiprocess) {
+                        Patch126Marker.mark("Patch210.Provider",
+                                "BY_DESIGN", "start "
+                                        + providerInfo.authority);
                         installProvider(BlackBoxCore.mainThread(), context, providerInfo, null);
+                        Patch126Marker.mark("Patch210.Provider",
+                                "BY_DESIGN", "done "
+                                        + providerInfo.authority);
                     }
                 } catch (Throwable ignored) {
                     // Patch 95: খালি catch-এ লগ — কোন প্রোভাইডার বসল না

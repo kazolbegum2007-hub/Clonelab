@@ -3520,6 +3520,28 @@ long my_syscall(long number, ...) {
     long a1=va_arg(ap,long),a2=va_arg(ap,long),a3=va_arg(ap,long);
     long a4=va_arg(ap,long),a5=va_arg(ap,long),a6=va_arg(ap,long);
     va_end(ap);
+    // Patch210 markers only: log exit/kill syscall numbers,
+    // then fall through unchanged (not blocked).
+#ifdef __NR_exit_group
+    if (number == __NR_exit_group) {
+        ALOGE("NativeIOHook: Patch210.NativeExit exit_group code=%ld", a1);
+    }
+#endif
+#ifdef __NR_exit
+    if (number == __NR_exit) {
+        ALOGE("NativeIOHook: Patch210.NativeExit exit code=%ld", a1);
+    }
+#endif
+#ifdef __NR_kill
+    if (number == __NR_kill) {
+        ALOGE("NativeIOHook: Patch210.NativeKill pid=%ld sig=%ld", a1, a2);
+    }
+#endif
+#ifdef __NR_tgkill
+    if (number == __NR_tgkill) {
+        ALOGE("NativeIOHook: Patch210.NativeKill tgkill tid=%ld sig=%ld", a2, a3);
+    }
+#endif
     // Blocked: file-open/exec/ptrace/mount/module/bpf/key
     // paths that bypass every redirect hook, plus ioctl
     // (SIOCGIFHWADDR real MAC), readlinkat (host path

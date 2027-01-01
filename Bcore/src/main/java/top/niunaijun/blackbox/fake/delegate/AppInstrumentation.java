@@ -19,6 +19,7 @@ import top.niunaijun.blackbox.app.BActivityThread;
 import top.niunaijun.blackbox.fake.hook.HookManager;
 import top.niunaijun.blackbox.fake.hook.IInjectHook;
 import top.niunaijun.blackbox.fake.hook.Patch126Marker;
+import top.niunaijun.blackbox.fake.hook.Patch210MarkerHook;
 import top.niunaijun.blackbox.fake.service.HCallbackProxy;
 import top.niunaijun.blackbox.fake.service.IActivityClientProxy;
 import top.niunaijun.blackbox.utils.HackAppUtils;
@@ -119,6 +120,11 @@ public final class AppInstrumentation extends BaseInstrumentationDelegate implem
     @Override
     public Application newApplication(ClassLoader cl, String className, Context context) throws InstantiationException, IllegalAccessException, ClassNotFoundException {
         ContextCompat.fix(context);
+        // Patch210 markers only: packer wrapper class + exit hooks
+        // installed before guest Application is created.
+        Patch126Marker.mark("Patch210.AppClass", "BY_DESIGN",
+                String.valueOf(className));
+        Patch210MarkerHook.install210();
         BActivityThread.currentActivityThread().loadXposed(context);
         return super.newApplication(cl, className, context);
     }
@@ -155,7 +161,12 @@ public final class AppInstrumentation extends BaseInstrumentationDelegate implem
     @Override
     public void callApplicationOnCreate(Application app) {
         checkHCallback();
+        Patch210MarkerHook.install210();
+        Patch126Marker.mark("Patch210.AppOnCreate", "BY_DESIGN",
+                "start " + app.getClass().getName());
         super.callApplicationOnCreate(app);
+        Patch126Marker.mark("Patch210.AppOnCreate", "BY_DESIGN",
+                "done " + app.getClass().getName());
     }
 
     public Activity newActivity(ClassLoader cl, String className, Intent intent) throws InstantiationException, IllegalAccessException, ClassNotFoundException {
