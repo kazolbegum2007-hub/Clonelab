@@ -961,14 +961,14 @@ public final class Patch111NetworkCallbackHook {
                                 ok ? "fields scrubbed"
                                         : "scrub unverified, empty");
                         if (!ok) {
-                            callFrame.setResult(new WifiInfo());
+                            callFrame.setResult(emptyWifiInfo208());
                         }
                     } catch (Throwable scrubFailed) {
                         try {
                             Patch126Marker.mark(
                                     "Patch207Fix12.WifiCreator",
                                     "EMPTY", "failed, empty");
-                            callFrame.setResult(new WifiInfo());
+                            callFrame.setResult(emptyWifiInfo208());
                         } catch (Throwable ignoredAgain) {
                         }
                     }
@@ -980,6 +980,19 @@ public final class Patch111NetworkCallbackHook {
                     && !(e instanceof NoSuchFieldException)) {
                 HookAudit.noteInstallFailure("WifiInfo.CREATOR");
             }
+        }
+    }
+
+    // Patch208: WifiInfo() is not public; construct via
+    // reflection, null on failure (fail-closed empty).
+    private static WifiInfo emptyWifiInfo208() {
+        try {
+            java.lang.reflect.Constructor<WifiInfo> ctor208 =
+                    WifiInfo.class.getDeclaredConstructor();
+            ctor208.setAccessible(true);
+            return ctor208.newInstance();
+        } catch (Throwable ignored) {
+            return null;
         }
     }
 
