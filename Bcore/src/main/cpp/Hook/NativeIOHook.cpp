@@ -14,6 +14,7 @@
 #include "NativeIOHook.h"
 
 #include <cctype>
+#include <cstdint>
 #include <cstdarg>
 #include <cstddef>
 #include <cstdio>
@@ -802,6 +803,21 @@ int (*real_connect)(int, const struct sockaddr *, socklen_t);
 // dual-stack result IPv4-first (see reorderAddrinfoIpv4First).
 int (*real_getaddrinfo)(const char *, const char *, const struct addrinfo *,
                         struct addrinfo **);
+// Patch234: multinetwork DNS entry points (android/multinetwork.h,
+// public NDK ABI). android_getaddrinfofornetwork is the per-network
+// getaddrinfo Chromium's PAC resolver dlsym()s and libcore uses for
+// Network.getAllByName — it bypassed the getaddrinfo GOT hook
+// entirely. android_res_nsend/nquery are the raw netd DnsResolver
+// (AIDL resNSend/resNQuery) path a built-in resolver uses; log-only
+// pass-through markers prove that bypass, they cannot reorder a
+// raw DNS packet. net_handle_t is uint64_t.
+int (*real_android_getaddrinfofornetwork)(uint64_t, const char *,
+                                          const char *,
+                                          const struct addrinfo *,
+                                          struct addrinfo **);
+int (*real_android_res_nsend)(uint64_t, const unsigned char *, size_t,
+                              uint32_t);
+int (*real_android_res_nquery)(uint64_t, const char *, int, int, uint32_t);
 // Patch 72: statvfs/statvfs64 — profile-based storage totals (see the
 // Patch 72 block after my_getaddrinfo for the numbers and scope).
 int (*real_statvfs)(const char *, struct statvfs *);
@@ -2810,7 +2826,7 @@ static bool reorderAddrinfoIpv4First(struct addrinfo **res,
 // never passed through this GOT hook (system WebView/libcore
 // resolver), which is the next place to look, not a failed relink.
 static void traceIpv4First(const char *node, const char *service,
-                           int v4, int v6) {
+                           int v4, int v6, const char *tag) {
     // Patch233: marker must never throw across the C caller
     // (bad_alloc from std::string) or feed invalid UTF-8 to
     // NewStringUTF; sanitize to printable ASCII, swallow all.
@@ -2824,10 +2840,11 @@ static void traceIpv4First(const char *node, const char *service,
         unsigned char u233 = static_cast<unsigned char>(c233);
         if (u233 < 0x20 || u233 > 0x7e) c233 = '?';
     }
-    std::string value = "Patch232.Ipv4First " + host +
+    std::string value = std::string(tag) + " " + host +
                         " v4=" + std::to_string(v4) +
                         " v6=" + std::to_string(v6);
-    std::string key = "NativeIO.getaddrinfo|Patch232.Ipv4First|" + host;
+    std::string key = "NativeIO.getaddrinfo|" + std::string(tag) +
+                      "|" + host;
     emitNativeTrace("NativeIO.getaddrinfo", "NATIVE-FAKE", value, true,
                     "ipv4-first", key);
     } catch (...) {
@@ -2877,10 +2894,135 @@ int my_getaddrinfo(const char *node, const char *service,
         int v4 = 0;
         int v6 = 0;
         if (reorderAddrinfoIpv4First(res, &v4, &v6)) {
-            traceIpv4First(node, service, v4, v6);
+            traceIpv4First(node, service, v4, v6, "Patch232.Ipv4First");
         }
     }
     traceGetaddrinfo(node, service, r, res != nullptr ? *res : nullptr, savedErrno);
+    errno = savedErrno;
+    return r;
+}
+
+// Patch234: android_getaddrinfofornetwork — same IPv4-first relink
+// and trace as my_getaddrinfo, for the per-network resolver entry
+// point that bypassed it. Real resolved lazily like my_getaddrinfo
+// (GOT-slot capture in hookCallback normally fills it first; the
+// my_dlsym closure also returns this wrapper, so a dlsym caller —
+// Chromium's PAC resolver — lands here too). Fail-open: no real
+// means EAI_SYSTEM/ENOSYS, never a fabricated result.
+int my_android_getaddrinfofornetwork(uint64_t network, const char *node,
+                                     const char *service,
+                                     const struct addrinfo *hints,
+                                     struct addrinfo **res) {
+    int (*realFn)(uint64_t, const char *, const char *,
+                  const struct addrinfo *, struct addrinfo **) =
+            real_android_getaddrinfofornetwork;
+    if (realFn == nullptr) {
+        static int (*lazyReal)(uint64_t, const char *, const char *,
+                               const struct addrinfo *,
+                               struct addrinfo **) =
+                reinterpret_cast<int (*)(uint64_t, const char *,
+                                         const char *,
+                                         const struct addrinfo *,
+                                         struct addrinfo **)>(
+                        dlsym(RTLD_DEFAULT,
+                              "android_getaddrinfofornetwork"));
+        realFn = lazyReal;
+        if (realFn == nullptr) {
+            errno = ENOSYS;
+            return EAI_SYSTEM;
+        }
+    }
+    int r = realFn(network, node, service, hints, res);
+    int savedErrno = errno;
+    if (r == 0 && res != nullptr &&
+        (hints == nullptr || hints->ai_family == AF_UNSPEC)) {
+        int v4 = 0;
+        int v6 = 0;
+        if (reorderAddrinfoIpv4First(res, &v4, &v6)) {
+            traceIpv4First(node, service, v4, v6,
+                           "Patch234.Ipv4FirstNet");
+        }
+    }
+    traceGetaddrinfo(node, service, r,
+                     res != nullptr ? *res : nullptr, savedErrno);
+    errno = savedErrno;
+    return r;
+}
+
+// Patch234: raw netd DnsResolver path markers. Log-only, exact
+// pass-through (args, return, errno). The query packet is never
+// read or logged; nquery logs hostname + type only (same data the
+// getaddrinfo trace already carries — no tokens, no payloads).
+// Presence of these lines + no Ipv4First line proves resolution
+// bypassed getaddrinfo into netd; absence proves nothing (the
+// caller may use DoH/UDP directly, seen only as NativeIO.connect).
+static void tracePatch234Res(const char *api, const std::string &value,
+                             int r, const std::string &key) {
+    try {
+        if (!traceGate()) return;
+        emitNativeTrace(api, r >= 0 ? "NATIVE-REAL" : "NATIVE-ERROR",
+                        value, r >= 0, "res", key);
+    } catch (...) {
+    }
+}
+
+int my_android_res_nsend(uint64_t network, const unsigned char *msg,
+                         size_t msglen, uint32_t flags) {
+    int (*realFn)(uint64_t, const unsigned char *, size_t, uint32_t) =
+            real_android_res_nsend;
+    if (realFn == nullptr) {
+        static int (*lazyReal)(uint64_t, const unsigned char *, size_t,
+                               uint32_t) =
+                reinterpret_cast<int (*)(uint64_t,
+                                         const unsigned char *, size_t,
+                                         uint32_t)>(
+                        dlsym(RTLD_DEFAULT, "android_res_nsend"));
+        realFn = lazyReal;
+        if (realFn == nullptr) { errno = ENOSYS; return -1; } // Patch235: fd convention
+    }
+    int r = realFn(network, msg, msglen, flags);
+    int savedErrno = errno;
+    try {  // Patch235: marker must never fail the call
+        tracePatch234Res("Patch234.ResNsend",
+                         "msglen=" + std::to_string(msglen) +
+                                 " flags=" + std::to_string(flags) +
+                                 " r=" + std::to_string(r),
+                         r, "Patch234.ResNsend");
+    } catch (...) {
+    }
+    errno = savedErrno;
+    return r;
+}
+
+int my_android_res_nquery(uint64_t network, const char *dname,
+                          int nsClass, int nsType, uint32_t flags) {
+    int (*realFn)(uint64_t, const char *, int, int, uint32_t) =
+            real_android_res_nquery;
+    if (realFn == nullptr) {
+        static int (*lazyReal)(uint64_t, const char *, int, int,
+                               uint32_t) =
+                reinterpret_cast<int (*)(uint64_t, const char *, int,
+                                         int, uint32_t)>(
+                        dlsym(RTLD_DEFAULT, "android_res_nquery"));
+        realFn = lazyReal;
+        if (realFn == nullptr) { errno = ENOSYS; return -1; } // Patch235: fd convention
+    }
+    int r = realFn(network, dname, nsClass, nsType, flags);
+    int savedErrno = errno;
+    try {
+        std::string host(dname != nullptr ? dname : "<null>");
+        if (host.size() > 48u) host.resize(48u);
+        for (char &c234 : host) {
+            unsigned char u234 = static_cast<unsigned char>(c234);
+            if (u234 < 0x20 || u234 > 0x7e) c234 = '?';
+        }
+        tracePatch234Res("Patch234.ResNquery",
+                         host + " type=" + std::to_string(nsType) +
+                                 " class=" + std::to_string(nsClass) +
+                                 " r=" + std::to_string(r),
+                         r, "Patch234.ResNquery|" + host);
+    } catch (...) {
+    }
     errno = savedErrno;
     return r;
 }
@@ -3991,6 +4133,12 @@ HookEntry g_entries[] = {
         // Patch 55: getaddrinfo() — DNS hostname -> first resolved IP,
         // log-only. Same GOT patcher; coverage line carries dns=N.
         {"getaddrinfo",      (void *) my_getaddrinfo,        (void **) &real_getaddrinfo},
+        // Patch234: per-network getaddrinfo (same relink) + raw
+        // netd DnsResolver markers (log-only). Same GOT patcher;
+        // the my_dlsym closure returns these wrappers too.
+        {"android_getaddrinfofornetwork", (void *) my_android_getaddrinfofornetwork, (void **) &real_android_getaddrinfofornetwork},
+        {"android_res_nsend",  (void *) my_android_res_nsend,  (void **) &real_android_res_nsend},
+        {"android_res_nquery", (void *) my_android_res_nquery, (void **) &real_android_res_nquery},
         // Patch 72: statvfs()/statvfs64() — profile-based storage
         // totals for in-scope paths only (see the Patch 72 block
         // after my_getaddrinfo). Same GOT patcher; coverage line
@@ -4123,7 +4271,15 @@ static void recordPatchLib(const char *path, const char *symbol) {
         strcmp(symbol, "getifaddrs") != 0 &&
         strcmp(symbol, "sendmsg") != 0 &&
         strcmp(symbol, "recvmsg") != 0 &&
-        strcmp(symbol, "recvfrom") != 0) {
+        strcmp(symbol, "recvfrom") != 0 &&
+        // Patch234: DNS/connect symbols — per-lib proof of WHICH
+        // lib (e.g. libmonochrome) took the slot; aggregate dns=N
+        // alone cannot say whether Chromium itself is covered.
+        strcmp(symbol, "getaddrinfo") != 0 &&
+        strcmp(symbol, "android_getaddrinfofornetwork") != 0 &&
+        strcmp(symbol, "android_res_nsend") != 0 &&
+        strcmp(symbol, "android_res_nquery") != 0 &&
+        strcmp(symbol, "connect") != 0) {
         return;
     }
     const char *base = strrchr(path, '/');
@@ -4668,14 +4824,15 @@ std::mutex g_installMutex;
 // retried on the next rescan instead of being silently dropped).
 // Fail-silent like emitNativeTrace; never throws, never blocks the
 // wrapped call beyond one JNI round-trip.
-static bool emitCoverageTrace(const std::string &value) {
+static bool emitCoverageTrace(const std::string &value,
+                              const char *api = "NativeIO.coverage") {
     if (s_inNativeLog) return false;
     if (!traceGate()) return false;
     s_inNativeLog = true;
     bool emitted = false;
     JNIEnv *env = getTraceEnv();
     if (env != nullptr && g_liveTraceClass != nullptr && g_recordSampledMid != nullptr) {
-        jstring japi = env->NewStringUTF("NativeIO.coverage");
+        jstring japi = env->NewStringUTF(api);
         jstring jsource = env->NewStringUTF("BY_DESIGN");
         jstring jvalue = env->NewStringUTF(value.c_str());
         jstring jreason = env->NewStringUTF("coverage");
@@ -4780,7 +4937,8 @@ static void emitCoverageIfChanged(bool firstInstall) {
     int connectN = countFor("connect");
     // Patch 55: getaddrinfo slots — same rule: a rescan that only
     // patches getaddrinfo must still emit a line.
-    int dnsN = countFor("getaddrinfo");
+    int dnsN = countFor("getaddrinfo") +
+               countFor("android_getaddrinfofornetwork");  // Patch234
     // Patch 72: statvfs slots (statvfs + statvfs64) — same rule:
     // a rescan that only patches statvfs must still emit a line.
     int statvfsN = countFor("statvfs") + countFor("statvfs64");
@@ -4860,6 +5018,82 @@ static void emitCoverageIfChanged(bool firstInstall) {
     s_coverageEmitted.fetch_add(1, std::memory_order_relaxed);
 }
 
+// Patch234: DNS install marker, emitted from doInstallLocked on
+// the first install and whenever the DNS/connect slot totals move
+// (a rescan patching Chromium's lib after it loads). Unsampled
+// LiveTrace line (null sample key, like coverage), so it fires at
+// install even if no DNS call ever happens — build + process role
+// are provable from the export alone. Role comes from
+// /proc/self/cmdline argv[0] (setArgV0 processName): a WebView
+// renderer binds as <webview-pkg>:sandboxed_processN. The native
+// hook DOES install in the renderer (every bindApplication runs
+// enableIO); Chromium network/DNS normally runs in the browser
+// (guest) process, not the renderer, so renderer dns slots may
+// stay 0 — that is expected, not a failed install. If tracing is
+// off at install the snapshot is NOT updated, so the next rescan
+// retries (same rule as coverage); the Java Patch234.DnsInstall
+// HookAudit line covers the tracing-off case. Caller holds
+// g_installMutex; plain statics are safe.
+static void emitPatch234DnsInstallIfChanged(bool firstInstall) {
+    if (!s_traceReady.load(std::memory_order_acquire)) return;
+    auto countFor = [](const char *name) -> int {
+        for (size_t i = 0; i < sizeof(g_entries) / sizeof(g_entries[0]);
+             ++i) {
+            if (strcmp(g_entries[i].name, name) == 0) {
+                return g_entryPatchCounts[i].load(
+                        std::memory_order_relaxed);
+            }
+        }
+        return 0;
+    };
+    int dnsN = countFor("getaddrinfo");
+    int forNetN = countFor("android_getaddrinfofornetwork");
+    int resN = countFor("android_res_nsend") +
+               countFor("android_res_nquery");
+    int connN = countFor("connect");
+    static int s_lastDns234 = -1;
+    static int s_lastForNet234 = -1;
+    static int s_lastRes234 = -1;
+    static int s_lastConn234 = -1;
+    if (!firstInstall && dnsN == s_lastDns234 &&
+        forNetN == s_lastForNet234 && resN == s_lastRes234 &&
+        connN == s_lastConn234) {
+        return;
+    }
+    char cmdline[128] = {0};
+    int fd = ::open("/proc/self/cmdline", O_RDONLY);
+    if (fd >= 0) {
+        ssize_t n = ::read(fd, cmdline, sizeof(cmdline) - 1);
+        if (n < 0) cmdline[0] = '\0';
+        ::close(fd);
+    }
+    bool renderer = strstr(cmdline, "sandboxed_process") != nullptr;
+    const char *suffix = strrchr(cmdline, ':');
+    std::string proc(suffix != nullptr ? suffix + 1 : cmdline);
+    if (proc.size() > 32u) proc.resize(32u);
+    for (char &c234 : proc) {
+        unsigned char u234 = static_cast<unsigned char>(c234);
+        if (u234 < 0x20 || u234 > 0x7e) c234 = '?';
+    }
+    if (proc.empty()) proc = "?";
+    char buf[160];
+    snprintf(buf, sizeof(buf),
+             "role=%s proc=%s installs=%d dns=%d fornet=%d res=%d "
+             "conn=%d scanned=%d patched=%d scope=data-libs",
+             renderer ? "renderer" : "guest", proc.c_str(),
+             s_installCount.load(std::memory_order_relaxed), dnsN,
+             forNetN, resN, connN,
+             s_libsScannedTotal.load(std::memory_order_relaxed),
+             s_libsPatchedTotal.load(std::memory_order_relaxed));
+    if (!emitCoverageTrace(std::string(buf), "Patch234.DnsInstall")) {
+        return;  // tracing off — retry on next scan
+    }
+    s_lastDns234 = dnsN;
+    s_lastForNet234 = forNetN;
+    s_lastRes234 = resN;
+    s_lastConn234 = connN;
+}
+
 // 调用方必须已持有 g_installMutex
 void doInstallLocked() {
     if (real_fopen == nullptr) {
@@ -4890,6 +5124,9 @@ void doInstallLocked() {
     }
     ALOGD("NativeIOHook: scanned %d libraries (%d new)", counters.processed, counters.newLibs);
     emitCoverageIfChanged(firstInstall);
+    // Patch234: install marker (see above) — after coverage so a
+    // tracing-off retry keeps both pending for the next scan.
+    emitPatch234DnsInstallIfChanged(firstInstall);
     // Patch 77: flush per-lib patch lines recorded by this scan
     // (NativeIO.patchlib — "libflutter.so mkdirat" etc.).
     emitPatchLibIfNew();
@@ -5108,7 +5345,9 @@ std::string NativeIOHook::coverageStatus(const char *symbol) {
                 patchedCount("sendmsg") + patchedCount("sendto") +
                 patchedCount("recvmsg") + patchedCount("recv") +
                 patchedCount("recvfrom"),
-                patchedCount("connect"), patchedCount("getaddrinfo"),
+                patchedCount("connect"),
+                patchedCount("getaddrinfo") +
+                        patchedCount("android_getaddrinfofornetwork"),
                 patchedCount("statvfs") + patchedCount("statvfs64"),
                 patchedCount("mkdir") + patchedCount("mkdirat"),
                 patchedCount("fstatat") + patchedCount("fstatat64"),

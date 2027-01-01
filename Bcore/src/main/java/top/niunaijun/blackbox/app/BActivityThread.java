@@ -49,6 +49,8 @@ import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
+import java.net.Inet4Address;
+import java.net.Inet6Address;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.Socket;
@@ -902,7 +904,9 @@ public class BActivityThread extends IBActivityThread.Stub {
 
         NativeCore.init(Build.VERSION.SDK_INT);
         // 用户可对指定应用禁用 libc GOT hook（反作弊兼容开关），需在 enableIO 前设置
-        NativeCore.enableLibcHook(!LibcHookConfig.isDisabled(getUserId(), packageName));
+        final boolean patch234LibcHook =
+                !LibcHookConfig.isDisabled(getUserId(), packageName);
+        NativeCore.enableLibcHook(patch234LibcHook);
         // Unity 安装位置校验补丁：纯文件改写，与上面的 hook 开关无关，
         // 保证“清空所有 hook 痕迹”的应用也能正常启动 Unity 游戏
         try {
@@ -911,6 +915,25 @@ public class BActivityThread extends IBActivityThread.Stub {
         }
         assert packageContext != null;
         IOCore.get().enableRedirect(packageContext, applicationInfo);
+        // Patch234: build/install proof that fires at bind,
+        // before any DNS call, in EVERY clone process incl.
+        // the WebView renderer (whose HookHealth file is
+        // suppressed, Patch132). HookAudit file = export-
+        // visible regardless of the LiveTrace flag; the
+        // native side adds Patch234.DnsInstall slot counts
+        // (dns/fornet/res/conn) on install + rescans. Role
+        // distinguishes renderer from guest/browser process;
+        // libcHook=off means the GOT hook was opted out for
+        // this package, so no native DNS reorder can fire.
+        try {
+            HookAudit.recordPine("Patch234.DnsInstall", "BY_DESIGN",
+                    "channel=java-bind role="
+                            + (patch132Renderer ? "renderer" : "guest")
+                            + " process=" + processName
+                            + " libcHook="
+                            + (patch234LibcHook ? "on" : "off"));
+        } catch (Throwable ignored234) {
+        }
         // Patch 129: early cpuinfo and cpufreq redirects, right
         // after enableRedirect and before every other hook
         // install, so a native read in the bind window already
@@ -4933,15 +4956,194 @@ public class BActivityThread extends IBActivityThread.Stub {
             Pine.hook(getAllByName, new MethodHook() {
                 @Override
                 public void afterCall(Pine.CallFrame callFrame) {
+                    // Patch234: IPv4-first stable reorder (the
+                    // Java twin of Patch232's native relink;
+                    // OkHttp's Dns.SYSTEM uses this method).
+                    reorderPatch234Ipv4First(callFrame, "InetAddress");
                     logPatch55DnsLookup(callFrame, "Net.Dns.getAllByName", true);
                 }
             });
             HookHealth.recordOk("net.Dns.getAllByName",
-                    "Pine hook installed on InetAddress.getAllByName (log-only, hostname + resolved IPs)");
+                    "Pine hook installed on InetAddress.getAllByName (Patch234 IPv4-first reorder + hostname/IP log)");
         } catch (Throwable e) {
             Slog.e(TAG, "Patch 55: cannot hook InetAddress.getAllByName", e);
             HookAudit.recordPine("Pine.InetAddress.getAllByName", "ERROR", "install failed: " + e);
             HookHealth.recordFailed("net.Dns.getAllByName", e);
+        }
+        installPatch234NetworkDnsHooks();
+    }
+
+    /**
+     * Patch234: the two Java DNS paths that bypass the static
+     * InetAddress hooks above.
+     * (1) android.net.Network.getAllByName(String) — resolves
+     * on a specific network via the netd DnsResolver; same
+     * IPv4-first stable reorder as InetAddress.getAllByName.
+     * (2) android.net.DnsResolver.query/rawQuery (API 29+) —
+     * async raw-record API; LOG-ONLY (hostname + record type,
+     * sampled): the result arrives on a callback, and
+     * wrapping that callback to reorder would change async
+     * semantics for a path Chromium does not use (Chromium
+     * resolves natively). Its marker only proves whether
+     * anything in the clone uses this bypass at all.
+     * Reflection by name so one build covers API levels where
+     * DnsResolver or an overload is absent; every failure is
+     * fail-open and counted in the install marker.
+     */
+    private void installPatch234NetworkDnsHooks() {
+        int hooked234 = 0;
+        try {
+            Method m = Network.class.getMethod("getAllByName", String.class);
+            Pine.hook(m, new MethodHook() {
+                @Override
+                public void afterCall(Pine.CallFrame callFrame) {
+                    reorderPatch234Ipv4First(callFrame, "Network");
+                    logPatch55DnsLookup(callFrame,
+                            "Net.Dns.Network.getAllByName", true);
+                }
+            });
+            hooked234++;
+        } catch (Throwable e) {
+            Slog.e(TAG, "Patch234: cannot hook Network.getAllByName", e);
+        }
+        try {
+            Class<?> dnsResolver = Class.forName("android.net.DnsResolver");
+            for (Method m : dnsResolver.getDeclaredMethods()) {
+                String name = m.getName();
+                if (!"query".equals(name) && !"rawQuery".equals(name)) {
+                    continue;
+                }
+                // Patch235: public API only; private/native
+                // overloads are not a guest bypass path and
+                // Pine-hooking them only pollutes the count.
+                if (!java.lang.reflect.Modifier.isPublic(
+                        m.getModifiers())) {
+                    continue;
+                }
+                try {
+                    Pine.hook(m, new MethodHook() {
+                        @Override
+                        public void afterCall(Pine.CallFrame callFrame) {
+                            logPatch234DnsResolverQuery(callFrame);
+                        }
+                    });
+                    hooked234++;
+                } catch (Throwable ignored234) {
+                    // One unhookable overload must not lose
+                    // the rest; the count marker shows it.
+                }
+            }
+        } catch (Throwable e) {
+            Slog.e(TAG, "Patch234: DnsResolver absent/unhookable", e);
+        }
+        HookAudit.recordPine("Patch234.DnsResolverHook", "BY_DESIGN",
+                "hooked=" + hooked234
+                        + " (Network.getAllByName reorder +"
+                        + " DnsResolver query/rawQuery log-only)");
+    }
+
+    /** Patch234 DnsResolver log line: first String arg is the
+     * hostname, first Integer arg after it the record type
+     * (query) — rawQuery carries a byte[] packet instead, so
+     * only its length is logged, never its contents. */
+    private static void logPatch234DnsResolverQuery(Pine.CallFrame callFrame) {
+        try {
+            String host = "?";
+            String detail = "";
+            Object[] args = callFrame.args;
+            if (args != null) {
+                for (Object a : args) {
+                    if (a instanceof String && "?".equals(host)) {
+                        host = (String) a;
+                    } else if (a instanceof Integer && detail.isEmpty()) {
+                        detail = " type=" + a;
+                    } else if (a instanceof byte[]) {
+                        detail = " packetLen=" + ((byte[]) a).length;
+                    }
+                }
+            }
+            if (host.length() > 64) {
+                host = host.substring(0, 64);
+            }
+            LiveTrace.recordSampled("Patch234.DnsResolver", "BY_DESIGN",
+                    host + detail, callFrame.getThrowable() == null,
+                    "dnsresolver", "Patch234.DnsResolver|" + host);
+        } catch (Throwable ignored234) {
+            // Log-only: never disturb the lookup.
+        }
+    }
+
+    /**
+     * Patch234: stable IPv4-first partition of an
+     * InetAddress[] result (getAllByName paths only;
+     * getByName returns one address and is left alone —
+     * re-resolving inside its hook to find an IPv4 sibling
+     * would add a lookup and change failure semantics).
+     * Reorder, never filter: IPv6 stays as fallback, an
+     * already-IPv4-first or single-family result is returned
+     * as the SAME array object, failures (throwable set)
+     * untouched. Marker only on an actual reorder.
+     */
+    private static void reorderPatch234Ipv4First(
+            Pine.CallFrame callFrame, String via) {
+        try {
+            if (callFrame.getThrowable() != null) {
+                return;
+            }
+            Object result = callFrame.getResult();
+            if (!(result instanceof InetAddress[])) {
+                return;
+            }
+            InetAddress[] addrs = (InetAddress[]) result;
+            int v4 = 0;
+            int v6 = 0;
+            boolean seenNonV4 = false;
+            boolean needs = false;
+            for (InetAddress a : addrs) {
+                if (a instanceof Inet4Address) {
+                    v4++;
+                    if (seenNonV4) {
+                        needs = true;
+                    }
+                } else {
+                    if (a instanceof Inet6Address) {
+                        v6++;
+                    }
+                    seenNonV4 = true;
+                }
+            }
+            if (!needs || v4 == 0 || v6 == 0) {
+                return;
+            }
+            InetAddress[] out = new InetAddress[addrs.length];
+            int i = 0;
+            for (InetAddress a : addrs) {
+                if (a instanceof Inet4Address) {
+                    out[i++] = a;
+                }
+            }
+            for (InetAddress a : addrs) {
+                if (!(a instanceof Inet4Address)) {
+                    out[i++] = a;
+                }
+            }
+            callFrame.setResult(out);
+            String host = "?";
+            Object[] args = callFrame.args;
+            if (args != null && args.length > 0
+                    && args[0] instanceof String) {
+                host = (String) args[0];
+                if (host.length() > 48) {
+                    host = host.substring(0, 48);
+                }
+            }
+            LiveTrace.recordSampled("Patch234.JavaIpv4First",
+                    "BY_DESIGN",
+                    host + " via=" + via + " v4=" + v4 + " v6=" + v6,
+                    true, "ipv4-first",
+                    "Patch234.JavaIpv4First|" + via + "|" + host);
+        } catch (Throwable ignored234) {
+            // Fail open: original result stands.
         }
     }
 
