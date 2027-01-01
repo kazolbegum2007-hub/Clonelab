@@ -1202,16 +1202,35 @@ public class ContentProviderStub extends ClassInvocationStub implements BContent
                 // itself grants to the host uid passes --
                 // same as a real phone app holding media
                 // permission. Write stays blocked.
+                // Patch198: also picker shape, and log the
+                // masked path + grant result when still
+                // blocked (log __29 still blocked).
                 if (!write && uri != null
-                        && isOldPickerShape(uri)
+                        && (isOldPickerShape(uri)
+                                || isPickerShape(uri))
                         && hasSystemGrant(uri, false)) {
                     Patch126Marker.mark("PickerUri.served",
                             "BY_DESIGN", authority + " " + op
                                     + " system-grant");
                     return SHARED_PASS;
                 }
+                String masked198 = "";
+                try {
+                    if (uri != null && uri.getPath() != null) {
+                        masked198 = " path=" + uri.getPath()
+                                .replaceAll("[0-9]+", "#")
+                                + " grant=" + hasSystemGrant(
+                                        uri, false)
+                                + " oldShape="
+                                + isOldPickerShape(uri)
+                                + " pickerShape="
+                                + isPickerShape(uri);
+                    }
+                } catch (Throwable ignored) {
+                }
                 Patch126Marker.mark("SharedStorage.blocked",
-                        "EMPTY", authority + " " + op);
+                        "EMPTY", authority + " " + op
+                                + masked198);
                 return null;
             }
             if ("getType".equals(op)
