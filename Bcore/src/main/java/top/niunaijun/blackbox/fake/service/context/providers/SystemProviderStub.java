@@ -591,6 +591,36 @@ public class SystemProviderStub extends ClassInvocationStub implements BContentP
                 || "development_settings_enabled".equals(name)) {
             return "0";
         }
+        // Patch207Fix16: host-network / host-credential rows
+        // answer the empty (unset) shape through the same
+        // table, so single read, LIST, copy filter and
+        // write-block all agree. Hotspot SSID/passphrase are
+        // host credentials; http proxy and private DNS name
+        // the host network (LinkProperties already answers
+        // no proxy / no private DNS); mock location follows
+        // the dev-settings-off shape above; wifi country is
+        // unset rather than the host regulatory domain.
+        // Functional rows (wifi_on, location_mode,
+        // device_provisioned, default-app rows) deliberately
+        // stay real: emptying them breaks guest function.
+        if ("wifi_ap_ssid".equals(name)
+                || "wifi_ap_passphrase".equals(name)
+                || "http_proxy".equals(name)
+                || "global_http_proxy_host".equals(name)
+                || "global_http_proxy_exclusion_list".equals(name)
+                || "private_dns_specifier".equals(name)
+                || "wifi_country_code".equals(name)) {
+            Patch126Marker.mark("Patch207Fix16.Settings",
+                    "EMPTY", name);
+            return "";
+        }
+        if ("global_http_proxy_port".equals(name)
+                || "mock_location".equals(name)
+                || "allow_mock_location".equals(name)) {
+            Patch126Marker.mark("Patch207Fix16.Settings",
+                    "EMPTY", name);
+            return "0";
+        }
         return null;
     }
 

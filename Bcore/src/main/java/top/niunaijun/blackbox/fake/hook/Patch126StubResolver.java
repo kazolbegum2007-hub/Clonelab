@@ -45,9 +45,15 @@ public final class Patch126StubResolver {
                 // about the interface, so no candidate may be
                 // accepted on a guess. The real service stays
                 // reachable and the marker says REAL.
-                Patch126Marker.mark("ProxyStub.skipped", "REAL",
-                        serviceName + " descriptor null,"
-                                + " proxy not registered");
+                // Patch205: binder exists, descriptor null
+                // -> FAILED like mismatch, gate blocks.
+                Patch126Marker.mark("Patch205.StubNullDesc",
+                        "ERROR", serviceName);
+                top.niunaijun.blackbox.app.HookHealth
+                        .recordFailed(
+                                "proxy.stub." + serviceName,
+                                new IllegalStateException(
+                                        "descriptor null"));
                 return null;
             }
             if (candidates != null) {
@@ -77,13 +83,23 @@ public final class Patch126StubResolver {
                     }
                 }
             }
-            Patch126Marker.mark("ProxyStub.skipped", "REAL",
-                    serviceName + " descriptor=" + descriptor
-                            + " no candidate matched, proxy not registered");
+            // Patch203Fix13: binder exists but descriptor
+            // unmatched -> FAILED identity key, gate blocks
+            // instead of real service reachable.
+            Patch126Marker.mark("Patch203Fix13.StubMismatch",
+                    "EMPTY", serviceName + " descriptor="
+                            + descriptor);
+            top.niunaijun.blackbox.app.HookHealth
+                    .recordFailed("proxy.stub." + serviceName,
+                            new IllegalStateException(
+                                    "descriptor unmatched"));
             return null;
         } catch (Throwable e) {
-            Patch126Marker.mark("ProxyStub.skipped", "REAL",
+            // Patch206: outer failure also FAILED, gate blocks.
+            Patch126Marker.mark("Patch206.StubError", "ERROR",
                     serviceName + " " + e.getClass().getSimpleName());
+            top.niunaijun.blackbox.app.HookHealth
+                    .recordFailed("proxy.stub." + serviceName, e);
             return null;
         }
     }

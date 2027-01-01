@@ -126,6 +126,58 @@ public final class WebViewUserAgentHook {
 
     private static volatile boolean sInstalled;
 
+    // Patch207Fix7: per-WebView Client Hints verification.
+    // Value is the verified fingerprint (model|android|chromeFull)
+    // proven by round-trip read-back; absent/null = unverified.
+    // Navigation on an unverified view is blocked (stopLoading +
+    // skipped load call), never by killing the host process.
+    private static final WeakHashMap<WebView, String>
+            sClientHintsVerified = new WeakHashMap<>();
+
+    private static String clientHintsFingerprint207() {
+        try {
+            ParsedUa parsed = parseFakeUserAgent(effectiveUserAgent());
+            String model = VirtualUserSettings.effectiveModel();
+            if (parsed == null || model == null || model.isEmpty()) {
+                return null;
+            }
+            return model + "|" + parsed.androidVersion + "|"
+                    + parsed.chromeFull;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static boolean clientHintsVerified207(WebView webView) {
+        String expected = clientHintsFingerprint207();
+        if (expected == null || webView == null) {
+            return false;
+        }
+        synchronized (sClientHintsVerified) {
+            return expected.equals(sClientHintsVerified.get(webView));
+        }
+    }
+
+    private static void markClientHintsUnverified207(
+            WebView webView, String reason) {
+        if (webView != null) {
+            synchronized (sClientHintsVerified) {
+                sClientHintsVerified.remove(webView);
+            }
+        }
+        try {
+            HookHealth.recordFailed("fake.WebView.uaGuard",
+                    new IllegalStateException(
+                            "Patch207Fix7 ClientHints unverified: "
+                                    + reason));
+            HookAudit.recordPine("Patch207Fix7.ClientHints",
+                    "ERROR", reason);
+        } catch (Throwable ignored) {
+        }
+        Slog.e(TAG, "Patch207Fix7 ClientHints unverified, "
+                + "navigation will be blocked: " + reason);
+    }
+
     // Patch 100 (F1/F3): install-once guard for the
     // forgetServiceDispatcher hook, and the cached reflective handle
     // on LoadedApk.mServices (null when the field is missing on this
@@ -873,8 +925,36 @@ public final class WebViewUserAgentHook {
                     public void beforeCall(Pine.CallFrame frame) {
                         Object self = frame.thisObject;
                         if (self instanceof WebView) {
-                            ensureFakeUserAgentOrBlock(
-                                    (WebView) self, name);
+                            WebView view = (WebView) self;
+                            ensureFakeUserAgentOrBlock(view, name);
+                            // Patch207Fix7: Client Hints must be
+                            // round-trip verified for the CURRENT
+                            // profile before any navigation. One
+                            // re-apply attempt (profile may have
+                            // loaded since construction); still
+                            // unverified = stopLoading + skip this
+                            // load call (setResult in beforeCall
+                            // prevents the original void method).
+                            // The guest/host process is NOT killed
+                            // for a hints failure.
+                            // ensureFakeUserAgentOrBlock above
+                            // already made the one re-apply attempt.
+                            if (!clientHintsVerified207(view)) {
+                                try {
+                                    view.stopLoading();
+                                } catch (Throwable ignored) {
+                                }
+                                HookAudit.recordPine(
+                                        "Patch207Fix7.ClientHints",
+                                        "ERROR", name
+                                                + " blocked: hints "
+                                                + "unverified, "
+                                                + "stopLoading");
+                                Slog.e(TAG, "Patch207Fix7 blocked "
+                                        + name + ": Client Hints "
+                                        + "unverified");
+                                frame.setResult(null);
+                            }
                         } else {
                             blockClone(name + ": WebView instance "
                                     + "unavailable for UA check");
@@ -928,6 +1008,24 @@ public final class WebViewUserAgentHook {
             blockClone(where + ": UA check failed: "
                     + e.getClass().getSimpleName());
         }
+        // Patch207Fix7: link-click / shouldOverrideUrlLoading
+        // navigation does not pass loadUrl, so stop any load
+        // whose Client Hints are unverified here too. No kill,
+        // no throw into the WebViewClient callback.
+        try {
+            boolean watcher = "uaWatcher".equals(where);
+            if (!watcher && !clientHintsVerified207(webView)) {
+                applyFakeUserAgentMetadata(webView);
+            }
+            if (!clientHintsVerified207(webView)
+                    && (!watcher || webView.getProgress() < 100)) {
+                webView.stopLoading();
+                HookAudit.recordPine("Patch207Fix7.ClientHints",
+                        "ERROR", where + ": hints unverified, "
+                                + "stopLoading");
+            }
+        } catch (Throwable ignored) {
+        }
     }
 
     // Live WebViews under UA watch. Weak keys: a destroyed
@@ -969,6 +1067,10 @@ public final class WebViewUserAgentHook {
                         ensureFakeUserAgentOrBlock(view, "uaWatcher");
                     }
                 }
+                // Patch207Fix7: ensureFakeUserAgentOrBlock above
+                // already stopLoading()s unverified-hints views;
+                // the watcher cadence bounds a mid-page leak.
+
                 handler.postDelayed(this, 500);
             }
         }, 500);
@@ -1082,16 +1184,25 @@ public final class WebViewUserAgentHook {
         try {
             WebSettings settings = webView.getSettings();
             if (settings == null) {
+                // Patch207Fix7: unverified, navigation blocked.
+                markClientHintsUnverified207(webView,
+                        "WebSettings unavailable");
                 return;
             }
             ParsedUa parsed = parseFakeUserAgent(effectiveUserAgent());
             if (parsed == null) {
-                // Hand-typed custom UA override (or a broken profile
-                // value) that does not parse: UA-only, fail-open.
+                // Patch207Fix7: hand-typed custom UA that does
+                // not parse can no longer fail open UA-only;
+                // hints would carry the real model, so this
+                // view stays unverified and cannot navigate.
+                markClientHintsUnverified207(webView,
+                        "fake UA does not parse for Client Hints");
                 return;
             }
             String model = VirtualUserSettings.effectiveModel();
             if (model == null || model.isEmpty()) {
+                markClientHintsUnverified207(webView,
+                        "profile model empty");
                 return;
             }
 
@@ -1115,6 +1226,8 @@ public final class WebViewUserAgentHook {
 
             ClassLoader wvLoader = webView.getWebViewClassLoader();
             if (wvLoader == null) {
+                markClientHintsUnverified207(webView,
+                        "WebView classloader unavailable");
                 return;
             }
 
@@ -1126,6 +1239,8 @@ public final class WebViewUserAgentHook {
                     "createWebViewProviderFactory");
             Object factoryHandlerObj = createFactory.invoke(null);
             if (!(factoryHandlerObj instanceof InvocationHandler)) {
+                markClientHintsUnverified207(webView,
+                        "provider factory unavailable");
                 return;
             }
             InvocationHandler factoryHandler = (InvocationHandler) factoryHandlerObj;
@@ -1138,6 +1253,8 @@ public final class WebViewUserAgentHook {
             Method getFeatures = factoryIface.getMethod("getSupportedFeatures");
             Object featuresObj = factoryHandler.invoke(null, getFeatures, null);
             if (!(featuresObj instanceof String[])) {
+                markClientHintsUnverified207(webView,
+                        "supported-features unreadable");
                 return;
             }
             boolean supported = false;
@@ -1148,6 +1265,8 @@ public final class WebViewUserAgentHook {
                 }
             }
             if (!supported) {
+                markClientHintsUnverified207(webView,
+                        "USER_AGENT_METADATA not supported");
                 return;
             }
 
@@ -1155,6 +1274,8 @@ public final class WebViewUserAgentHook {
             Method getConverter = factoryIface.getMethod("getWebkitToCompatConverter");
             Object converterHandlerObj = factoryHandler.invoke(null, getConverter, null);
             if (!(converterHandlerObj instanceof InvocationHandler)) {
+                markClientHintsUnverified207(webView,
+                        "webkit-to-compat converter unavailable");
                 return;
             }
             InvocationHandler converterHandler = (InvocationHandler) converterHandlerObj;
@@ -1167,6 +1288,8 @@ public final class WebViewUserAgentHook {
             Object settingsHandlerObj = converterHandler.invoke(
                     null, convertSettings, new Object[]{settings});
             if (!(settingsHandlerObj instanceof InvocationHandler)) {
+                markClientHintsUnverified207(webView,
+                        "settings handler unavailable");
                 return;
             }
             InvocationHandler settingsHandler = (InvocationHandler) settingsHandlerObj;
@@ -1234,8 +1357,13 @@ public final class WebViewUserAgentHook {
                 settingsHandler.invoke(null, setMetadata, new Object[]{metadata});
             }
 
-            // 5. Round-trip: read back what was actually set and
-            // record THAT at call time (Patch 25 lesson).
+            // 5. Patch207Fix7 strict round-trip: verified only
+            // when MODEL / PLATFORM_VERSION / FULL_VERSION read
+            // back exactly as set for the current profile. Any
+            // unreadable or mismatched read-back leaves this
+            // view unverified (navigation blocked), and must
+            // NOT recordOk / clear a stale FAILED.
+            boolean verified207 = false;
             String auditValue = model + " / Android " + parsed.androidVersion
                     + " / Chrome " + parsed.chromeMajor;
             try {
@@ -1246,23 +1374,54 @@ public final class WebViewUserAgentHook {
                     Object rtModel = roundTripMap.get("MODEL");
                     Object rtPlatform = roundTripMap.get("PLATFORM_VERSION");
                     Object rtFull = roundTripMap.get("FULL_VERSION");
-                    if (rtModel != null && rtPlatform != null && rtFull != null) {
-                        String rtFullStr = String.valueOf(rtFull);
-                        String rtMajor = rtFullStr.contains(".")
-                                ? rtFullStr.substring(0, rtFullStr.indexOf('.'))
-                                : rtFullStr;
-                        auditValue = String.valueOf(rtModel) + " / Android "
-                                + String.valueOf(rtPlatform) + " / Chrome " + rtMajor;
+                    String rtPlatformStr = rtPlatform == null
+                            ? null : String.valueOf(rtPlatform);
+                    verified207 = model.equals(rtModel)
+                            && rtPlatformStr != null
+                            && (parsed.androidVersion.equals(
+                                        rtPlatformStr)
+                                    || rtPlatformStr.startsWith(
+                                            parsed.androidVersion
+                                                    + "."))
+                            && parsed.chromeFull.equals(
+                                    rtFull == null ? null
+                                            : String.valueOf(rtFull));
+                    if (verified207) {
+                        auditValue = String.valueOf(rtModel)
+                                + " / Android "
+                                + String.valueOf(rtPlatform)
+                                + " / Chrome " + parsed.chromeMajor;
                     }
                 }
             } catch (Throwable e) {
                 Slog.d(TAG, "UserAgentMetadata round-trip read failed", e);
             }
+            if (!verified207) {
+                markClientHintsUnverified207(webView,
+                        "round-trip mismatch/unreadable for "
+                                + auditValue);
+                return;
+            }
+            synchronized (sClientHintsVerified) {
+                sClientHintsVerified.put(webView,
+                        model + "|" + parsed.androidVersion + "|"
+                                + parsed.chromeFull);
+            }
             HookAudit.recordPine("WebView.UserAgentMetadata", "PROFILE", auditValue);
+            HookAudit.recordPine("Patch207Fix7.ClientHints",
+                    "PROFILE", "verified " + auditValue);
+            // Patch206: success clears stale FAILED poison.
+            HookHealth.recordOk("fake.WebView.uaGuard",
+                    "Patch207Fix7 metadata verified");
         } catch (Throwable e) {
-            // Fail-open: only the metadata is not set. WebView
-            // construction must never break because of Client Hints.
+            // Patch202Fix7: Client Hints failure is no longer
+            // silent fail-open; record FAILED (gate-critical)
+            // so real model hints cannot ride unnoticed.
             Slog.e(TAG, "apply fake UserAgentMetadata failed", e);
+            HookAudit.recordPine("Patch202Fix7.ClientHints",
+                    "ERROR", String.valueOf(e));
+            markClientHintsUnverified207(webView,
+                    "apply failed: " + e);
         }
     }
 

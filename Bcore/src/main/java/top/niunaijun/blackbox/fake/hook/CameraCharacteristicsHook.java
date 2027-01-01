@@ -1,5 +1,6 @@
 package top.niunaijun.blackbox.fake.hook;
 
+import android.graphics.Rect;
 import android.hardware.Camera;
 import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.CameraManager;
@@ -145,6 +146,13 @@ public final class CameraCharacteristicsHook {
         hookCamera1GetParameters();
         hookCamera1ParametersGetters();
         hookOpenCameraMarker194();
+        hookCharacteristicsGetKeys207();
+        // Patch207Fix16: per-unit calibration keys answer
+        // null (absent shape) and leave getKeys(); active
+        // array answers the profile pixel array. Other
+        // identity keys already profile (see fakeValueForKey).
+        Patch126Marker.mark("Patch207Fix16.CameraCalibration",
+                "EMPTY", "calibration keys absent");
     }
 
     // Patch194: marker only, no behavior change. Log __25
@@ -447,6 +455,21 @@ public final class CameraCharacteristicsHook {
                         if (!(target instanceof CameraCharacteristics)) {
                             return;
                         }
+                        // Patch207Fix16: calibration keys are
+                        // per-unit factory values; null is the
+                        // documented absent answer and applies
+                        // even for an unknown-facing object or
+                        // an unknown profile model.
+                        String keyName207 =
+                                ((CameraCharacteristics.Key<?>)
+                                        args[0]).getName();
+                        if (isCalibrationKey207(keyName207)) {
+                            callFrame.setResult(null);
+                            Patch126Marker.mark(
+                                    "Patch207Fix16.CameraCalibration",
+                                    "EMPTY", keyName207);
+                            return;
+                        }
                         Integer facing;
                         synchronized (sFacingByCharacteristics) {
                             facing = sFacingByCharacteristics.get(target);
@@ -486,6 +509,63 @@ public final class CameraCharacteristicsHook {
         }
     }
 
+    // Patch207Fix16: per-unit calibration metadata tags.
+    private static boolean isCalibrationKey207(String name) {
+        return "android.lens.intrinsicCalibration".equals(name)
+                || "android.lens.radialDistortion".equals(name)
+                || "android.lens.distortion".equals(name)
+                || "android.lens.poseTranslation".equals(name)
+                || "android.lens.poseRotation".equals(name)
+                || "android.lens.poseReference".equals(name);
+    }
+
+    // Patch207Fix16: getKeys() must not list calibration
+    // keys that get() answers null for.
+    private static void hookCharacteristicsGetKeys207() {
+        try {
+            Method method = CameraCharacteristics.class
+                    .getMethod("getKeys");
+            Pine.hook(method, new MethodHook() {
+                @Override
+                public void afterCall(Pine.CallFrame callFrame) {
+                    try {
+                        Object result = callFrame.getResult();
+                        if (!(result instanceof List)) {
+                            return;
+                        }
+                        List<Object> filtered =
+                                new ArrayList<Object>();
+                        int removed = 0;
+                        for (Object item : (List<?>) result) {
+                            if (item instanceof
+                                    CameraCharacteristics.Key
+                                    && isCalibrationKey207(
+                                            ((CameraCharacteristics
+                                                    .Key<?>) item)
+                                                    .getName())) {
+                                removed++;
+                                continue;
+                            }
+                            filtered.add(item);
+                        }
+                        if (removed > 0) {
+                            callFrame.setResult(filtered);
+                            Patch126Marker.mark(
+                                    "Patch207Fix16.CameraCalibration",
+                                    "EMPTY",
+                                    "getKeys removed=" + removed);
+                        }
+                    } catch (Throwable ignored) {
+                        // Fail-open: real key list stands; get()
+                        // still answers calibration null.
+                    }
+                }
+            });
+        } catch (Throwable e) {
+            Slog.e(TAG, "hook CameraCharacteristics.getKeys failed", e);
+        }
+    }
+
     /**
      * The fake value for one characteristics key name, or null
      * when the key is not faked (pass-through real). Key names are
@@ -507,6 +587,14 @@ public final class CameraCharacteristicsHook {
         }
         if ("android.sensor.info.pixelArraySize".equals(name)) {
             return new Size(spec.pixelW, spec.pixelH);
+        }
+        // Patch207Fix16: active array sizes named the real
+        // sensor resolution while pixelArraySize served the
+        // profile; both now agree with the profile array.
+        if ("android.sensor.info.activeArraySize".equals(name)
+                || "android.sensor.info.preCorrectionActiveArraySize"
+                        .equals(name)) {
+            return new Rect(0, 0, spec.pixelW, spec.pixelH);
         }
         if ("android.sensor.info.sensitivityRange".equals(name)) {
             // DERIVED generic range (no spec sheet publishes ISO

@@ -649,7 +649,7 @@ public final class Patch110IdentityHook {
                     "com.google.android.gms.appset.AppSetIdInfo",
                     false, loader);
             Method getClient = appSetClass.getMethod("getClient", Context.class);
-            Pine.hook(getClient, new MethodHook() {
+            MethodHook appSetHook207 = new MethodHook() {
                 @Override
                 public void beforeCall(Pine.CallFrame callFrame) {
                     try {
@@ -690,12 +690,32 @@ public final class Patch110IdentityHook {
                         callFrame.setResult(client);
                         HookAudit.recordPine("Pine.AppSet.getClient",
                                 "PROFILE", "appset id served (scope=app)");
+                        Patch126Marker.mark("Patch207Fix16.AppSet",
+                                "PROFILE", "client served");
                     } catch (Throwable e) {
-                        // Fail-open: original getClient runs.
+                        // Patch207Fix16: fail closed. The old
+                        // fail-open let the original getClient
+                        // run and hand out the real AppSet ID.
+                        // Null is the broken-path answer; this
+                        // path only runs when proxy creation
+                        // already failed.
                         Slog.e(TAG, "AppSet hook call failed", e);
+                        callFrame.setResult(null);
+                        Patch126Marker.mark("Patch207Fix16.AppSet",
+                                "EMPTY", "proxy failed, null client");
                     }
                 }
-            });
+            };
+            Pine.hook(getClient, appSetHook207);
+            // Patch207Fix16: getClient(Activity) overload was
+            // unhooked and returned the real client/ID.
+            try {
+                Method getClientActivity = appSetClass.getMethod(
+                        "getClient", android.app.Activity.class);
+                Pine.hook(getClientActivity, appSetHook207);
+            } catch (NoSuchMethodException ignored) {
+                // Overload absent in this GMS version.
+            }
             HookHealth.recordOk("fake.AppSetIdHook",
                     "Pine hook installed on AppSet.getClient "
                             + "(per-profile UUID, scope=app, GMS never called)");

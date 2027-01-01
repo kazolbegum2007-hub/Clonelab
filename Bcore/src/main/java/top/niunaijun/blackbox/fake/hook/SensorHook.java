@@ -212,34 +212,40 @@ public final class SensorHook {
                         List<Sensor> real = (List<Sensor>) callFrame.getResult();
                         List<Sensor> fake = fakeSensorList(type, real);
                         if (fake == null) {
-                            // Unknown model: pass the real list through.
-                            HookAudit.recordPine(
-                                    "Pine.SensorManager.getSensorList",
-                                    "REAL",
-                                    "no sensor row for model "
+                            // Patch207Fix11: unknown model answers
+                            // empty, never the real roster (the
+                            // profile phone's sensors are unknown,
+                            // so absent is the only honest shape).
+                            callFrame.setResult(
+                                    new ArrayList<Sensor>());
+                            Patch126Marker.mark(
+                                    "Patch207Fix11.SensorUnknown",
+                                    "EMPTY",
+                                    "getSensorList no row model="
                                             + VirtualUserSettings
-                                            .effectiveModel());
+                                                    .effectiveModel());
                             return;
                         }
                         callFrame.setResult(fake);
-                        if (sFallbackTypes.isEmpty()) {
-                            HookAudit.recordPine(
-                                    "Pine.SensorManager.getSensorList",
-                                    "PROFILE",
-                                    sensorListPreview(type, fake.size()));
-                        } else {
-                            HookAudit.recordPine(
-                                    "Pine.SensorManager.getSensorList",
-                                    "REAL",
-                                    "filtered real fallback for types "
-                                            + sFallbackTypes
-                                            + " (fabrication failed), "
-                                            + sensorListPreview(type,
-                                                    fake.size()));
-                        }
+                        HookAudit.recordPine(
+                                "Pine.SensorManager.getSensorList",
+                                "PROFILE",
+                                sensorListPreview(type, fake.size())
+                                        + (sFallbackTypes.isEmpty()
+                                                ? ""
+                                                : " absent-failed-types="
+                                                        + sFallbackTypes));
                     } catch (Throwable ignored) {
-                        // A failed fake must never break the read:
-                        // the caller then keeps the real list.
+                        // Patch207Fix11: failure answers empty,
+                        // never the real list.
+                        try {
+                            callFrame.setResult(
+                                    new ArrayList<Sensor>());
+                            Patch126Marker.mark(
+                                    "Patch207Fix11.SensorFail",
+                                    "EMPTY", "getSensorList");
+                        } catch (Throwable ignoredAgain) {
+                        }
                     }
                 }
             });
@@ -284,38 +290,23 @@ public final class SensorHook {
                                 && callFrame.args[0] instanceof Integer
                                 ? ((Integer) callFrame.args[0]).intValue()
                                 : Sensor.TYPE_ALL;
-                        @SuppressWarnings("unchecked")
-                        List<Sensor> real = (List<Sensor>) callFrame.getResult();
-                        List<Sensor> fake = fakeSensorList(type, real);
-                        if (fake == null) {
-                            // Unknown model: pass the real list through.
-                            HookAudit.recordPine(
-                                    "Pine.SensorManager.getDynamicSensorList",
-                                    "REAL",
-                                    "no sensor row for model "
-                                            + VirtualUserSettings
-                                            .effectiveModel());
-                            return;
-                        }
-                        callFrame.setResult(fake);
-                        if (sFallbackTypes.isEmpty()) {
-                            HookAudit.recordPine(
-                                    "Pine.SensorManager.getDynamicSensorList",
-                                    "PROFILE",
-                                    sensorListPreview(type, fake.size()));
-                        } else {
-                            HookAudit.recordPine(
-                                    "Pine.SensorManager.getDynamicSensorList",
-                                    "REAL",
-                                    "filtered real fallback for types "
-                                            + sFallbackTypes
-                                            + " (fabrication failed), "
-                                            + sensorListPreview(type,
-                                                    fake.size()));
-                        }
+                        // Patch207Fix11: no roster sensor is
+                        // dynamic (fabricated mIsDynamicSensor
+                        // is false), so the dynamic list is
+                        // empty for every model, known or not.
+                        // The old code returned the full static
+                        // roster here (and the real list for an
+                        // unknown model).
+                        callFrame.setResult(new ArrayList<Sensor>());
+                        Patch126Marker.mark(
+                                "Patch207Fix11.SensorDynamic",
+                                "EMPTY", "type=" + type);
                     } catch (Throwable ignored) {
-                        // A failed fake must never break the read:
-                        // the caller then keeps the real list.
+                        try {
+                            callFrame.setResult(
+                                    new ArrayList<Sensor>());
+                        } catch (Throwable ignoredAgain) {
+                        }
                     }
                 }
             });
@@ -384,9 +375,11 @@ public final class SensorHook {
             VirtualUserSettings.SensorSpec spec =
                     VirtualUserSettings.sensorSpecForModel(model, type);
             if (VirtualUserSettings.sensorSpecsForModel(model) == null) {
-                // Unknown model: pass the real sensor through.
-                HookAudit.recordPine(api, "REAL",
-                        "no sensor row for model " + model);
+                // Patch207Fix11: unknown model -> null (absent
+                // shape), never the real sensor.
+                callFrame.setResult(null);
+                Patch126Marker.mark("Patch207Fix11.SensorUnknown",
+                        "EMPTY", api + " no row model=" + model);
                 return;
             }
             if (spec == null) {
@@ -403,16 +396,8 @@ public final class SensorHook {
             Sensor fake = ensureFakeSensor(spec, real);
             if (fake != null) {
                 callFrame.setResult(fake);
-                if (sFallbackTypes.contains(Integer.valueOf(type))) {
-                    HookAudit.recordPine(api, "REAL",
-                            "filtered real fallback for "
-                                    + VirtualUserSettings
-                                    .sensorTypeShortName(type)
-                                    + " (fabrication failed)");
-                } else {
-                    HookAudit.recordPine(api, "PROFILE",
-                            spec.name + " (" + model + ")");
-                }
+                HookAudit.recordPine(api, "PROFILE",
+                        spec.name + " (" + model + ")");
             } else {
                 // Fabrication failed and no real sensor either:
                 // null is the honest answer for missing hardware.
@@ -424,7 +409,13 @@ public final class SensorHook {
                                 + " -> null");
             }
         } catch (Throwable ignored) {
-            // A failed fake must never break the read.
+            // Patch207Fix11: failure -> null, never real.
+            try {
+                callFrame.setResult(null);
+                Patch126Marker.mark("Patch207Fix11.SensorFail",
+                        "EMPTY", "getDefaultSensor");
+            } catch (Throwable ignoredAgain) {
+            }
         }
     }
 
@@ -541,12 +532,13 @@ public final class SensorHook {
             }
             return fabricated;
         }
-        // Fabrication failed: fall back to the real sensor.
-        if (real != null) {
-            sFakeByType.put(key, real);
-            sFallbackTypes.add(key);
-            return real;
-        }
+        // Patch203Fix11: fabrication failure -> absent,
+        // never the real sensor. Patch207Fix11: same for a
+        // partially fabricated sensor (identity read-back
+        // mismatch in fabricateSensor).
+        sFallbackTypes.add(key);
+        Patch126Marker.mark("Patch207Fix11.SensorAbsent", "EMPTY",
+                "fabrication failed type=" + spec.type);
         return null;
     }
 
@@ -619,6 +611,20 @@ public final class SensorHook {
             setBooleanField(sensor, "mIsAdditionalInfoSupported", false);
             setIntField(sensor, "mId", spec.type);
             setIntField(sensor, "mVersion", spec.version);
+            // Patch207Fix11: identity fields must read back
+            // through the public getters. A sensor whose
+            // type/name/vendor writes silently failed is a
+            // half-default object (type 0, null name) that
+            // contradicts the roster; absent is honest.
+            if (sensor.getType() != spec.type
+                    || !spec.name.equals(sensor.getName())
+                    || !spec.vendor.equals(sensor.getVendor())) {
+                Patch126Marker.mark(
+                        "Patch207Fix11.SensorAbsent", "EMPTY",
+                        "identity read-back mismatch type="
+                                + spec.type);
+                return null;
+            }
             return sensor;
         } catch (Throwable ignored) {
             return null;
@@ -875,9 +881,26 @@ public final class SensorHook {
             // A real sensor the app got another way (e.g. from an
             // earlier SensorEvent): wrap the listener when the type
             // is in this model's roster, so the values still match
-            // the profile; otherwise pass through untouched.
-            if (VirtualUserSettings.sensorSpecForModel(model, type)
-                    != null) {
+            // the profile. Patch207Fix11: the wrapper also needs
+            // the fabricated sensor for event/accuracy identity;
+            // if it cannot be fabricated, registration fails
+            // (absent shape) instead of delivering the real
+            // sensor object. A type outside the roster (or an
+            // unknown model) likewise returns false instead of
+            // registering the real sensor with real values --
+            // inventory already answered absent for it.
+            VirtualUserSettings.SensorSpec spec207 =
+                    VirtualUserSettings.sensorSpecForModel(model, type);
+            if (spec207 != null) {
+                Sensor fabricated207 = ensureFakeSensor(spec207, sensor);
+                if (fabricated207 == null) {
+                    callFrame.setResult(Boolean.FALSE);
+                    sRegisterNote.set("fabrication-failed");
+                    Patch126Marker.mark(
+                            "Patch207Fix11.SensorAbsent", "EMPTY",
+                            "register type=" + type);
+                    return;
+                }
                 SensorEventListener wrapper = getOrCreateWrapper(
                         original, sensor, sensor, type);
                 args[0] = wrapper;
@@ -885,19 +908,33 @@ public final class SensorHook {
                 HookAudit.recordPine(
                         "Pine.SensorManager.registerListener",
                         "PROFILE",
-                        typeName + " (" + model + ") — real sensor "
+                        typeName + " (" + model + ") real sensor "
                                 + "object, values rewritten");
                 return;
             }
-            sRegisterNote.set("passthrough:" + typeName);
-            HookAudit.recordPine(
-                    "Pine.SensorManager.registerListener",
-                    "REAL",
-                    typeName + " not in " + model + " roster "
-                            + "— pass-through");
+            callFrame.setResult(Boolean.FALSE);
+            sRegisterNote.set("absent:" + typeName);
+            Patch126Marker.mark("Patch207Fix11.SensorUnknown",
+                    "EMPTY", "register " + typeName
+                            + " not in roster model=" + model);
         } catch (Throwable ignored) {
-            // Pass-through on any failure: never break registration.
+            // Patch207Fix11: a routing failure on a well-formed
+            // register call fails closed (false = no events,
+            // the absent-hardware answer), never a real
+            // registration with real values.
             sRegisterNote.remove();
+            try {
+                Object[] args207 = callFrame.args;
+                if (args207 != null && args207.length >= 2
+                        && args207[0] instanceof SensorEventListener
+                        && args207[1] instanceof Sensor) {
+                    callFrame.setResult(Boolean.FALSE);
+                    Patch126Marker.mark(
+                            "Patch207Fix11.SensorFail", "EMPTY",
+                            "registerListener");
+                }
+            } catch (Throwable ignoredAgain) {
+            }
         }
     }
 
@@ -940,10 +977,18 @@ public final class SensorHook {
             if (wrapper == null) {
                 // The fabricated sensor to show in events: the one
                 // the app registered, when it came from this hook.
-                Sensor fabricated = isHandedOutSensor(appSensor)
-                        && !sFallbackTypes.contains(
-                                Integer.valueOf(type))
-                        ? appSensor : null;
+                // Patch207Fix11: a real sensor object registered
+                // directly still shows the cached fabricated
+                // sensor of its type in events/accuracy.
+                Sensor fabricated;
+                if (isHandedOutSensor(appSensor)) {
+                    fabricated = appSensor;
+                } else {
+                    synchronized (SensorHook.class) {
+                        fabricated = sFakeByType.get(
+                                Integer.valueOf(type));
+                    }
+                }
                 wrapper = new RewritingListener(original, fabricated,
                         type);
                 bySensor.put(appSensor, wrapper);
@@ -1152,8 +1197,13 @@ public final class SensorHook {
                     }
                 }
             } catch (Throwable ignored) {
-                // A failed rewrite must never drop the event:
-                // the original still gets it (with real values).
+                // Patch207Fix11: a failed rewrite drops this
+                // event instead of forwarding real values.
+                // (A null replacement above is the deliberate
+                // step-counter pass-through, not a failure.)
+                Patch126Marker.mark("Patch207Fix11.SensorFail",
+                        "EMPTY", "event dropped type=" + mType);
+                return;
             }
             try {
                 mOriginal.onSensorChanged(event);
@@ -1164,9 +1214,13 @@ public final class SensorHook {
 
         @Override
         public void onAccuracyChanged(Sensor sensor, int accuracy) {
-            Sensor forward = mFabricated != null ? mFabricated : sensor;
+            // Patch207Fix11: never forward the real sensor
+            // object; no fabricated sensor, no callback.
+            if (mFabricated == null) {
+                return;
+            }
             try {
-                mOriginal.onAccuracyChanged(forward, accuracy);
+                mOriginal.onAccuracyChanged(mFabricated, accuracy);
             } catch (Throwable ignored) {
                 // See onSensorChanged.
             }

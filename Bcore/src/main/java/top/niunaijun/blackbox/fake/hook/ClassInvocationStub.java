@@ -494,6 +494,21 @@ public abstract class ClassInvocationStub implements InvocationHandler, IInjectH
                     if (!"java.lang.Object".equals(declaringName)
                             && !"android.os.IInterface".equals(declaringName)
                             && !"android.os.IBinder".equals(declaringName)) {
+                        // Patch207Fix15: queryMotorInfo is
+                        // vibrator-motor hardware identity; it
+                        // answers empty even if a future edit
+                        // re-adds it to the delegate lists
+                        // (Patch203 removed the delegate, this
+                        // pins the empty answer).
+                        if ("queryMotorInfo".equals(method.getName())) {
+                            Patch132Marker.mark(
+                                    "Patch207Fix15.DelegateEmpty",
+                                    "EMPTY",
+                                    getClass().getSimpleName()
+                                            + ".queryMotorInfo");
+                            answerReceivers(args);
+                            return emptyValue(method.getReturnType());
+                        }
                         if (isGetterLike(method.getName())
                                 && !isFunctionalGetter(getClass().getSimpleName(), method.getName())
                                 && !isProfileBrandMethod(method.getName())) {
@@ -543,6 +558,33 @@ public abstract class ClassInvocationStub implements InvocationHandler, IInjectH
                         }
                         Patch132Marker.mark("Patch136UnknownMethod", "REAL",
                                 declaringName + "." + method.getName());
+                        // Patch207Fix15: every delegate pass
+                        // carries a distinct marker naming the
+                        // proxy, method and delegate kind, so
+                        // a diagnostics log proves exactly
+                        // which real answers still delegate.
+                        // Remaining delegates are functional /
+                        // lifecycle / profile-brand only; the
+                        // identity-shaped queryMotorInfo is
+                        // emptied above, and
+                        // getActivityClientController stays a
+                        // delegate (Patch204 launch plumbing).
+                        String delegateKind207 =
+                                isFunctionalGetter(
+                                        getClass().getSimpleName(),
+                                        method.getName())
+                                        ? "functional"
+                                        : isLifecycleDelegate(
+                                                getClass()
+                                                        .getSimpleName(),
+                                                method.getName())
+                                                ? "lifecycle"
+                                                : "brand-or-lifecycle-proxy";
+                        Patch132Marker.mark(
+                                "Patch207Fix15.Delegate", "REAL",
+                                getClass().getSimpleName() + "."
+                                        + method.getName() + " "
+                                        + delegateKind207);
                     }
                 }
                 try {
@@ -886,12 +928,16 @@ public abstract class ClassInvocationStub implements InvocationHandler, IInjectH
                 {"IActivityManagerProxy", "getTaskForActivity"},
                 {"IActivityClientProxy", "getTaskForActivity"},
                 {"IActivityClientProxy", "getDisplayId"},
-                {"IVibratorServiceProxy", "queryMotorInfo"},
                 {"IAccessibilityManagerProxy", "getFocusColor"},
                 {"IAccessibilityManagerProxy",
                         "getFocusStrokeWidth"},
-                {"IActivityManagerProxy", "getActivityClientController"},
-                {"IActivityTaskManagerProxy", "getActivityClientController"},
+                // Patch204: audit BUG - removing this launch
+                // plumbing delegate returns null controller
+                // and risks activity-launch NPE. Restored.
+                {"IActivityManagerProxy",
+                        "getActivityClientController"},
+                {"IActivityTaskManagerProxy",
+                        "getActivityClientController"},
         };
         for (String[] e : functional) {
             FUNCTIONAL_DELEGATES.add(e[0] + "." + e[1]);
@@ -1021,10 +1067,38 @@ public abstract class ClassInvocationStub implements InvocationHandler, IInjectH
         if (name == null) {
             return null;
         }
-        String lower = name.toLowerCase(java.util.Locale.US);
+        // Patch202Fix4: token must be a whole camelCase
+        // segment (getVivoX, setKnoxY), not any substring
+        // (e.g. "pixel" inside an unrelated word). Brand
+        // delegate only for segment-shaped brand methods.
+        String[] segments202 = name
+                .replaceAll("([a-z0-9])([A-Z])", "$1 $2")
+                .replaceAll("([A-Z]+)([A-Z][a-z])", "$1 $2")
+                .toLowerCase(java.util.Locale.US)
+                .split("[^a-z0-9]+");
+        // Patch204: audit found OnePlus/ColorOS/OxygenOS
+        // split into two segments; also match consecutive
+        // segment concatenations.
+        java.util.List<String> joined204 =
+                new java.util.ArrayList<String>();
+        for (int i = 0; i < segments202.length; i++) {
+            joined204.add(segments202[i]);
+            if (i + 1 < segments202.length) {
+                joined204.add(segments202[i]
+                        + segments202[i + 1]);
+            }
+        }
         for (String[] e : BRAND_METHOD_TOKENS) {
-            if (lower.contains(e[0])) {
-                return e[1];
+            for (String segment202 : joined204) {
+                if (segment202.equals(e[0])
+                        && !name.toLowerCase(
+                                java.util.Locale.US)
+                                .contains("pixeldensity")) {
+                    Patch132Marker.mark(
+                            "Patch202Fix4.BrandMethod",
+                            "BY_DESIGN", name);
+                    return e[1];
+                }
             }
         }
         return null;

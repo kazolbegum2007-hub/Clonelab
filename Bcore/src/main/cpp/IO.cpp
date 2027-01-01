@@ -1121,12 +1121,60 @@ const char *IO::redirectPath(const char *__path) {
         // Patch188: fd/fdinfo/exe-open exemptions closed --
         // Patch187 markers (log __20) showed only /proc and
         // task exercised; fd, fdinfo, exe-open never opened.
+        // Patch203Fix8: narrow task exemption to match Java
+        // (dir, tid dir, tid/stat only; status/cmdline/
+        // environ/fd under task now sink).
+        auto taskOk203 = [](const std::string& c,
+                const std::string& prefix) {
+            if (c == prefix) return true;
+            if (c.rfind(prefix + "/", 0) != 0) return false;
+            std::string rest = c.substr(prefix.size() + 1);
+            size_t slash = rest.find('/');
+            std::string tid = slash == std::string::npos
+                    ? rest : rest.substr(0, slash);
+            if (tid.empty()) return false;
+            for (char ch : tid) if (ch < '0' || ch > '9')
+                return false;
+            return slash == std::string::npos
+                    || rest.substr(slash + 1) == "stat";
+        };
         bool ownFdExe = canonical == "/proc"
-                || canonical == "/proc/self/task"
-                || canonical.rfind("/proc/self/task/", 0) == 0
-                || canonical == "/proc/" + pidStr + "/task"
-                || canonical.rfind(
-                        "/proc/" + pidStr + "/task/", 0) == 0;
+                || taskOk203(canonical, "/proc/self/task")
+                || taskOk203(canonical,
+                        "/proc/" + pidStr + "/task");
+        // Patch207Fix8: narrow verified against Java
+        // isOwnProcFdExe -- task dir, task/<tid> and
+        // task/<tid>/stat (self or own pid, numeric tid)
+        // pass, so the Chromium renderer stat open is not
+        // broken; status/cmdline/environ/fd/maps-under-
+        // other-pid and stat/<extra> sink below. Marker
+        // only: separate sampled counters for allowed and
+        // blocked (the single Patch203 counter could be
+        // exhausted by allowed opens, hiding blocked
+        // evidence), allowed includes ownMaps and the
+        // scope-not-set pass-through, and the bare task
+        // dir is logged too. Counters are safe: this
+        // function holds g_relocateMutex throughout.
+        if (canonical.find("/task/") != std::string::npos
+                || (canonical.size() >= 5
+                        && canonical.compare(
+                                canonical.size() - 5, 5,
+                                "/task") == 0)) {
+            bool taskAllowed207 = !g_scopeSet || ownMaps
+                    || ownFdExe;
+            static int fix8Allowed207 = 0;
+            static int fix8Blocked207 = 0;
+            int &fix8Count207 = taskAllowed207
+                    ? fix8Allowed207 : fix8Blocked207;
+            if (fix8Count207 < 3) {
+                fix8Count207++;
+                ALOGE("Patch207Fix8.TaskPath %s allowed=%d"
+                        " scope=%d",
+                        canonical.c_str(),
+                        taskAllowed207 ? 1 : 0,
+                        g_scopeSet ? 1 : 0);
+            }
+        }
         // Patch186: sampled marker proving which exemptions
         // are actually exercised (first 3 opens per process),
         // so unneeded ones can be closed with evidence.

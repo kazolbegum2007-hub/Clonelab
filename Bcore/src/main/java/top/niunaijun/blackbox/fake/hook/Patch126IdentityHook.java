@@ -151,7 +151,15 @@ public final class Patch126IdentityHook {
     private static void hookAfter(Class<?> clazz, final String group,
             final String name, Class<?>[] params, final AfterBody body) {
         try {
-            Method method = clazz.getMethod(name, params);
+            Method method;
+            try {
+                method = clazz.getMethod(name, params);
+            } catch (NoSuchMethodException notPublic) {
+                // Patch207Fix10: hidden overloads (e.g. carrier
+                // config variants) are declared, not public.
+                method = clazz.getDeclaredMethod(name, params);
+                method.setAccessible(true);
+            }
             if (Modifier.isFinal(method.getModifiers())
                     || Modifier.isAbstract(method.getModifiers())) {
                 Patch126Marker.mark(group + ".skipped", "REAL",
@@ -481,6 +489,105 @@ public final class Patch126IdentityHook {
                             frame.setResult(value);
                             Patch126Marker.mark("Timezone.served",
                                     "PROFILE", "ULocale " + tag);
+                            return true;
+                        }
+                    });
+        }
+        // Patch207Fix10: Java defaults beside ZoneId/ICU.
+        // Profile value, else neutral UTC / en-US -- never
+        // the host zone/locale (same rule as Patch163 above).
+        Class<?> timeZone = classOrNull("java.util.TimeZone");
+        if (timeZone != null) {
+            hook(timeZone, "Timezone", "getDefault", new Class<?>[0],
+                    new Body() {
+                        @Override
+                        public boolean before(Pine.CallFrame frame) {
+                            String zone = Patch126Profile.timezoneId();
+                            if (zone == null || zone.isEmpty()) {
+                                zone = "UTC";
+                            }
+                            java.util.TimeZone value =
+                                    java.util.TimeZone
+                                            .getTimeZone(zone);
+                            if (value == null
+                                    || !zone.equals(value.getID())) {
+                                value = java.util.TimeZone
+                                        .getTimeZone("UTC");
+                                zone = "UTC";
+                            }
+                            frame.setResult(value);
+                            Patch126Marker.mark(
+                                    "Patch207Fix10.TzLocale",
+                                    "PROFILE", "TimeZone " + zone);
+                            return true;
+                        }
+                    });
+        }
+        Class<?> locale = classOrNull("java.util.Locale");
+        if (locale != null) {
+            Body localeBody = new Body() {
+                @Override
+                public boolean before(Pine.CallFrame frame) {
+                    String tag = Patch126Profile.localeTag();
+                    if (tag == null || tag.isEmpty()) {
+                        tag = "en-US";
+                    }
+                    java.util.Locale value =
+                            java.util.Locale.forLanguageTag(tag);
+                    if (value == null
+                            || value.getLanguage() == null
+                            || value.getLanguage().isEmpty()
+                            || "und".equals(value.getLanguage())) {
+                        value = java.util.Locale.US;
+                        tag = "en-US";
+                    }
+                    frame.setResult(value);
+                    Patch126Marker.mark("Patch207Fix10.TzLocale",
+                            "PROFILE", "Locale " + tag);
+                    return true;
+                }
+            };
+            hook(locale, "Timezone", "getDefault", new Class<?>[0],
+                    localeBody);
+            try {
+                Class<?> category = Class.forName(
+                        "java.util.Locale$Category");
+                hook(locale, "Timezone", "getDefault",
+                        new Class<?>[]{category}, localeBody);
+            } catch (Throwable ignored) {
+            }
+        }
+        Class<?> localeList = classOrNull("android.os.LocaleList");
+        if (localeList != null) {
+            hook(localeList, "Timezone", "getDefault",
+                    new Class<?>[0], new Body() {
+                        @Override
+                        public boolean before(Pine.CallFrame frame)
+                                throws Throwable {
+                            String tag =
+                                    Patch126Profile.localeTag();
+                            if (tag == null || tag.isEmpty()) {
+                                tag = "en-US";
+                            }
+                            java.util.Locale value = java.util.Locale
+                                    .forLanguageTag(tag);
+                            if (value == null
+                                    || "und".equals(
+                                            value.getLanguage())) {
+                                value = java.util.Locale.US;
+                                tag = "en-US";
+                            }
+                            Object list = Class.forName(
+                                    "android.os.LocaleList")
+                                    .getConstructor(
+                                            java.util.Locale[].class)
+                                    .newInstance((Object)
+                                            new java.util.Locale[]{
+                                                    value});
+                            frame.setResult(list);
+                            Patch126Marker.mark(
+                                    "Patch207Fix10.TzLocale",
+                                    "PROFILE", "LocaleList " + tag);
                             return true;
                         }
                     });
@@ -1323,9 +1430,11 @@ public final class Patch126IdentityHook {
                 new Body() {
                     @Override
                     public boolean before(Pine.CallFrame frame) {
-                        if (!loaded()) {
-                            return false;
-                        }
+                        // Patch207Fix12: pre-profile toString
+                        // used to pass through to the real
+                        // string, which embeds extraInfo
+                        // (SSID/APN). The neutral summary is
+                        // served in both windows now.
                         frame.setResult("NetworkInfo: type="
                                 + safeCall(frame.thisObject, "getType")
                                 + " state=" + safeCall(
@@ -1333,7 +1442,8 @@ public final class Patch126IdentityHook {
                                 + " available=" + safeCall(
                                         frame.thisObject,
                                         "isAvailable"));
-                        Patch126Marker.mark("NetInterface.served",
+                        Patch126Marker.mark(
+                                "Patch207Fix12.NetworkInfo",
                                 "FAKE", "NetworkInfo toString");
                         return true;
                     }
@@ -1397,60 +1507,280 @@ public final class Patch126IdentityHook {
             @Override
             public void after(Pine.CallFrame frame) {
                 Object result = frame.getResult();
-                if (!(result instanceof PersistableBundle)
-                        || !loaded()) {
+                boolean persistable =
+                        result instanceof PersistableBundle;
+                if (!persistable
+                        && !(result instanceof android.os.Bundle)) {
                     return;
                 }
-                PersistableBundle bundle = (PersistableBundle) result;
-                String alpha = VirtualUserSettings.operatorAlphaName();
-                String code = VirtualUserSettings.effectiveOperatorCode();
-                int changed = 0;
-                for (String key : new ArrayList<String>(
-                        bundle.keySet())) {
-                    if (key == null) {
-                        continue;
-                    }
-                    String lower = key.toLowerCase(
-                            java.util.Locale.US);
-                    Object value = bundle.get(key);
-                    if (!(value instanceof String)) {
-                        continue;
-                    }
-                    if (lower.contains("carrier_name")
-                            || lower.equals("spn")
-                            || lower.contains("operator_name")) {
-                        if (alpha != null) {
-                            bundle.putString(key, alpha);
-                            changed++;
-                        }
-                    } else if (lower.contains("gid")) {
-                        bundle.putString(key, "");
-                        changed++;
-                    } else if (lower.equals("mcc")
-                            || lower.endsWith("_mcc")
-                            || lower.contains("mcc_string")) {
-                        if (code != null && code.length() >= 3) {
-                            bundle.putString(key, code.substring(0, 3));
-                            changed++;
-                        }
-                    } else if (lower.equals("mnc")
-                            || lower.endsWith("_mnc")
-                            || lower.contains("mnc_string")) {
-                        if (code != null && code.length() > 3) {
-                            bundle.putString(key, code.substring(3));
-                            changed++;
-                        }
-                    }
+                // Patch203Fix10: profile not loaded -> empty
+                // bundle, never real carrier config.
+                if (!loaded()) {
+                    frame.setResult(persistable
+                            ? new PersistableBundle()
+                            : new android.os.Bundle());
+                    Patch126Marker.mark(
+                            "Patch207Fix10.CarrierConfig",
+                            "EMPTY", "profile not loaded");
+                    return;
                 }
+                int changed = scrubCarrierBundle207(result);
                 Patch126Marker.mark("CarrierConfig.served",
                         changed > 0 ? "PROFILE" : "BY_DESIGN",
                         "keys changed=" + changed);
+                Patch126Marker.mark("Patch207Fix10.CarrierConfig",
+                        changed > 0 ? "PROFILE" : "BY_DESIGN",
+                        "overload/non-string scrub changed="
+                                + changed);
             }
         };
-        hookAfter(manager, "CarrierConfig", "getConfig",
-                new Class<?>[0], scrub);
-        hookAfter(manager, "CarrierConfig", "getConfigForSubId",
-                new Class<?>[]{int.class}, scrub);
+        // Patch207Fix10: hook every config getter overload
+        // present on this Android (public getConfig /
+        // getConfigForSubId(int) plus any hidden variant
+        // returning a bundle), enumerated reflectively so no
+        // signature is guessed. Deduped by signature; the
+        // two known public overloads are always attempted
+        // even if enumeration misses them.
+        java.util.HashSet<String> seen207 =
+                new java.util.HashSet<String>();
+        int hooked207 = 0;
+        java.util.List<Method> candidates207 =
+                new java.util.ArrayList<Method>();
+        try {
+            for (Method m : manager.getMethods()) {
+                candidates207.add(m);
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            for (Method m : manager.getDeclaredMethods()) {
+                candidates207.add(m);
+            }
+        } catch (Throwable ignored) {
+        }
+        for (Method m : candidates207) {
+            String name = m.getName();
+            if (!"getConfig".equals(name)
+                    && !"getConfigForSubId".equals(name)
+                    && !"getCarrierConfig".equals(name)) {
+                continue;
+            }
+            Class<?> ret = m.getReturnType();
+            if (!PersistableBundle.class.isAssignableFrom(ret)
+                    && !android.os.Bundle.class
+                            .isAssignableFrom(ret)) {
+                continue;
+            }
+            String sig = name + java.util.Arrays.toString(
+                    m.getParameterTypes());
+            if (!seen207.add(sig)) {
+                continue;
+            }
+            hookAfter(manager, "CarrierConfig", name,
+                    m.getParameterTypes(), scrub);
+            hooked207++;
+        }
+        if (!seen207.contains("getConfig[]")) {
+            hookAfter(manager, "CarrierConfig", "getConfig",
+                    new Class<?>[0], scrub);
+            hooked207++;
+        }
+        if (!seen207.contains("getConfigForSubId[int]")) {
+            hookAfter(manager, "CarrierConfig",
+                    "getConfigForSubId",
+                    new Class<?>[]{int.class}, scrub);
+            hooked207++;
+        }
+        Patch126Marker.mark("Patch207Fix10.CarrierConfig",
+                "FAKE", "overloads hooked=" + hooked207);
+    }
+
+    /**
+     * Patch207Fix10: scrub identity keys in a carrier bundle
+     * of ANY value type (the old scrub skipped non-String
+     * values, so int mcc/mnc, carrier_id, string/int arrays
+     * and nested bundles kept real carrier identity).
+     * Profile value where one exists, else empty/zero of
+     * the same type -- never the real value. Non-identity
+     * capability keys are untouched. Returns keys changed.
+     * Bundle access is reflective so PersistableBundle and
+     * plain Bundle share one path.
+     */
+    private static int scrubCarrierBundle207(Object bundle) {
+        int changed = 0;
+        try {
+            Object keySet = bundle.getClass()
+                    .getMethod("keySet").invoke(bundle);
+            if (!(keySet instanceof java.util.Set)) {
+                return 0;
+            }
+            String alpha = VirtualUserSettings.operatorAlphaName();
+            String code =
+                    VirtualUserSettings.effectiveOperatorCode();
+            String mcc = code != null && code.length() >= 3
+                    ? code.substring(0, 3) : "";
+            String mnc = code != null && code.length() > 3
+                    ? code.substring(3) : "";
+            for (Object keyObj : new ArrayList<Object>(
+                    (java.util.Set<?>) keySet)) {
+                if (!(keyObj instanceof String)) {
+                    continue;
+                }
+                String key = (String) keyObj;
+                String lower = key.toLowerCase(java.util.Locale.US);
+                Object value;
+                try {
+                    value = bundle.getClass()
+                            .getMethod("get", String.class)
+                            .invoke(bundle, key);
+                } catch (Throwable ignored) {
+                    continue;
+                }
+                if (value instanceof PersistableBundle
+                        || value instanceof android.os.Bundle) {
+                    changed += scrubCarrierBundle207(value);
+                    continue;
+                }
+                String replacement = null;
+                boolean identity = true;
+                if (lower.contains("carrier_name")
+                        || lower.equals("spn")
+                        || lower.contains("operator_name")) {
+                    replacement = alpha == null ? "" : alpha;
+                } else if (lower.contains("gid")) {
+                    replacement = "";
+                } else if (lower.equals("mcc")
+                        || lower.endsWith("_mcc")
+                        || lower.contains("mcc_string")) {
+                    replacement = mcc;
+                } else if (lower.equals("mnc")
+                        || lower.endsWith("_mnc")
+                        || lower.contains("mnc_string")) {
+                    replacement = mnc;
+                } else if (lower.contains("ehplmn")
+                        || lower.contains("hplmn")
+                        || lower.contains("plmn")) {
+                    replacement = code == null ? "" : code;
+                } else if (lower.contains("carrier_id")) {
+                    // No profile carrier-id table: unknown (-1
+                    // for numeric, empty for string), never real.
+                    replacement = "-1";
+                } else if (lower.contains("country_iso")
+                        || lower.contains("iso_country")) {
+                    String iso = VirtualUserSettings
+                            .effectiveCountryIso();
+                    replacement = iso == null ? "" : iso;
+                } else if (lower.contains("imsi")) {
+                    String imsi =
+                            VirtualUserSettings.effectiveImsi();
+                    replacement = imsi == null ? "" : imsi;
+                } else if (lower.contains("iccid")) {
+                    String iccid = VirtualUserSettings
+                            .effectiveSimSerial();
+                    replacement = iccid == null ? "" : iccid;
+                } else if (lower.contains("msisdn")
+                        || lower.contains("line1")) {
+                    String line = VirtualUserSettings
+                            .effectiveLine1Number();
+                    replacement = line == null ? "" : line;
+                } else {
+                    identity = false;
+                }
+                if (!identity || replacement == null) {
+                    continue;
+                }
+                if (putCarrierValue207(bundle, key, value,
+                        replacement)) {
+                    changed++;
+                }
+            }
+        } catch (Throwable e) {
+            Patch126Marker.mark("Patch207Fix10.CarrierConfig",
+                    "EMPTY", "scrub failed "
+                            + e.getClass().getSimpleName());
+        }
+        return changed;
+    }
+
+    /** Same-type empty/profile replacement; false on failure
+     *  after a remove attempt, so a real value is not left
+     *  silently when the put path is unavailable. */
+    private static boolean putCarrierValue207(Object bundle,
+            String key, Object oldValue, String replacement) {
+        try {
+            String method;
+            Class<?> type;
+            Object value;
+            if (oldValue instanceof Integer) {
+                method = "putInt";
+                type = int.class;
+                value = Integer.valueOf(parseInt207(replacement));
+            } else if (oldValue instanceof Long) {
+                method = "putLong";
+                type = long.class;
+                value = Long.valueOf(parseInt207(replacement));
+            } else if (oldValue instanceof Boolean) {
+                method = "putBoolean";
+                type = boolean.class;
+                value = Boolean.FALSE;
+            } else if (oldValue instanceof Double) {
+                method = "putDouble";
+                type = double.class;
+                value = Double.valueOf(0d);
+            } else if (oldValue instanceof String[]) {
+                method = "putStringArray";
+                type = String[].class;
+                value = replacement.isEmpty()
+                        ? new String[0]
+                        : new String[]{replacement};
+            } else if (oldValue instanceof int[]) {
+                method = "putIntArray";
+                type = int[].class;
+                value = replacement.isEmpty()
+                        ? new int[0]
+                        : new int[]{parseInt207(replacement)};
+            } else if (oldValue instanceof long[]) {
+                method = "putLongArray";
+                type = long[].class;
+                value = replacement.isEmpty()
+                        ? new long[0]
+                        : new long[]{parseInt207(replacement)};
+            } else if (oldValue instanceof boolean[]) {
+                method = "putBooleanArray";
+                type = boolean[].class;
+                value = new boolean[0];
+            } else if (oldValue instanceof double[]) {
+                method = "putDoubleArray";
+                type = double[].class;
+                value = new double[0];
+            } else {
+                // String and any other type: string form.
+                method = "putString";
+                type = String.class;
+                value = replacement;
+            }
+            bundle.getClass()
+                    .getMethod(method, String.class, type)
+                    .invoke(bundle, key, value);
+            return true;
+        } catch (Throwable putFailed) {
+            try {
+                bundle.getClass()
+                        .getMethod("remove", String.class)
+                        .invoke(bundle, key);
+                return true;
+            } catch (Throwable ignored) {
+                return false;
+            }
+        }
+    }
+
+    private static int parseInt207(String value) {
+        try {
+            return Integer.parseInt(value);
+        } catch (Throwable ignored) {
+            return 0;
+        }
     }
 
     // ------------------------------------------------------------------
@@ -1460,6 +1790,32 @@ public final class Patch126IdentityHook {
     // ------------------------------------------------------------------
 
     private static void installTelephonyStrings() {
+        // Patch207Fix10 baseband: Build.getRadioVersion()
+        // profile-or-empty (Patch126Profile shape when the
+        // profile is loaded, "" before -- never host modem).
+        Class<?> build = classOrNull("android.os.Build");
+        if (build != null) {
+            hook(build, "Baseband", "getRadioVersion",
+                    new Class<?>[0], new Body() {
+                        @Override
+                        public boolean before(Pine.CallFrame frame) {
+                            String value = loaded()
+                                    ? Patch126Profile
+                                            .basebandVersion()
+                                    : "";
+                            if (value == null) {
+                                value = "";
+                            }
+                            frame.setResult(value);
+                            Patch126Marker.mark(
+                                    "Patch207Fix10.Baseband",
+                                    value.isEmpty()
+                                            ? "EMPTY" : "PROFILE",
+                                    "getRadioVersion");
+                            return true;
+                        }
+                    });
+        }
         String[] classes = new String[]{
                 "android.telephony.SignalStrength",
                 "android.telephony.CellInfo",
@@ -1470,6 +1826,22 @@ public final class Patch126IdentityHook {
                 "android.telephony.CellInfoCdma",
                 "android.telephony.CellInfoTdscdma",
                 "android.telephony.NetworkRegistrationInfo",
+                // Patch207Fix10 cell identity/signal summaries
+                // beside CellInfo (getters stay Patch125's).
+                "android.telephony.CellIdentity",
+                "android.telephony.CellIdentityGsm",
+                "android.telephony.CellIdentityLte",
+                "android.telephony.CellIdentityNr",
+                "android.telephony.CellIdentityWcdma",
+                "android.telephony.CellIdentityCdma",
+                "android.telephony.CellIdentityTdscdma",
+                "android.telephony.CellSignalStrength",
+                "android.telephony.CellSignalStrengthGsm",
+                "android.telephony.CellSignalStrengthLte",
+                "android.telephony.CellSignalStrengthNr",
+                "android.telephony.CellSignalStrengthWcdma",
+                "android.telephony.CellSignalStrengthCdma",
+                "android.telephony.CellSignalStrengthTdscdma",
         };
         for (final String className : classes) {
             Class<?> clazz = classOrNull(className);
@@ -1485,11 +1857,18 @@ public final class Patch126IdentityHook {
                     @Override
                     public void beforeCall(Pine.CallFrame frame) {
                         try {
-                            if (!loaded()) {
-                                return;
-                            }
                             String simple = className.substring(
                                     className.lastIndexOf('.') + 1);
+                            if (!loaded()) {
+                                // Patch207Fix10: empty summary
+                                // pre-profile, never the real
+                                // cell/signal detail string.
+                                frame.setResult(simple + ":");
+                                Patch126Marker.mark(
+                                        "Patch207Fix10.Cell",
+                                        "EMPTY", simple);
+                                return;
+                            }
                             String detail = "";
                             if ("SignalStrength".equals(simple)) {
                                 detail = " level=" + safeCall(

@@ -13,6 +13,7 @@ import top.niunaijun.blackbox.BlackBoxCore;
 import top.niunaijun.blackbox.fake.hook.BinderInvocationStub;
 import top.niunaijun.blackbox.fake.hook.MethodHook;
 import top.niunaijun.blackbox.fake.hook.ProxyMethod;
+import top.niunaijun.blackbox.fake.hook.ProxyMethods;
 import top.niunaijun.blackbox.utils.MethodParameterUtils;
 
 /**
@@ -63,7 +64,8 @@ public class IAppOpsManagerProxy extends BinderInvocationStub {
     public static class NoteProxyOperation extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            return AppOpsManager.MODE_ALLOWED;
+            top.niunaijun.blackbox.fake.hook.Patch126Marker.mark("Patch203Fix14.AppOps","EMPTY","mode ignored");
+            return AppOpsManager.MODE_IGNORED;
         }
     }
 
@@ -72,24 +74,67 @@ public class IAppOpsManagerProxy extends BinderInvocationStub {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             // todo
-            return AppOpsManager.MODE_ALLOWED;
+            top.niunaijun.blackbox.fake.hook.Patch126Marker.mark("Patch203Fix14.AppOps","EMPTY","mode ignored");
+            return AppOpsManager.MODE_IGNORED;
         }
     }
 
-    @ProxyMethod("checkOperation")
+    // Patch207Fix14: consistency. checkOperation/noteOperation
+    // used to delegate to the real service (host uid mode)
+    // while checkPackage/noteProxyOperation answered
+    // MODE_IGNORED, so the same op read allowed through one
+    // entry point and ignored through another, and the real
+    // answer described the host package's ops. Every
+    // check/note/start variant now answers the one
+    // MODE_IGNORED shape; finish is the matching no-op
+    // (nothing was started with the real service); the
+    // ops-list getters answer empty instead of the host
+    // package's op history. Names absent on a given Android
+    // version simply never match. AppOps is advisory (the
+    // system still enforces the underlying permission), so
+    // MODE_IGNORED cannot grant anything.
+    @ProxyMethods({"checkOperation", "noteOperation",
+            "checkOperationRaw", "checkOperationRawNoThrow",
+            "checkAudioOperation", "noteAudioOperation",
+            "startOperation", "startOperationRaw"})
     public static class CheckOperation extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            MethodParameterUtils.replaceLastUid(args);
-            return method.invoke(who, args);
+            top.niunaijun.blackbox.fake.hook.Patch126Marker.mark(
+                    "Patch207Fix14.AppOps", "EMPTY",
+                    method.getName() + " mode ignored");
+            return AppOpsManager.MODE_IGNORED;
         }
     }
 
-    @ProxyMethod("noteOperation")
-    public static class NoteOperation extends MethodHook {
+    @ProxyMethods({"finishOperation", "finishAudioOperation"})
+    public static class FinishOperation extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            return method.invoke(who, args);
+            top.niunaijun.blackbox.fake.hook.Patch126Marker.mark(
+                    "Patch207Fix14.AppOps", "EMPTY",
+                    method.getName() + " no-op");
+            return null;
+        }
+    }
+
+    @ProxyMethods({"getOpsForPackage", "getPackagesForOps",
+            "getHistoricalOps", "getHistoricalOpsFromDiskRaw"})
+    public static class GetOps extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            top.niunaijun.blackbox.fake.hook.Patch126Marker.mark(
+                    "Patch207Fix14.AppOps", "EMPTY",
+                    method.getName() + " empty");
+            // List-shaped AIDL returns only; a non-list
+            // return on some version answers null (the
+            // no-history shape) rather than a wrong type.
+            if (method.getReturnType() != null
+                    && java.util.List.class.isAssignableFrom(
+                            method.getReturnType())) {
+                return new java.util.ArrayList<Object>();
+            }
+            return null;
         }
     }
 }

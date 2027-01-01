@@ -47,6 +47,91 @@ public class IOCore {
         return sIOCore;
     }
 
+    // Patch202Fix3: host-thread registry by Thread object
+    // identity, not name (guest could rename its thread
+    // "CloneLab-*" and spoof host-code exemption).
+    private static final java.util.Set<Thread>
+            sHostThreads202 = java.util.Collections
+                    .newSetFromMap(
+                            new java.util.WeakHashMap<Thread,
+                                    Boolean>());
+
+    // Patch207Fix3: package-private (was public). Guest code
+    // in the same process could call the public register
+    // method on its own thread and gain the host-code
+    // exemption isHostCodeCaller grants registered threads.
+    // Runtime packages are package+classloader, so a guest
+    // dex class named top.niunaijun.blackbox.core.* still
+    // cannot reach this. Sole caller is
+    // startHostWriter207 below (same class); the former
+    // LiveTrace caller goes through that trusted entry.
+    static void registerHostThread202(Thread thread) {
+        if (thread != null) {
+            synchronized (sHostThreads202) {
+                sHostThreads202.add(thread);
+            }
+            Patch126Marker.mark("Patch202Fix3.HostThread",
+                    "BY_DESIGN", thread.getName());
+        }
+    }
+
+    /**
+     * Patch207Fix3: trusted entry for the one registered
+     * host thread, the LiveTrace writer. No stack walk
+     * (Patch183: getStackTrace through Pine frames aborted
+     * ART). Instead the task itself is verified: it must be
+     * the anonymous Runnable defined in LiveTrace, loaded
+     * by the host classloader -- a guest class with the
+     * same name in the guest loader is rejected, and even
+     * a reflectively created instance of the real class
+     * only ever runs LiveTrace.writerLoop. IOCore creates,
+     * registers and starts the thread itself, so no caller
+     * can register a thread it controls or swap the task
+     * before start. Returns null on any doubt; LiveTrace
+     * then starts its writer unregistered (diagnostics
+     * degraded, no exemption granted).
+     */
+    public static Thread startHostWriter207(Runnable task207) {
+        try {
+            Class<?> taskClass207 = task207 == null
+                    ? null : task207.getClass();
+            Class<?> enclosing207 = taskClass207 == null
+                    ? null : taskClass207.getEnclosingClass();
+            boolean trusted207 = taskClass207 != null
+                    && taskClass207.isAnonymousClass()
+                    && enclosing207 != null
+                    && "top.niunaijun.blackbox.app.LiveTrace"
+                            .equals(enclosing207.getName())
+                    && taskClass207.getClassLoader()
+                            == IOCore.class.getClassLoader()
+                    && enclosing207.getClassLoader()
+                            == IOCore.class.getClassLoader();
+            if (!trusted207) {
+                Patch126Marker.mark(
+                        "Patch207Fix3.RegisterReject",
+                        "BY_DESIGN", taskClass207 == null
+                                ? "null task"
+                                : taskClass207.getName());
+                return null;
+            }
+            Thread writer207 = new Thread(task207,
+                    "CloneLab-LiveTraceWriter");
+            writer207.setDaemon(true);
+            registerHostThread202(writer207);
+            writer207.start();
+            Patch126Marker.mark(
+                    "Patch207Fix3.HostWriterStarted",
+                    "BY_DESIGN", writer207.getName());
+            return writer207;
+        } catch (Throwable e207) {
+            Patch126Marker.mark(
+                    "Patch207Fix3.RegisterReject",
+                    "BY_DESIGN",
+                    e207.getClass().getSimpleName());
+            return null;
+        }
+    }
+
     // /data/data/com.google/  ----->  /data/data/com.virtual/data/com.google/
     public void addRedirect(String origPath, String redirectPath) {
         if (TextUtils.isEmpty(origPath) || TextUtils.isEmpty(redirectPath) || mRedirectMap.get(origPath) != null)
@@ -451,10 +536,14 @@ public class IOCore {
         // getStackTrace() through Pine-hooked frames aborted
         // ART (WalkStack CHECK, SIGABRT in CloneLab-LiveTr
         // thread, diagnostics __17 21:58).
-        String ownThreadName = Thread.currentThread().getName();
-        if (ownThreadName != null
-                && ownThreadName.startsWith("CloneLab-")) {
-            return true;
+        // Patch202Fix3: registry identity only; name prefix
+        // no longer trusted. LiveTrace writer registers
+        // itself, preserving Patch183 SIGABRT fix.
+        synchronized (sHostThreads202) {
+            if (sHostThreads202.contains(
+                    Thread.currentThread())) {
+                return true;
+            }
         }
         try {
             StackTraceElement[] frames =

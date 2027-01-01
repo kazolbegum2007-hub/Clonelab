@@ -980,6 +980,100 @@ public class IPackageManagerProxy extends BinderInvocationStub {
         }
     }
 
+    // Patch202Fix5: direct AIDL feature queries get the
+    // same profile filter as the Pine PackageManager path.
+    @ProxyMethod("hasSystemFeature")
+    public static class HasSystemFeature202 extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method,
+                Object[] args) throws Throwable {
+            if (args != null && args.length > 0
+                    && args[0] instanceof String) {
+                Boolean override202 = top.niunaijun.blackbox
+                        .app.VirtualUserSettings
+                        .systemFeatureOverride(
+                                (String) args[0]);
+                if (override202 != null) {
+                    Patch126Marker.mark(
+                            "Patch202Fix5.Feature",
+                            "PROFILE", (String) args[0]);
+                    return override202;
+                }
+            }
+            return method.invoke(who, args);
+        }
+    }
+
+    @ProxyMethod("getSystemAvailableFeatures")
+    public static class GetSystemAvailableFeatures202
+            extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method,
+                Object[] args) throws Throwable {
+            Object result202 = method.invoke(who, args);
+            if (result202 instanceof
+                    android.content.pm.FeatureInfo[]) {
+                java.util.List<android.content.pm.FeatureInfo>
+                        kept202 = new java.util.ArrayList<
+                                android.content.pm.FeatureInfo>();
+                // Patch207Fix5: track kept names so profile
+                // features the host lacks can be added below;
+                // hasSystemFeature already answers TRUE for
+                // them, so omitting them made has/list
+                // disagree (mirror Patch110 rebuildFeatureList).
+                java.util.Set<String> present207 =
+                        new java.util.HashSet<String>();
+                for (android.content.pm.FeatureInfo fi202
+                        : (android.content.pm.FeatureInfo[])
+                                result202) {
+                    Boolean override202 = fi202 == null
+                            ? null
+                            : top.niunaijun.blackbox.app
+                                    .VirtualUserSettings
+                                    .systemFeatureOverride(
+                                            fi202.name);
+                    if (fi202 != null
+                            && !Boolean.FALSE.equals(override202)) {
+                        kept202.add(fi202);
+                        if (fi202.name != null) {
+                            present207.add(fi202.name);
+                        }
+                    }
+                }
+                int added207 = 0;
+                for (String name207 : top.niunaijun.blackbox
+                        .app.VirtualUserSettings
+                        .discriminatingFeatures()) {
+                    Boolean override207 = top.niunaijun
+                            .blackbox.app.VirtualUserSettings
+                            .systemFeatureOverride(name207);
+                    if (Boolean.TRUE.equals(override207)
+                            && !present207.contains(name207)) {
+                        android.content.pm.FeatureInfo
+                                addedInfo207 =
+                                new android.content.pm
+                                        .FeatureInfo();
+                        addedInfo207.name = name207;
+                        addedInfo207.reqGlEsVersion = 0;
+                        kept202.add(addedInfo207);
+                        present207.add(name207);
+                        added207++;
+                    }
+                }
+                Patch126Marker.mark("Patch202Fix5.FeatureList",
+                        "PROFILE", "kept=" + kept202.size());
+                Patch126Marker.mark(
+                        "Patch207Fix5.FeatureListAdd",
+                        added207 > 0 ? "PROFILE" : "BY_DESIGN",
+                        "added=" + added207
+                                + " kept=" + kept202.size());
+                return kept202.toArray(
+                        new android.content.pm.FeatureInfo[0]);
+            }
+            return result202;
+        }
+    }
+
     @ProxyMethod("checkPermission")
     public static class CheckPermission extends MethodHook {
         @Override

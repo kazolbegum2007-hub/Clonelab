@@ -95,6 +95,9 @@
 #endif
 
 #include <errno.h>
+#ifndef ENOTSUP
+#define ENOTSUP EOPNOTSUPP
+#endif
 
 #if defined(__aarch64__) || defined(__arm__)
 
@@ -723,6 +726,23 @@ int (*real_posix_spawnp)(pid_t *, const char *,
         const posix_spawnattr_t *, char *const *, char *const *);
 int (*real_system)(const char *);
 long (*real_syscall_fn)(long, ...);
+// Patch207Fix17: xattr family + statx/openat2 libc entry
+// points (classify-blocked in my_* below; real pointers
+// kept only so GOT resolution follows the table pattern).
+ssize_t (*real_getxattr)(const char *, const char *, void *, size_t);
+ssize_t (*real_lgetxattr)(const char *, const char *, void *, size_t);
+ssize_t (*real_fgetxattr)(int, const char *, void *, size_t);
+ssize_t (*real_listxattr)(const char *, char *, size_t);
+ssize_t (*real_llistxattr)(const char *, char *, size_t);
+ssize_t (*real_flistxattr)(int, char *, size_t);
+int (*real_setxattr)(const char *, const char *, const void *, size_t, int);
+int (*real_lsetxattr)(const char *, const char *, const void *, size_t, int);
+int (*real_fsetxattr)(int, const char *, const void *, size_t, int);
+int (*real_removexattr)(const char *, const char *);
+int (*real_lremovexattr)(const char *, const char *);
+int (*real_fremovexattr)(int, const char *);
+int (*real_statx)(int, const char *, int, unsigned int, void *);
+int (*real_openat2)(int, const char *, void *, size_t);
 FILE *(*real_popen)(const char *, const char *);
 void *(*real_android_dlopen_ext)(const char *, int, const android_dlextinfo *);
 // linker 导出的显式 caller 版本。libdl 的 dlopen/android_dlopen_ext 用返回地址
@@ -3434,6 +3454,67 @@ FILE *my_popen(const char *cmd, const char *type) {
 #endif
 #endif
 
+// Patch207Fix17 classify: xattr reads/writes bypass every
+// path redirect (SELinux label / host file metadata) and
+// have no profile value, so the whole family answers
+// ENOTSUP -- the normal shape on a filesystem without
+// xattr support. statx/openat2 answer ENOSYS (pre-kernel
+// shape) so callers fall back to the hooked stat/openat
+// paths instead of reading real inode/uid or opening
+// unredirected. Direct libc calls and syscall() numbers
+// classify identically.
+static ssize_t xattrRefuse207(const char *what) {
+    ALOGE("NativeIOHook: Patch207Fix17 %s blocked ENOTSUP", what);
+    errno = ENOTSUP;
+    return -1;
+}
+ssize_t my_getxattr(const char *, const char *, void *, size_t) {
+    return xattrRefuse207("getxattr");
+}
+ssize_t my_lgetxattr(const char *, const char *, void *, size_t) {
+    return xattrRefuse207("lgetxattr");
+}
+ssize_t my_fgetxattr(int, const char *, void *, size_t) {
+    return xattrRefuse207("fgetxattr");
+}
+ssize_t my_listxattr(const char *, char *, size_t) {
+    return xattrRefuse207("listxattr");
+}
+ssize_t my_llistxattr(const char *, char *, size_t) {
+    return xattrRefuse207("llistxattr");
+}
+ssize_t my_flistxattr(int, char *, size_t) {
+    return xattrRefuse207("flistxattr");
+}
+int my_setxattr(const char *, const char *, const void *, size_t, int) {
+    return (int) xattrRefuse207("setxattr");
+}
+int my_lsetxattr(const char *, const char *, const void *, size_t, int) {
+    return (int) xattrRefuse207("lsetxattr");
+}
+int my_fsetxattr(int, const char *, const void *, size_t, int) {
+    return (int) xattrRefuse207("fsetxattr");
+}
+int my_removexattr(const char *, const char *) {
+    return (int) xattrRefuse207("removexattr");
+}
+int my_lremovexattr(const char *, const char *) {
+    return (int) xattrRefuse207("lremovexattr");
+}
+int my_fremovexattr(int, const char *) {
+    return (int) xattrRefuse207("fremovexattr");
+}
+int my_statx(int, const char *, int, unsigned int, void *) {
+    ALOGE("NativeIOHook: Patch207Fix17 statx blocked ENOSYS");
+    errno = ENOSYS;
+    return -1;
+}
+int my_openat2(int, const char *, void *, size_t) {
+    ALOGE("NativeIOHook: Patch207Fix17 openat2 blocked ENOSYS");
+    errno = ENOSYS;
+    return -1;
+}
+
 long my_syscall(long number, ...) {
     va_list ap; va_start(ap, number);
     long a1=va_arg(ap,long),a2=va_arg(ap,long),a3=va_arg(ap,long);
@@ -3477,6 +3558,45 @@ long my_syscall(long number, ...) {
 #endif
 #ifdef __NR_io_uring_setup
         __NR_io_uring_setup,
+#endif
+        // Patch203Fix17 + Patch207Fix17: full xattr family
+        // classify-block (fd and write/remove variants were
+        // missing, so syscall(__NR_fgetxattr) passed).
+#ifdef __NR_getxattr
+        __NR_getxattr,
+#endif
+#ifdef __NR_lgetxattr
+        __NR_lgetxattr,
+#endif
+#ifdef __NR_fgetxattr
+        __NR_fgetxattr,
+#endif
+#ifdef __NR_listxattr
+        __NR_listxattr,
+#endif
+#ifdef __NR_llistxattr
+        __NR_llistxattr,
+#endif
+#ifdef __NR_flistxattr
+        __NR_flistxattr,
+#endif
+#ifdef __NR_setxattr
+        __NR_setxattr,
+#endif
+#ifdef __NR_lsetxattr
+        __NR_lsetxattr,
+#endif
+#ifdef __NR_fsetxattr
+        __NR_fsetxattr,
+#endif
+#ifdef __NR_removexattr
+        __NR_removexattr,
+#endif
+#ifdef __NR_lremovexattr
+        __NR_lremovexattr,
+#endif
+#ifdef __NR_fremovexattr
+        __NR_fremovexattr,
 #endif
 #ifdef __NR_io_uring_enter
         __NR_io_uring_enter,
@@ -3532,7 +3652,67 @@ long my_syscall(long number, ...) {
     };
     for (long blocked : kBlocked) {
         if (number == blocked) {
-            errno = EPERM;
+            // Patch207Fix17 errno classify, matching the
+            // libc wrappers: xattr ENOTSUP, statx/openat2
+            // ENOSYS (fallback shape), everything else
+            // EPERM as before.
+            int refuseErrno = EPERM;
+#if defined(__NR_getxattr) || defined(__NR_lgetxattr) \
+        || defined(__NR_fgetxattr) || defined(__NR_listxattr) \
+        || defined(__NR_llistxattr) || defined(__NR_flistxattr) \
+        || defined(__NR_setxattr) || defined(__NR_lsetxattr) \
+        || defined(__NR_fsetxattr) || defined(__NR_removexattr) \
+        || defined(__NR_lremovexattr) || defined(__NR_fremovexattr)
+            if (false
+#ifdef __NR_getxattr
+                    || number == __NR_getxattr
+#endif
+#ifdef __NR_lgetxattr
+                    || number == __NR_lgetxattr
+#endif
+#ifdef __NR_fgetxattr
+                    || number == __NR_fgetxattr
+#endif
+#ifdef __NR_listxattr
+                    || number == __NR_listxattr
+#endif
+#ifdef __NR_llistxattr
+                    || number == __NR_llistxattr
+#endif
+#ifdef __NR_flistxattr
+                    || number == __NR_flistxattr
+#endif
+#ifdef __NR_setxattr
+                    || number == __NR_setxattr
+#endif
+#ifdef __NR_lsetxattr
+                    || number == __NR_lsetxattr
+#endif
+#ifdef __NR_fsetxattr
+                    || number == __NR_fsetxattr
+#endif
+#ifdef __NR_removexattr
+                    || number == __NR_removexattr
+#endif
+#ifdef __NR_lremovexattr
+                    || number == __NR_lremovexattr
+#endif
+#ifdef __NR_fremovexattr
+                    || number == __NR_fremovexattr
+#endif
+                    ) {
+                refuseErrno = ENOTSUP;
+            }
+#endif
+#ifdef __NR_statx
+            if (number == __NR_statx) refuseErrno = ENOSYS;
+#endif
+#ifdef __NR_openat2
+            if (number == __NR_openat2) refuseErrno = ENOSYS;
+#endif
+            ALOGE("NativeIOHook: Patch207Fix17 syscall %ld "
+                  "blocked errno=%d", number, refuseErrno);
+            errno = refuseErrno;
             return -1;
         }
     }
@@ -3667,6 +3847,22 @@ HookEntry g_entries[] = {
         {"popen",            (void *) my_popen,              (void **) &real_popen},
         // Patch 153: dlsym/dlvsym symbol-resolution closure.
         {"syscall",          (void *) my_syscall,            (void **) &real_syscall_fn},
+        // Patch207Fix17: xattr/statx/openat2 libc classify
+        // (dlsym closure above returns these hooks too).
+        {"getxattr",         (void *) my_getxattr,           (void **) &real_getxattr},
+        {"lgetxattr",        (void *) my_lgetxattr,          (void **) &real_lgetxattr},
+        {"fgetxattr",        (void *) my_fgetxattr,          (void **) &real_fgetxattr},
+        {"listxattr",        (void *) my_listxattr,          (void **) &real_listxattr},
+        {"llistxattr",       (void *) my_llistxattr,         (void **) &real_llistxattr},
+        {"flistxattr",       (void *) my_flistxattr,         (void **) &real_flistxattr},
+        {"setxattr",         (void *) my_setxattr,           (void **) &real_setxattr},
+        {"lsetxattr",        (void *) my_lsetxattr,          (void **) &real_lsetxattr},
+        {"fsetxattr",        (void *) my_fsetxattr,          (void **) &real_fsetxattr},
+        {"removexattr",      (void *) my_removexattr,        (void **) &real_removexattr},
+        {"lremovexattr",     (void *) my_lremovexattr,       (void **) &real_lremovexattr},
+        {"fremovexattr",     (void *) my_fremovexattr,       (void **) &real_fremovexattr},
+        {"statx",            (void *) my_statx,              (void **) &real_statx},
+        {"openat2",          (void *) my_openat2,            (void **) &real_openat2},
         {"dlsym",            (void *) my_dlsym,              (void **) &real_dlsym},
         {"dlvsym",           (void *) my_dlvsym,             (void **) &real_dlvsym},
 };

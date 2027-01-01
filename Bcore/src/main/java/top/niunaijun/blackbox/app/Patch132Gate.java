@@ -206,6 +206,19 @@ public final class Patch132Gate {
         CRITICAL_IF_PRESENT.add("fake.FirebaseIidHook");
         CRITICAL_IF_PRESENT.add("proxy.IBluetoothManagerProxy");
         CRITICAL_IF_PRESENT.add("proxy.IBluetoothProxy");
+        // Patch202Fix6: identity proxies evidenced OK in
+        // log __31; FAILED/missing blocks, absent-service
+        // SKIPPED passes (CRITICAL_IF_PRESENT semantics).
+        CRITICAL_IF_PRESENT.add("proxy.IActivityManagerProxy");
+        CRITICAL_IF_PRESENT.add("proxy.IAppOpsManagerProxy");
+        CRITICAL_IF_PRESENT.add("proxy.INotificationManagerProxy");
+        CRITICAL_IF_PRESENT.add("proxy.IPermissionManagerProxy");
+        CRITICAL_IF_PRESENT.add("proxy.IWindowManagerProxy");
+        CRITICAL_IF_PRESENT.add("proxy.IAutofillManagerProxy");
+        // Patch204: audit BUG Fix7 - uaGuard is install-once
+        // and not re-recorded per bind; CRITICAL caused
+        // slot-reuse missing-key blocks. FAILED still blocks
+        // via fake.* any-FAILED rule.
 
         // Patch 136 step 8: deliberately NOT critical, with
         // reason (checked at each recording site):
@@ -430,12 +443,76 @@ public final class Patch132Gate {
         }
     }
 
+    /**
+     * Patch207Fix9: classification-doubt guest. True only with
+     * POSITIVE guest naming (process == package or package:*)
+     * AND positive exclusion of every never-kill process: not
+     * the host package (host lookup must succeed and differ),
+     * not a WebView/Trichrome package, not a sandboxed
+     * renderer name, HookHealth not suppressed, and the core
+     * process type is not Main and not Server (:black). The
+     * remaining doubt is only slot-vs-unknown process type
+     * (e.g. type not attached yet), which previously escaped
+     * the gate entirely (Patch205 marker-only). Such a bind
+     * is guest code from handleBindApplication, so it blocks
+     * like a secondary guest; host/renderer can never match.
+     * Any lookup failure returns false (never kill on doubt
+     * about host/renderer identity itself).
+     */
+    static boolean isGuestDoubtBlockable207(String packageName,
+            String processName) {
+        try {
+            if (packageName == null || packageName.isEmpty()
+                    || processName == null || processName.isEmpty()
+                    || !(processName.equals(packageName)
+                            || processName.startsWith(
+                                    packageName + ":"))
+                    || processName.contains("sandboxed")
+                    || AppSystemEnv.isWebViewPackage(packageName)
+                    || HookHealth.isSuppressed()) {
+                return false;
+            }
+            String hostPkg = BlackBoxCore.getHostPkg();
+            if (hostPkg == null || hostPkg.isEmpty()
+                    || hostPkg.equals(packageName)) {
+                return false;
+            }
+            try {
+                Context ctx = BlackBoxCore.getContext();
+                if (ctx != null
+                        && packageName.equals(ctx.getPackageName())) {
+                    return false;
+                }
+            } catch (Throwable ignored) {
+                // Host-pkg positive check above already passed.
+            }
+            BlackBoxCore core = BlackBoxCore.get();
+            if (core == null || core.isMainProcess()
+                    || core.isServerProcess()) {
+                return false;
+            }
+            return true;
+        } catch (Throwable e) {
+            return false;
+        }
+    }
+
     public static void checkOrBlock(String packageName, String processName,
             int userId) {
         boolean eligible = isGateEligible(packageName, processName);
         boolean secondaryGuest = !eligible
                 && (isSecondaryGuestProcess(packageName, processName)
                         || isGuestSlotBind(packageName));
+        // Patch207Fix9: doubt guest blocks like secondary.
+        boolean doubtGuest207 = !eligible && !secondaryGuest
+                && isGuestDoubtBlockable207(packageName, processName);
+        if (doubtGuest207) {
+            Patch134Marker.mark("Patch207Fix9.GateDoubt",
+                    "ERROR", "pkg=" + packageName + " process="
+                            + processName
+                            + " guest-named, host/renderer excluded,"
+                            + " blocking on critical failure");
+        }
         // Patch 137 step 2: gate stage evidence in logcat
         // unconditionally (once per bind, no flood), so a
         // missing Gate.passed/blocked marker can be told
@@ -503,7 +580,11 @@ public final class Patch132Gate {
                     criticalFailed.add(e.getKey() + "(SKIPPED)");
                 } else if (HookHealth.STATUS_SKIPPED.equals(status)
                         && CRITICAL_IF_PRESENT.contains(e.getKey())
-                        && !isAbsentInGuest(reason)) {
+                        && !isAbsentInGuest(reason)
+                        && !isSdkNotApplicable(reason)) {
+                    // Patch204: audit BUG Fix6 - SDK-gated
+                    // SKIPPED (requires Android 11/8) blocked
+                    // every clone on old Android.
                     // Patch 136 step 8: a conditional key may be
                     // SKIPPED only when its class/service is
                     // absent in this guest/on this device. Any
@@ -525,15 +606,15 @@ public final class Patch132Gate {
             // Patch 146 audit: no identity salt seeded means
             // derived values cannot be proven unique to this
             // profile — block before guest code runs.
-            if ((eligible || secondaryGuest)
+            if ((eligible || secondaryGuest || doubtGuest207)
                     && !VirtualUserSettings.isProfileLoaded()) {
                 criticalFailed.add("profile-not-loaded");
             }
-            if ((eligible || secondaryGuest)
+            if ((eligible || secondaryGuest || doubtGuest207)
                     && !VirtualUserSettings.isIdentityReady()) {
                 criticalFailed.add("identity-not-ready");
             }
-            if ((eligible || secondaryGuest)
+            if ((eligible || secondaryGuest || doubtGuest207)
                     && (VirtualUserSettings.getIdentitySalt() == null
                             || VirtualUserSettings.getIdentitySalt()
                                     .isEmpty())) {
@@ -544,7 +625,7 @@ public final class Patch132Gate {
             Patch134Marker.mark("Gate.error", "ERROR",
                     "eligible=" + eligible + " "
                             + e.getClass().getSimpleName());
-            if (!eligible && !secondaryGuest) {
+            if (!eligible && !secondaryGuest && !doubtGuest207) {
                 return;
             }
             // Patch 145: a gate error in a secondary guest
@@ -561,7 +642,7 @@ public final class Patch132Gate {
                             + " warnCount=" + warningFailed.size()
                             + " failed=" + join(warningFailed));
         }
-        if (!eligible && !secondaryGuest) {
+        if (!eligible && !secondaryGuest && !doubtGuest207) {
             if (!criticalFailed.isEmpty()) {
                 // Patch 154: WebView renderer runs web content
                 // with this process's identity; a critical
@@ -588,6 +669,38 @@ public final class Patch132Gate {
                             android.os.Process.myPid());
                     System.exit(0);
                 }
+                // Patch203Fix9: classification doubt for a
+                // guest-like process (process name is the
+                // guest package or its sub-process) blocks
+                // instead of skipping.
+                // Patch204: audit BUG Fix9 - exclude WebView
+                // renderer and suppressed processes; killing
+                // renderer loops white screen.
+                boolean guestLike203 = packageName != null
+                        && processName != null
+                        && (processName.equals(packageName)
+                                || processName.startsWith(
+                                        packageName + ":"))
+                        && !packageName.contains("webview")
+                        && !processName.contains("sandboxed")
+                        && !HookHealth.isSuppressed()
+                        && !isHostPkg206(packageName);
+                Patch134Marker.mark(
+                        "Patch203Fix9.GateDoubt", "ERROR",
+                        "pkg=" + packageName + " process="
+                                + processName
+                                + " guestLike=" + guestLike203);
+                // Patch205: marker only here. Patch207Fix9:
+                // positively guest-named doubt with host/
+                // renderer excluded never reaches this branch
+                // (doubtGuest207 blocks below); what remains
+                // is unproven host/renderer identity, so it
+                // is still never killed here.
+                if (guestLike203) {
+                    Patch134Marker.mark(
+                            "Patch205.GateDoubtNoKill",
+                            "ERROR", "guestLike doubt, not killed");
+                }
                 Patch134Marker.mark("Gate.skipped", "ERROR",
                         "pkg=" + packageName + " process=" + processName
                                 + " not-guest-process critCount="
@@ -609,6 +722,8 @@ public final class Patch132Gate {
         if (criticalFailed.isEmpty()) {
             Slog.i(TAG, "Patch137 Gate.passed pkg=" + packageName
                     + " process=" + processName);
+            Patch134Marker.mark("Patch202Fix6.GatePassed",
+                    "PROFILE", "expanded critical set passed");
             Patch134Marker.mark("Gate.passed", "PROFILE",
                     "pkg=" + packageName + " process=" + processName
                             + " core hooks OK/SDK-NA, results verified");
@@ -717,8 +832,82 @@ public final class Patch132Gate {
                 VirtualUserSettings.effectiveProductName());
         checkField(criticalFailed, "verify:Build.ID",
                 Build.ID, VirtualUserSettings.effectiveBuildId());
+        // Patch203Fix18: extended read-back (only fields
+        // with profile getters; empty expected is skipped
+        // by checkField as before).
+        Patch134Marker.mark("Patch203Fix18.ReadBack",
+                "BY_DESIGN", "extended fields checked");
+        checkField(criticalFailed, "verify:Build.BOARD",
+                Build.BOARD,
+                VirtualUserSettings.effectiveBoard());
+        checkField(criticalFailed, "verify:Build.HARDWARE",
+                Build.HARDWARE,
+                VirtualUserSettings.effectiveHardware());
+        // Patch207Fix18: extend read-back to every other
+        // profile-sourced field BuildFields actually writes
+        // (same effective* getter as the writer, checkField
+        // skips null/empty expected so an unknown-model
+        // NO_VALUE field cannot false-block here; that case
+        // is already build.BuildFields.apply FAILED).
+        // Deliberately NOT checked: BASE_OS (expected ""),
+        // CPU_ABI/ABI family and TIME (constants/array/long,
+        // emulator shape risk), SUPPORTED_ABIS arrays.
+        Patch134Marker.mark("Patch207Fix18.ReadBack",
+                "BY_DESIGN", "profile fields extended");
+        checkField(criticalFailed, "verify:Build.DISPLAY",
+                Build.DISPLAY,
+                VirtualUserSettings.effectiveDisplay());
+        checkField(criticalFailed, "verify:Build.TAGS",
+                Build.TAGS,
+                VirtualUserSettings.effectiveBuildTags());
+        checkField(criticalFailed, "verify:Build.TYPE",
+                Build.TYPE,
+                VirtualUserSettings.effectiveBuildType());
+        checkField(criticalFailed, "verify:Build.USER",
+                Build.USER,
+                VirtualUserSettings.effectiveBuildUser());
+        checkField(criticalFailed, "verify:Build.HOST",
+                Build.HOST,
+                VirtualUserSettings.effectiveBuildHost());
+        checkField(criticalFailed, "verify:Build.BOOTLOADER",
+                Build.BOOTLOADER,
+                VirtualUserSettings.effectiveBootloader());
+        checkField(criticalFailed, "verify:Build.VERSION.RELEASE",
+                Build.VERSION.RELEASE,
+                VirtualUserSettings.effectiveAndroidVersion());
+        checkField(criticalFailed,
+                "verify:Build.VERSION.INCREMENTAL",
+                Build.VERSION.INCREMENTAL,
+                VirtualUserSettings.effectiveIncremental());
+        checkField(criticalFailed,
+                "verify:Build.VERSION.SECURITY_PATCH",
+                Build.VERSION.SECURITY_PATCH,
+                VirtualUserSettings.effectiveSecurityPatch());
+        checkField(criticalFailed, "verify:Build.VERSION.CODENAME",
+                Build.VERSION.CODENAME, "REL");
+        try {
+            Integer sdk207 = VirtualUserSettings.effectiveSdkInt();
+            if (sdk207 != null
+                    && sdk207.intValue() != Build.VERSION.SDK_INT) {
+                criticalFailed.add("verify:Build.VERSION.SDK_INT");
+            }
+        } catch (Throwable ignored) {
+        }
+        // SOC_* exist only on Android 12+: reflection, and a
+        // missing field is skipped (nothing to leak through
+        // Build there; ro.soc.* props are checked below).
+        checkReflectiveBuildField207(criticalFailed, "SOC_MODEL",
+                VirtualUserSettings.effectiveSocModel());
+        checkReflectiveBuildField207(criticalFailed,
+                "SOC_MANUFACTURER",
+                VirtualUserSettings.effectiveSocManufacturer());
         try {
             Class<?> sp = Class.forName("android.os.SystemProperties");
+            // Patch207Fix18: only keys the property resolver
+            // actually serves from the same effective* getter
+            // (BActivityThread fake property chain); a key it
+            // does not serve could read real/empty and
+            // false-block, so none is added speculatively.
             String[][] props = {
                     {"ro.product.model",
                             VirtualUserSettings.effectiveModel()},
@@ -730,6 +919,39 @@ public final class Patch132Gate {
                             VirtualUserSettings.effectiveManufacturer()},
                     {"ro.build.fingerprint",
                             VirtualUserSettings.effectiveFingerprint()},
+                    {"ro.build.id",
+                            VirtualUserSettings.effectiveBuildId()},
+                    {"ro.product.name",
+                            VirtualUserSettings.effectiveProductName()},
+                    {"ro.build.version.release",
+                            VirtualUserSettings
+                                    .effectiveAndroidVersion()},
+                    {"ro.build.version.incremental",
+                            VirtualUserSettings.effectiveIncremental()},
+                    {"ro.build.tags",
+                            VirtualUserSettings.effectiveBuildTags()},
+                    {"ro.build.type",
+                            VirtualUserSettings.effectiveBuildType()},
+                    {"ro.hardware",
+                            VirtualUserSettings.effectiveHardware()},
+                    {"ro.serialno",
+                            VirtualUserSettings.effectiveSerial()},
+                    {"ro.boot.serialno",
+                            VirtualUserSettings.effectiveSerial()},
+                    {"ro.board.platform",
+                            VirtualUserSettings.effectiveBoard()},
+                    {"ro.bootloader",
+                            VirtualUserSettings.effectiveBootloader()},
+                    {"ro.build.version.security_patch",
+                            VirtualUserSettings
+                                    .effectiveSecurityPatch()},
+                    {"ro.build.display.id",
+                            VirtualUserSettings.effectiveDisplay()},
+                    {"ro.soc.model",
+                            VirtualUserSettings.effectiveSocModel()},
+                    {"ro.soc.manufacturer",
+                            VirtualUserSettings
+                                    .effectiveSocManufacturer()},
             };
             for (int i = 0; i < props.length; i++) {
                 Object value = sp.getMethod("get", String.class)
@@ -745,11 +967,47 @@ public final class Patch132Gate {
         }
     }
 
+    /** Patch207Fix18: reflective Build field read-back;
+     *  absent field (older Android) or empty expected skips,
+     *  a present field with a mismatched value blocks. */
+    private static void checkReflectiveBuildField207(
+            List<String> criticalFailed, String name,
+            String expected) {
+        if (expected == null || expected.isEmpty()) {
+            return;
+        }
+        try {
+            java.lang.reflect.Field field =
+                    Build.class.getDeclaredField(name);
+            field.setAccessible(true);
+            Object actual = field.get(null);
+            checkField(criticalFailed, "verify:Build." + name,
+                    actual == null ? null : String.valueOf(actual),
+                    expected);
+        } catch (NoSuchFieldException absent) {
+            // Field does not exist on this Android: skip.
+        } catch (Throwable e) {
+            criticalFailed.add("verify:Build." + name + ":"
+                    + e.getClass().getSimpleName());
+        }
+    }
+
     private static void checkField(List<String> criticalFailed,
             String name, String actual, String expected) {
         if (expected == null || expected.isEmpty()) return;
         if (!expected.equals(actual)) {
             criticalFailed.add(name);
+        }
+    }
+
+    // Patch206: guarded host pkg check (audit Fix9).
+    private static boolean isHostPkg206(String pkg206) {
+        try {
+            return pkg206 != null && pkg206.equals(
+                    top.niunaijun.blackbox.BlackBoxCore
+                            .getHostPkg());
+        } catch (Throwable ignored) {
+            return false;
         }
     }
 

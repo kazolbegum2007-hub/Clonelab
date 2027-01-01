@@ -4,6 +4,7 @@ import android.net.IpPrefix;
 import android.net.LinkAddress;
 import android.net.LinkProperties;
 import android.net.RouteInfo;
+import android.net.wifi.SupplicantState;
 import android.net.wifi.WifiInfo;
 
 import java.lang.reflect.Constructor;
@@ -90,9 +91,25 @@ public final class Patch111NetworkCallbackHook {
             return;
         }
         sInstalled = true;
+        // Patch207Fix12: safe callback scrub parts. Getter
+        // hooks stay; WifiInfo/NetworkInfo/NetworkCapabilities
+        // parcel copies are additionally scrubbed at
+        // unparcel (CREATOR) so field reflection and
+        // writeToParcel on a callback-delivered object cannot
+        // recover real SSID/BSSID/MAC/extraInfo/specifier.
+        // Registration/unregistration/delivery are still
+        // never touched. Patch207Fix16: extra WifiInfo
+        // getters (network id, standard, security, MLO,
+        // passpoint, subscription) scrubbed in the same set.
+        Patch126Marker.mark("Patch207Fix12.Network",
+                "BY_DESIGN", "wifi/link/caps/info scrub active");
         hookWifiInfoGetters();
+        hookWifiExtraGetters207();
         hookLinkPropertiesGetters();
         hookLinkPropertiesCreator();
+        hookWifiInfoCreator207();
+        hookNetworkInfoCreator207();
+        hookNetworkCapabilitiesCreator207();
     }
 
     // ------------------------------------------------------------------
@@ -227,6 +244,123 @@ public final class Patch111NetworkCallbackHook {
         });
     }
 
+    // Patch207Fix16: remaining identity-carrying WifiInfo
+    // getters. Values agree with the profile shape served
+    // elsewhere (saved-network id 0, WPA2-PSK scan
+    // capabilities, profile frequency band, fake BSSID as
+    // MLO MAC); unknown-shape answers (standard, max link
+    // speeds, passpoint, subscription) are the empty value
+    // a network without them reports. Absent methods on
+    // older Android are skipped by hookWifiGetter.
+    private static void hookWifiExtraGetters207() {
+        hookWifiGetter("getNetworkId", new WifiValue() {
+            @Override public Object get() {
+                return Integer.valueOf(wifiReady() ? 0 : -1);
+            }
+        });
+        hookWifiGetter("getHiddenSSID", new WifiValue() {
+            @Override public Object get() {
+                return Boolean.FALSE;
+            }
+        });
+        hookWifiGetter("getSupplicantState", new WifiValue() {
+            @Override public Object get() {
+                return wifiReady() ? SupplicantState.COMPLETED
+                        : SupplicantState.DISCONNECTED;
+            }
+        });
+        hookWifiGetter("getWifiStandard", new WifiValue() {
+            @Override public Object get() {
+                return Integer.valueOf(0);
+            }
+        });
+        hookWifiGetter("getMaxSupportedTxLinkSpeedMbps",
+                new WifiValue() {
+            @Override public Object get() {
+                return Integer.valueOf(-1);
+            }
+        });
+        hookWifiGetter("getMaxSupportedRxLinkSpeedMbps",
+                new WifiValue() {
+            @Override public Object get() {
+                return Integer.valueOf(-1);
+            }
+        });
+        hookWifiGetter("is24GHz", new WifiValue() {
+            @Override public Object get() {
+                return Boolean.valueOf(wifiReady()
+                        && VirtualUserSettings
+                                .effectiveWifiFrequencyMhz() < 2500);
+            }
+        });
+        hookWifiGetter("is5GHz", new WifiValue() {
+            @Override public Object get() {
+                int f = VirtualUserSettings
+                        .effectiveWifiFrequencyMhz();
+                return Boolean.valueOf(wifiReady()
+                        && f >= 4900 && f < 5900);
+            }
+        });
+        hookWifiGetter("is6GHz", new WifiValue() {
+            @Override public Object get() {
+                return Boolean.valueOf(wifiReady()
+                        && VirtualUserSettings
+                                .effectiveWifiFrequencyMhz() >= 5900);
+            }
+        });
+        hookWifiGetter("getCurrentSecurityType", new WifiValue() {
+            @Override public Object get() {
+                // SECURITY_TYPE_PSK, matching the fake scan
+                // capabilities [WPA2-PSK-CCMP][ESS].
+                return Integer.valueOf(wifiReady() ? 2 : 0);
+            }
+        });
+        hookWifiGetter("getSubscriptionId", new WifiValue() {
+            @Override public Object get() {
+                return Integer.valueOf(-1);
+            }
+        });
+        hookWifiGetter("getPasspointFqdn", new WifiValue() {
+            @Override public Object get() {
+                return NULL_RESULT;
+            }
+        });
+        hookWifiGetter("getPasspointProviderFriendlyName",
+                new WifiValue() {
+            @Override public Object get() {
+                return NULL_RESULT;
+            }
+        });
+        hookWifiGetter("getApMldMacAddress", new WifiValue() {
+            @Override public Object get() {
+                if (!wifiReady()) {
+                    return NULL_RESULT;
+                }
+                try {
+                    Class<?> macClass =
+                            Class.forName("android.net.MacAddress");
+                    return macClass.getMethod("fromString",
+                            String.class).invoke(null,
+                            VirtualUserSettings.fakeScanBssid(0));
+                } catch (Throwable ignored) {
+                    return NULL_RESULT;
+                }
+            }
+        });
+        hookWifiGetter("getAffiliatedMloLinks", new WifiValue() {
+            @Override public Object get() {
+                return new ArrayList<Object>();
+            }
+        });
+        hookWifiGetter("getMloLinkId", new WifiValue() {
+            @Override public Object get() {
+                return Integer.valueOf(-1);
+            }
+        });
+        Patch126Marker.mark("Patch207Fix16.WifiExtra",
+                "BY_DESIGN", "extra wifi getters scrubbed");
+    }
+
     private interface WifiValue {
         Object get();
     }
@@ -311,6 +445,29 @@ public final class Patch111NetworkCallbackHook {
         if ("toString".equals(methodName)) {
             return "SSID: <unknown ssid>, BSSID: null"
                     + ", MAC: 02:00:00:00:00:00, IP: 0.0.0.0";
+        }
+        // Patch207Fix16: neutral shapes for the extra getters.
+        if ("getHiddenSSID".equals(methodName)
+                || "is24GHz".equals(methodName)
+                || "is5GHz".equals(methodName)
+                || "is6GHz".equals(methodName)) {
+            return Boolean.FALSE;
+        }
+        if ("getSupplicantState".equals(methodName)) {
+            return SupplicantState.DISCONNECTED;
+        }
+        if ("getPasspointFqdn".equals(methodName)
+                || "getPasspointProviderFriendlyName"
+                        .equals(methodName)
+                || "getApMldMacAddress".equals(methodName)) {
+            return NULL_RESULT;
+        }
+        if ("getAffiliatedMloLinks".equals(methodName)) {
+            return new ArrayList<Object>();
+        }
+        if ("getWifiStandard".equals(methodName)
+                || "getCurrentSecurityType".equals(methodName)) {
+            return Integer.valueOf(0);
         }
         return Integer.valueOf(-1);
     }
@@ -700,6 +857,253 @@ public final class Patch111NetworkCallbackHook {
                     && !(e instanceof NoSuchFieldException)) {
                 HookAudit.noteInstallFailure("LinkProperties.CREATOR");
             }
+        }
+    }
+
+    // Patch207Fix12: scrub a WifiInfo parcel copy in place
+    // (callback transport info, getConnectionInfo result).
+    // Same profile/neutral values the getters serve, written
+    // to the fields so reflection/writeToParcel agree.
+    // Identity read-back failure replaces the object with an
+    // empty WifiInfo, never the real one.
+    private static void hookWifiInfoCreator207() {
+        try {
+            java.lang.reflect.Field creatorField =
+                    WifiInfo.class.getField("CREATOR");
+            Object creator = creatorField.get(null);
+            Method create = creator.getClass().getMethod(
+                    "createFromParcel", android.os.Parcel.class);
+            Pine.hook(create, new MethodHook() {
+                @Override
+                public void afterCall(Pine.CallFrame callFrame) {
+                    try {
+                        Object result = callFrame.getResult();
+                        if (!(result instanceof WifiInfo)) {
+                            return;
+                        }
+                        WifiInfo wifi = (WifiInfo) result;
+                        boolean ready = wifiReady();
+                        String bssid = ready
+                                ? VirtualUserSettings
+                                        .fakeScanBssid(0) : null;
+                        setField(wifi, "mBSSID", bssid);
+                        setField(wifi, "mMacAddress", ready
+                                ? VirtualUserSettings
+                                        .effectiveMacAddress()
+                                : "02:00:00:00:00:00");
+                        Object ssidObject = null;
+                        if (ready) {
+                            try {
+                                Class<?> ssidClass = Class.forName(
+                                        "android.net.wifi.WifiSsid");
+                                ssidObject = ssidClass.getMethod(
+                                        "createFromAsciiEncoded",
+                                        String.class).invoke(null,
+                                        VirtualUserSettings
+                                                .fakeSavedSsid());
+                            } catch (Throwable ignored) {
+                                ssidObject = null;
+                            }
+                        }
+                        setField(wifi, "mWifiSsid", ssidObject);
+                        String ip = ready
+                                ? VirtualUserSettings
+                                        .effectiveLocalIp(
+                                                VirtualUserSettings
+                                                        .getLocalIp())
+                                : "0.0.0.0";
+                        setField(wifi, "mIpAddress", parseIp(ip));
+                        setIntField207(wifi, "mLinkSpeed", ready
+                                ? VirtualUserSettings
+                                        .effectiveWifiLinkSpeedMbps()
+                                : -1);
+                        setIntField207(wifi, "mTxLinkSpeed", ready
+                                ? VirtualUserSettings
+                                        .effectiveWifiTxLinkSpeedMbps()
+                                : -1);
+                        setIntField207(wifi, "mRxLinkSpeed", ready
+                                ? VirtualUserSettings
+                                        .effectiveWifiRxLinkSpeedMbps()
+                                : -1);
+                        setIntField207(wifi, "mFrequency", ready
+                                ? VirtualUserSettings
+                                        .effectiveWifiFrequencyMhz()
+                                : -1);
+                        setIntField207(wifi, "mRssi", ready
+                                ? VirtualUserSettings
+                                        .effectiveWifiRssiDbm()
+                                : -127);
+                        setIntField207(wifi, "mNetworkId",
+                                ready ? 0 : -1);
+                        // MLO AP MAC / affiliated links.
+                        setField(wifi, "mApMldMacAddress", null);
+                        try {
+                            java.lang.reflect.Field links =
+                                    WifiInfo.class.getDeclaredField(
+                                            "mAffiliatedMloLinks");
+                            links.setAccessible(true);
+                            Object current = links.get(wifi);
+                            if (current instanceof List) {
+                                ((List<?>) current).clear();
+                            } else if (current != null) {
+                                links.set(wifi, null);
+                            }
+                        } catch (Throwable ignored) {
+                        }
+                        boolean ok = fieldEquals(wifi, "mBSSID",
+                                        bssid)
+                                && fieldEquals(wifi, "mWifiSsid",
+                                        ssidObject);
+                        Patch126Marker.mark(
+                                "Patch207Fix12.WifiCreator",
+                                ok ? (ready ? "PROFILE" : "EMPTY")
+                                        : "EMPTY",
+                                ok ? "fields scrubbed"
+                                        : "scrub unverified, empty");
+                        if (!ok) {
+                            callFrame.setResult(new WifiInfo());
+                        }
+                    } catch (Throwable scrubFailed) {
+                        try {
+                            Patch126Marker.mark(
+                                    "Patch207Fix12.WifiCreator",
+                                    "EMPTY", "failed, empty");
+                            callFrame.setResult(new WifiInfo());
+                        } catch (Throwable ignoredAgain) {
+                        }
+                    }
+                }
+            });
+        } catch (Throwable e) {
+            Slog.w(TAG, "hook WifiInfo.CREATOR skipped: " + e);
+            if (!(e instanceof NoSuchMethodException)
+                    && !(e instanceof NoSuchFieldException)) {
+                HookAudit.noteInstallFailure("WifiInfo.CREATOR");
+            }
+        }
+    }
+
+    private static void setIntField207(Object target, String name,
+            int value) {
+        try {
+            java.lang.reflect.Field f = target.getClass()
+                    .getDeclaredField(name);
+            f.setAccessible(true);
+            f.setInt(target, value);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    // Patch207Fix12: NetworkInfo parcel copy (broadcast /
+    // callback extras): mExtraInfo carries the real SSID
+    // (wifi) or APN (mobile). Scrub to the same value the
+    // getExtraInfo getter serves. The object itself is kept
+    // even if the field write fails (connectivity state
+    // must survive); the marker says so honestly.
+    private static void hookNetworkInfoCreator207() {
+        try {
+            Class<?> infoClass =
+                    Class.forName("android.net.NetworkInfo");
+            java.lang.reflect.Field creatorField =
+                    infoClass.getField("CREATOR");
+            Object creator = creatorField.get(null);
+            Method create = creator.getClass().getMethod(
+                    "createFromParcel", android.os.Parcel.class);
+            Pine.hook(create, new MethodHook() {
+                @Override
+                public void afterCall(Pine.CallFrame callFrame) {
+                    try {
+                        Object result = callFrame.getResult();
+                        if (result == null
+                                || !"android.net.NetworkInfo".equals(
+                                        result.getClass().getName())) {
+                            return;
+                        }
+                        scrubNetworkInfo207(result);
+                    } catch (Throwable ignored) {
+                    }
+                }
+            });
+        } catch (Throwable e) {
+            Slog.w(TAG, "hook NetworkInfo.CREATOR skipped: " + e);
+        }
+    }
+
+    /** Shared with IConnectivityManagerProxy via reflection
+     *  shape: extraInfo for a NetworkInfo-like object. */
+    public static String networkInfoExtra207(int type) {
+        if (!wifiReady()) {
+            return null;
+        }
+        if (type == 1) {
+            return VirtualUserSettings.fakeSavedSsid();
+        }
+        if (type == 0) {
+            return "internet";
+        }
+        return null;
+    }
+
+    private static void scrubNetworkInfo207(Object info) {
+        int type = -1;
+        try {
+            Object value = info.getClass().getMethod("getType")
+                    .invoke(info);
+            if (value instanceof Number) {
+                type = ((Number) value).intValue();
+            }
+        } catch (Throwable ignored) {
+        }
+        String extra = networkInfoExtra207(type);
+        setField(info, "mExtraInfo", extra);
+        boolean ok = fieldEquals(info, "mExtraInfo", extra);
+        Patch126Marker.mark("Patch207Fix12.NetworkInfo",
+                ok ? "PROFILE" : "EMPTY",
+                "creator type=" + type + " scrubbed=" + ok);
+    }
+
+    // Patch207Fix12: NetworkCapabilities parcel copy: the
+    // transport WifiInfo unparcels through its own CREATOR
+    // scrub above; the network specifier (a
+    // WifiNetworkSpecifier names SSID/BSSID pattern) is
+    // nulled. Capabilities/transports themselves are live
+    // connectivity state and stay untouched.
+    private static void hookNetworkCapabilitiesCreator207() {
+        try {
+            Class<?> capsClass = Class.forName(
+                    "android.net.NetworkCapabilities");
+            java.lang.reflect.Field creatorField =
+                    capsClass.getField("CREATOR");
+            Object creator = creatorField.get(null);
+            Method create = creator.getClass().getMethod(
+                    "createFromParcel", android.os.Parcel.class);
+            Pine.hook(create, new MethodHook() {
+                @Override
+                public void afterCall(Pine.CallFrame callFrame) {
+                    try {
+                        Object result = callFrame.getResult();
+                        if (result == null
+                                || !"android.net.NetworkCapabilities"
+                                        .equals(result.getClass()
+                                                .getName())) {
+                            return;
+                        }
+                        setField(result, "mNetworkSpecifier",
+                                null);
+                        boolean ok = fieldEquals(result,
+                                "mNetworkSpecifier", null);
+                        Patch126Marker.mark(
+                                "Patch207Fix12.CapsCreator",
+                                ok ? "EMPTY" : "BY_DESIGN",
+                                "specifier nulled=" + ok);
+                    } catch (Throwable ignored) {
+                    }
+                }
+            });
+        } catch (Throwable e) {
+            Slog.w(TAG,
+                    "hook NetworkCapabilities.CREATOR skipped: "
+                            + e);
         }
     }
 

@@ -1622,6 +1622,14 @@ public class BActivityThread extends IBActivityThread.Stub {
                             callFrame.setResult(fakeCert);
                             Patch126Marker.mark("WidevineCert.shape",
                                     "FAKE", "bytes=" + fakeCert.length);
+                        } else if (isMediaDrmIdentityProperty207(args[0])) {
+                            // Patch207Fix16: any other
+                            // identity-shaped byte property
+                            // answers empty, never real bytes.
+                            callFrame.setResult(new byte[0]);
+                            Patch126Marker.mark(
+                                    "Patch207Fix16.MediaDrm",
+                                    "EMPTY", String.valueOf(args[0]));
                         }
                     } catch (Throwable e) {
                         // S4-D5: never fall through to the real hardware
@@ -1642,6 +1650,8 @@ public class BActivityThread extends IBActivityThread.Stub {
                                 } else if ("serviceCertificate".equals(args[0])) {
                                     callFrame.setResult(Patch126Profile
                                             .widevineServiceCertificateBytes());
+                                } else if (isMediaDrmIdentityProperty207(args[0])) {
+                                    callFrame.setResult(new byte[0]);
                                 } else {
                                     return;
                                 }
@@ -1689,9 +1699,22 @@ public class BActivityThread extends IBActivityThread.Stub {
                             callFrame.setResult(level);
                             HookAudit.recordPine("MediaDrm.getPropertyString(securityLevel)",
                                     "PROFILE", level);
+                        } else if (args != null && args.length > 0
+                                && isMediaDrmIdentityProperty207(args[0])) {
+                            // Patch207Fix16: identity-shaped
+                            // string property (unique id /
+                            // provisioning / certificate /
+                            // serial spellings) answers empty.
+                            callFrame.setResult("");
+                            Patch126Marker.mark(
+                                    "Patch207Fix16.MediaDrm",
+                                    "EMPTY", String.valueOf(args[0]));
                         }
-                        // vendor / other string properties are not
-                        // identifiers and pass through unchanged.
+                        // vendor / version / description /
+                        // algorithms / hdcp levels are capability
+                        // strings, not identifiers, and pass
+                        // through unchanged (hdcp skipped: a
+                        // downgrade would change playback).
                     } catch (Throwable e) {
                         // S4-D5: same rule as the byte-array hook — log,
                         // and return the derived fake, never the real
@@ -1727,6 +1750,23 @@ public class BActivityThread extends IBActivityThread.Stub {
             Slog.e(TAG, "fake Widevine systemId failed", e);
             HookAudit.recordPine("Pine.MediaDrm.getPropertyString", "ERROR", "install failed: " + e); noteInnerHookFailure("MediaDrm.getPropertyString", e);
         }
+    }
+
+    // Patch207Fix16: MediaDrm property names that carry a
+    // per-device identifier, by shape. Known handled names
+    // (deviceUniqueId/provisioningUniqueId/serviceCertificate/
+    // systemId/securityLevel) are matched before this.
+    private static boolean isMediaDrmIdentityProperty207(Object arg) {
+        if (!(arg instanceof String)) {
+            return false;
+        }
+        String name = ((String) arg).toLowerCase(java.util.Locale.US);
+        return name.contains("uniqueid")
+                || name.contains("provisioning")
+                || name.contains("certificate")
+                || name.contains("serial")
+                || name.contains("deviceid")
+                || name.equals("appid");
     }
 
     private byte[] fakeWidevineId() {
@@ -1769,8 +1809,18 @@ public class BActivityThread extends IBActivityThread.Stub {
                                 callFrame.setResult(macBytes);
                                 HookAudit.recordPine("NetworkInterface.getHardwareAddress(" + name + ")",
                                         "PROFILE", macPreview(macBytes));
+                            } else {
+                                // Patch207Fix16: an interface the
+                                // helper does not fake (unknown
+                                // name) used to pass through to
+                                // its real MAC. Null is the
+                                // no-hardware-address shape.
+                                decidedFake = true;
+                                callFrame.setResult(null);
+                                Patch126Marker.mark(
+                                        "Patch207Fix16.MacUnknownIface",
+                                        "EMPTY", String.valueOf(name));
                             }
-                            // Helper returned null: pass through unchanged.
                         }
                     } catch (Throwable e) {
                         // S4-D5: log the swallowed exception and, for an
@@ -1783,7 +1833,14 @@ public class BActivityThread extends IBActivityThread.Stub {
                                 callFrame.setResult(VirtualUserSettings.effectiveMacAddressBytes(
                                         VirtualUserSettings.getMacAddress()));
                             } catch (Throwable ignored) {
+                                // Patch207Fix16: never real MAC.
+                                callFrame.setResult(null);
                             }
+                        } else if (name != null) {
+                            callFrame.setResult(null);
+                            Patch126Marker.mark(
+                                    "Patch207Fix16.MacUnknownIface",
+                                    "EMPTY", name + " exception");
                         }
                     }
                 }
@@ -5321,9 +5378,18 @@ public class BActivityThread extends IBActivityThread.Stub {
                             return;
                         }
                         String key = (String) args[0];
-                        String fake = fakeOperatorProperty(key);
+                        // Patch202Fix1: route Java get through
+                        // fakeSystemProperty so deny-listed
+                        // unknown keys answer empty, not real.
+                        String fake = fakeSystemProperty(key);
                         String api = "SystemProperties.get(gsm.*)";
-                        if (fake == null) {
+                        if (fake != null && fake.isEmpty()
+                                && isDenyListedProperty(key)) {
+                            Patch126Marker.mark(
+                                    "Patch202Fix1.PropDeny",
+                                    "EMPTY", key);
+                        }
+                        if (false) {
                             // Patch 127: the Java get path never
                             // consulted the Patch 126 persist
                             // resolver (only the native and typed
@@ -5340,7 +5406,30 @@ public class BActivityThread extends IBActivityThread.Stub {
                             api = "SystemProperties.get(ro.*)";
                         }
                         if (fake != null) {
-                            callFrame.setResult(fake);
+                            // Patch207Fix1: get(key, def) must
+                            // honour the caller's default when
+                            // the profile/deny answer is empty,
+                            // exactly as AOSP returns def for
+                            // an unset/empty property. Returning
+                            // "" ignored def and broke callers
+                            // (and disagreed with a real phone
+                            // lacking the property). The default
+                            // is caller-supplied, never host data.
+                            String result207 = fake;
+                            if (fake.isEmpty()
+                                    && args.length > 1) {
+                                result207 = args[1]
+                                        instanceof String
+                                        ? (String) args[1] : null;
+                                if (result207 != null
+                                        && !result207.isEmpty()) {
+                                    Patch126Marker.mark(
+                                            "Patch207Fix1"
+                                                    + ".PropDefault",
+                                            "BY_DESIGN", key);
+                                }
+                            }
+                            callFrame.setResult(result207);
                             HookAudit.recordPine(api, "PROFILE",
                                     fake.length() > 48 ? fake.substring(0, 48) : fake);
                         } else if (isOperatorPropertyKey(key)) {
@@ -5357,10 +5446,35 @@ public class BActivityThread extends IBActivityThread.Stub {
                         // answer "" for a faked key instead.
                         try {
                             Object[] args = callFrame.args;
+                            // Patch207Fix1: deny-listed keys
+                            // too -- the old faked-only check
+                            // let a resolver exception fall
+                            // through to the original method
+                            // and leak the real host value for
+                            // e.g. ro.miui.*/vendor.* keys.
+                            // Answer the caller's default (or
+                            // "" for get(key)), never real.
+                            // A result already set before the
+                            // exception (audit failure) stands.
                             if (args != null && args.length > 0
                                     && args[0] instanceof String
-                                    && isFakedPropertyKey((String) args[0])) {
-                                callFrame.setResult("");
+                                    && callFrame.getResult() == null
+                                    && (isFakedPropertyKey(
+                                            (String) args[0])
+                                            || isDenyListedProperty(
+                                                    (String) args[0]))) {
+                                callFrame.setResult(
+                                        args.length > 1
+                                                ? (args[1]
+                                                        instanceof String
+                                                        ? (String) args[1]
+                                                        : null)
+                                                : "");
+                                Patch126Marker.mark(
+                                        "Patch207Fix1"
+                                                + ".PropException",
+                                        "EMPTY",
+                                        (String) args[0]);
                                 if (isPatch126PropertyKey(
                                         (String) args[0])) {
                                     Patch127Marker.mark(
@@ -5516,9 +5630,20 @@ public class BActivityThread extends IBActivityThread.Stub {
                     // original (no setResult).
                     try {
                         Object[] args = callFrame.args;
+                        // Patch207Fix1: deny-listed keys too
+                        // (same exception leak as get above);
+                        // a result already set stands.
                         if (args != null && args.length >= 2
                                 && args[0] instanceof String
-                                && isFakedPropertyKey((String) args[0])) {
+                                && callFrame.getResult() == null
+                                && (isFakedPropertyKey(
+                                        (String) args[0])
+                                        || isDenyListedProperty(
+                                                (String) args[0]))) {
+                            Patch126Marker.mark(
+                                    "Patch207Fix1"
+                                            + ".PropExceptionTyped",
+                                    "EMPTY", (String) args[0]);
                             if (kind == 0) {
                                 callFrame.setResult(Integer.valueOf(
                                         args[1] instanceof Number

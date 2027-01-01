@@ -694,25 +694,36 @@ public class ContentProviderStub extends ClassInvocationStub implements BContent
         String[] seg = path.split("/");
         // seg[0] is "" before the leading slash.
         if ("media".equals(authority)) {
-            if (seg.length == 5
-                    && ("external".equals(seg[1])
-                            || "internal".equals(seg[1]))
+            // Patch207Fix2: volume segment is not only
+            // external/internal -- Android 11+ delivers
+            // external_primary (and other volume names).
+            // Shape widening is safe here: recording still
+            // requires verified provenance + system grant,
+            // and use still requires the exact record, so a
+            // guessed id on any volume never passes.
+            boolean volume = seg.length > 1
+                    && seg[1] != null && !seg[1].isEmpty()
+                    && seg[1].matches("[A-Za-z0-9_\\-]+");
+            if (seg.length == 5 && volume
                     && ("images".equals(seg[2])
                             || "video".equals(seg[2])
                             || "audio".equals(seg[2]))
                     && "media".equals(seg[3])) {
                 return isNumericId(seg[4]);
             }
-            return seg.length == 4
-                    && ("external".equals(seg[1])
-                            || "internal".equals(seg[1]))
+            return seg.length == 4 && volume
                     && "file".equals(seg[2])
                     && isNumericId(seg[3]);
         }
         if ("downloads".equals(authority)) {
+            // Patch207Fix2: my_downloads is the row shape a
+            // downloads picker/share delivers for the
+            // caller's own downloads; same recorded-only
+            // rule as public/all downloads.
             return seg.length == 3
                     && ("public_downloads".equals(seg[1])
                             || "all_downloads".equals(seg[1])
+                            || "my_downloads".equals(seg[1])
                             || "download".equals(seg[1]))
                     && isNumericId(seg[2]);
         }
@@ -1177,6 +1188,15 @@ public class ContentProviderStub extends ClassInvocationStub implements BContent
                 return SHARED_PASS;
             }
             if ("query".equals(op)) {
+                // Patch200: same system-grant picker-shape
+                // read pass as open (Patch197-199). Recording
+                // never happens in the get-content flow, so
+                // query on the exact picked Uri was still
+                // empty even though open would pass.
+                // Patch202Fix2: recorded provenance only;
+                // unrecorded system-grant pass removed
+                // (guessed-ID read). Recorded
+                // picker_get_content still passes (log __31).
                 if (isPickerGranted(uri, false)) {
                     Patch126Marker.mark("PickerUri.served",
                             "BY_DESIGN", authority + " query");
@@ -1210,15 +1230,7 @@ public class ContentProviderStub extends ClassInvocationStub implements BContent
                 // Patch198: also picker shape, and log the
                 // masked path + grant result when still
                 // blocked (log __29 still blocked).
-                if (!write && uri != null
-                        && (isOldPickerShape(uri)
-                                || isPickerShape(uri))
-                        && hasSystemGrant(uri, false)) {
-                    Patch126Marker.mark("PickerUri.served",
-                            "BY_DESIGN", authority + " " + op
-                                    + " system-grant");
-                    return SHARED_PASS;
-                }
+                // Patch202Fix2: unrecorded pass removed.
                 String masked198 = "";
                 try {
                     if (uri != null && uri.getPath() != null) {
@@ -1233,13 +1245,22 @@ public class ContentProviderStub extends ClassInvocationStub implements BContent
                     }
                 } catch (Throwable ignored) {
                 }
+                Patch126Marker.mark("Patch202Fix2.MediaBlocked",
+                        "EMPTY", authority + " " + op
+                                + masked198);
                 Patch126Marker.mark("SharedStorage.blocked",
                         "EMPTY", authority + " " + op
                                 + masked198);
                 return null;
             }
             if ("getType".equals(op)
+                    || "getTypeAsync".equals(op)
                     || "getStreamTypes".equals(op)) {
+                // Patch201: getTypeAsync was the op actually
+                // blocked at picker time (log __31).
+                // Patch200: same pass as query/open above;
+                // log __30 showed getTypeAsync blocked on
+                // the picked Uri before open could run.
                 if (isPickerGranted(uri, false)) {
                     return SHARED_PASS;
                 }
@@ -1289,6 +1310,56 @@ public class ContentProviderStub extends ClassInvocationStub implements BContent
                 return results;
             }
             if ("call".equals(op)) {
+                // Patch207Fix2: DocumentsContract mutations
+                // (create/delete/rename/copy/move/remove
+                // document) arrive as call() on the picked
+                // tree/document Uri and were always answered
+                // empty, so creating a file in a user-picked
+                // tree failed even with a write grant. Pass
+                // only the exact recorded Uri with a write
+                // grant re-verified now, and only for the
+                // known document-mutation method names; a
+                // guessed document id has no record and
+                // stays blocked. Read-shaped document calls
+                // pass with a read grant the same way.
+                String callMethod207 = null;
+                if (args != null) {
+                    for (Object arg : args) {
+                        if (arg instanceof String
+                                && ((String) arg).startsWith(
+                                        "android:")) {
+                            callMethod207 = (String) arg;
+                            break;
+                        }
+                    }
+                }
+                boolean docWrite207 =
+                        "android:createDocument".equals(callMethod207)
+                        || "android:deleteDocument".equals(callMethod207)
+                        || "android:renameDocument".equals(callMethod207)
+                        || "android:copyDocument".equals(callMethod207)
+                        || "android:moveDocument".equals(callMethod207)
+                        || "android:removeDocument".equals(callMethod207);
+                boolean docRead207 =
+                        "android:isChildDocument".equals(callMethod207)
+                        || "android:getDocumentMetadata"
+                                .equals(callMethod207);
+                if (uri != null && docWrite207
+                        && isPickerGranted(uri, true)) {
+                    Patch126Marker.mark("Patch207Fix2.DocCall",
+                            "BY_DESIGN",
+                            authority + " " + callMethod207
+                                    + " write");
+                    return SHARED_PASS;
+                }
+                if (uri != null && docRead207
+                        && isPickerGranted(uri, false)) {
+                    Patch126Marker.mark("Patch207Fix2.DocCall",
+                            "BY_DESIGN",
+                            authority + " " + callMethod207
+                                    + " read");
+                    return SHARED_PASS;
+                }
                 Patch126Marker.mark("SharedStorage.blocked",
                         "EMPTY", authority + " call");
                 return new Bundle();
@@ -1300,6 +1371,13 @@ public class ContentProviderStub extends ClassInvocationStub implements BContent
                 return uri;
             }
             if ("refresh".equals(op)) {
+                // Patch207Fix2: refresh on the exact recorded
+                // Uri is a read-shaped no-data operation.
+                if (uri != null && isPickerGranted(uri, false)) {
+                    Patch126Marker.mark("Patch207Fix2.DocCall",
+                            "BY_DESIGN", authority + " refresh");
+                    return SHARED_PASS;
+                }
                 return Boolean.FALSE;
             }
             Patch126Marker.mark("SharedStorage.blocked",

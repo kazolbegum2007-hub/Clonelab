@@ -537,14 +537,27 @@ public final class LiveTrace {
                 return;
             }
             sWriterStarted = true;
-            Thread writer = new Thread(new Runnable() {
+            Runnable writerTask207 = new Runnable() {
                 @Override
                 public void run() {
                     writerLoop();
                 }
-            }, "CloneLab-LiveTraceWriter");
-            writer.setDaemon(true);
-            writer.start();
+            };
+            // Patch207Fix3: IOCore creates, registers (by
+            // identity, Patch202Fix3) and starts the writer;
+            // the register method itself is package-private
+            // so guest code cannot register its own thread.
+            Thread writer207 = top.niunaijun.blackbox.core
+                    .IOCore.startHostWriter207(writerTask207);
+            if (writer207 == null) {
+                // Verification failed (marker in IOCore):
+                // writer still runs, unregistered -- no
+                // host exemption, diagnostics only degraded.
+                Thread writer = new Thread(writerTask207,
+                        "CloneLab-LiveTraceWriter");
+                writer.setDaemon(true);
+                writer.start();
+            }
         }
     }
 

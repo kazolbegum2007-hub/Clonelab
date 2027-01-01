@@ -5,6 +5,7 @@ import android.net.IpPrefix;
 import android.net.LinkAddress;
 import android.net.LinkProperties;
 import android.net.NetworkCapabilities;
+import android.net.NetworkInfo;
 import android.net.wifi.WifiInfo;
 import android.net.RouteInfo;
 import android.os.Build;
@@ -29,6 +30,7 @@ import top.niunaijun.blackbox.fake.hook.BinderInvocationStub;
 import top.niunaijun.blackbox.fake.hook.MethodHook;
 import top.niunaijun.blackbox.fake.hook.Patch111NetworkCallbackHook;
 import top.niunaijun.blackbox.fake.hook.Patch125Marker;
+import top.niunaijun.blackbox.fake.hook.Patch126Marker;
 import top.niunaijun.blackbox.fake.hook.Patch127Marker;
 import top.niunaijun.blackbox.fake.hook.Patch128Marker;
 import top.niunaijun.blackbox.fake.hook.ProxyMethod;
@@ -1226,6 +1228,65 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
      * 调用真实服务前把参数中的 AttributionSource 改写为宿主身份。
      */
 
+    // Patch207Fix12 helper: scrub mExtraInfo on a
+    // NetworkInfo or NetworkInfo[] result in place.
+    private static Object scrubNetworkInfoResult207(Object result,
+            String op) {
+        try {
+            int scrubbed = 0;
+            int failed = 0;
+            java.util.List<NetworkInfo> infos =
+                    new ArrayList<NetworkInfo>();
+            if (result instanceof NetworkInfo) {
+                infos.add((NetworkInfo) result);
+            } else if (result instanceof NetworkInfo[]) {
+                for (NetworkInfo info : (NetworkInfo[]) result) {
+                    if (info != null) {
+                        infos.add(info);
+                    }
+                }
+            } else {
+                return result;
+            }
+            for (NetworkInfo info : infos) {
+                int type = -1;
+                try {
+                    type = info.getType();
+                } catch (Throwable ignored) {
+                }
+                String extra = Patch111NetworkCallbackHook
+                        .networkInfoExtra207(type);
+                boolean ok = false;
+                try {
+                    java.lang.reflect.Field f = NetworkInfo.class
+                            .getDeclaredField("mExtraInfo");
+                    f.setAccessible(true);
+                    f.set(info, extra);
+                    Object readBack = f.get(info);
+                    ok = extra == null ? readBack == null
+                            : extra.equals(readBack);
+                } catch (NoSuchFieldException e) {
+                    ok = true;
+                } catch (Throwable ignored) {
+                    ok = false;
+                }
+                if (ok) {
+                    scrubbed++;
+                } else {
+                    failed++;
+                }
+            }
+            Patch126Marker.mark("Patch207Fix12.NetworkInfo",
+                    failed == 0 ? "PROFILE" : "EMPTY",
+                    op + " scrubbed=" + scrubbed
+                            + " failed=" + failed);
+        } catch (Throwable ignored) {
+            Patch126Marker.mark("Patch207Fix12.NetworkInfo",
+                    "EMPTY", op + " scrub exception");
+        }
+        return result;
+    }
+
     @ProxyMethods({
             "getNetworkCapabilities",
             "getLinkProperties",
@@ -1262,6 +1323,21 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
                 // Patch 110 item 5: scrub SSID/BSSID in the
                 // transport WifiInfo (see scrubNetworkCapabilities).
                 return scrubNetworkCapabilities(result);
+            }
+            // Patch207Fix12: NetworkInfo results carried the
+            // real extraInfo (SSID/APN) in the field even
+            // though the getter is hook-served; scrub the
+            // parcel copy's field to the same profile value.
+            // Connectivity state (type/state/available) is
+            // untouched, and the object is kept even if the
+            // field write fails (marker says so).
+            if ("getNetworkInfo".equals(method.getName())
+                    || "getActiveNetworkInfo".equals(
+                            method.getName())
+                    || "getAllNetworkInfo".equals(
+                            method.getName())) {
+                return scrubNetworkInfoResult207(result,
+                        method.getName());
             }
             // Patch 111: the fake/synthetic builders below read the
             // REAL LinkProperties getters; the Patch 111 getter

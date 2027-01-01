@@ -450,8 +450,20 @@ public final class Patch136PickerUriHook {
             Object[] args = frame.args;
             if (args != null && index < args.length
                     && args[index] instanceof Intent) {
-                ContentProviderStub.recordPickerIntent(
-                        (Intent) args[index]);
+                // Patch207Fix2: a share/view intent delivered
+                // to a guest service carrying a shared-storage
+                // Uri is the same delivery provenance the
+                // activity paths already accept (Patch193);
+                // without it, old-media/downloads shapes
+                // shared to a service were rejected bad-shape
+                // even with a grant flag. Shape + system
+                // grant checks still decide recording, and
+                // use still requires the exact record.
+                Intent intent207 = (Intent) args[index];
+                ContentProviderStub.recordPickerIntent(intent207,
+                        hasSharedStorageData193(intent207));
+                Patch126Marker.mark("Patch207Fix2.ServiceShare",
+                        "BY_DESIGN", "service intent recorded-check");
             }
         } catch (Throwable ignored) {
             // Delivery must never break on recording.
