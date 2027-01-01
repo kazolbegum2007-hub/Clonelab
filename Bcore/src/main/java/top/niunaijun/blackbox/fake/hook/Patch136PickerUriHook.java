@@ -271,6 +271,19 @@ public final class Patch136PickerUriHook {
                             data193.getAuthority())) {
                 return true;
             }
+            try {
+                Object stream193 = intent.getExtras() == null
+                        ? null
+                        : intent.getExtras().get(
+                                Intent.EXTRA_STREAM);
+                if (stream193 instanceof android.net.Uri
+                        && isSharedAuthority193(
+                                ((android.net.Uri) stream193)
+                                        .getAuthority())) {
+                    return true;
+                }
+            } catch (Throwable ignored) {
+            }
             if (intent.getClipData() != null) {
                 for (int i = 0; i < intent.getClipData()
                         .getItemCount(); i++) {
@@ -291,8 +304,13 @@ public final class Patch136PickerUriHook {
 
     private static boolean isSharedAuthority193(
             String authority) {
+        // Patch195: documents providers too (vcam log
+        // __26 recorded com.android.providers.media
+        // .documents grant=3 through this path).
         return "media".equals(authority)
-                || "downloads".equals(authority);
+                || "downloads".equals(authority)
+                || (authority != null
+                        && authority.endsWith(".documents"));
     }
 
     private static void recordResultArg(Pine.CallFrame frame) {

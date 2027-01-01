@@ -1471,6 +1471,24 @@ public class IOCore {
                 canonical = normalised;
             }
         }
+        // Patch196: vcam module injection dir under host
+        // cache was scope-sunk (log __26). When a scoped
+        // Xposed module is loaded, map that one named dir
+        // into the guest virtual cache; host cache stays
+        // isolated otherwise.
+        if (ownPkg != null && !sScopeExtraPkgs.isEmpty()
+                && canonical.contains(
+                        "/cache/camera2_injection")) {
+            int idx196 = canonical.indexOf(
+                    "/cache/camera2_injection");
+            String mapped196 = BEnvironment
+                    .getDataDir(ownPkg, userId)
+                    .getAbsolutePath()
+                    + canonical.substring(idx196);
+            Patch126Marker.mark("VcamInjection.redirected",
+                    "PROFILE", "camera2_injection -> virtual");
+            canonical = mapped196;
+        }
         if (ownPkg != null && canonical.startsWith("/")) {
             String[] holder = new String[]{canonical, null};
             String decided = scopeAliasDecision(

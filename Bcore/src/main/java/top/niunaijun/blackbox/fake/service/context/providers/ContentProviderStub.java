@@ -526,9 +526,46 @@ public class ContentProviderStub extends ClassInvocationStub implements BContent
                 // RESULT_OK) treat read as implied; shape and
                 // system-grant checks below still decide.
                 if (!oldMediaProvenance) {
+                    // Patch195: name the authorities so the
+                    // next log proves the Uri shape delivered.
+                    StringBuilder auth195 =
+                            new StringBuilder();
+                    try {
+                        if (intent.getData() != null) {
+                            auth195.append(" data=")
+                                    .append(intent.getData()
+                                            .getAuthority());
+                        }
+                        if (intent.getClipData() != null
+                                && intent.getClipData()
+                                        .getItemCount() > 0
+                                && intent.getClipData()
+                                        .getItemAt(0)
+                                        .getUri() != null) {
+                            auth195.append(" clip=")
+                                    .append(intent
+                                            .getClipData()
+                                            .getItemAt(0)
+                                            .getUri()
+                                            .getAuthority());
+                        }
+                        Object stream195 =
+                                intent.getExtras() == null
+                                        ? null
+                                        : intent.getExtras()
+                                                .get(Intent
+                                                        .EXTRA_STREAM);
+                        if (stream195 instanceof Uri) {
+                            auth195.append(" stream=")
+                                    .append(((Uri) stream195)
+                                            .getAuthority());
+                        }
+                    } catch (Throwable ignored) {
+                    }
                     Patch126Marker.mark(
                             "PickerUri.rejected", "BY_DESIGN",
-                            "reason=no-flag-no-provenance");
+                            "reason=no-flag-no-provenance"
+                                    + auth195.toString());
                     return;
                 }
                 grant = PICKER_READ;
