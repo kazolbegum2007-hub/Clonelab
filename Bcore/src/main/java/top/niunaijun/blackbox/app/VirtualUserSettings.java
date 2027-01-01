@@ -4197,7 +4197,9 @@ public class VirtualUserSettings {
             }
             out.add(spec);
         }
-        return out;
+        // Patch189: unknown model gets a generic basic roster
+        // instead of the real host list.
+        return out != null ? out : genericSensorSpecs189(model);
     }
 
     /** The spec for one sensor type of the given model, or null. */
@@ -4215,7 +4217,52 @@ public class VirtualUserSettings {
                 return spec;
             }
         }
+        // Patch189: unknown model only (no table row at all);
+        // a known model lacking this type stays lacking it.
+        boolean hasRow189 = false;
+        for (int i = 0; i < SENSOR_TABLE.length; i++) {
+            if (model.equals(SENSOR_TABLE[i][0])) {
+                hasRow189 = true;
+                break;
+            }
+        }
+        if (!hasRow189) {
+            java.util.List<SensorSpec> generic =
+                    genericSensorSpecs189(model);
+            for (int i = 0; i < generic.size(); i++) {
+                if (generic.get(i).type == type) {
+                    return generic.get(i);
+                }
+            }
+        }
         return null;
+    }
+
+    // Patch189: near-universal basic types only, generic
+    // names/vendors, through the existing fabrication path.
+    private static java.util.List<SensorSpec>
+            genericSensorSpecs189(String model) {
+        String[][] rows189 = {
+            {"1", "Accelerometer", "Generic", "39.2266", "0.01"},
+            {"4", "Gyroscope", "Generic", "34.9066", "0.001"},
+            {"2", "Magnetic Field", "Generic", "2000", "0.15"},
+            {"5", "Light Sensor", "Generic", "40000", "1.0"},
+            {"8", "Proximity Sensor", "Generic", "5.0", "1.0"},
+            {"9", "Gravity", "AOSP", "39.2266", "0.01"},
+            {"10", "Linear Acceleration", "AOSP", "39.2266", "0.01"},
+            {"11", "Rotation Vector", "AOSP", "1.0", "0.0001"},
+        };
+        java.util.List<SensorSpec> out189 =
+                new ArrayList<SensorSpec>();
+        for (int i = 0; i < rows189.length; i++) {
+            String[] r = rows189[i];
+            out189.add(new SensorSpec(model,
+                    Integer.parseInt(r[0]), r[1], r[2], 1,
+                    Float.parseFloat(r[3]),
+                    Float.parseFloat(r[4]),
+                    0.5f, 10000, 0, 0, 0, 0, false));
+        }
+        return out189;
     }
 
     private static SensorSpec parseSensorRow(String model, String[] row) {
