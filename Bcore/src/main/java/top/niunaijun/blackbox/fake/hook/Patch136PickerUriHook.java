@@ -100,11 +100,21 @@ public final class Patch136PickerUriHook {
                             if (frame.thisObject instanceof Activity) {
                                 Activity activity = (Activity)
                                         frame.thisObject;
+                                // Patch193: proxy delivery
+                                // bypasses dispatchActivityResult
+                                // (log __24 markers); an intent
+                                // bearing a shared-storage Uri
+                                // delivered to the guest is
+                                // provenance. Shape + system
+                                // grant checks still decide.
                                 ContentProviderStub
                                         .recordPickerIntent(
                                                 activity.getIntent(),
                                                 hasExternalReferrer(
-                                                        activity));
+                                                        activity)
+                                                || hasSharedStorageData193(
+                                                        activity
+                                                        .getIntent()));
                             }
                         } catch (Throwable ignored) {
                         }
@@ -129,7 +139,10 @@ public final class Patch136PickerUriHook {
                                 ContentProviderStub
                                         .recordPickerIntent(
                                                 (Intent) args[0],
-                                                external);
+                                                external
+                                                || hasSharedStorageData193(
+                                                        (Intent)
+                                                        args[0]));
                             }
                         } catch (Throwable ignored) {
                         }
@@ -244,6 +257,44 @@ public final class Patch136PickerUriHook {
      * records; the pending-picker-launch consumption is
      * the old-media provenance proof.
      */
+    // Patch193 helper: intent data/clip carries a
+    // media/downloads Uri.
+    private static boolean hasSharedStorageData193(
+            Intent intent) {
+        try {
+            if (intent == null) {
+                return false;
+            }
+            android.net.Uri data193 = intent.getData();
+            if (data193 != null
+                    && isSharedAuthority193(
+                            data193.getAuthority())) {
+                return true;
+            }
+            if (intent.getClipData() != null) {
+                for (int i = 0; i < intent.getClipData()
+                        .getItemCount(); i++) {
+                    android.net.Uri uri193 = intent
+                            .getClipData().getItemAt(i)
+                            .getUri();
+                    if (uri193 != null
+                            && isSharedAuthority193(
+                                    uri193.getAuthority())) {
+                        return true;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
+    }
+
+    private static boolean isSharedAuthority193(
+            String authority) {
+        return "media".equals(authority)
+                || "downloads".equals(authority);
+    }
+
     private static void recordResultArg(Pine.CallFrame frame) {
         try {
             Object[] args = frame.args;

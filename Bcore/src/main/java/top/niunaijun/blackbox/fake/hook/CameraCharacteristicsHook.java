@@ -144,6 +144,51 @@ public final class CameraCharacteristicsHook {
         hookCamera1Open();
         hookCamera1GetParameters();
         hookCamera1ParametersGetters();
+        hookOpenCameraMarker194();
+    }
+
+    // Patch194: marker only, no behavior change. Log __25
+    // showed characteristics served but no open attempt;
+    // prove whether openCamera is called and whether it
+    // throws, before any camera fix.
+    private static void hookOpenCameraMarker194() {
+        try {
+            Method method194 = CameraManager.class.getMethod(
+                    "openCamera", String.class,
+                    android.hardware.camera2.CameraDevice
+                            .StateCallback.class,
+                    android.os.Handler.class);
+            Pine.hook(method194, new MethodHook() {
+                @Override
+                public void beforeCall(Pine.CallFrame frame) {
+                    try {
+                        Object id194 = frame.args != null
+                                && frame.args.length > 0
+                                ? frame.args[0] : null;
+                        Patch126Marker.mark(
+                                "Camera.openCamera", "BY_DESIGN",
+                                "id=" + id194);
+                    } catch (Throwable ignored) {
+                    }
+                }
+
+                @Override
+                public void afterCall(Pine.CallFrame frame) {
+                    try {
+                        if (frame.getThrowable() != null) {
+                            Patch126Marker.mark(
+                                    "Camera.openCameraFailed",
+                                    "BY_DESIGN",
+                                    String.valueOf(
+                                            frame.getThrowable()));
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
+            });
+        } catch (Throwable e) {
+            Slog.e(TAG, "hook openCamera marker failed", e);
+        }
     }
 
 
