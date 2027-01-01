@@ -666,7 +666,12 @@ public class ContentProviderStub extends ClassInvocationStub implements BContent
                     || path.startsWith("/tree/");
         }
         if ("media".equals(authority)) {
-            return path.startsWith("/picker/");
+            // Patch199: log __30 masked path proved the
+            // delivered shape is
+            // /picker_get_content/<id>/<provider>/media/<id>
+            return path.startsWith("/picker/")
+                    || path.startsWith(
+                            "/picker_get_content/");
         }
         return false;
     }
