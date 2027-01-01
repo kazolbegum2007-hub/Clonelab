@@ -2253,6 +2253,84 @@ public class BActivityThread extends IBActivityThread.Stub {
                 });
                 hooked215++;
             }
+            // Patch218: log 21:36 proved zzbi early-hooked
+            // (internal.location.zzbi hooked=15) yet crash
+            // persisted: failing Task is SettingsClient
+            // checkLocationSettings, not fused. Hook its
+            // factory + concrete methods, answer completed
+            // Task with all-present LocationSettingsResponse.
+            for (Method m218 : services215.getMethods()) {
+                if (!m218.getName().equals("getSettingsClient")) continue;
+                if (java.lang.reflect.Modifier.isAbstract(m218.getModifiers())) continue;
+                Pine.hook(m218, new MethodHook() {
+                    @Override public void afterCall(Pine.CallFrame cf) {
+                        try {
+                            Object client218 = cf.getResult();
+                            if (client218 != null) {
+                                hookPatch218SettingsClient(loader, client218.getClass());
+                            }
+                        } catch (Throwable e218) {
+                            LiveTrace.record("Patch218.LocationSettings", "ERROR",
+                                    "settings hook failed: " + e218, true, "fail");
+                        }
+                    }
+                });
+                LiveTrace.record("Patch218.LocationSettings", "BY_DESIGN",
+                        "getSettingsClient factory hooked", true, "ok");
+            }
+            // Patch219: remaining LocationServices.API Task paths.
+            // Crash stack a5.q does not identify which client; cover
+            // geofencing + activity recognition too, completed
+            // Task<Void> answers, GMS never called.
+            for (Method m219 : services215.getMethods()) {
+                if (!m219.getName().equals("getGeofencingClient")) continue;
+                if (java.lang.reflect.Modifier.isAbstract(m219.getModifiers())) continue;
+                Pine.hook(m219, new MethodHook() {
+                    @Override public void afterCall(Pine.CallFrame cf) {
+                        try {
+                            Object c219 = cf.getResult();
+                            if (c219 != null) hookPatch219GenericClient(loader,
+                                    c219.getClass(), "geofence",
+                                    new String[]{"addGeofences", "removeGeofences"});
+                        } catch (Throwable e219) {
+                            LiveTrace.record("Patch219.LocationPaths", "ERROR",
+                                    "geofence hook failed: " + e219, true, "fail");
+                        }
+                    }
+                });
+                LiveTrace.record("Patch219.LocationPaths", "BY_DESIGN",
+                        "getGeofencingClient factory hooked", true, "ok");
+            }
+            try {
+                Class<?> ar219 = Class.forName(
+                        "com.google.android.gms.location.ActivityRecognition",
+                        false, loader);
+                for (Method m219 : ar219.getMethods()) {
+                    if (!m219.getName().equals("getClient")) continue;
+                    if (java.lang.reflect.Modifier.isAbstract(m219.getModifiers())) continue;
+                    Pine.hook(m219, new MethodHook() {
+                        @Override public void afterCall(Pine.CallFrame cf) {
+                            try {
+                                Object c219 = cf.getResult();
+                                if (c219 != null) hookPatch219GenericClient(loader,
+                                        c219.getClass(), "activity",
+                                        new String[]{"requestActivityUpdates",
+                                            "removeActivityUpdates",
+                                            "requestActivityTransitionUpdates",
+                                            "removeActivityTransitionUpdates"});
+                            } catch (Throwable e219) {
+                                LiveTrace.record("Patch219.LocationPaths", "ERROR",
+                                        "activity hook failed: " + e219, true, "fail");
+                            }
+                        }
+                    });
+                    LiveTrace.record("Patch219.LocationPaths", "BY_DESIGN",
+                            "ActivityRecognition.getClient factory hooked", true, "ok");
+                }
+            } catch (Throwable absent219) {
+                LiveTrace.record("Patch219.LocationPaths", "EMPTY",
+                        "ActivityRecognition absent: " + absent219, true, "ok");
+            }
             if (hooked215 == 0) {
                 HookHealth.recordFailed("fake.LocationHook",
                         new NoSuchMethodException("no getFusedLocationProviderClient"));
@@ -2270,6 +2348,169 @@ public class BActivityThread extends IBActivityThread.Stub {
             LiveTrace.record("Patch215.LocationInstall", "ERROR",
                     "install failed: " + e, true, "fail");
         }
+    }
+
+    private void hookPatch219GenericClient(final ClassLoader loader,
+            Class<?> concrete219, final String label219, String[] names219) {
+        if (!sPatch215HookedClasses.add(label219 + ":" + concrete219.getName())) return;
+        java.util.Set<String> nameSet219 = new java.util.HashSet<>(
+                java.util.Arrays.asList(names219));
+        int hooked219 = 0;
+        Class<?> walk219 = concrete219;
+        while (walk219 != null && !walk219.getName().equals("java.lang.Object")) {
+            for (Method m219 : walk219.getDeclaredMethods()) {
+                if (!nameSet219.contains(m219.getName())) continue;
+                if (java.lang.reflect.Modifier.isAbstract(m219.getModifiers())) continue;
+                final String name219 = m219.getName();
+                Pine.hook(m219, new MethodHook() {
+                    @Override public void beforeCall(Pine.CallFrame cf) {
+                        try {
+                            cf.setResult(buildPatch72CompletedTask(loader, null));
+                            LiveTrace.record("Patch219.LocationPaths", "EMPTY",
+                                    label219 + "." + name219
+                                            + " answered empty, GMS not called",
+                                    true, "ok");
+                        } catch (Throwable e219) {
+                            LiveTrace.record("Patch219.LocationPaths", "ERROR",
+                                    label219 + "." + name219 + " failed: " + e219,
+                                    true, "fail");
+                        }
+                    }
+                });
+                hooked219++;
+            }
+            walk219 = walk219.getSuperclass();
+        }
+        LiveTrace.record("Patch219.LocationPaths",
+                hooked219 > 0 ? "BY_DESIGN" : "EMPTY",
+                label219 + " concrete=" + concrete219.getName()
+                        + " hooked=" + hooked219, true, "ok");
+    }
+
+    private void hookPatch218SettingsClient(final ClassLoader loader,
+            Class<?> concrete218) {
+        if (!sPatch215HookedClasses.add("settings:" + concrete218.getName())) return;
+        int hooked218 = 0;
+        Class<?> walk218 = concrete218;
+        while (walk218 != null && !walk218.getName().equals("java.lang.Object")) {
+            for (Method m218 : walk218.getDeclaredMethods()) {
+                if (!m218.getName().equals("checkLocationSettings")
+                        && !m218.getName().equals("isGoogleLocationAccuracyEnabled")) continue;
+                final String name218 = m218.getName();
+                if (java.lang.reflect.Modifier.isAbstract(m218.getModifiers())) continue;
+                Pine.hook(m218, new MethodHook() {
+                    @Override public void beforeCall(Pine.CallFrame cf) {
+                        try {
+                            Object resp218 = name218.equals("checkLocationSettings")
+                                    ? buildPatch218SettingsResponse(loader)
+                                    : Boolean.TRUE;
+                            if (resp218 == null) throw new IllegalStateException(
+                                    "settings response construction returned null");
+                            cf.setResult(buildPatch72CompletedTask(loader, resp218));
+                            LiveTrace.record("Patch218.LocationSettings", "PROFILE",
+                                    name218 + " answered present, GMS not called",
+                                    true, "ok");
+                        } catch (Throwable e218) {
+                            try { cf.setResult(buildPatch72CompletedTask(loader, null)); }
+                            catch (Throwable ignored218) {}
+                            LiveTrace.record("Patch218.LocationSettings", "EMPTY",
+                                    name218 + " failed closed: " + e218,
+                                    true, "ok");
+                        }
+                    }
+                });
+                hooked218++;
+            }
+            walk218 = walk218.getSuperclass();
+        }
+        LiveTrace.record("Patch218.LocationSettings",
+                hooked218 > 0 ? "BY_DESIGN" : "EMPTY",
+                "concrete=" + concrete218.getName() + " hooked=" + hooked218,
+                true, "ok");
+    }
+
+    private Object buildPatch218SettingsResponse(ClassLoader loader) throws Exception {
+        Class<?> states218 = Class.forName(
+                "com.google.android.gms.location.LocationSettingsStates",
+                false, loader);
+        Object statesObj218 = null;
+        for (java.lang.reflect.Constructor<?> ctor218
+                : states218.getDeclaredConstructors()) {
+            Class<?>[] pt218 = ctor218.getParameterTypes();
+            boolean allBool218 = pt218.length > 0;
+            for (Class<?> t218 : pt218) {
+                if (t218 != boolean.class) allBool218 = false;
+            }
+            if (!allBool218) continue;
+            ctor218.setAccessible(true);
+            Object[] args218 = new Object[pt218.length];
+            java.util.Arrays.fill(args218, Boolean.TRUE);
+            statesObj218 = ctor218.newInstance(args218);
+            break;
+        }
+        if (statesObj218 == null) return null;
+        // Patch219: LocationSettingsResponse ctor takes
+        // LocationSettingsResult, NOT States (218 returned null).
+        Class<?> result219 = Class.forName(
+                "com.google.android.gms.location.LocationSettingsResult",
+                false, loader);
+        Class<?> status219 = Class.forName(
+                "com.google.android.gms.common.api.Status", false, loader);
+        Object statusObj219 = null;
+        try {
+            java.lang.reflect.Field succ219 = status219.getField("SUCCESS");
+            statusObj219 = succ219.get(null);
+        } catch (Throwable ignored219) {
+            for (java.lang.reflect.Constructor<?> c219
+                    : status219.getDeclaredConstructors()) {
+                if (c219.getParameterTypes().length == 1
+                        && c219.getParameterTypes()[0] == int.class) {
+                    c219.setAccessible(true);
+                    statusObj219 = c219.newInstance(0);
+                    break;
+                }
+            }
+        }
+        Object resultObj219 = null;
+        for (java.lang.reflect.Constructor<?> ctor219
+                : result219.getDeclaredConstructors()) {
+            Class<?>[] pt219 = ctor219.getParameterTypes();
+            if (pt219.length != 2) continue;
+            Object[] args219 = new Object[2];
+            boolean ok219 = true;
+            for (int i219 = 0; i219 < 2; i219++) {
+                if (pt219[i219].isAssignableFrom(states218)) args219[i219] = statesObj218;
+                else if (statusObj219 != null
+                        && pt219[i219].isAssignableFrom(status219)) args219[i219] = statusObj219;
+                else ok219 = false;
+            }
+            if (!ok219) continue;
+            ctor219.setAccessible(true);
+            resultObj219 = ctor219.newInstance(args219);
+            break;
+        }
+        if (resultObj219 == null) return null;
+        Class<?> resp218 = Class.forName(
+                "com.google.android.gms.location.LocationSettingsResponse",
+                false, loader);
+        for (java.lang.reflect.Constructor<?> ctor218
+                : resp218.getDeclaredConstructors()) {
+            Class<?>[] pt218 = ctor218.getParameterTypes();
+            if (pt218.length == 1 && pt218[0].isAssignableFrom(result219)) {
+                ctor218.setAccessible(true);
+                Object respObj219 = ctor218.newInstance(resultObj219);
+                // Verify states readable before answering.
+                try {
+                    Object got219 = resp218.getMethod(
+                            "getLocationSettingsStates").invoke(respObj219);
+                    if (got219 == null) return null;
+                } catch (Throwable ignored219) {
+                    return null;
+                }
+                return respObj219;
+            }
+        }
+        return null;
     }
 
     private boolean hasPatch217FusedMethods(Class<?> c217) {
@@ -2294,7 +2535,7 @@ public class BActivityThread extends IBActivityThread.Stub {
         java.util.Set<String> names215 = new java.util.HashSet<>(
                 java.util.Arrays.asList("getLastLocation",
                         "getCurrentLocation", "requestLocationUpdates",
-                        "removeLocationUpdates", "flushLocations",
+                        "removeLocationUpdates", "flushLocations", "getLocationAvailability",
                         "setMockMode", "setMockLocation"));
         int hooked215 = 0;
         Class<?> walk215 = concrete215;
@@ -2309,6 +2550,22 @@ public class BActivityThread extends IBActivityThread.Stub {
                             boolean wantsLoc215 = name215.equals("getLastLocation")
                                     || name215.equals("getCurrentLocation");
                             Object result215 = null;
+                            if (name215.equals("getLocationAvailability")) {
+                                try {
+                                    Class<?> la219 = Class.forName(
+                                      "com.google.android.gms.location.LocationAvailability",
+                                      false, loader);
+                                    for (java.lang.reflect.Constructor<?> c219
+                                            : la219.getDeclaredConstructors()) {
+                                        if (c219.getParameterTypes().length == 1
+                                                && c219.getParameterTypes()[0] == boolean.class) {
+                                            c219.setAccessible(true);
+                                            result215 = c219.newInstance(Boolean.TRUE);
+                                            break;
+                                        }
+                                    }
+                                } catch (Throwable ignored219) {}
+                            }
                             if (wantsLoc215) {
                                 Double lat215 = VirtualUserSettings.effectiveLocationLatitude();
                                 Double lon215 = VirtualUserSettings.effectiveLocationLongitude();
