@@ -188,6 +188,17 @@ thread_local bool s_inNativeLog = false;
 static std::atomic<int> s_nativeEmitted{0};
 static std::atomic<int> s_nativeSuppressed{0};
 static const int kNativeTraceCap = 5000;  // max native lines per process lifetime
+// Patch241: log __23 proved the cap is eaten by the fopen flood
+// (5000 up-calls in ~57s; machat native lines stop at 00:50:20),
+// so every later network marker (connect, DnsUdp, V6FailFast) was
+// silently suppressed exactly when the API timeout happened.
+// Network/diagnostic markers get their own small budget and never
+// count against the main cap. Log-only; fail-open.
+static std::atomic<int> s_capBypassEmitted241{0};
+static const int kCapBypassCap241 = 1000;
+static std::atomic<bool> s_capBypassLogged241{false};
+static void flowForget241(int fd);
+static void flowCloseSummary241(int fd);
 // Patch 55: must match LiveTrace.PREVIEW_MAX_NATIVE (120) — the
 // value cap recordSampled applies on the Java side. The
 // redirectTarget line is cut to this length HERE (tail kept, see
@@ -310,12 +321,34 @@ static JNIEnv *getTraceEnv() {
 // blocks the wrapped call beyond one JNI round-trip. The cap counts
 // lines actually emitted (up-calls that ran); sampled-out lines were
 // already folded by Java and never reach here.
+static bool isCapExempt241(const char *api) {
+    if (api == nullptr) return false;
+    return startsWithStr(api, "Patch236.") ||
+           startsWithStr(api, "Patch237.") ||
+           startsWithStr(api, "Patch238.") ||
+           startsWithStr(api, "Patch240.") ||
+           startsWithStr(api, "Patch241.") ||
+           strcmp(api, "NativeIO.connect") == 0 ||
+           strcmp(api, "NativeIO.getaddrinfo") == 0;
+}
+
 static void emitNativeTrace(const char *api, const char *source,
                             const std::string &value, bool ok,
                             const char *reason, const std::string &sampleKey) {
     if (s_inNativeLog) return;
     if (!traceGate()) return;
-    if (s_nativeEmitted.load(std::memory_order_relaxed) >= kNativeTraceCap) {
+    bool bypass241 = isCapExempt241(api);
+    bool capWasReached241 =
+            s_nativeEmitted.load(std::memory_order_relaxed) >=
+            kNativeTraceCap;
+    if (bypass241) {
+        if (s_capBypassEmitted241.load(std::memory_order_relaxed) >=
+            kCapBypassCap241) {
+            s_nativeSuppressed.fetch_add(1,
+                                         std::memory_order_relaxed);
+            return;
+        }
+    } else if (capWasReached241) {
         s_nativeSuppressed.fetch_add(1, std::memory_order_relaxed);
         static std::atomic<bool> s_capLogged{false};
         bool expected = false;
@@ -345,9 +378,31 @@ static void emitNativeTrace(const char *api, const char *source,
         if (jvalue != nullptr) env->DeleteLocalRef(jvalue);
         if (jreason != nullptr) env->DeleteLocalRef(jreason);
         if (jkey != nullptr) env->DeleteLocalRef(jkey);
-        s_nativeEmitted.fetch_add(1, std::memory_order_relaxed);
+        if (bypass241) {
+            s_capBypassEmitted241.fetch_add(
+                    1, std::memory_order_relaxed);
+        } else {
+            s_nativeEmitted.fetch_add(1,
+                                      std::memory_order_relaxed);
+        }
     }
     s_inNativeLog = false;
+    // Patch241: one export-visible line proving the main cap was
+    // reached and network markers are running on the bypass
+    // budget (log __23 had no such line; the silence was
+    // indistinguishable from "nothing happened").
+    if (bypass241 && capWasReached241 &&
+        strcmp(api, "Patch241.CapBypass") != 0) {
+        bool expected241 = false;
+        if (s_capBypassLogged241.compare_exchange_strong(
+                expected241, true)) {
+            emitNativeTrace(
+                    "Patch241.CapBypass", "BY_DESIGN",
+                    "main native cap reached; network markers "
+                    "on bypass budget",
+                    true, "ok", "Patch241.CapBypass");
+        }
+    }
 }
 
 // Value for an open/stat-family line: path (48 chars, like LiveTrace's
@@ -1695,6 +1750,8 @@ int my_close(int fd) {
     // newer open tracking, and a failed close only loses
     // capture for that fd, never invents it.
     patch129ClearFd(fd);
+    flowCloseSummary241(fd);  // Patch241, log-only, before close
+    flowForget241(fd);
     return real_close(fd);
 }
 
@@ -2440,6 +2497,7 @@ int my_socket(int domain, int type, int protocol) {
     // carried from an earlier file closed outside the
     // wrappers, so a later read cannot be mislabelled.
     if (r >= 0) patch129ClearFd(r);
+    if (r >= 0) flowForget241(r);  // Patch241: recycled fd
     if (r >= 0 && domain == AF_NETLINK && protocol == NETLINK_ROUTE) {
         rememberNetlinkFd(r);
     }
@@ -2491,6 +2549,243 @@ static void traceDnsUdp240(const struct sockaddr *addr,
     emitNativeTrace(api240, "BY_DESIGN", value240, bytes240 >= 0,
                     "ok", std::string(api240) + "|" + ip240);
 }
+// Patch241.NetSend / NetRecv / NetClose: log __23 shows repeated
+// non-blocking connect() to api.matchu.app:443 errno=115
+// (EINPROGRESS, normal) and then a 30000ms axios timeout, but
+// nothing proves whether TCP ever completed, whether the TLS
+// ClientHello was sent, or whether any byte came back. These
+// markers close that gap with byte counts only (payload is never
+// read): first successful send, first successful recv, first
+// error per direction, and a close summary per :443 flow.
+//   NetSend ok + NetRecv none + NetClose sent>0 recv=0
+//     -> server/TLS never replied (or reply path broken)
+//   no NetSend ok, NetClose sent=0 (EAGAIN is not logged:
+//     it is normal on non-blocking sockets)
+//     -> TCP connect never completed / nothing was sent
+//   NetRecv ok -> network+TLS path works; hang is above TCP
+// Connected-UDP DNS (no msg_name, peer :53) also lands here and
+// is reported through the Patch240 DnsUdp markers, which only
+// saw addressed sendto/sendmsg before. All log-only, fail-open:
+// any lookup failure simply logs nothing. getpeername/getsockopt
+// are not hooked symbols and libblackbox.so is never GOT-patched,
+// so these calls cannot recurse into the wrappers.
+struct Flow241 {
+    int fd = -1;
+    int port = 0;
+    int soType = 0;
+    long long connectMs = 0;
+    long long sentBytes = 0;
+    long long recvBytes = 0;
+    bool sendLogged = false;
+    bool recvLogged = false;
+    bool sendErrLogged = false;
+    bool recvErrLogged = false;
+    struct sockaddr_storage peer;
+    socklen_t peerLen = 0;
+    char peerText[80] = {0};
+};
+static Flow241 s_flows241[64];
+static std::mutex s_flowMutex241;
+
+static long long nowMs241() {
+    struct timespec ts241;
+    clock_gettime(CLOCK_MONOTONIC, &ts241);
+    return static_cast<long long>(ts241.tv_sec) * 1000LL +
+           ts241.tv_nsec / 1000000LL;
+}
+
+// Caller holds s_flowMutex241. Returns nullptr when untracked.
+static Flow241 *flowFind241(int fd) {
+    for (Flow241 &f241 : s_flows241) {
+        if (f241.fd == fd) return &f241;
+    }
+    return nullptr;
+}
+
+static void flowRemember241(int fd, const struct sockaddr *addr,
+                            socklen_t addrlen) {
+    if (fd < 0 || addr == nullptr) return;
+    int port241 = -1;
+    const void *src241 = nullptr;
+    if (addr->sa_family == AF_INET &&
+        addrlen >= static_cast<socklen_t>(
+                sizeof(struct sockaddr_in))) {
+        const struct sockaddr_in *in241 =
+                reinterpret_cast<const struct sockaddr_in *>(addr);
+        src241 = &in241->sin_addr;
+        port241 = ntohs(in241->sin_port);
+    } else if (addr->sa_family == AF_INET6 &&
+               addrlen >= static_cast<socklen_t>(
+                       sizeof(struct sockaddr_in6))) {
+        const struct sockaddr_in6 *in6241 =
+                reinterpret_cast<const struct sockaddr_in6 *>(addr);
+        src241 = &in6241->sin6_addr;
+        port241 = ntohs(in6241->sin6_port);
+    } else {
+        return;
+    }
+    if (port241 != 443 && port241 != 53) return;
+    char ip241[INET6_ADDRSTRLEN];
+    if (inet_ntop(addr->sa_family, src241, ip241,
+                  sizeof(ip241)) == nullptr) {
+        return;
+    }
+    int soType241 = 0;
+    socklen_t optLen241 = sizeof(soType241);
+    if (::getsockopt(fd, SOL_SOCKET, SO_TYPE, &soType241,
+                     &optLen241) != 0) {
+        soType241 = 0;
+    }
+    std::lock_guard<std::mutex> lock241(s_flowMutex241);
+    Flow241 *slot241 = flowFind241(fd);
+    if (slot241 == nullptr) {
+        for (Flow241 &f241 : s_flows241) {
+            if (f241.fd < 0) { slot241 = &f241; break; }
+        }
+    }
+    if (slot241 == nullptr) return;  // table full: fail-open
+    *slot241 = Flow241();
+    slot241->fd = fd;
+    slot241->port = port241;
+    slot241->soType = soType241;
+    slot241->connectMs = nowMs241();
+    socklen_t copyLen241 = addrlen;
+    if (copyLen241 > static_cast<socklen_t>(
+                sizeof(slot241->peer))) {
+        copyLen241 = static_cast<socklen_t>(
+                sizeof(slot241->peer));
+    }
+    memcpy(&slot241->peer, addr, copyLen241);
+    slot241->peerLen = copyLen241;
+    snprintf(slot241->peerText, sizeof(slot241->peerText),
+             "%s %s:%d",
+             soType241 == SOCK_DGRAM ? "udp" : "tcp", ip241,
+             port241);
+}
+
+static void flowForget241(int fd) {
+    if (fd < 0) return;
+    std::lock_guard<std::mutex> lock241(s_flowMutex241);
+    Flow241 *f241 = flowFind241(fd);
+    if (f241 != nullptr) *f241 = Flow241();
+}
+
+static void flowCloseSummary241(int fd) {
+    if (fd < 0 || !traceGate()) return;
+    std::string value241;
+    {
+        std::lock_guard<std::mutex> lock241(s_flowMutex241);
+        Flow241 *f241 = flowFind241(fd);
+        if (f241 == nullptr || f241->port != 443) return;
+        if (f241->sentBytes == 0 && f241->recvBytes == 0 &&
+            !f241->sendErrLogged && !f241->recvErrLogged) {
+            return;
+        }
+        value241 = std::string(f241->peerText) +
+                " sent=" + std::to_string(f241->sentBytes) +
+                " recv=" + std::to_string(f241->recvBytes) +
+                " lifeMs=" +
+                std::to_string(nowMs241() - f241->connectMs);
+    }
+    emitNativeTrace("Patch241.NetClose", "BY_DESIGN", value241,
+                    true, "ok",
+                    std::string("Patch241.NetClose|") + value241);
+}
+
+static void traceFlow241(int fd, bool isSend241, ssize_t r241,
+                         int savedErrno241) {
+    if (fd < 0 || !traceGate()) return;
+    bool tracked241;
+    {
+        std::lock_guard<std::mutex> lock241(s_flowMutex241);
+        tracked241 = flowFind241(fd) != nullptr;
+    }
+    if (!tracked241) {
+        // Connected socket whose connect() we never saw (other
+        // path / earlier stage): discover the peer once.
+        // Unconnected sockets fail here and stay untracked.
+        struct sockaddr_storage peer241;
+        socklen_t peerLen241 = sizeof(peer241);
+        if (::getpeername(
+                    fd,
+                    reinterpret_cast<struct sockaddr *>(&peer241),
+                    &peerLen241) != 0) {
+            return;
+        }
+        flowRemember241(
+                fd,
+                reinterpret_cast<const struct sockaddr *>(&peer241),
+                peerLen241);
+    }
+    std::string api241;
+    std::string value241;
+    bool ok241 = r241 >= 0;
+    bool dns241 = false;
+    struct sockaddr_storage dnsPeer241;
+    socklen_t dnsPeerLen241 = 0;
+    {
+        std::lock_guard<std::mutex> lock241(s_flowMutex241);
+        Flow241 *f241 = flowFind241(fd);
+        if (f241 == nullptr) return;
+        if (f241->port == 53) {
+            // Connected-UDP DNS: report via Patch240 markers,
+            // outside the lock (emit does a JNI up-call).
+            dns241 = true;
+            dnsPeer241 = f241->peer;
+            dnsPeerLen241 = f241->peerLen;
+        } else if (f241->port != 443) {
+            return;
+        } else {
+            if (ok241) {
+                if (isSend241) {
+                    f241->sentBytes += r241;
+                    if (f241->sendLogged || r241 == 0) return;
+                    f241->sendLogged = true;
+                } else {
+                    f241->recvBytes += r241;
+                    if (f241->recvLogged || r241 == 0) return;
+                    f241->recvLogged = true;
+                }
+            } else {
+                if (savedErrno241 == EAGAIN ||
+                    savedErrno241 == EWOULDBLOCK) {
+                    // Normal for non-blocking sockets; the
+                    // close summary carries the totals.
+                    return;
+                }
+                if (isSend241) {
+                    if (f241->sendErrLogged) return;
+                    f241->sendErrLogged = true;
+                } else {
+                    if (f241->recvErrLogged) return;
+                    f241->recvErrLogged = true;
+                }
+            }
+            api241 = isSend241 ? "Patch241.NetSend"
+                               : "Patch241.NetRecv";
+            value241 = std::string(f241->peerText) +
+                    (ok241 ? " bytes=" + std::to_string(
+                                     static_cast<long long>(r241))
+                           : " errno=" +
+                                     std::to_string(savedErrno241)) +
+                    " msSinceConnect=" +
+                    std::to_string(nowMs241() - f241->connectMs);
+        }
+    }
+    if (dns241) {
+        traceDnsUdp240(
+                reinterpret_cast<const struct sockaddr *>(
+                        &dnsPeer241),
+                dnsPeerLen241,
+                isSend241 ? "Patch240.DnsUdpSend"
+                          : "Patch240.DnsUdpReply",
+                static_cast<long>(r241), savedErrno241);
+        return;
+    }
+    emitNativeTrace(api241.c_str(), "BY_DESIGN", value241, ok241,
+                    "ok", api241 + "|" + value241);
+}
+
 ssize_t my_sendmsg(int fd, const struct msghdr *msg, int flags) {
     if (msg != nullptr && msg->msg_name != nullptr &&
         v6FailFast237(
@@ -2518,6 +2813,7 @@ ssize_t my_sendmsg(int fd, const struct msghdr *msg, int flags) {
         traceNetlink("NativeIO.sendmsg", fd, msg->msg_iov[0].iov_base,
                      msg->msg_iov[0].iov_len, r >= 0, savedErrno, true);
     }
+    traceFlow241(fd, true, r, savedErrno);  // Patch241
     errno = savedErrno;
     return r;
 }
@@ -2537,6 +2833,7 @@ ssize_t my_sendto(int fd, const void *buf, size_t len, int flags,
     traceDnsUdp240(destAddr, addrlen, "Patch240.DnsUdpSend",
                    static_cast<long>(r), savedErrno);
     traceNetlink("NativeIO.sendto", fd, buf, len, r >= 0, savedErrno, true);
+    traceFlow241(fd, true, r, savedErrno);  // Patch241
     errno = savedErrno;
     return r;
 }
@@ -2570,6 +2867,7 @@ ssize_t my_recvmsg(int fd, struct msghdr *msg, int flags) {
         traceNetlink("NativeIO.recvmsg", fd, msg->msg_iov[0].iov_base,
                      static_cast<size_t>(r), r >= 0, savedErrno, false);
     }
+    traceFlow241(fd, false, r, savedErrno);  // Patch241
     errno = savedErrno;
     return r;
 }
@@ -2587,6 +2885,7 @@ ssize_t my_recv(int fd, void *buf, size_t len, int flags) {
         traceNetlink("NativeIO.recv", fd, buf, static_cast<size_t>(r),
                      r >= 0, savedErrno, false);
     }
+    traceFlow241(fd, false, r, savedErrno);  // Patch241
     errno = savedErrno;
     return r;
 }
@@ -2610,6 +2909,7 @@ ssize_t my_recvfrom(int fd, void *buf, size_t len, int flags,
         traceNetlink("NativeIO.recvfrom", fd, buf,
                      static_cast<size_t>(r), r >= 0, savedErrno, false);
     }
+    traceFlow241(fd, false, r, savedErrno);  // Patch241
     errno = savedErrno;
     return r;
 }
@@ -2663,7 +2963,9 @@ static void traceConnect(int fd, const struct sockaddr *addr,
     value += ip;
     if (isV6) value += "]";
     value += ":" + std::to_string(port);
-    if (!succeeded) {
+    // Patch241: keep errno=115 visible on the (now OK)
+    // EINPROGRESS line so pending vs completed stays readable.
+    if (!succeeded || savedErrno == EINPROGRESS) {
         value += " errno=";
         const char *en = errnoName(savedErrno);
         if (en != nullptr) {
@@ -2937,7 +3239,14 @@ int my_connect(int sockfd, const struct sockaddr *addr, socklen_t addrlen) {
           addrlen >= static_cast<socklen_t>(sizeof(struct sockaddr_in))) ||
          (addr->sa_family == AF_INET6 &&
           addrlen >= static_cast<socklen_t>(sizeof(struct sockaddr_in6))))) {
-        traceConnect(sockfd, addr, r == 0, savedErrno);
+        // Patch241: EINPROGRESS (115) is the normal start of a
+        // non-blocking connect, not a failure; log __23's
+        // ok=FAIL errno=115 lines read as errors. Keep the
+        // errno in the value, mark the line OK.
+        traceConnect(sockfd, addr,
+                     r == 0 || savedErrno == EINPROGRESS,
+                     savedErrno);
+        flowRemember241(sockfd, addr, addrlen);
     }
     errno = savedErrno;
     return r;
