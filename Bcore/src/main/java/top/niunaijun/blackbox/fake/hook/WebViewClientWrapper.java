@@ -17,6 +17,8 @@ import android.webkit.WebResourceResponse;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 
+import top.niunaijun.blackbox.app.HookAudit;
+
 import java.io.File;
 import java.io.FileOutputStream;
 
@@ -174,7 +176,8 @@ public class WebViewClientWrapper extends WebViewClient {
         // cookie (Patch220 enabled cookies but never flushed).
         try {
             android.webkit.CookieManager.getInstance().flush();
-            Slog.i("Patch221.CookieFlush", "flushed onPageFinished");
+            HookAudit.recordPine("Patch222.CookieFlush",
+                    "BY_DESIGN", "flushed onPageFinished");
         } catch (Throwable ignored221) {
         }
     }

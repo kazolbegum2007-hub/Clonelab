@@ -866,6 +866,16 @@ public class BActivityThread extends IBActivityThread.Stub {
             // live under Default/; pre-create so quota DB
             // open does not fail/reset (login cookie loss).
             new File(webViewDir, "Default").mkdirs();
+            // Patch222: IndexedDB/LevelDB subdirs; absent
+            // parent made Chromium report indexeddb
+            // prevented and page storage fail.
+            new File(webViewDir,
+                    "Default/IndexedDB").mkdirs();
+            new File(webViewDir,
+                    "Default/Local Storage/leveldb")
+                    .mkdirs();
+            new File(webViewDir,
+                    "Default/Session Storage").mkdirs();
             Slog.i(TAG, "Patch220Fix1.WebViewStorage dirs ready");
             if (!webViewDir.isDirectory()
                     || !webViewCacheDir.isDirectory()
