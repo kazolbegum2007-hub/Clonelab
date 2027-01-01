@@ -764,152 +764,301 @@ public final class Patch110IdentityHook {
     }
 
 
-    // Patch209: some Firebase builds (Qingshu) have no public
-    // no-arg getToken()/getAppInstanceId() (getMethod FAILED,
-    // gate blocked clone) but do have declared variants
-    // (blockingGetToken seen in its stack). Hook every declared
-    // method with a known token/id name in the class hierarchy,
-    // any visibility/params. Result by return type: String ->
-    // profile value, object (Task) -> completed Task, primitive
-    // -> default. No such method at all = FAILED (gate blocks,
-    // never fake success); class absent = SKIPPED as before.
-    private static void hookFirebase209(ClassLoader loader,
-            String className209, String healthKey209,
-            String auditName209, final boolean token209,
-            String... names209) {
+    // Patch211: Mako (log 2027-01-01 20:24, Patch210 build)
+    // bundles FirebaseMessaging/FirebaseAnalytics classes but
+    // NO declared getToken/blockingGetToken/getAppInstanceId
+    // in the hierarchy - Patch209 exact-name search threw
+    // NoSuchMethodException (hookFirebase209:797 in log),
+    // FAILED, gate blocked. The method names are renamed
+    // (obfuscated Firebase build). Fix: enumerate ALL
+    // declared methods, marker-list their names/signatures
+    // (Patch211.FirebaseMethods, no values), and hook every
+    // token/instance-id variant identified by, in order:
+    //  (a) exact known name, any visibility/params (209);
+    //  (b) name containing token / instanceid hint;
+    //  (c) obfuscated signature: non-static, no-arg, returns
+    //      Task<String> (generic return type preserved);
+    //  (d) raw Task no-arg only when it is the ONLY such
+    //      method (ambiguous raw Task methods, e.g.
+    //      deleteToken Task<Void> erased, are NOT guessed).
+    // Patch212 (user rule): NO SKIPPED when the class is
+    // present. Either a candidate is hooked and serves the
+    // profile value, or FAILED is recorded and the gate
+    // blocks the clone before guest code runs (fake.*
+    // any-FAILED rule). Ambiguous raw-Task sets also block
+    // rather than guess. Only a wholly absent class (app
+    // bundles no such Firebase/GMS API at all, so no token
+    // path exists through it) records SKIPPED, with a
+    // Patch212.FirebaseAbsent marker. Any candidate whose
+    // hook install fails also = FAILED, even if another
+    // candidate hooked (an unhooked path could leak).
+    private static String sig211(Method m211) {
+        StringBuilder sb211 = new StringBuilder(m211.getName());
+        sb211.append('(');
+        Class<?>[] p211 = m211.getParameterTypes();
+        for (int i211 = 0; i211 < p211.length; i211++) {
+            if (i211 > 0) {
+                sb211.append(',');
+            }
+            sb211.append(p211[i211].getSimpleName());
+        }
+        sb211.append("):")
+                .append(m211.getReturnType().getSimpleName());
         try {
-            Class<?> cls209 = Class.forName(className209, false, loader);
-            java.util.List<Method> found209 =
+            String g211 = String.valueOf(m211.getGenericReturnType());
+            if (g211.contains("<")) {
+                sb211.append('<')
+                        .append(g211.substring(g211.indexOf('<') + 1,
+                                g211.lastIndexOf('>'))
+                                .replace("java.lang.", ""))
+                        .append('>');
+            }
+        } catch (Throwable ignored) {
+        }
+        return sb211.toString();
+    }
+
+    private static boolean isTaskString211(Method m211) {
+        if (!"com.google.android.gms.tasks.Task".equals(
+                m211.getReturnType().getName())) {
+            return false;
+        }
+        try {
+            java.lang.reflect.Type g211 = m211.getGenericReturnType();
+            return g211 instanceof java.lang.reflect.ParameterizedType
+                    && String.valueOf(g211).contains("java.lang.String");
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static void hookFirebase211(ClassLoader loader,
+            String className211, String healthKey211,
+            String auditName211, final boolean token211,
+            String... names211) {
+        try {
+            Class<?> cls211 = Class.forName(className211, false, loader);
+            java.util.List<Method> all211 =
                     new java.util.ArrayList<>();
-            for (Class<?> c209 = cls209; c209 != null
-                    && c209 != Object.class;
-                    c209 = c209.getSuperclass()) {
-                for (Method m209 : c209.getDeclaredMethods()) {
-                    for (String n209 : names209) {
-                        if (n209.equals(m209.getName())
-                                && !found209.contains(m209)) {
-                            found209.add(m209);
-                        }
+            java.util.Set<String> seen211 =
+                    new java.util.HashSet<>();
+            for (Class<?> c211 = cls211; c211 != null
+                    && c211 != Object.class;
+                    c211 = c211.getSuperclass()) {
+                for (Method m211 : c211.getDeclaredMethods()) {
+                    if (seen211.add(sig211(m211))) {
+                        all211.add(m211);
                     }
                 }
             }
-            if (found209.isEmpty()) {
-                throw new NoSuchMethodException(
-                        className209 + " " + names209[0]);
+            // Evidence marker: every declared method name +
+            // signature, chunked to fit marker preview.
+            String simple211 = cls211.getSimpleName();
+            StringBuilder chunk211 = new StringBuilder(simple211);
+            chunk211.append(" methods:");
+            for (Method m211 : all211) {
+                String s211 = " " + sig211(m211);
+                if (chunk211.length() + s211.length() > 110) {
+                    Patch126Marker.mark("Patch211.FirebaseMethods",
+                            "BY_DESIGN", chunk211.toString());
+                    chunk211 = new StringBuilder(simple211);
+                    chunk211.append(" methods+:");
+                }
+                chunk211.append(s211);
             }
-            StringBuilder hooked209 = new StringBuilder();
-            for (final Method m209 : found209) {
-                Pine.hook(m209, new MethodHook() {
-                    @Override
-                    public void beforeCall(Pine.CallFrame callFrame) {
-                        try {
-                            String value209 = token209
-                                    ? VirtualUserSettings
-                                            .effectiveFcmToken()
-                                    : VirtualUserSettings
-                                            .effectiveAnalyticsAppInstanceId();
-                            Class<?> rt209 = m209.getReturnType();
-                            if (rt209 == String.class) {
-                                callFrame.setResult(value209);
-                            } else if (rt209 == void.class) {
-                                callFrame.setResult(null);
-                            } else if (rt209.isPrimitive()) {
-                                callFrame.setResult(
-                                        defaultValue(m209));
-                            } else {
-                                callFrame.setResult(
-                                        completedTask(loader, value209));
-                            }
-                            HookAudit.recordPine(auditName209,
-                                    "PROFILE", value209.length() > 8
-                                            ? value209.substring(0, 8)
-                                                    + "..."
-                                            : "...");
-                        } catch (Throwable e) {
-                            Slog.e(TAG, "Patch209 firebase hook"
-                                    + " call failed", e);
-                            // Fail closed: empty, never real.
+            Patch126Marker.mark("Patch211.FirebaseMethods",
+                    "BY_DESIGN", chunk211.toString());
+
+            java.util.List<Method> found211 =
+                    new java.util.ArrayList<>();
+            java.util.List<Method> rawTask211 =
+                    new java.util.ArrayList<>();
+            for (Method m211 : all211) {
+                if (java.lang.reflect.Modifier.isAbstract(
+                        m211.getModifiers())
+                        || m211.isSynthetic() || m211.isBridge()) {
+                    continue;
+                }
+                String n211 = m211.getName();
+                String low211 = n211.toLowerCase(
+                        java.util.Locale.ROOT);
+                boolean exact211 = false;
+                for (String want211 : names211) {
+                    if (want211.equals(n211)) {
+                        exact211 = true;
+                    }
+                }
+                boolean hint211 = token211
+                        ? low211.contains("token")
+                        : (low211.contains("instanceid")
+                                || low211.contains("appinstance"));
+                // Patch212: deleteToken-style Task<Void> is not
+                // a value path; serving it a String task would
+                // be a type lie. Exclude from candidates.
+                if (hint211 && !exact211) {
+                    try {
+                        String gen212 = String.valueOf(
+                                m211.getGenericReturnType());
+                        if (gen212.contains("java.lang.Void")) {
+                            hint211 = false;
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
+                boolean sigCand211 =
+                        !java.lang.reflect.Modifier.isStatic(
+                                m211.getModifiers())
+                        && m211.getParameterTypes().length == 0
+                        && isTaskString211(m211);
+                if (exact211 || hint211 || sigCand211) {
+                    if (!found211.contains(m211)) {
+                        found211.add(m211);
+                    }
+                } else if (!java.lang.reflect.Modifier.isStatic(
+                                m211.getModifiers())
+                        && m211.getParameterTypes().length == 0
+                        && "com.google.android.gms.tasks.Task".equals(
+                                m211.getReturnType().getName())) {
+                    rawTask211.add(m211);
+                }
+            }
+            if (found211.isEmpty() && rawTask211.size() == 1) {
+                found211.add(rawTask211.get(0));
+            }
+            if (found211.isEmpty()) {
+                // Patch212: present but unhooked = FAILED,
+                // gate blocks. Never SKIPPED, never real.
+                Patch126Marker.mark("Patch212.FirebaseBlocked",
+                        "EMPTY", healthKey211 + " present, no"
+                                + " candidate among " + all211.size()
+                                + " declared, rawTaskNoArg="
+                                + rawTask211.size()
+                                + " - gate will block");
+                HookHealth.recordFailed(healthKey211,
+                        new IllegalStateException(className211
+                                + " present but no token/id"
+                                + " candidate hooked among "
+                                + all211.size() + " declared"
+                                + " (Patch211.FirebaseMethods list),"
+                                + " rawTaskNoArg=" + rawTask211.size()
+                                + " - Patch212 no-SKIPPED rule"));
+                return;
+            }
+            StringBuilder hooked211 = new StringBuilder();
+            Throwable lastFail211 = null;
+            for (final Method m211 : found211) {
+                try {
+                    Pine.hook(m211, new MethodHook() {
+                        @Override
+                        public void beforeCall(
+                                Pine.CallFrame callFrame) {
                             try {
-                                callFrame.setResult(
-                                        m209.getReturnType()
-                                                == String.class
-                                                ? "" : null);
-                            } catch (Throwable ignored) {
+                                String value211 = token211
+                                        ? VirtualUserSettings
+                                                .effectiveFcmToken()
+                                        : VirtualUserSettings
+                                                .effectiveAnalyticsAppInstanceId();
+                                Class<?> rt211 = m211.getReturnType();
+                                if (rt211 == String.class) {
+                                    callFrame.setResult(value211);
+                                } else if (rt211 == void.class) {
+                                    callFrame.setResult(null);
+                                } else if (rt211.isPrimitive()) {
+                                    callFrame.setResult(
+                                            defaultValue(m211));
+                                } else {
+                                    callFrame.setResult(completedTask(
+                                            loader, value211));
+                                }
+                                HookAudit.recordPine(auditName211,
+                                        "PROFILE",
+                                        "profile value via "
+                                                + m211.getName());
+                            } catch (Throwable e) {
+                                Slog.e(TAG, "Patch211 firebase hook"
+                                        + " call failed", e);
+                                try {
+                                    callFrame.setResult(
+                                            m211.getReturnType()
+                                                    == String.class
+                                                    ? "" : null);
+                                } catch (Throwable ignored) {
+                                }
                             }
                         }
-                    }
-                });
-                hooked209.append(m209.getName()).append(' ');
+                    });
+                    hooked211.append(sig211(m211)).append(' ');
+                } catch (Throwable e) {
+                    lastFail211 = e;
+                    Slog.e(TAG, "Patch211 cannot hook "
+                            + sig211(m211), e);
+                }
             }
-            Patch126Marker.mark("Patch209.Firebase", "PROFILE",
-                    healthKey209 + " hooked " + hooked209);
-            HookHealth.recordOk(healthKey209,
-                    "Pine hook installed on " + className209
-                            + " declared " + hooked209
+            if (hooked211.length() == 0 || lastFail211 != null) {
+                // Patch212: partial hook = FAILED. One hooked
+                // path does not excuse an unhooked one.
+                throw lastFail211 != null ? lastFail211
+                        : new IllegalStateException(
+                                "no candidate hooked");
+            }
+            Patch126Marker.mark("Patch211.Firebase", "PROFILE",
+                    healthKey211 + " hooked " + hooked211);
+            HookHealth.recordOk(healthKey211,
+                    "Pine hook installed on " + className211
+                            + " " + hooked211
                             + "(per-profile value)");
         } catch (ClassNotFoundException e) {
-            HookHealth.recordSkipped(healthKey209,
-                    className209 + " not bundled in this app: "
+            Patch126Marker.mark("Patch212.FirebaseAbsent",
+                    "EMPTY", healthKey211 + " class absent: "
+                            + className211);
+            HookHealth.recordSkipped(healthKey211,
+                    className211 + " not bundled in this app: "
                             + e.getMessage());
         } catch (Throwable e) {
-            Slog.e(TAG, "cannot hook " + className209, e);
-            HookHealth.recordFailed(healthKey209, e);
+            Slog.e(TAG, "cannot hook " + className211, e);
+            HookHealth.recordFailed(healthKey211, e);
         }
     }
 
     private static void hookFcmToken(ClassLoader guestLoader) {
         final ClassLoader loader = guestOrHost(guestLoader);
-        // Modern + declared variants (Patch209).
-        hookFirebase209(loader,
+        hookFirebase211(loader,
                 "com.google.firebase.messaging.FirebaseMessaging",
                 "fake.FcmTokenHook",
                 "Pine.FirebaseMessaging.getToken", true,
                 "getToken", "blockingGetToken");
-        // Legacy: FirebaseInstanceId.getToken() / getToken(String,String)
-        try {
-            Class<?> iidClass = Class.forName(
-                    "com.google.firebase.iid.FirebaseInstanceId",
-                    false, loader);
-            MethodHook legacyHook = new MethodHook() {
-                @Override
-                public void beforeCall(Pine.CallFrame callFrame) {
-                    try {
-                        callFrame.setResult(
-                                VirtualUserSettings.effectiveFcmToken());
-                    } catch (Throwable ignored) {
-                    }
-                }
-            };
-            boolean any = false;
-            try {
-                Pine.hook(iidClass.getMethod("getToken"), legacyHook);
-                any = true;
-            } catch (Throwable ignored) {
-            }
-            try {
-                Pine.hook(iidClass.getMethod("getToken",
-                        String.class, String.class), legacyHook);
-                any = true;
-            } catch (Throwable ignored) {
-            }
-            if (any) {
-                HookHealth.recordOk("fake.FcmTokenLegacyHook",
-                        "Pine hook installed on FirebaseInstanceId.getToken");
-            }
-        } catch (ClassNotFoundException e) {
-            HookHealth.recordSkipped("fake.FcmTokenLegacyHook",
-                    "FirebaseInstanceId not bundled in this app");
-        } catch (Throwable e) {
-            HookHealth.recordFailed("fake.FcmTokenLegacyHook", e);
-        }
+        // Legacy FirebaseInstanceId, same enumeration (211):
+        // present-but-no-method now records SKIPPED instead
+        // of nothing (stale/missing key).
+        hookFirebase211(loader,
+                "com.google.firebase.iid.FirebaseInstanceId",
+                "fake.FcmTokenLegacyHook",
+                "Pine.FirebaseInstanceId.getToken", true,
+                "getToken");
+        // Patch212: GMS InstanceID direct token path
+        // (getToken(senderId, scope[, Bundle]) -> String).
+        // Present-but-unhooked = FAILED/gate block, same rule.
+        hookFirebase211(loader,
+                "com.google.android.gms.iid.InstanceID",
+                "fake.GmsInstanceIdTokenHook",
+                "Pine.InstanceID.getToken", true,
+                "getToken");
     }
 
     private static void hookAnalyticsInstanceId(ClassLoader guestLoader) {
         final ClassLoader loader = guestOrHost(guestLoader);
-        hookFirebase209(loader,
+        hookFirebase211(loader,
                 "com.google.firebase.analytics.FirebaseAnalytics",
                 "fake.AnalyticsInstanceIdHook",
                 "Pine.FirebaseAnalytics.getAppInstanceId", false,
-                "getAppInstanceId");
+                "getAppInstanceId", "getFirebaseInstanceId");
+        // Patch212: AppMeasurement is the delegate under
+        // FirebaseAnalytics.getAppInstanceId; hook it too so
+        // a direct call cannot bypass the profile value.
+        hookFirebase211(loader,
+                "com.google.android.gms.measurement.AppMeasurement",
+                "fake.AppMeasurementInstanceIdHook",
+                "Pine.AppMeasurement.getAppInstanceId", false,
+                "getAppInstanceId", "getFirebaseInstanceId");
     }
 }
