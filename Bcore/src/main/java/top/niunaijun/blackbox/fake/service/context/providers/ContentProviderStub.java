@@ -519,9 +519,22 @@ public class ContentProviderStub extends ClassInvocationStub implements BContent
                 grant |= PICKER_WRITE;
             }
             if (grant == 0) {
-                // Picker results carry the grant flag; an
-                // intent without it is not a file delivery.
-                return;
+                // Patch191: many OEM galleries return a
+                // MediaStore Uri without the grant flag,
+                // relying on media permission. With verified
+                // provenance (pending picker launch +
+                // RESULT_OK) treat read as implied; shape and
+                // system-grant checks below still decide.
+                if (!oldMediaProvenance) {
+                    Patch126Marker.mark(
+                            "PickerUri.rejected", "BY_DESIGN",
+                            "reason=no-flag-no-provenance");
+                    return;
+                }
+                grant = PICKER_READ;
+                Patch126Marker.mark("PickerUri.impliedRead",
+                        "BY_DESIGN",
+                        "no grant flag, provenance verified");
             }
             java.util.List<Uri> uris =
                     new java.util.ArrayList<Uri>();
@@ -571,6 +584,9 @@ public class ContentProviderStub extends ClassInvocationStub implements BContent
                 && !(oldMediaProvenance
                         && isOldPickerShape(uri))
                 && !hasPersistedGrant(uri, false)) {
+            Patch126Marker.mark("PickerUri.rejected",
+                    "BY_DESIGN", "reason=bad-shape authority="
+                            + uri.getAuthority());
             return;
         }
         boolean read = (grant & PICKER_READ) != 0
@@ -580,6 +596,10 @@ public class ContentProviderStub extends ClassInvocationStub implements BContent
         int verified = (read ? PICKER_READ : 0)
                 | (write ? PICKER_WRITE : 0);
         if (verified == 0) {
+            Patch126Marker.mark("PickerUri.rejected",
+                    "BY_DESIGN",
+                    "reason=no-system-grant authority="
+                            + uri.getAuthority());
             return;
         }
         if (sPickerGrants.size() > 256) {
