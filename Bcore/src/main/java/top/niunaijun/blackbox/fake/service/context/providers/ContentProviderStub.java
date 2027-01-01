@@ -1194,6 +1194,22 @@ public class ContentProviderStub extends ClassInvocationStub implements BContent
                             authority + " " + op);
                     return SHARED_PASS;
                 }
+                // Patch197: picker result Uri never reaches
+                // recordPickerIntent in this flow (log __28
+                // marker authorities empty), so recording
+                // cannot grant it. A read open of an exact
+                // old-picker media row that the system
+                // itself grants to the host uid passes --
+                // same as a real phone app holding media
+                // permission. Write stays blocked.
+                if (!write && uri != null
+                        && isOldPickerShape(uri)
+                        && hasSystemGrant(uri, false)) {
+                    Patch126Marker.mark("PickerUri.served",
+                            "BY_DESIGN", authority + " " + op
+                                    + " system-grant");
+                    return SHARED_PASS;
+                }
                 Patch126Marker.mark("SharedStorage.blocked",
                         "EMPTY", authority + " " + op);
                 return null;
