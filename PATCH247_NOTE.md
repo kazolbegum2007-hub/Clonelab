@@ -13,3 +13,5 @@ Compile/device UNVERIFIED.
 - Equality bridge vs storage vs header (Bearer stripped), header names sorted, device/sign/ts/nonce, withCredentials, body len/type
 - Response Set-Cookie attrs/CORS/Date delta, document.cookie names, UA/lang/tz/screen/SW, native cookie flags/suffix category/process/WebView version
 - Caps in JS + console cap 300, dedup allowlist, redact cap 400
+
+Build fix (log logs_144045199464): getDataDirectorySuffix not in compileSdk 28, now reflection-only; stray unary '+' before inject JS string removed. Compile/device still UNVERIFIED.

@@ -407,8 +407,14 @@ public class WebViewClientWrapper extends WebViewClient {
             String suffix247 = "na";
             if (android.os.Build.VERSION.SDK_INT >= 28) {
                 try {
-                    String suf247 = WebView
-                            .getDataDirectorySuffix();
+                    // getDataDirectorySuffix is not in
+                    // compileSdk 28; reflection only.
+                    Object sufObj247 = WebView.class
+                            .getMethod(
+                                    "getDataDirectorySuffix")
+                            .invoke(null);
+                    String suf247 = sufObj247 == null
+                            ? null : sufObj247.toString();
                     suffix247 = suf247 == null
                             ? "none"
                             : suf247.isEmpty()
@@ -474,7 +480,7 @@ public class WebViewClientWrapper extends WebViewClient {
         try {
             if (view247 == null) return;
             view247.evaluateJavascript(
-                    + "(function(){try{"
+                    "(function(){try{"
                     + "var again247=window.__cl247;window.__cl247=1;"
                     + "var S=window.__cl247s||(window.__cl247s={t0:(window.performance?performance.now():0),seq:0,calls:0,nonces:[],caps:{},btok:null,bdev:null,firstXhr:0});"
                     + "function now(){try{return Math.round(performance.now()-S.t0);}catch(e){return -1;}}"
