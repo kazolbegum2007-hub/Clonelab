@@ -532,14 +532,56 @@ public class BlackBoxCore extends ClientConfiguration {
         int pid = Process.myPid();
         String processName = null;
         ActivityManager am = (ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE);
-        for (ActivityManager.RunningAppProcessInfo info : am.getRunningAppProcesses()) {
-            if (info.pid == pid) {
-                processName = info.processName;
-                break;
+        // AuditFix CRS-12: process list may be null or lack own pid
+        // during attach; fall back to host package instead of crashing.
+        java.util.List<ActivityManager.RunningAppProcessInfo> processes =
+                am == null ? null : am.getRunningAppProcesses();
+        if (processes != null) {
+            for (ActivityManager.RunningAppProcessInfo info : processes) {
+                if (info != null && info.pid == pid) {
+                    processName = info.processName;
+                    break;
+                }
             }
         }
         if (processName == null) {
-            throw new RuntimeException("processName = null");
+            // Phase10 repair: package-name fallback would classify
+            // a server/stub process as Main. Ask the framework
+            // (API 28+) by reflection, else read /proc/self/cmdline.
+            try {
+                Object name = Class.forName("android.app.Application")
+                        .getMethod("getProcessName").invoke(null);
+                if (name instanceof String && !((String) name).isEmpty()) {
+                    processName = (String) name;
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        if (processName == null) {
+            java.io.FileInputStream in = null;
+            try {
+                in = new java.io.FileInputStream("/proc/self/cmdline");
+                byte[] raw = new byte[256];
+                int read = in.read(raw);
+                int end = 0;
+                while (end < read && raw[end] != 0) {
+                    end++;
+                }
+                if (end > 0) {
+                    processName = new String(raw, 0, end, "UTF-8");
+                }
+            } catch (Throwable ignored) {
+            } finally {
+                if (in != null) {
+                    try {
+                        in.close();
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+        }
+        if (processName == null || processName.isEmpty()) {
+            processName = context.getPackageName();
         }
         return processName;
     }

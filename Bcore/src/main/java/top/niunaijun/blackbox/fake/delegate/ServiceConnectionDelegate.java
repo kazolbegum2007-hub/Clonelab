@@ -6,7 +6,7 @@ import android.content.Intent;
 import android.os.IBinder;
 import android.os.RemoteException;
 
-import java.util.HashMap;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.Map;
 
 import black.android.app.BRIServiceConnectionO;
@@ -21,7 +21,8 @@ import top.niunaijun.blackbox.utils.compat.BuildCompat;
  * 此处无Bug
  */
 public class ServiceConnectionDelegate extends IServiceConnection.Stub {
-    private static final Map<IBinder, ServiceConnectionDelegate> sServiceConnectDelegate = new HashMap<>();
+    // AuditFix THR-06: guest/Binder concurrent access.
+    private static final ConcurrentHashMap<IBinder, ServiceConnectionDelegate> sServiceConnectDelegate = new ConcurrentHashMap<>();
     private final IServiceConnection mConn;
     private final ComponentName mComponentName;
 
@@ -50,7 +51,13 @@ public class ServiceConnectionDelegate extends IServiceConnection.Stub {
                 e.printStackTrace();
             }
             delegate = new ServiceConnectionDelegate(base, intent.getComponent());
-            sServiceConnectDelegate.put(iBinder, delegate);
+            // Phase10 repair: atomic publish; concurrent creator
+            // for the same binder must not overwrite/lose one.
+            ServiceConnectionDelegate existing =
+                    sServiceConnectDelegate.putIfAbsent(iBinder, delegate);
+            if (existing != null) {
+                delegate = existing;
+            }
         }
         return delegate;
     }

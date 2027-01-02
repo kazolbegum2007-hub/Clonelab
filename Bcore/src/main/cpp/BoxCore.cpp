@@ -41,37 +41,87 @@ bool NativePropertyHookMandatoryHooked();
 
 
 JNIEnv *getEnv() {
-    JNIEnv *env;
-    VMEnv.vm->GetEnv(reinterpret_cast<void **>(&env), JNI_VERSION_1_6);
+    // AuditFix NAT-11: vm may be unset and GetEnv may fail; never
+    // return an uninitialized env pointer.
+    JNIEnv *env = nullptr;
+    if (VMEnv.vm == nullptr) return nullptr;
+    if (VMEnv.vm->GetEnv(reinterpret_cast<void **>(&env),
+                          JNI_VERSION_1_6) != JNI_OK) {
+        return nullptr;
+    }
     return env;
 }
 
 JNIEnv *ensureEnvCreated() {
     JNIEnv *env = getEnv();
-    if (env == NULL) {
-        VMEnv.vm->AttachCurrentThread(&env, NULL);
+    if (env == nullptr && VMEnv.vm != nullptr) {
+        // AuditFix NAT-11: attach result was ignored; env stayed
+        // possibly null and callers dereferenced it.
+        if (VMEnv.vm->AttachCurrentThread(&env, nullptr) != JNI_OK) {
+            return nullptr;
+        }
     }
     return env;
 }
 
+// AuditFix NAT-11: hot-path Java callbacks check env/class/method
+// and clear any pending exception, returning a safe empty/null
+// (orig uid for getCallingUid) instead of passing a null result
+// plus pending exception into the original native method.
 int BoxCore::getCallingUid(JNIEnv *env, int orig) {
     env = ensureEnvCreated();
-    return env->CallStaticIntMethod(VMEnv.NativeCoreClass, VMEnv.getCallingUidId, orig);
+    if (env == nullptr || VMEnv.NativeCoreClass == nullptr
+            || VMEnv.getCallingUidId == nullptr) {
+        return orig;
+    }
+    int result = env->CallStaticIntMethod(VMEnv.NativeCoreClass, VMEnv.getCallingUidId, orig);
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        return orig;
+    }
+    return result;
 }
 
 jstring BoxCore::redirectPathString(JNIEnv *env, jstring path) {
     env = ensureEnvCreated();
-    return (jstring) env->CallStaticObjectMethod(VMEnv.NativeCoreClass, VMEnv.redirectPathString, path);
+    if (env == nullptr || VMEnv.NativeCoreClass == nullptr
+            || VMEnv.redirectPathString == nullptr) {
+        return nullptr;
+    }
+    jstring result = (jstring) env->CallStaticObjectMethod(VMEnv.NativeCoreClass, VMEnv.redirectPathString, path);
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        return nullptr;
+    }
+    return result;
 }
 
 jobject BoxCore::redirectPathFile(JNIEnv *env, jobject path) {
     env = ensureEnvCreated();
-    return env->CallStaticObjectMethod(VMEnv.NativeCoreClass, VMEnv.redirectPathFile, path);
+    if (env == nullptr || VMEnv.NativeCoreClass == nullptr
+            || VMEnv.redirectPathFile == nullptr) {
+        return nullptr;
+    }
+    jobject result = env->CallStaticObjectMethod(VMEnv.NativeCoreClass, VMEnv.redirectPathFile, path);
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        return nullptr;
+    }
+    return result;
 }
 
 jlongArray BoxCore::loadEmptyDex(JNIEnv *env) {
     env = ensureEnvCreated();
-    return (jlongArray) env->CallStaticObjectMethod(VMEnv.NativeCoreClass, VMEnv.loadEmptyDex);
+    if (env == nullptr || VMEnv.NativeCoreClass == nullptr
+            || VMEnv.loadEmptyDex == nullptr) {
+        return nullptr;
+    }
+    jlongArray result = (jlongArray) env->CallStaticObjectMethod(VMEnv.NativeCoreClass, VMEnv.loadEmptyDex);
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        return nullptr;
+    }
+    return result;
 }
 
 // Patch 26: NativePropertyHook's value lookup. Same pattern as

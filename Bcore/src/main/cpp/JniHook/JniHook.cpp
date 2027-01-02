@@ -56,6 +56,8 @@ inline static bool SetAccessFlags(char *art_method, uint32_t flags) {
 }
 
 inline static bool AddAccessFlag(char *art_method, uint32_t flag) {
+    // AuditFix NAT-07: lookup failure yields nullptr; never deref it.
+    if (art_method == nullptr) return false;
     uint32_t old_flag = GetAccessFlags(art_method);
     uint32_t new_flag = old_flag | flag;
     return new_flag != old_flag && SetAccessFlags(art_method, new_flag);
@@ -207,7 +209,18 @@ __attribute__((section (".mytext")))  JNICALL void native_offset2
 __attribute__((section (".mytext")))  JNICALL void set_method_accessible
         (JNIEnv *env, jclass obj, jclass clazz, jobject method) {
     jmethodID methodId = env->FromReflectedMethod(method);
+    if (methodId == nullptr) {
+        // AuditFix NAT-07: clear pending exception, degrade instead of crash.
+        env->ExceptionClear();
+        ALOGE("set_method_accessible: FromReflectedMethod failed");
+        return;
+    }
     char *art_method = static_cast<char *>(GetArtMethod(env, clazz, methodId));
+    if (art_method == nullptr) {
+        env->ExceptionClear();
+        ALOGE("set_method_accessible: GetArtMethod failed");
+        return;
+    }
     AddAccessFlag(art_method, kAccPublic);
     if (HookEnv.api_level >= __ANDROID_API_Q__) {
         AddAccessFlag(art_method, kAccPublicApi);
@@ -217,6 +230,12 @@ __attribute__((section (".mytext")))  JNICALL void set_method_accessible
 __attribute__((section (".mytext")))  JNICALL void set_field_accessible
         (JNIEnv *env, jclass obj, jclass clazz, jobject field) {
     char *artField = static_cast<char *>(GetFieldMethod(env, field));
+    if (artField == nullptr) {
+        // AuditFix NAT-07: clear pending exception, degrade instead of crash.
+        env->ExceptionClear();
+        ALOGE("set_field_accessible: GetFieldMethod failed");
+        return;
+    }
     AddAccessFlag(artField, kAccPublic);
     if (HookEnv.api_level >= __ANDROID_API_Q__) {
         AddAccessFlag(artField, kAccPublicApi);
@@ -226,6 +245,13 @@ __attribute__((section (".mytext")))  JNICALL void set_field_accessible
 
 void registerNative(JNIEnv *env) {
     jclass clazz = env->FindClass("top/niunaijun/jnihook/jni/JniHook");
+    if (clazz == nullptr) {
+        // AuditFix NAT-07: unchecked FindClass fed RegisterNatives and
+        // left a pending exception for later JNI calls.
+        env->ExceptionClear();
+        ALOGE("registerNative: findClass JniHook failed");
+        return;
+    }
     JNINativeMethod gMethods[] = {
             {"nativeOffset",  "()V",                                            (void *) native_offset},
             {"nativeOffset2", "()V",                                            (void *) native_offset2},
@@ -233,6 +259,9 @@ void registerNative(JNIEnv *env) {
             {"setAccessible", "(Ljava/lang/Class;Ljava/lang/reflect/Field;)V",  (void *) set_field_accessible},
     };
     if (env->RegisterNatives(clazz, gMethods, sizeof(gMethods) / sizeof(gMethods[0])) < 0) {
+        // AuditFix NAT-07: clear NoSuchMethodError before InitJniHook
+        // makes further JNI calls with a pending exception.
+        env->ExceptionClear();
         ALOGE("jni register error.");
     }
 }
@@ -344,6 +373,12 @@ void JniHook::InitJniHook(JNIEnv *env, int api_level) {
     }
 
     HookEnv.method_utils_class = env->FindClass("top/niunaijun/jnihook/MethodUtils");
+    if (HookEnv.method_utils_class == nullptr) {
+        // AuditFix NAT-07: do not call GetStaticMethodID on null class.
+        env->ExceptionClear();
+        ALOGE("InitJniHook: findClass MethodUtils failed");
+        return;
+    }
     HookEnv.get_method_desc_id = env->GetStaticMethodID(HookEnv.method_utils_class, "getDesc",
                                                         "(Ljava/lang/reflect/Method;)Ljava/lang/String;");
     HookEnv.get_method_declaring_class_id = env->GetStaticMethodID(HookEnv.method_utils_class,

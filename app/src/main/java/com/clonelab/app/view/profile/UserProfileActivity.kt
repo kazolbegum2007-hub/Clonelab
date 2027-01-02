@@ -2521,11 +2521,27 @@ class UserProfileActivity : LoadingActivity() {
      * profile/host storage must lose only the link, never the
      * target.
      */
+    // AuditFix ISO-01: recurse manually and never descend into a symlink
+    // at any depth (the stdlib deleteRecursively follows nested links into
+    // the target). Canonical-compare detection also works below API 26,
+    // where java.nio.file.Files does not exist.
+    private fun isSymlinkEntry(file: File): Boolean {
+        return try {
+            val parent = file.parentFile ?: return false
+            File(parent.canonicalFile, file.name).let {
+                it.canonicalPath != it.absolutePath
+            }
+        } catch (e: Exception) {
+            true
+        }
+    }
+
     private fun deleteWipeEntry(entry: File) {
-        if (java.nio.file.Files.isSymbolicLink(entry.toPath())) {
+        if (entry.isDirectory && !isSymlinkEntry(entry)) {
+            entry.listFiles()?.forEach { deleteWipeEntry(it) }
+        }
+        if (entry.exists() || isSymlinkEntry(entry)) {
             entry.delete()
-        } else {
-            entry.deleteRecursively()
         }
     }
 
@@ -2546,12 +2562,12 @@ class UserProfileActivity : LoadingActivity() {
             if (BlackBoxCore.get().isInstalled(pkg, userId)) {
                 BlackBoxCore.get().clearPackage(pkg, userId)
             } else {
-                BEnvironment.getDataDir(pkg, userId)
-                    .deleteRecursively()
-                BEnvironment.getDeDataDir(pkg, userId)
-                    .deleteRecursively()
-                BEnvironment.getExternalDataDir(pkg, userId)
-                    .deleteRecursively()
+                // AuditFix ISO-01: orphan dirs get the same symlink-safe
+                // delete as wipe entries.
+                deleteWipeEntry(BEnvironment.getDataDir(pkg, userId))
+                deleteWipeEntry(BEnvironment.getDeDataDir(pkg, userId))
+                deleteWipeEntry(
+                    BEnvironment.getExternalDataDir(pkg, userId))
             }
             if (!repo.deleteSharedAppFolders(pkg, userId)) {
                 return false
@@ -2815,6 +2831,17 @@ class UserProfileActivity : LoadingActivity() {
                 "user=$userId snapshot=$snapshotOk " +
                     "location=$locationOk stopped=$stopped"
             )
+            // AuditFix UI-02: a failed snapshot/location/clone-stop means a
+            // running or next clone can still serve the old profile, so
+            // report failure and stay on screen for retry instead of
+            // toasting success and finishing.
+            if (!saveOk) {
+                viewBinding.saveButton.isEnabled = true
+                viewBinding.skipButton.isEnabled = true
+                viewBinding.resetButton.isEnabled = true
+                toast(R.string.user_profile_save_failed)
+                return
+            }
             toast(R.string.user_profile_saved)
             val result = Intent().putExtra(EXTRA_USER_ID, currentUserID())
             setResult(Activity.RESULT_OK, result)
@@ -2833,7 +2860,13 @@ class UserProfileActivity : LoadingActivity() {
         // Keep whatever is already stored, only mark the profile as seen
         // so the new-user prompt is not shown again for this user.
         val stored = VirtualProfileStore.getSettings(this, currentUserID())
-        VirtualProfileStore.saveSettings(this, stored.copy(configured = true))
+        // AuditFix UI-02: honor the commit result; RESULT_OK on a failed
+        // commit loses the "configured" mark with no error shown.
+        if (!VirtualProfileStore.saveSettings(
+                this, stored.copy(configured = true))) {
+            toast(R.string.user_profile_save_failed)
+            return
+        }
         val result = Intent().putExtra(EXTRA_USER_ID, currentUserID())
         setResult(Activity.RESULT_OK, result)
         finish()

@@ -44,7 +44,10 @@ class GmsRepository {
             getString(R.string.install_fail, installResult.msg)
         }
 
-        val bean = GmsInstallBean(userID,installResult.success,result)
+        // AuditFix UI-05: report actual state, not a toggle hint.
+        val bean = GmsInstallBean(
+            userID, installResult.success, result,
+            BlackBoxCore.get().isInstallGms(userID))
         mUpdateInstalledLiveData.postValue(bean)
     }
 
@@ -63,7 +66,10 @@ class GmsRepository {
             getString(R.string.uninstall_fail)
         }
 
-        val bean = GmsInstallBean(userID,isSuccess,result)
+        // AuditFix UI-05: report actual state, not a toggle hint.
+        val bean = GmsInstallBean(
+            userID, isSuccess, result,
+            BlackBoxCore.get().isInstallGms(userID))
 
         mUpdateInstalledLiveData.postValue(bean)
     }

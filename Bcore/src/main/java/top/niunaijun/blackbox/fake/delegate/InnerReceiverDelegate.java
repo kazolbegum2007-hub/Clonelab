@@ -7,7 +7,7 @@ import android.os.IBinder;
 import android.os.RemoteException;
 
 import java.lang.ref.WeakReference;
-import java.util.HashMap;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.Map;
 
 import black.android.content.BRIIntentReceiver;
@@ -26,7 +26,8 @@ import top.niunaijun.blackbox.proxy.record.ProxyBroadcastRecord;
 public class InnerReceiverDelegate extends IIntentReceiver.Stub {
     public static final String TAG = "InnerReceiverDelegate";
 
-    private static final Map<IBinder, InnerReceiverDelegate> sInnerReceiverDelegate = new HashMap<>();
+    // AuditFix THR-06: guest/Binder concurrent access.
+    private static final ConcurrentHashMap<IBinder, InnerReceiverDelegate> sInnerReceiverDelegate = new ConcurrentHashMap<>();
     private final WeakReference<IIntentReceiver> mIntentReceiver;
 
     private InnerReceiverDelegate(IIntentReceiver iIntentReceiver) {
@@ -56,7 +57,13 @@ public class InnerReceiverDelegate extends IIntentReceiver.Stub {
                 e.printStackTrace();
             }
             delegate = new InnerReceiverDelegate(base);
-            sInnerReceiverDelegate.put(iBinder, delegate);
+            // Phase10 repair: atomic publish; concurrent creator
+            // for the same binder must not overwrite/lose one.
+            InnerReceiverDelegate existing =
+                    sInnerReceiverDelegate.putIfAbsent(iBinder, delegate);
+            if (existing != null) {
+                delegate = existing;
+            }
         }
         return delegate;
     }

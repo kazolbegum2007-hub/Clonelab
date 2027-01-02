@@ -160,8 +160,16 @@ public class BXposedManagerService extends IBXposedManagerService.Stub implement
                 String guest = BProcessManagerService.get().callingGuestPackage();
                 ProcessRecord rec = BProcessManagerService.get().callingGuestRecord();
                 if (guest == null || rec == null) return new ArrayList<>();
-                installedModules.removeIf(m -> !m.enable
-                        || !isModuleScopedRaw(m.packageName, rec.userId, guest));
+                // AuditFix VER-07: Collection.removeIf is API 24.
+                java.util.Iterator<InstalledModule> auditIt =
+                        installedModules.iterator();
+                while (auditIt.hasNext()) {
+                    InstalledModule m = auditIt.next();
+                    if (!m.enable
+                            || !isModuleScopedRaw(m.packageName, rec.userId, guest)) {
+                        auditIt.remove();
+                    }
+                }
             }
             return installedModules;
         }
@@ -366,14 +374,23 @@ public class BXposedManagerService extends IBXposedManagerService.Stub implement
 
     private void loadModuleStateLr() {
         File xpModuleConf = BEnvironment.getXPModuleConf();
-        if (!xpModuleConf.exists()) {
-            mXposedConfig = new XposedConfig();
-            saveModuleStateLw();
-            return;
-        }
         Parcel parcel = null;
+        java.io.InputStream is = null;
         try {
-            parcel = FileUtils.readToParcel(xpModuleConf);
+            // AuditFix ISO-10: AtomicFile.openRead recovers the .bak copy
+            // after a crash mid-save; missing base alone must not reset
+            // module state to a fresh config saved over the good copy.
+            try {
+                is = new AtomicFile(xpModuleConf).openRead();
+            } catch (java.io.FileNotFoundException e) {
+                mXposedConfig = new XposedConfig();
+                saveModuleStateLw();
+                return;
+            }
+            parcel = Parcel.obtain();
+            byte[] bytes = FileUtils.toByteArray(is);
+            parcel.unmarshall(bytes, 0, bytes.length);
+            parcel.setDataPosition(0);
             mXposedConfig = new XposedConfig(parcel);
         } catch (Exception e) {
             e.printStackTrace();
@@ -383,6 +400,7 @@ public class BXposedManagerService extends IBXposedManagerService.Stub implement
                 mXposedConfig = new XposedConfig();
             }
         } finally {
+            CloseUtils.close(is);
             if (parcel != null) {
                 parcel.recycle();
             }

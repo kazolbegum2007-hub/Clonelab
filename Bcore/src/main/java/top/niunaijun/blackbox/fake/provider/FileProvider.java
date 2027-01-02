@@ -468,9 +468,17 @@ public class FileProvider extends ContentProvider {
 
         @Override
         public File getFileForUri(Uri uri) {
-            String path = uri.getEncodedPath();
-
+            // AuditFix CRS-05: path-less/malformed URI is a caller
+            // error (IllegalArgumentException, as for unknown root),
+            // not an NPE/StringIndexOutOfBounds crash.
+            String path = uri == null ? null : uri.getEncodedPath();
+            if (path == null || path.length() < 2) {
+                throw new IllegalArgumentException("Invalid FileProvider URI: " + uri);
+            }
             final int splitIndex = path.indexOf('/', 1);
+            if (splitIndex < 0) {
+                throw new IllegalArgumentException("Invalid FileProvider URI: " + uri);
+            }
             final String tag = Uri.decode(path.substring(1, splitIndex));
             path = Uri.decode(path.substring(splitIndex + 1));
 

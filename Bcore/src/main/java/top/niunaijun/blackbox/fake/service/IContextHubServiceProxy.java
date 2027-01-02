@@ -1,9 +1,13 @@
 package top.niunaijun.blackbox.fake.service;
 
 
+import java.lang.reflect.Array;
+import java.lang.reflect.Method;
+
 import black.android.hardware.location.BRIContextHubServiceStub;
 import black.android.os.BRServiceManager;
 import top.niunaijun.blackbox.fake.hook.BinderInvocationStub;
+import top.niunaijun.blackbox.fake.hook.MethodHook;
 import top.niunaijun.blackbox.fake.service.base.ValueMethodProxy;
 import top.niunaijun.blackbox.utils.compat.BuildCompat;
 
@@ -34,7 +38,22 @@ public class IContextHubServiceProxy extends BinderInvocationStub {
     protected void onBindMethod() {
         super.onBindMethod();
         addMethodHook(new ValueMethodProxy("registerCallback", 0));
-        addMethodHook(new ValueMethodProxy("getContextHubInfo", null));
+        // AuditFix CRS-11: array contract; empty array of the
+        // declared component type, never null.
+        addMethodHook(new MethodHook() {
+            @Override
+            protected String getMethodName() {
+                return "getContextHubInfo";
+            }
+
+            @Override
+            protected Object hook(Object who, Method method, Object[] args) {
+                Class<?> type = method.getReturnType();
+                return type.isArray()
+                        ? Array.newInstance(type.getComponentType(), 0)
+                        : null;
+            }
+        });
         addMethodHook(new ValueMethodProxy("getContextHubHandles",new int[]{}));
     }
 

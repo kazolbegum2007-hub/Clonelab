@@ -544,8 +544,10 @@ public class PackageManagerCompat {
 
     private static final java.util.concurrent.ExecutorService sExtractExecutor =
             java.util.concurrent.Executors.newSingleThreadExecutor();
+    // AuditFix VER-07: newKeySet() is API 24; minSdk 21 safe set.
     private static final java.util.Set<String> sExtractScheduled =
-            java.util.concurrent.ConcurrentHashMap.newKeySet();
+            java.util.Collections.newSetFromMap(
+                    new java.util.concurrent.ConcurrentHashMap<String, Boolean>());
 
     /** Drop every pending-extraction key of one package (Patch 42: called when its lib dir is wiped). */
     public static void dropScheduledExtract(String packageName) {

@@ -43,6 +43,9 @@ class MainActivity : LoadingActivity() {
 
     private var currentUser = 0
 
+    // AuditFix UI-11: FAB double-tap guard.
+    private var lastFabClickMs = 0L
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(viewBinding.root)
@@ -136,6 +139,10 @@ class MainActivity : LoadingActivity() {
 
     private fun initFab() {
         viewBinding.fab.setOnClickListener {
+            // AuditFix UI-11: ignore repeat taps stacking duplicate pickers.
+            val now = android.os.SystemClock.elapsedRealtime()
+            if (now - lastFabClickMs < 800) return@setOnClickListener
+            lastFabClickMs = now
             val userId = viewBinding.viewPager.currentItem
             // The trailing page is a user that does not exist yet: cloning
             // into it creates it. Ask for this user's profile first, so

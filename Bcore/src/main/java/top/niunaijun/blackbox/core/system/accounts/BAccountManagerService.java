@@ -1809,8 +1809,12 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
                                 accountParser.getResources(mContext, info.serviceInfo.applicationInfo),
                                 info.serviceInfo.packageName, attributeSet);
                         if (desc != null) {
-                            map.putIfAbsent(authenticatorKey(userId, desc.type),
-                                    new AuthenticatorInfo(desc, info.serviceInfo));
+                            // AuditFix VER-07: HashMap.putIfAbsent is API 24.
+                            String auditKey = authenticatorKey(userId, desc.type);
+                            if (!map.containsKey(auditKey)) {
+                                map.put(auditKey,
+                                        new AuthenticatorInfo(desc, info.serviceInfo));
+                            }
                         }
                     }
                 } catch (Exception e) {

@@ -2981,6 +2981,14 @@ public class BActivityThread extends IBActivityThread.Stub {
                             Object completedTask = buildPatch72CompletedTask(fidLoader, derivePatch72Fid());
                             callFrame.setResult(completedTask);
                         } catch (Throwable ignored) {
+                            // AuditFix ISO-06: never let original
+                            // getId() run and serve the real FID.
+                            try {
+                                callFrame.setResult(
+                                        buildPatch72CompletedTask(fidLoader, ""));
+                            } catch (Throwable ignoredAgain) {
+                                callFrame.setResult(null);
+                            }
                         }
                         Slog.e(TAG, "Patch 72: lazy FID failed", e);
                     }
@@ -3025,6 +3033,8 @@ public class BActivityThread extends IBActivityThread.Stub {
                         try {
                             callFrame.setResult(derivePatch72Fid());
                         } catch (Throwable ignored) {
+                            // AuditFix ISO-06: empty, never original.
+                            callFrame.setResult("");
                         }
                         Slog.e(TAG, "Patch 72: lazy legacy FID failed", e);
                     }

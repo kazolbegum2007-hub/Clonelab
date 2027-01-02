@@ -244,6 +244,15 @@ public class SystemProviderStub extends ClassInvocationStub implements BContentP
         if ("update".equals(name) || "delete".equals(name) || "bulkInsert".equals(name)) {
             return 0;
         }
+        // AuditFix CRS-10: refresh() returns boolean and
+        // applyBatch() returns an array; null unboxes/crashes callers.
+        if ("refresh".equals(name)) {
+            return Boolean.FALSE;
+        }
+        if ("applyBatch".equals(name) && method.getReturnType().isArray()) {
+            return java.lang.reflect.Array.newInstance(
+                    method.getReturnType().getComponentType(), 0);
+        }
         return null;
     }
 

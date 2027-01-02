@@ -13,7 +13,7 @@ import android.util.Log;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.lang.reflect.Field;
-import java.util.HashMap;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.Map;
 
 import top.niunaijun.blackbox.BlackBoxCore;
@@ -38,7 +38,8 @@ public class AppServiceDispatcher {
 
     private static final AppServiceDispatcher sServiceDispatcher = new AppServiceDispatcher();
 
-    private Map<Intent.FilterComparison, ServiceRecord> mService = new HashMap<>();
+    // AuditFix THR-05: main/Binder concurrent access.
+    private Map<Intent.FilterComparison, ServiceRecord> mService = new ConcurrentHashMap<>();
 
     public static AppServiceDispatcher get() {
         return sServiceDispatcher;

@@ -1362,8 +1362,17 @@ class LogsActivity : AppCompatActivity() {
         if (requestCode == createDocument && resultCode == Activity.RESULT_OK) {
             val uri = data?.data ?: return
             try {
-                contentResolver.openOutputStream(uri)?.bufferedWriter(Charsets.UTF_8)?.use {
-                    it.write(pendingExportText ?: AppLogger.exportText(this))
+                // AuditFix UI-06: null stream or lost pending text (process
+                // recreated while picker open; the text is far too large for
+                // savedInstanceState) is a failure, never a truncated
+                // "success" export missing its sections.
+                val text = pendingExportText
+                    ?: throw java.io.IOException(
+                        "export was interrupted, please export again")
+                val stream = contentResolver.openOutputStream(uri)
+                    ?: throw java.io.IOException("cannot open the picked file")
+                stream.bufferedWriter(Charsets.UTF_8).use {
+                    it.write(text)
                 }
                 Toast.makeText(this, "Logs exported successfully", Toast.LENGTH_LONG).show()
             } catch (e: Exception) {

@@ -901,10 +901,13 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
         if (!BProcessManagerService.get().isTrustedCaller()) {
             return;
         }
+        // AuditFix CRS-02: snapshot first; uninstall mutates mPackages.
+        java.util.List<BPackageSettings> snapshot;
         synchronized (mPackages) {
-            for (BPackageSettings ps : mPackages.values()) {
-                uninstallPackageAsUser(ps.pkg.packageName, userId);
-            }
+            snapshot = new ArrayList<>(mPackages.values());
+        }
+        for (BPackageSettings ps : snapshot) {
+            uninstallPackageAsUser(ps.pkg.packageName, userId);
         }
     }
 
@@ -1018,6 +1021,55 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
 
             if (option.isFlag(InstallOption.FLAG_SYSTEM)) {
                 aPackage.applicationInfo = BlackBoxCore.getPackageManager().getPackageInfo(aPackage.packageName, 0).applicationInfo;
+            }
+            // AuditFix ISO-05: update must keep signing identity
+            // and not downgrade, else new code inherits all users'
+            // logged-in data (real Android rejects both).
+            BPackageSettings existingSettings;
+            synchronized (mPackages) {
+                existingSettings = mPackages.get(aPackage.packageName);
+            }
+            if (existingSettings != null && existingSettings.pkg != null) {
+                BPackage newPackage = new BPackage(aPackage);
+                if (newPackage.mVersionCode
+                        < existingSettings.pkg.mVersionCode) {
+                    Slog.w(TAG, "AuditFix ISO-05 downgrade rejected: "
+                            + aPackage.packageName);
+                    return result.installError(aPackage.packageName,
+                            "Downgrade rejected: installed version "
+                                    + existingSettings.pkg.mVersionCode
+                                    + ", new version "
+                                    + newPackage.mVersionCode);
+                }
+                android.content.pm.Signature[] oldSigs =
+                        existingSettings.pkg.mSignatures;
+                android.content.pm.Signature[] newSigs =
+                        newPackage.mSignatures;
+                boolean sigOk = oldSigs != null && newSigs != null
+                        && oldSigs.length > 0
+                        && oldSigs.length == newSigs.length;
+                if (sigOk) {
+                    for (android.content.pm.Signature oldSig : oldSigs) {
+                        boolean found = false;
+                        for (android.content.pm.Signature newSig : newSigs) {
+                            if (oldSig != null && oldSig.equals(newSig)) {
+                                found = true;
+                                break;
+                            }
+                        }
+                        if (!found) {
+                            sigOk = false;
+                            break;
+                        }
+                    }
+                }
+                if (!sigOk) {
+                    Slog.w(TAG, "AuditFix ISO-05 signature mismatch rejected: "
+                            + aPackage.packageName);
+                    return result.installError(aPackage.packageName,
+                            "Signature mismatch: update APK is signed "
+                                    + "with a different key");
+                }
             }
             BPackageSettings bPackageSettings = mSettings.getPackageLPw(aPackage.packageName, aPackage, option);
 

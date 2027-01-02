@@ -243,11 +243,14 @@ public class BUserManagerService extends IBUserManagerService.Stub implements IS
             Parcel parcel = Parcel.obtain();
             InputStream is = null;
             try {
-                File userInfoConf = BEnvironment.getUserInfoConf();
-                if (!userInfoConf.exists()) {
+                // AuditFix ISO-10: read through AtomicFile so a crash between
+                // startWrite renaming user.conf to .bak and finishWrite
+                // recovers the last good copy instead of zero users.
+                try {
+                    is = new AtomicFile(BEnvironment.getUserInfoConf()).openRead();
+                } catch (java.io.FileNotFoundException e) {
                     return;
                 }
-                is = new FileInputStream(BEnvironment.getUserInfoConf());
                 byte[] bytes = FileUtils.toByteArray(is);
                 parcel.unmarshall(bytes, 0, bytes.length);
                 parcel.setDataPosition(0);

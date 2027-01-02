@@ -45,6 +45,10 @@ public class BroadcastManager implements PackageMonitor {
                 case MSG_TIME_OUT:
                     try {
                         PendingResultData data = (PendingResultData) msg.obj;
+                        // AuditFix MEM-01: timeout must release the entry.
+                        synchronized (mReceiversData) {
+                            mReceiversData.remove(data.mBToken);
+                        }
                         data.build().finish();
                         Slog.d(TAG, "Timeout Receiver: " + data);
                     } catch (Throwable ignore) {
@@ -136,8 +140,13 @@ public class BroadcastManager implements PackageMonitor {
 
     public void finishBroadcast(PendingResultData data) {
         synchronized (mReceiversData) {
-            // Slog.d(TAG, "finishBroadcast: " + data);
-            mHandler.removeMessages(MSG_TIME_OUT, mReceiversData.get(data.mBToken));
+            // AuditFix MEM-01: remove, not only cancel timeout.
+            PendingResultData removed = mReceiversData.remove(data.mBToken);
+            // Phase10 repair: removeMessages(what, null) cancels
+            // every timeout, so only cancel when an entry existed.
+            if (removed != null) {
+                mHandler.removeMessages(MSG_TIME_OUT, removed);
+            }
         }
     }
 
@@ -163,7 +172,17 @@ public class BroadcastManager implements PackageMonitor {
     @Override
     public void onPackageInstalled(String packageName, int userId) {
         synchronized (mReceivers) {
-            mReceivers.remove(packageName);
+            // AuditFix MEM-04: unregister old manifest receivers
+            // before replacing them, else duplicates accumulate.
+            List<BroadcastReceiver> oldReceivers = mReceivers.remove(packageName);
+            if (oldReceivers != null) {
+                for (BroadcastReceiver oldReceiver : oldReceivers) {
+                    try {
+                        BlackBoxCore.getContext().unregisterReceiver(oldReceiver);
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
             BPackageSettings bPackageSetting = mPms.getBPackageSetting(packageName);
             if (bPackageSetting != null) {
                 registerPackage(bPackageSetting.pkg);

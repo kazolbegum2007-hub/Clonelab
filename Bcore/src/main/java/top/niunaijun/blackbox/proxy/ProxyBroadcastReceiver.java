@@ -25,8 +25,12 @@ public class ProxyBroadcastReceiver extends BroadcastReceiver {
         PendingResult pendingResult = goAsync();
         try {
             BlackBoxCore.getBActivityManager().scheduleBroadcastReceiver(record.mIntent, new PendingResultData(pendingResult), record.mUserId);
-        } catch (RemoteException e) {
-            pendingResult.finish();
+        } catch (Throwable e) {
+            // AuditFix CRS-03: NPE/server RuntimeException must not kill :black.
+            try {
+                pendingResult.finish();
+            } catch (Throwable ignored) {
+            }
         }
     }
 }

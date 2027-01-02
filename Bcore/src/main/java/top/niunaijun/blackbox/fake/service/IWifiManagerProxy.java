@@ -537,7 +537,7 @@ public class IWifiManagerProxy extends BinderInvocationStub {
         return ctor.newInstance();
     }
 
-    private static Object buildFakeScanResults() {
+    private static List<?> buildFakeScanResultsList() {
         // Patch 126 item 1.11: no derived scan list before
         // the profile loads.
         if (!VirtualUserSettings.isIdentityReady()) {
@@ -545,12 +545,12 @@ public class IWifiManagerProxy extends BinderInvocationStub {
                     "scan results pre profile");
             Patch127Marker.mark("EarlyWifi.null", "EMPTY",
                     "scan results pre profile");
-            return ParceledListSliceCompat.create(new ArrayList<>());
+            return new ArrayList<>();
         }
         try {
             List<String> ssids = VirtualUserSettings.fakeScanSsids();
             if (ssids == null || ssids.isEmpty()) {
-                return ParceledListSliceCompat.create(new ArrayList<>());
+                return new ArrayList<>();
             }
             // Patch 111 item 2: scan[0] is the connected AP
             // (fakeScanBssid(0)), so its level/frequency are the
@@ -581,18 +581,10 @@ public class IWifiManagerProxy extends BinderInvocationStub {
                 result.timestamp = timestamp;
                 results.add(result);
             }
-            return ParceledListSliceCompat.create(results);
+            return results;
         } catch (Throwable t) {
-            Log.w(TAG, "Failed to build fake scan results; returning empty slice", t);
-            try {
-                return ParceledListSliceCompat.create(new ArrayList<>());
-            } catch (Throwable t2) {
-                // ParceledListSliceCompat itself failed; there is no
-                // safe slice to return, so let the caller see null
-                // rather than the real scan results.
-                Log.w(TAG, "Failed to build even the empty scan slice", t2);
-                return null;
-            }
+            Log.w(TAG, "Failed to build fake scan results; returning empty", t);
+            return new ArrayList<>();
         }
     }
 
@@ -604,18 +596,18 @@ public class IWifiManagerProxy extends BinderInvocationStub {
      * hidden member (e.g. mIpConfiguration) is touched. SSIDs are
      * stored quoted. Any failure falls back to the old empty slice.
      */
-    private static Object buildFakeSavedNetwork() {
+    private static List<?> buildFakeSavedNetworkList() {
         if (!VirtualUserSettings.isIdentityReady()) {
             Patch126Marker.mark("EarlyWifi.null", "EMPTY",
                     "saved networks pre profile");
             Patch127Marker.mark("EarlyWifi.null", "EMPTY",
                     "saved networks pre profile");
-            return ParceledListSliceCompat.create(new ArrayList<>());
+            return new ArrayList<>();
         }
         try {
             String ssid = VirtualUserSettings.fakeSavedSsid();
             if (ssid == null || ssid.isEmpty()) {
-                return ParceledListSliceCompat.create(new ArrayList<>());
+                return new ArrayList<>();
             }
             WifiConfiguration config = new WifiConfiguration();
             config.SSID = "\"" + ssid + "\"";
@@ -623,15 +615,45 @@ public class IWifiManagerProxy extends BinderInvocationStub {
             config.status = WifiConfiguration.Status.ENABLED;
             List<WifiConfiguration> list = new ArrayList<>();
             list.add(config);
-            return ParceledListSliceCompat.create(list);
+            return list;
         } catch (Throwable t) {
-            Log.w(TAG, "Failed to build fake saved network; returning empty slice", t);
+            Log.w(TAG, "Failed to build fake saved network; returning empty", t);
+            return new ArrayList<>();
+        }
+    }
+
+    // AuditFix CRS-04/VER-06: declared return shape differs by
+    // Android version: List<ScanResult> (current scan AIDL),
+    // android.content.pm.ParceledListSlice (older), or
+    // com.android.modules.utils.ParceledListSlice (Wi-Fi APEX
+    // configured networks). Build exactly the declared type.
+    private static Object auditFixWifiShape(Method method, List<?> list) {
+        Class<?> type = method.getReturnType();
+        if (type.isAssignableFrom(ArrayList.class)) {
+            return new ArrayList<>(list);
+        }
+        if ("android.content.pm.ParceledListSlice".equals(type.getName())) {
+            return ParceledListSliceCompat.create(list);
+        }
+        try {
             try {
-                return ParceledListSliceCompat.create(new ArrayList<>());
-            } catch (Throwable t2) {
-                Log.w(TAG, "Failed to build even the empty saved-network slice", t2);
-                return null;
+                return type.getConstructor(List.class).newInstance(list);
+            } catch (Throwable ignored) {
             }
+            Object slice = type.getDeclaredConstructor().newInstance();
+            Method append = type.getMethod("append", Object.class);
+            for (Object item : list) {
+                append.invoke(slice, item);
+            }
+            try {
+                type.getMethod("setLastSlice", boolean.class)
+                        .invoke(slice, true);
+            } catch (Throwable ignored) {
+            }
+            return slice;
+        } catch (Throwable t) {
+            Log.w(TAG, "AuditFix wifi slice shape failed: " + type, t);
+            return null;
         }
     }
 
@@ -652,7 +674,7 @@ public class IWifiManagerProxy extends BinderInvocationStub {
             // caller throw ClassCastException. (Patch 21 hotfix: the
             // slice is built through ParceledListSliceCompat — the
             // class itself is hidden from the SDK 28 stubs.)
-            return buildFakeSavedNetwork();
+            return auditFixWifiShape(method, buildFakeSavedNetworkList());
         }
     }
 
@@ -662,7 +684,7 @@ public class IWifiManagerProxy extends BinderInvocationStub {
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             // Patch 19 (S3-D1): same ParceledListSlice fix as above
             // (Patch 21 hotfix: built through ParceledListSliceCompat).
-            return buildFakeSavedNetwork();
+            return auditFixWifiShape(method, buildFakeSavedNetworkList());
         }
     }
 
@@ -681,7 +703,7 @@ public class IWifiManagerProxy extends BinderInvocationStub {
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             // (Patch 21 hotfix: built through ParceledListSliceCompat —
             // the class is hidden from the SDK 28 stubs.)
-            return buildFakeScanResults();
+            return auditFixWifiShape(method, buildFakeScanResultsList());
         }
     }
 
@@ -697,7 +719,7 @@ public class IWifiManagerProxy extends BinderInvocationStub {
     public static class GetSingleScanResults extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            return buildFakeScanResults();
+            return auditFixWifiShape(method, buildFakeScanResultsList());
         }
     }
 

@@ -52,14 +52,15 @@ class GmsManagerActivity : LoadingActivity() {
             if (result == null) {
                 return@observe
             }
+            // AuditFix UI-05: consume the result so rotation replay cannot
+            // re-toast/re-dialog; state below is set, never toggled.
+            viewModel.mUpdateInstalledLiveData.value = null
 
             val items = mAdapter.getItems()
             for (index in items.indices) {
                 val bean = items[index]
                 if (bean.userID == result.userID) {
-                    if (result.success) {
-                        bean.isInstalledGms = !bean.isInstalledGms
-                    }
+                    bean.isInstalledGms = result.isInstalledGms
                     mAdapter.replaceAt( index,bean)
                     break
                 }
@@ -104,7 +105,8 @@ class GmsManagerActivity : LoadingActivity() {
                 viewModel.installGms(userID)
             }
             negativeButton(R.string.cancel){
-                checkbox.isChecked = !checkbox.isChecked
+                // AuditFix UI-05: restore known state, do not toggle.
+                checkbox.isChecked = false
             }
         }
     }
@@ -118,7 +120,8 @@ class GmsManagerActivity : LoadingActivity() {
                 viewModel.uninstallGms(userID)
             }
             negativeButton(R.string.cancel){
-                checkbox.isChecked = !checkbox.isChecked
+                // AuditFix UI-05: restore known state, do not toggle.
+                checkbox.isChecked = true
             }
         }
     }

@@ -71,19 +71,31 @@ public final class SharedUserSetting implements Parcelable {
 
     public static void loadSharedUsers() {
         Parcel parcel = Parcel.obtain();
+        java.io.InputStream is = null;
         try {
-            byte[] sharedUsersBytes = FileUtils.toByteArray(BEnvironment.getSharedUserConf());
+            // AuditFix ISO-10: AtomicFile.openRead recovers the .bak copy
+            // after a crash mid-save instead of reading a missing file.
+            is = new AtomicFile(BEnvironment.getSharedUserConf()).openRead();
+            byte[] sharedUsersBytes = FileUtils.toByteArray(is);
             parcel.unmarshall(sharedUsersBytes, 0, sharedUsersBytes.length);
             parcel.setDataPosition(0);
 
             HashMap hashMap = parcel.readHashMap(SharedUserSetting.class.getClassLoader());
-            synchronized (sSharedUsers) {
-                sSharedUsers.clear();
-                sSharedUsers.putAll(hashMap);
+            if (hashMap != null) {
+                synchronized (sSharedUsers) {
+                    sSharedUsers.clear();
+                    sSharedUsers.putAll(hashMap);
+                }
             }
         } catch (Exception e) {
 //            e.printStackTrace();
         } finally {
+            if (is != null) {
+                try {
+                    is.close();
+                } catch (Exception ignored) {
+                }
+            }
             parcel.recycle();
         }
     }

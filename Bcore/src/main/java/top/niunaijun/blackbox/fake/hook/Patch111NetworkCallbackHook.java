@@ -357,6 +357,13 @@ public final class Patch111NetworkCallbackHook {
                 return Integer.valueOf(-1);
             }
         });
+        // AuditFix VER-01 (Phase10 repair): real AP information
+        // elements must not reach the guest via the getter either.
+        hookWifiGetter("getInformationElements", new WifiValue() {
+            @Override public Object get() {
+                return new ArrayList<Object>();
+            }
+        });
         Patch126Marker.mark("Patch207Fix16.WifiExtra",
                 "BY_DESIGN", "extra wifi getters scrubbed");
     }
@@ -462,7 +469,8 @@ public final class Patch111NetworkCallbackHook {
                 || "getApMldMacAddress".equals(methodName)) {
             return NULL_RESULT;
         }
-        if ("getAffiliatedMloLinks".equals(methodName)) {
+        if ("getAffiliatedMloLinks".equals(methodName)
+                || "getInformationElements".equals(methodName)) {
             return new ArrayList<Object>();
         }
         if ("getWifiStandard".equals(methodName)
@@ -605,6 +613,41 @@ public final class Patch111NetworkCallbackHook {
                 return null;
             }
         });
+        // AuditFix VER-01 (Phase10 repair): CREATOR scrub alone
+        // left these getters serving real DHCP/stacked values on
+        // objects obtained outside the parcel path.
+        hookLinkGetter("getDhcpServerAddress", nullLinkValue());
+        hookLinkGetter("getAllLinkAddresses", new LinkValue() {
+            @Override
+            public Object get(Object realResult) throws Throwable {
+                String ip = VirtualUserSettings.effectiveLocalIp(
+                        VirtualUserSettings.getLocalIp());
+                List<LinkAddress> addresses =
+                        new ArrayList<LinkAddress>();
+                addresses.add(newLinkAddress(parseIp(ip), 24));
+                return addresses;
+            }
+        });
+        hookLinkGetter("getAllDnsServers", new LinkValue() {
+            @Override
+            public Object get(Object realResult) throws Throwable {
+                List<InetAddress> dns = new ArrayList<InetAddress>();
+                dns.add(parseIp("8.8.8.8"));
+                dns.add(parseIp("1.1.1.1"));
+                return dns;
+            }
+        });
+        hookLinkGetter("getAllRoutes", new LinkValue() {
+            @Override
+            public Object get(Object realResult) throws Throwable {
+                String ip = VirtualUserSettings.effectiveLocalIp(
+                        VirtualUserSettings.getLocalIp());
+                List<RouteInfo> routes = new ArrayList<RouteInfo>();
+                routes.add(newRouteInfo(newIpPrefix("0.0.0.0/0"),
+                        parseIp(gatewayOf(ip)), "wlan0"));
+                return routes;
+            }
+        });
     }
 
     private static LinkValue nullLinkValue() {
@@ -721,7 +764,8 @@ public final class Patch111NetworkCallbackHook {
                 || "getLinkAddresses".equals(methodName)
                 || "getRoutes".equals(methodName)
                 || "getAllLinkAddresses".equals(methodName)
-                || "getAllRoutes".equals(methodName)) {
+                || "getAllRoutes".equals(methodName)
+                || "getAllDnsServers".equals(methodName)) {
             return new ArrayList<Object>();
         }
         if ("isPrivateDnsActive".equals(methodName)
@@ -791,6 +835,11 @@ public final class Patch111NetworkCallbackHook {
                         setField(result, "mCaptivePortalApiUrl",
                                 null);
                         setField(result, "mTcpBufferSizes", null);
+                        // AuditFix VER-01: newer identity fields;
+                        // setField is absent-field safe (catches).
+                        setField(result, "mDhcpServerAddress", null);
+                        setField(result, "mStackedLinks",
+                                new ArrayList<LinkProperties>());
                         // Read-back: scrub that did not take
                         // replaces the object with an empty
                         // LinkProperties, never the real one.
@@ -819,7 +868,12 @@ public final class Patch111NetworkCallbackHook {
                                         "mCaptivePortalApiUrl",
                                         null)
                                 || !fieldEquals(result,
-                                        "mTcpBufferSizes", null)) {
+                                        "mTcpBufferSizes", null)
+                                || !fieldEquals(result,
+                                        "mDhcpServerAddress", null)
+                                || !fieldEquals(result,
+                                        "mStackedLinks",
+                                        new ArrayList<LinkProperties>())) {
                             Patch126Marker.mark(
                                     "LinkCreator.scrubFail",
                                     "EMPTY",
@@ -937,6 +991,12 @@ public final class Patch111NetworkCallbackHook {
                                 ready ? 0 : -1);
                         // MLO AP MAC / affiliated links.
                         setField(wifi, "mApMldMacAddress", null);
+                        // AuditFix VER-01: newer WifiInfo identity
+                        // fields; setField/setIntField207 absent-safe.
+                        setField(wifi, "mInformationElements", new ArrayList<>());
+                        setField(wifi, "mPasspointUniqueId", null);
+                        setIntField207(wifi, "mSubscriptionId", -1);
+                        setIntField207(wifi, "mSecurityType", -1);
                         try {
                             java.lang.reflect.Field links =
                                     WifiInfo.class.getDeclaredField(
@@ -953,7 +1013,16 @@ public final class Patch111NetworkCallbackHook {
                         boolean ok = fieldEquals(wifi, "mBSSID",
                                         bssid)
                                 && fieldEquals(wifi, "mWifiSsid",
-                                        ssidObject);
+                                        ssidObject)
+                                && fieldEquals(wifi,
+                                        "mInformationElements",
+                                        new ArrayList<>())
+                                && fieldEquals(wifi,
+                                        "mPasspointUniqueId", null)
+                                && fieldEquals(wifi,
+                                        "mSubscriptionId", -1)
+                                && fieldEquals(wifi,
+                                        "mSecurityType", -1);
                         Patch126Marker.mark(
                                 "Patch207Fix12.WifiCreator",
                                 ok ? (ready ? "PROFILE" : "EMPTY")

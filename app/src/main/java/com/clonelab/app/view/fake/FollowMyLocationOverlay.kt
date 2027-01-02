@@ -56,7 +56,10 @@ class FollowMyLocationOverlay : AppCompatActivity() {
 
         val mapController = binding.map.controller
         if (location != null) {
+            // AuditFix UI-01: preload is display only, not a user pick;
+            // Back must cancel unless the user actually taps the map.
             pickLocation(GeoPoint(location.latitude, location.longitude), showToast = false)
+            hasPickedLocation = false
             mapController.setZoom(12.5)
             mapController.setCenter(startPoint)
         } else {

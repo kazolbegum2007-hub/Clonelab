@@ -6,6 +6,7 @@ import android.app.IServiceConnection;
 import android.content.ComponentName;
 import android.content.IIntentReceiver;
 import android.content.Intent;
+import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ProviderInfo;
 import android.content.pm.ResolveInfo;
@@ -233,6 +234,84 @@ public class IActivityManagerProxy extends ClassInvocationStub {
         addMethodHook(new PkgMethodProxy("reportJunkFromApp"));
     }
 
+    // AuditFix ISO-03: a virtual provider was acquirable by any
+    // other clone app in the same virtual user; exported and
+    // read/write permissions were never checked, and the shared
+    // host UID made provider-side enforceCallingPermission pass.
+    // Allow own package, exported providers with no permission,
+    // and exported permission-protected providers only when the
+    // caller package at least requests every named permission
+    // in the virtual package manager. Residual: the virtual PM
+    // never populates requestedPermissionsFlags granted bits
+    // (PackageManagerCompat leaves them zero), so requested is
+    // not proof of granted and signature-level permissions are
+    // not certificate-checked here.
+    private static boolean providerAcquireAllowed(
+            ProviderInfo info, String auth) {
+        String caller = BActivityThread.getAppPackageName();
+        if (info.packageName != null
+                && info.packageName.equals(caller)) {
+            return true;
+        }
+        // URI-grant providers (FileProvider) are normally
+        // exported=false; blocking them breaks file sharing.
+        if (info.grantUriPermissions) {
+            return true;
+        }
+        if (!info.exported) {
+            Patch126Marker.mark("ProviderAcquire.blocked",
+                    "EMPTY", auth + " caller=" + caller
+                            + " owner=" + info.packageName
+                            + " exported=false");
+            return false;
+        }
+        // Phase 10 repair: android:permission may surface only
+        // as info.permission, not split into read/write.
+        String readPermission = info.readPermission != null
+                ? info.readPermission : info.permission;
+        String writePermission = info.writePermission != null
+                ? info.writePermission : info.permission;
+        if (readPermission == null && writePermission == null) {
+            return true;
+        }
+        try {
+            PackageInfo callerInfo = BlackBoxCore
+                    .getBPackageManager().getPackageInfo(caller,
+                            PackageManager.GET_PERMISSIONS,
+                            BActivityThread.getUserId());
+            String[] requested = callerInfo == null ? null
+                    : callerInfo.requestedPermissions;
+            boolean readOk = readPermission == null
+                    || requestsPermission(requested,
+                            readPermission);
+            boolean writeOk = writePermission == null
+                    || requestsPermission(requested,
+                            writePermission);
+            if (readOk && writeOk) {
+                return true;
+            }
+        } catch (Throwable ignored) {
+            // Deny below.
+        }
+        Patch126Marker.mark("ProviderAcquire.blocked", "EMPTY",
+                auth + " caller=" + caller + " owner="
+                        + info.packageName + " permission");
+        return false;
+    }
+
+    private static boolean requestsPermission(
+            String[] requested, String permission) {
+        if (requested == null) {
+            return false;
+        }
+        for (String item : requested) {
+            if (permission.equals(item)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     @ProxyMethod("getContentProvider")
     public static class GetContentProvider extends MethodHook {
         @Override
@@ -288,6 +367,12 @@ public class IActivityManagerProxy extends ClassInvocationStub {
                         return null;
                     }
 
+                    // AuditFix ISO-03: exported/permission check
+                    // before initProcess/acquire (see helper).
+                    if (!providerAcquireAllowed(providerInfo,
+                            (String) auth)) {
+                        return null;
+                    }
                     Log.d(TAG, "hook app: " + auth);
                     IBinder providerBinder = null;
                     if (BActivityThread.getAppPid() != -1) {
@@ -408,6 +493,11 @@ public class IActivityManagerProxy extends ClassInvocationStub {
                 return method.invoke(who, args);
             }
             if (providerInfo != null) {
+                // AuditFix ISO-03: same exported/permission
+                // check as getContentProvider.
+                if (!providerAcquireAllowed(providerInfo, auth)) {
+                    return null;
+                }
                 // Audit fix (B2): a virtual provider must take
                 // the same path as GetContentProvider above:
                 // initProcess for the provider package, acquire

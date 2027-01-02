@@ -482,12 +482,34 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
         invokeLinkSetter(fake, "setUsePrivateDns", Boolean.FALSE);
         invokeLinkSetter(fake, "setNat64Prefix", null);
         invokeLinkSetter(fake, "setCaptivePortalApiUrl", null);
+        // AuditFix VER-01: newer identity fields the copy
+        // constructor carries (API 30+ DHCP server, stacked
+        // links) have no setters; clear the fields directly,
+        // each guarded so absence on older Android is fine.
+        clearLinkField(fake, "mDhcpServerAddress", null);
+        clearLinkField(fake, "mStackedLinks",
+                new java.util.ArrayList<>());
         int realMtu = readRealMtu(real);
         int servedMtu = realMtu > 1500 || realMtu == 0 ? 1500 : realMtu;
         invokeLinkSetter(fake, "setMtu", Integer.valueOf(servedMtu));
         Patch125Marker.mark("LinkProperties.fieldScrub", "FAKE",
                 "domains/proxy/tcp/privateDns/nat64/captive=null"
                         + " mtu=" + servedMtu + " realMtu=" + realMtu);
+    }
+
+    // AuditFix VER-01
+    private static void clearLinkField(
+            LinkProperties fake, String name, Object value) {
+        try {
+            java.lang.reflect.Field field = LinkProperties.class
+                    .getDeclaredField(name);
+            field.setAccessible(true);
+            field.set(fake, value);
+        } catch (Throwable e) {
+            Patch125Marker.mark("LinkProperties.fieldSkip",
+                    "REAL", name + " "
+                            + e.getClass().getSimpleName());
+        }
     }
 
     private static void invokeLinkSetter(

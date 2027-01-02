@@ -149,14 +149,9 @@ class ListActivity : BaseActivity() {
         return true
     }
 
-    override fun onStop() {
-        super.onStop()
-        viewModel.loadingLiveData.postValue(true)
-        viewModel.loadingLiveData.removeObservers(this)
-        viewModel.appsLiveData.postValue(null)
-        viewModel.appsLiveData.removeObservers(this)
-    }
-
+    // AuditFix UI-04: no onStop observer teardown. Observers are
+    // lifecycle-bound to this activity; removing them in onStop left the
+    // returning screen frozen on loading/empty with nothing reloading.
 
     companion object{
         fun start(context: Context,onlyShowXp:Boolean){

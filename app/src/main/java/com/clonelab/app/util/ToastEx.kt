@@ -15,7 +15,8 @@ var toastImpl:Toast? = null
 
 fun Context.toast(msg:String){
     toastImpl?.cancel()
-    toastImpl = Toast.makeText(this,msg,Toast.LENGTH_SHORT)
+    // AuditFix MEM-14: the static Toast must not retain an Activity.
+    toastImpl = Toast.makeText(applicationContext,msg,Toast.LENGTH_SHORT)
     toastImpl?.show()
 }
 

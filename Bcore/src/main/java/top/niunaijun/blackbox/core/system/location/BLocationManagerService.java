@@ -50,7 +50,7 @@ public class BLocationManagerService extends IBLocationManagerService.Stub imple
     }
 
     private BLocationConfig getOrCreateConfig(int userId, String pkg) {
-        synchronized (mLocationConfigs) {
+        synchronized (mGlobalConfig) {
             HashMap<String, BLocationConfig> pkgs = mLocationConfigs.get(userId);
             if (pkgs == null) {
                 pkgs = new HashMap<>();
@@ -72,7 +72,7 @@ public class BLocationManagerService extends IBLocationManagerService.Stub imple
         { top.niunaijun.blackbox.core.system.ProcessRecord _r =
                 top.niunaijun.blackbox.core.system.BProcessManagerService.get().callingGuestRecord();
           if (_r != null) pkg = _r.getPackageName(); }
-        synchronized (mLocationConfigs) {
+        synchronized (mGlobalConfig) {
             BLocationConfig config = getOrCreateConfig(userId, pkg);
             return config.pattern;
         }
@@ -81,7 +81,7 @@ public class BLocationManagerService extends IBLocationManagerService.Stub imple
     @Override
     public void setPattern(int userId, String pkg, int pattern) {
         if (!top.niunaijun.blackbox.core.system.BProcessManagerService.get().isTrustedCaller()) { return; }
-        synchronized (mLocationConfigs) {
+        synchronized (mGlobalConfig) {
             getOrCreateConfig(userId, pkg).pattern = pattern;
             save();
         }
@@ -90,7 +90,7 @@ public class BLocationManagerService extends IBLocationManagerService.Stub imple
     @Override
     public void setCell(int userId, String pkg, BCell cell) {
         if (!top.niunaijun.blackbox.core.system.BProcessManagerService.get().isTrustedCaller()) { return; }
-        synchronized (mLocationConfigs) {
+        synchronized (mGlobalConfig) {
             getOrCreateConfig(userId, pkg).cell = cell;
             save();
         }
@@ -99,7 +99,7 @@ public class BLocationManagerService extends IBLocationManagerService.Stub imple
     @Override
     public void setAllCell(int userId, String pkg, List<BCell> cells) {
         if (!top.niunaijun.blackbox.core.system.BProcessManagerService.get().isTrustedCaller()) { return; }
-        synchronized (mLocationConfigs) {
+        synchronized (mGlobalConfig) {
             getOrCreateConfig(userId, pkg).allCell = cells;
             save();
         }
@@ -108,7 +108,7 @@ public class BLocationManagerService extends IBLocationManagerService.Stub imple
     @Override
     public void setNeighboringCell(int userId, String pkg, List<BCell> cells) {
         if (!top.niunaijun.blackbox.core.system.BProcessManagerService.get().isTrustedCaller()) { return; }
-        synchronized (mLocationConfigs) {
+        synchronized (mGlobalConfig) {
             getOrCreateConfig(userId, pkg).allCell = cells;
             save();
         }
@@ -121,7 +121,7 @@ public class BLocationManagerService extends IBLocationManagerService.Stub imple
         { top.niunaijun.blackbox.core.system.ProcessRecord _r =
                 top.niunaijun.blackbox.core.system.BProcessManagerService.get().callingGuestRecord();
           if (_r != null) pkg = _r.getPackageName(); }
-        synchronized (mLocationConfigs) {
+        synchronized (mGlobalConfig) {
             return getOrCreateConfig(userId, pkg).allCell;
         }
     }
@@ -202,7 +202,7 @@ public class BLocationManagerService extends IBLocationManagerService.Stub imple
     @Override
     public void setLocation(int userId, String pkg, BLocation location) {
         if (!top.niunaijun.blackbox.core.system.BProcessManagerService.get().isTrustedCaller()) { return; }
-        synchronized (mLocationConfigs) {
+        synchronized (mGlobalConfig) {
             getOrCreateConfig(userId, pkg).location = location;
             save();
         }
@@ -339,8 +339,11 @@ public class BLocationManagerService extends IBLocationManagerService.Stub imple
     }
 
     public void save() {
+        // AuditFix THR-02: one lock (mGlobalConfig) guards both
+        // global and per-package configs; the old two-lock order
+        // (configs->save->global vs global->save->configs) deadlocked.
         synchronized (mGlobalConfig) {
-            synchronized (mLocationConfigs) {
+            synchronized (mGlobalConfig) {
                 Parcel parcel = Parcel.obtain();
                 AtomicFile atomicFile = new AtomicFile(BEnvironment.getFakeLocationConf());
                 FileOutputStream fileOutputStream = null;
@@ -373,11 +376,14 @@ public class BLocationManagerService extends IBLocationManagerService.Stub imple
         Parcel parcel = Parcel.obtain();
         InputStream is = null;
         try {
-            File fakeLocationConf = BEnvironment.getFakeLocationConf();
-            if (!fakeLocationConf.exists()) {
+            // AuditFix ISO-10: AtomicFile.openRead recovers the .bak copy
+            // after a crash mid-save; a plain read saw a missing/torn file
+            // and the catch below deleted it.
+            try {
+                is = new AtomicFile(BEnvironment.getFakeLocationConf()).openRead();
+            } catch (java.io.FileNotFoundException e) {
                 return;
             }
-            is = new FileInputStream(BEnvironment.getFakeLocationConf());
             byte[] bytes = FileUtils.toByteArray(is);
             parcel.unmarshall(bytes, 0, bytes.length);
             parcel.setDataPosition(0);
@@ -386,7 +392,7 @@ public class BLocationManagerService extends IBLocationManagerService.Stub imple
                 mGlobalConfig.refresh(parcel);
             }
 
-            synchronized (mLocationConfigs) {
+            synchronized (mGlobalConfig) {
                 mLocationConfigs.clear();
                 int size = parcel.readInt();
                 for (int i = 0; i < size; i++) {

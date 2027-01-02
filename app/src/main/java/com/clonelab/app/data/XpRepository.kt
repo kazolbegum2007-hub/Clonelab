@@ -17,20 +17,31 @@ import com.clonelab.app.util.getString
  */
 class XpRepository {
     fun getInstallModules(modulesLiveData: MutableLiveData<List<XpModuleInfo>>) {
-        val moduleList = BlackBoxCore.get().installedXPModules
+        // AuditFix UI-07: versionName is optional in a manifest and icon
+        // load can throw; either used to kill the whole list and leave the
+        // Xposed screen on its spinner forever.
         val result = mutableListOf<XpModuleInfo>()
-        moduleList.forEach {
-            val info = XpModuleInfo(
-                    it.name,
-                    it.desc,
-                    it.packageName,
-                    it.packageInfo.versionName,
-                    it.enable,
+        try {
+            val moduleList = BlackBoxCore.get().installedXPModules
+            moduleList.forEach {
+                val icon = try {
                     it.application.loadIcon(getPackageManager())
-            )
-            result.add(info)
+                } catch (e: Exception) {
+                    getPackageManager().defaultActivityIcon
+                }
+                val info = XpModuleInfo(
+                        it.name ?: "",
+                        it.desc ?: "",
+                        it.packageName ?: "",
+                        it.packageInfo?.versionName ?: "",
+                        it.enable,
+                        icon
+                )
+                result.add(info)
+            }
+        } catch (e: Exception) {
+            e.printStackTrace()
         }
-
         modulesLiveData.postValue(result)
     }
 

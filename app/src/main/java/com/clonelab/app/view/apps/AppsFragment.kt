@@ -81,6 +81,14 @@ class AppsFragment : Fragment() {
         viewModel =
             ViewModelProvider(this, InjectionUtil.getAppsFactory()).get(AppsViewModel::class.java)
         userID = requireArguments().getInt("userID", 0)
+        // AuditFix UI-08: restore the hotfix target across rotation /
+        // process death while the document picker is open.
+        hotfixPackage = savedInstanceState?.getString("hotfixPackage")
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString("hotfixPackage", hotfixPackage)
     }
 
     override fun onCreateView(

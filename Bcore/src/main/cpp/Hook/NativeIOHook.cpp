@@ -4716,24 +4716,99 @@ static bool execPathUnderData(const char *path) {
     return strncmp(folded, "/data/", 6) == 0;
 }
 
+// AuditFix NAT-01: the crashpad exemption used to accept any
+// argv element merely containing "crashpad", so a guest ELF
+// named crashpad_helper under its own data dir ran as a fresh
+// unhooked process. The handler argument itself must now be a
+// system/WebView/Chrome crashpad handler path: an installed-
+// package or system prefix (never /data/user, /data/data or a
+// blackbox path), a WebView/Chrome/Chromium/Trichrome path
+// component, and a crashpad basename. Chromium launches the
+// handler as linker64 <trampoline> <handler-library>
+// --database=... so only argv[1] (the program linker64
+// actually loads) may qualify; accepting argv[2] would let a
+// guest put an arbitrary ELF in argv[1] and a real handler
+// path in argv[2]. Later args (e.g. --database=<clone
+// crashpad dir>) are not path-checked. Phase 10 repair:
+// dot segments are rejected (/system/../data/... must not
+// pass the prefix check), the basename must be a known
+// handler name, and /data/app paths must belong to a known
+// WebView/Chrome/Trichrome package, not any guest package
+// whose name merely contains webview/chrome.
+static bool crashpadHandlerPath(const char *arg) {
+    if (arg == nullptr || arg[0] != '/') return false;
+    if (strstr(arg, "/../") != nullptr
+            || strstr(arg, "/./") != nullptr) return false;
+    size_t len = strlen(arg);
+    if (len >= 3 && strcmp(arg + len - 3, "/..") == 0) return false;
+    if (strstr(arg, "blackbox") != nullptr) return false;
+    const char *base = execBasename(arg);
+    if (strcmp(base, "libcrashpad_handler_trampoline.so") != 0
+            && strcmp(base, "libcrashpad_handler.so") != 0
+            && strcmp(base, "libchrome_crashpad_handler.so") != 0
+            && strcmp(base, "crashpad_handler") != 0) return false;
+    static const char *const kSystemPrefixes[] = {
+            "/system/", "/product/", "/vendor/", "/apex/",
+    };
+    for (const char *prefix : kSystemPrefixes) {
+        if (strncmp(arg, prefix, strlen(prefix)) == 0) {
+            return strstr(arg, "webview") != nullptr
+                    || strstr(arg, "WebView") != nullptr
+                    || strstr(arg, "chrome") != nullptr
+                    || strstr(arg, "Chrome") != nullptr
+                    || strstr(arg, "chromium") != nullptr
+                    || strstr(arg, "Chromium") != nullptr
+                    || strstr(arg, "trichrome") != nullptr
+                    || strstr(arg, "Trichrome") != nullptr;
+        }
+    }
+    if (strncmp(arg, "/data/app/", 10) != 0) return false;
+    static const char *const kKnownPackages[] = {
+            "/com.google.android.webview-",
+            "/com.google.android.webview/",
+            "/com.android.webview-",
+            "/com.android.webview/",
+            "/com.samsung.android.webview-",
+            "/com.samsung.android.webview/",
+            "/org.chromium.webview-",
+            "/org.chromium.webview/",
+            "/com.android.chrome-",
+            "/com.android.chrome/",
+            "/com.chrome.beta-",
+            "/com.chrome.dev-",
+            "/com.chrome.canary-",
+            "/com.google.android.trichromelibrary",
+            "/com.android.trichromelibrary",
+    };
+    for (const char *pkg : kKnownPackages) {
+        if (strstr(arg, pkg) != nullptr) return true;
+    }
+    return false;
+}
+
 static bool execBlocked(const char *path, char *const argv[]) {
     // Patch 177: one narrow exception to the full exec block:
     // Chromium's crashpad handler, spawned via
     // /system/bin/linker64 with a crashpad argv. Blocking it
     // SIGSEGVs WebView startup (diagnostics __14, fault
     // 0x128, twice). Every other exec stays blocked.
+    // AuditFix NAT-01: scoped by crashpadHandlerPath above.
     if (path != nullptr
             && strcmp(path, "/system/bin/linker64") == 0
             && argv != nullptr) {
         bool crashpad = false;
         bool sensitive = false;
         for (int i = 0; i < 64 && argv[i] != nullptr; i++) {
-            if (strstr(argv[i], "crashpad") != nullptr) {
+            if (i == 1 && crashpadHandlerPath(argv[i])) {
                 crashpad = true;
             }
             if (execArgSensitive(argv[i])) sensitive = true;
         }
-        if (crashpad && !sensitive) return false;
+        if (crashpad && !sensitive) {
+            ALOGE("NativeIOHook: AuditFix NAT-01 crashpad "
+                  "handler exec allowed");
+            return false;
+        }
     }
     // Patch 163 step 3a: guest exec fully blocked. A child
     // process runs unhooked and reads real values; own
@@ -5101,6 +5176,79 @@ long my_syscall(long number, ...) {
         ALOGE("NativeIOHook: Patch210.NativeKill tgkill tid=%ld sig=%ld", a2, a3);
     }
 #endif
+
+    // AuditFix NAT-02 (reviewed): route common path syscalls to
+    // the hooked libc wrappers so redirect/scope checks apply
+    // and own-scope use keeps working, instead of blanket EPERM
+    // (which broke native libraries using syscall() directly)
+    // or unredirected forwarding (cross-clone rename/unlink).
+#ifdef __NR_unlinkat
+    if (number == __NR_unlinkat) return my_unlinkat((int) a1, (const char *) a2, (int) a3);
+#endif
+#ifdef __NR_renameat
+    if (number == __NR_renameat) return my_renameat((int) a1, (const char *) a2, (int) a3, (const char *) a4);
+#endif
+#ifdef __NR_renameat2
+    if (number == __NR_renameat2) {
+        if (a5 != 0) { errno = EINVAL; return -1; }
+        return my_renameat((int) a1, (const char *) a2, (int) a3, (const char *) a4);
+    }
+#endif
+#ifdef __NR_newfstatat
+    if (number == __NR_newfstatat) return my_fstatat((int) a1, (const char *) a2, (struct stat *) a3, (int) a4);
+#endif
+#ifdef __NR_faccessat
+    if (number == __NR_faccessat) return my_faccessat((int) a1, (const char *) a2, (int) a3, (int) a4);
+#endif
+#ifdef __NR_faccessat2
+    if (number == __NR_faccessat2) return my_faccessat2((int) a1, (const char *) a2, (int) a3, (int) a4);
+#endif
+#ifdef __NR_mkdirat
+    if (number == __NR_mkdirat) return my_mkdirat((int) a1, (const char *) a2, (mode_t) a3);
+#endif
+#ifdef __NR_getcwd
+    if (number == __NR_getcwd) {
+        char *r = my_getcwd((char *) a1, (size_t) a2);
+        return r == nullptr ? -1 : (long) strlen(r) + 1;
+    }
+#endif
+#ifdef __NR_truncate
+    if (number == __NR_truncate) return my_truncate((const char *) a1, (off_t) a2);
+#endif
+#ifdef __NR_open
+    if (number == __NR_open) return my_open((const char *) a1, (int) a2, (mode_t) a3);
+#endif
+#ifdef __NR_unlink
+    if (number == __NR_unlink) return my_unlink((const char *) a1);
+#endif
+#ifdef __NR_rename
+    if (number == __NR_rename) return my_rename((const char *) a1, (const char *) a2);
+#endif
+#ifdef __NR_mkdir
+    if (number == __NR_mkdir) return my_mkdir((const char *) a1, (mode_t) a2);
+#endif
+#ifdef __NR_access
+    if (number == __NR_access) return my_access((const char *) a1, (int) a2);
+#endif
+#ifdef __NR_chmod
+    if (number == __NR_chmod) return my_chmod((const char *) a1, (mode_t) a2);
+#endif
+#ifdef __NR_readlink
+    if (number == __NR_readlink) return my_readlink((const char *) a1, (char *) a2, (size_t) a3);
+#endif
+#ifdef __NR_stat64
+    if (number == __NR_stat64) return my_stat64((const char *) a1, (struct stat64 *) a2);
+#endif
+#ifdef __NR_lstat64
+    if (number == __NR_lstat64) return my_lstat64((const char *) a1, (struct stat64 *) a2);
+#endif
+#ifdef __NR_fstatat64
+    if (number == __NR_fstatat64) return my_fstatat64((int) a1, (const char *) a2, (struct stat64 *) a3, (int) a4);
+#endif
+#ifdef __NR_truncate64
+    if (number == __NR_truncate64) return my_truncate((const char *) a1, (off_t) a2);
+#endif
+
     // Blocked: file-open/exec/ptrace/mount/module/bpf/key
     // paths that bypass every redirect hook, plus ioctl
     // (SIOCGIFHWADDR real MAC), readlinkat (host path
@@ -5109,6 +5257,51 @@ long my_syscall(long number, ...) {
     static const long kBlocked[] = {
 #ifdef __NR_openat
         __NR_openat,
+#endif
+        // AuditFix NAT-02 (reviewed): common path syscalls are
+        // routed to the hooked wrappers above my_syscall, so
+        // own-scope use works redirected; only creation/watch/
+        // cwd-changing numbers with no wrapper stay blocked.
+#ifdef __NR_symlinkat
+        __NR_symlinkat,
+#endif
+#ifdef __NR_linkat
+        __NR_linkat,
+#endif
+#ifdef __NR_mknodat
+        __NR_mknodat,
+#endif
+#ifdef __NR_chdir
+        __NR_chdir,
+#endif
+#ifdef __NR_fchdir
+        __NR_fchdir,
+#endif
+#ifdef __NR_inotify_add_watch
+        __NR_inotify_add_watch,
+#endif
+#ifdef __NR_fchmodat
+        __NR_fchmodat,
+#endif
+#ifdef __NR_utimensat
+        __NR_utimensat,
+#endif
+        // arm32 legacy variants routed above where a wrapper
+        // exists; the rest stay blocked.
+#ifdef __NR_symlink
+        __NR_symlink,
+#endif
+#ifdef __NR_link
+        __NR_link,
+#endif
+#ifdef __NR_mknod
+        __NR_mknod,
+#endif
+#ifdef __NR_utime
+        __NR_utime,
+#endif
+#ifdef __NR_utimes
+        __NR_utimes,
 #endif
 #ifdef __NR_openat2
         __NR_openat2,

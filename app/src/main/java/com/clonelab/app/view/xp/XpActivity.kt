@@ -34,6 +34,9 @@ class XpActivity : LoadingActivity() {
 
     private lateinit var mAdapter: RVAdapter<XpModuleInfo>
 
+    // AuditFix UI-11: FAB double-tap guard.
+    private var lastFabClickMs = 0L
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(viewBinding.root)
@@ -86,6 +89,10 @@ class XpActivity : LoadingActivity() {
 
     private fun initFab() {
         viewBinding.fab.setOnClickListener {
+            // AuditFix UI-11: ignore repeat taps stacking duplicate pickers.
+            val now = android.os.SystemClock.elapsedRealtime()
+            if (now - lastFabClickMs < 800) return@setOnClickListener
+            lastFabClickMs = now
             val intent = Intent(this, ListActivity::class.java)
             intent.putExtra("onlyShowXp", true)
             apkPathResult.launch(intent)

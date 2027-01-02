@@ -65,8 +65,53 @@ public class IAppOpsManagerProxy extends BinderInvocationStub {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             top.niunaijun.blackbox.fake.hook.Patch126Marker.mark("Patch203Fix14.AppOps","EMPTY","mode ignored");
+            return auditFixAppOpsResult(method, args);
+        }
+    }
+
+    // AuditFix VER-02: API 30+ note/start/noteProxy return
+    // SyncNotedAppOp, older/check variants return int. Build the
+    // declared shape by reflection (compileSdk 28 has no such type).
+    static Object auditFixAppOpsResult(Method method, Object[] args) {
+        Class<?> type = method.getReturnType();
+        if (type == int.class || type == Integer.class) {
             return AppOpsManager.MODE_IGNORED;
         }
+        if ("android.app.SyncNotedAppOp".equals(type.getName())) {
+            int op = 0;
+            if (args != null) {
+                for (Object arg : args) {
+                    if (arg instanceof Integer) {
+                        op = (Integer) arg;
+                        break;
+                    }
+                }
+            }
+            try {
+                // Public (opCode, tag) constructor yields
+                // MODE_IGNORED.
+                return type.getConstructor(int.class, String.class)
+                        .newInstance(op, null);
+            } catch (Throwable ignored) {
+            }
+            try {
+                java.lang.reflect.Constructor<?> ctor =
+                        type.getDeclaredConstructor();
+                ctor.setAccessible(true);
+                Object result = ctor.newInstance();
+                try {
+                    java.lang.reflect.Field field =
+                            type.getDeclaredField("mOp");
+                    field.setAccessible(true);
+                    field.setInt(result, op);
+                } catch (Throwable ignored) {
+                }
+                return result;
+            } catch (Throwable ignored) {
+            }
+            return null;
+        }
+        return null;
     }
 
     @ProxyMethod("checkPackage")
@@ -118,7 +163,7 @@ public class IAppOpsManagerProxy extends BinderInvocationStub {
             top.niunaijun.blackbox.fake.hook.Patch126Marker.mark(
                     "Patch207Fix14.AppOps", "EMPTY",
                     method.getName() + " mode ignored");
-            return AppOpsManager.MODE_IGNORED;
+            return auditFixAppOpsResult(method, args);
         }
     }
 

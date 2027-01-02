@@ -35,6 +35,10 @@ import com.clonelab.app.data.profile.VirtualProfileStore
 
 class AppsRepository {
     val TAG: String = "AppsRepository"
+
+    // AuditFix MEM-05: generous cap for a dex/apk hotfix patch; the stream
+    // copy above it is what prevents the OOM, this bounds disk use.
+    private val MAX_HOTFIX_BYTES = 256L * 1024 * 1024
     private var mInstalledList = mutableListOf<AppInfo>()
 
     fun previewInstallList() {
@@ -425,8 +429,10 @@ class AppsRepository {
 
     private fun deleteRecursively(file: File) {
         // Never descend into a symlinked directory: that would delete the link target's contents.
+        // AuditFix ISO-01: a dangling symlink reports exists() == false but
+        // must still lose the link itself.
         if (file.isDirectory && !isSymlink(file)) file.listFiles()?.forEach { deleteRecursively(it) }
-        if (file.exists() && !file.delete()) throw IOException("Cannot delete ${file.path}")
+        if ((file.exists() || isSymlink(file)) && !file.delete()) throw IOException("Cannot delete ${file.path}")
     }
 
 
@@ -452,9 +458,16 @@ class AppsRepository {
             // non-zero installer result. A throw here must therefore be
             // reported as a failure, never as "Data cleared".
             BlackBoxCore.get().clearPackage(packageName, userID)
-            deleteSharedAppFolders(packageName, userID)
-            AppLogger.success("CLEAR_DATA", "Data cleared for $packageName (virtual user $userID)")
-            resultLiveData.postValue(getString(R.string.clear_success))
+            // AuditFix UI-09: shared folders that survive (where a token
+            // file can log the old account back in) must not toast success.
+            val sharedOk = deleteSharedAppFolders(packageName, userID)
+            if (sharedOk) {
+                AppLogger.success("CLEAR_DATA", "Data cleared for $packageName (virtual user $userID)")
+                resultLiveData.postValue(getString(R.string.clear_success))
+            } else {
+                AppLogger.failure("CLEAR_DATA", "Shared folders remain after clear for $packageName (virtual user $userID)")
+                resultLiveData.postValue(getString(R.string.clear_partial))
+            }
         } catch (e: Exception) {
             AppLogger.failure("CLEAR_DATA", "Could not clear data for $packageName (virtual user $userID)", e)
             resultLiveData.postValue(getString(R.string.clear_fail))
@@ -485,9 +498,12 @@ class AppsRepository {
                 // Patch136 gap4: a regular FILE at the app
                 // folder path counts too -- isDirectory alone
                 // left it behind and reported success.
-                if (dir.exists()) {
-                    dir.deleteRecursively()
-                    if (dir.exists()) return false
+                // AuditFix ISO-01: use the symlink-safe member delete, never
+                // the Kotlin stdlib extension, which descends into a
+                // guest-planted symlink and deletes the target's contents.
+                if (dir.exists() || isSymlink(dir)) {
+                    deleteRecursively(dir)
+                    if (dir.exists() || isSymlink(dir)) return false
                     AppLogger.info("CLEAR_DATA", "Deleted shared folder $relative for $packageName (virtual user $userId)")
                 }
             }
@@ -523,12 +539,47 @@ class AppsRepository {
             FileUtils.mkdirs(parent.absolutePath)
             val inputStream = App.getContext().contentResolver.openInputStream(uri)
                 ?: throw IOException(getString(R.string.hotfix_save_fail, "cannot open the picked file"))
-            val bytes = inputStream.use { it.readBytes() }
-            if (!isValidHotfixPatch(bytes)) {
-                throw IOException(getString(R.string.hotfix_invalid))
-            }
-            patch.outputStream().use { output ->
-                output.write(bytes)
+            // AuditFix MEM-05: stream to a temp file with a size cap instead
+            // of readBytes() on a */* pick (whole-file load OOMs the host UI).
+            // The old patch is only replaced after the new one validates.
+            val tmp = File(parent, patch.name + ".tmp")
+            try {
+                val header = ByteArray(4)
+                var headerLen = 0
+                var total = 0L
+                inputStream.use { input ->
+                    tmp.outputStream().use { output ->
+                        val buffer = ByteArray(8192)
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read < 0) break
+                            total += read
+                            if (total > MAX_HOTFIX_BYTES) {
+                                throw IOException(getString(R.string.hotfix_invalid))
+                            }
+                            if (headerLen < header.size) {
+                                val copy = minOf(read, header.size - headerLen)
+                                System.arraycopy(buffer, 0, header, headerLen, copy)
+                                headerLen += copy
+                            }
+                            output.write(buffer, 0, read)
+                        }
+                    }
+                }
+                if (!isValidHotfixPatch(header.copyOf(headerLen))) {
+                    throw IOException(getString(R.string.hotfix_invalid))
+                }
+                if (!tmp.renameTo(patch)) {
+                    // renameTo may refuse to replace on some filesystems.
+                    if (patch.exists() && !patch.delete()) {
+                        throw IOException(getString(R.string.hotfix_save_fail, "cannot replace the old patch"))
+                    }
+                    if (!tmp.renameTo(patch)) {
+                        throw IOException(getString(R.string.hotfix_save_fail, "cannot save the patch"))
+                    }
+                }
+            } finally {
+                if (tmp.exists()) tmp.delete()
             }
             // 覆盖旧补丁后清掉旧 odex 缓存，避免新旧内容不一致
             HotfixManager.clearOdexCache(packageName, userId)
