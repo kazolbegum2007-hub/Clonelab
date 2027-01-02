@@ -130,11 +130,41 @@ public final class AppInstrumentation extends BaseInstrumentationDelegate implem
         return super.newApplication(cl, className, context);
     }
 
+    // Patch254: SignInHubActivity.onCreate throws NPE when its launch
+    // Intent has no action. Log what arrived, and if the action is
+    // missing hand it the library's own NO_IMPL action so that it
+    // returns a failed sign-in result instead of killing the clone.
+    private static void guardSignIn254(Activity activity) {
+        if (!"com.google.android.gms.auth.api.signin.internal.SignInHubActivity"
+                .equals(activity.getClass().getName())) {
+            return;
+        }
+        try {
+            Intent intent = activity.getIntent();
+            if (intent == null) {
+                intent = new Intent();
+                activity.setIntent(intent);
+            }
+            intent.setExtrasClassLoader(activity.getClassLoader());
+            boolean hasAction = intent.getAction() != null;
+            Log.e("Patch254", "Patch254.SignIn action=" + hasAction
+                    + " config=" + intent.hasExtra("config")
+                    + " caller=" + (activity.getCallingActivity() != null));
+            if (!hasAction) {
+                intent.setAction("com.google.android.gms.auth.NO_IMPL");
+                Log.e("Patch254", "Patch254.SignIn guarded");
+            }
+        } catch (Throwable t) {
+            Log.e("Patch254", "Patch254.SignIn guard failed: " + t.getClass().getName());
+        }
+    }
+
     @Override
     public void callActivityOnCreate(Activity activity, Bundle icicle, PersistableBundle persistentState) {
         Patch126Marker.mark("Patch209.Activity", "BY_DESIGN",
                 "create-start " + activity.getClass().getName());
         checkActivity(activity);
+        guardSignIn254(activity);
         super.callActivityOnCreate(activity, icicle, persistentState);
         Patch126Marker.mark("Patch209.Activity", "BY_DESIGN",
                 "create-done " + activity.getClass().getName());
@@ -145,6 +175,7 @@ public final class AppInstrumentation extends BaseInstrumentationDelegate implem
         Patch126Marker.mark("Patch209.Activity", "BY_DESIGN",
                 "create-start " + activity.getClass().getName());
         checkActivity(activity);
+        guardSignIn254(activity);
         super.callActivityOnCreate(activity, icicle);
         Patch126Marker.mark("Patch209.Activity", "BY_DESIGN",
                 "create-done " + activity.getClass().getName());
