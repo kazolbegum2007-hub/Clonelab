@@ -11,6 +11,7 @@
 // 列出已完成加载的库，不会撞上加载到一半的半映射状态。
 //
 
+#include <android/log.h>
 #include "NativeIOHook.h"
 
 #include <cctype>
@@ -6135,6 +6136,50 @@ void applyNamedHooks(const char *nm, uintptr_t base, ElfW(Addr) gotOffset) {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Patch253: libalog.so only. Every appender_open SIGSEGV in the logs faults
+// at exactly (heap buffer + 153600): the 150 KiB log buffer is on the heap
+// and gets overrun. Hand that one allocation out zero-filled, so the buffer
+// never starts with stale heap bytes. Every other size and every other
+// library is untouched. Markers go straight to logcat (they survive a crash).
+// ---------------------------------------------------------------------------
+static const size_t kAlogBuf253 = 150 * 1024;
+static void *(*real_malloc253)(size_t) = nullptr;
+static void *(*real_znam253)(size_t) = nullptr;
+static void *(*real_znwm253)(size_t) = nullptr;
+
+static void *alogAlloc253(size_t n, void *(*real)(size_t), const char *via) {
+    if (n != kAlogBuf253) return real(n);
+    void *p = calloc(1, n);
+    __android_log_print(ANDROID_LOG_ERROR, "Patch253",
+                        "Patch253.AlogBuf zeroed via=%s size=%zu ok=%d",
+                        via, n, p != nullptr ? 1 : 0);
+    return p != nullptr ? p : real(n);
+}
+static void *my_malloc253(size_t n) { return alogAlloc253(n, real_malloc253, "malloc"); }
+static void *my_znam253(size_t n) { return alogAlloc253(n, real_znam253, "new[]"); }
+static void *my_znwm253(size_t n) { return alogAlloc253(n, real_znwm253, "new"); }
+
+// true = this import was one of the allocators and is now wrapped.
+static bool patchAlog253(const char *nm, void **got) {
+    void *hook = nullptr;
+    void *(**real)(size_t) = nullptr;
+    if (strcmp(nm, "malloc") == 0) {
+        hook = (void *) my_malloc253; real = &real_malloc253;
+    } else if (strcmp(nm, "_Znam") == 0) {
+        hook = (void *) my_znam253; real = &real_znam253;
+    } else if (strcmp(nm, "_Znwm") == 0) {
+        hook = (void *) my_znwm253; real = &real_znwm253;
+    } else {
+        return false;
+    }
+    if (*got != hook && *got != nullptr) {
+        *real = reinterpret_cast<void *(*)(size_t)>(*got);
+        writeGotEntry(got, hook);
+    }
+    return true;
+}
+
 // dl_iterate_phdr 回调，全程持有 linker 锁，可安全读写目标库内存
 int hookCallback(struct dl_phdr_info *info, size_t, void *data) {
     const char *path = info->dlpi_name;
@@ -6248,6 +6293,9 @@ int hookCallback(struct dl_phdr_info *info, size_t, void *data) {
 
     uintptr_t firstGot = 0;
     void *firstVal = nullptr;
+    const bool isAlog253 = strstr(path, "/libalog.so") != nullptr;
+    int alogAllocSlots253 = 0;
+    int alogIoSlots253 = 0;
     auto scan = [&](uintptr_t relAddr, size_t totalBytes) -> bool {
         if (totalBytes == 0 || totalBytes > 4 * 1024 * 1024) return true;
         size_t count = totalBytes / sizeof(NiohRel);
@@ -6271,6 +6319,11 @@ int hookCallback(struct dl_phdr_info *info, size_t, void *data) {
             }
             if (syms[symIdx].st_name >= strsz) continue;
             const char *nm = strs + syms[symIdx].st_name;
+                if (isAlog253 && patchAlog253(
+                        nm, reinterpret_cast<void **>(base + entries[i].r_offset))) {
+                    alogAllocSlots253++;
+                    continue;
+                }
                 for (auto &e: g_entries) {
                     if (dlopenOnly && strcmp(e.name, "dlopen") != 0 &&
                         strcmp(e.name, "android_dlopen_ext") != 0) {
@@ -6288,6 +6341,7 @@ int hookCallback(struct dl_phdr_info *info, size_t, void *data) {
                     // Patch 77: per-lib patch log (mkdir/mkdirat/
                     // lstat64/fstatat64 only — see recordPatchLib).
                     recordPatchLib(path, e.name);
+                    if (isAlog253) alogIoSlots253++;
                     if (firstGot == 0) {
                         firstGot = reinterpret_cast<uintptr_t>(got);
                         firstVal = e.hook;
@@ -6304,6 +6358,11 @@ int hookCallback(struct dl_phdr_info *info, size_t, void *data) {
     bool ok = true;
     if (jmprel != 0 && pltrelsz > 0) ok = scan(abs(jmprel), pltrelsz);
     if (ok && rela != 0 && relasz > 0) scan(abs(rela), relasz);
+    if (isAlog253) {
+        __android_log_print(ANDROID_LOG_ERROR, "Patch253",
+                            "Patch253.AlogScan allocSlots=%d ioSlots=%d symCount=%zu",
+                            alogAllocSlots253, alogIoSlots253, symCount);
+    }
     if (ok) {
         // 重定位表不完整时（异常库）不入缓存，下次重扫补全
         upsertPatched(base, path, firstGot, firstVal);
