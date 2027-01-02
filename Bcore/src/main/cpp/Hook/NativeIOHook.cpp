@@ -6188,6 +6188,11 @@ int hookCallback(struct dl_phdr_info *info, size_t, void *data) {
 
     auto *counters = static_cast<ScanCounters *>(data);
     counters->processed++;
+    static bool buildLogged253 = false;  // linker lock held here
+    if (!buildLogged253) {
+        buildLogged253 = true;
+        __android_log_print(ANDROID_LOG_ERROR, "Patch253", "Patch253.Build v2 active");
+    }
     uintptr_t base = static_cast<uintptr_t>(info->dlpi_addr);
 
     PatchedLib *cached = findPatched(base);
@@ -6293,7 +6298,10 @@ int hookCallback(struct dl_phdr_info *info, size_t, void *data) {
 
     uintptr_t firstGot = 0;
     void *firstVal = nullptr;
-    const bool isAlog253 = strstr(path, "/libalog.so") != nullptr;
+    // The crash log names it by SONAME (libalog.so); the file inside
+    // Mako's split APK, which dlpi_name reports, is libyx_alog.so.
+    const bool isAlog253 = strstr(path, "/libyx_alog.so") != nullptr ||
+                           strstr(path, "/libalog.so") != nullptr;
     int alogAllocSlots253 = 0;
     int alogIoSlots253 = 0;
     auto scan = [&](uintptr_t relAddr, size_t totalBytes) -> bool {
