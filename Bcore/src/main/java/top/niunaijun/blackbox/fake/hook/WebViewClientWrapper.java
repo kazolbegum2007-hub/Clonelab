@@ -374,6 +374,352 @@ public class WebViewClientWrapper extends WebViewClient {
     // length, first-seen age and changed flag. Cookie
     // source only: the JS-bridge token itself is not
     // observable from here (stated limit).
+
+
+    // Patch247: why web login does not stick. Log-only,
+    // fail-open, values never logged: bridge object key
+    // names + string lengths, auth header names+lengths,
+    // response code/msg/data-shape for wave-1 endpoints,
+    // localStorage key names + auth value lengths.
+    // Host-tested with node (no value leak, originals
+    // forwarded). Bridge scan re-runs on every inject
+    // (bridge may register late); fetch/XHR wrap once.
+    // Patch247 amend: native-side environment. Category
+    // and presence only; suffix/process values never
+    // logged raw. API guards for minSdk 21.
+    private static void native247(WebView view247) {
+        try {
+            if (view247 == null) return;
+            android.webkit.CookieManager cm247 =
+                    android.webkit.CookieManager
+                            .getInstance();
+            boolean accept247 = false;
+            boolean third247 = false;
+            try {
+                accept247 = cm247.acceptCookie();
+            } catch (Throwable ignored247) {
+            }
+            try {
+                third247 = cm247
+                        .acceptThirdPartyCookies(view247);
+            } catch (Throwable ignored247) {
+            }
+            String suffix247 = "na";
+            if (android.os.Build.VERSION.SDK_INT >= 28) {
+                try {
+                    String suf247 = WebView
+                            .getDataDirectorySuffix();
+                    suffix247 = suf247 == null
+                            ? "none"
+                            : suf247.isEmpty()
+                            ? "empty" : "set";
+                } catch (Throwable ignored247) {
+                    suffix247 = "err";
+                }
+            }
+            String proc247 = "unknown";
+            try {
+                String cmd247 = new String(
+                        java.nio.file.Files.readAllBytes(
+                                new File("/proc/self/cmdline")
+                                        .toPath()),
+                        java.nio.charset.StandardCharsets
+                                .UTF_8);
+                int nul247 = cmd247.indexOf(0);
+                if (nul247 >= 0) {
+                    cmd247 = cmd247.substring(0, nul247);
+                }
+                proc247 = cmd247.contains(
+                        "sandboxed_process")
+                        ? "webview-sandbox"
+                        : cmd247.contains(":")
+                        ? "subprocess" : "main";
+            } catch (Throwable ignored247) {
+            }
+            String wv247 = "na";
+            if (android.os.Build.VERSION.SDK_INT >= 26) {
+                try {
+                    android.content.pm.PackageInfo pi247 =
+                            WebView
+                                    .getCurrentWebViewPackage();
+                    if (pi247 != null) {
+                        wv247 = pi247.packageName + "/"
+                                + pi247.versionName;
+                    }
+                } catch (Throwable ignored247) {
+                    wv247 = "err";
+                }
+            }
+            boolean dom247 = false;
+            try {
+                dom247 = view247.getSettings()
+                        .getDomStorageEnabled();
+            } catch (Throwable ignored247) {
+            }
+            HookAudit.recordPine("Patch247.Native",
+                    "BY_DESIGN",
+                    "acceptCookie=" + (accept247 ? 1 : 0)
+                            + " thirdParty="
+                            + (third247 ? 1 : 0)
+                            + " suffix=" + suffix247
+                            + " proc=" + proc247
+                            + " webview=" + wv247
+                            + " domStorage="
+                            + (dom247 ? 1 : 0));
+        } catch (Throwable ignored247) {
+        }
+    }
+
+    private static void inject247(WebView view247) {
+        try {
+            if (view247 == null) return;
+            view247.evaluateJavascript(
+                    + "(function(){try{"
+                    + "var again247=window.__cl247;window.__cl247=1;"
+                    + "var S=window.__cl247s||(window.__cl247s={t0:(window.performance?performance.now():0),seq:0,calls:0,nonces:[],caps:{},btok:null,bdev:null,firstXhr:0});"
+                    + "function now(){try{return Math.round(performance.now()-S.t0);}catch(e){return -1;}}"
+                    + "function cap(k,n){S.caps[k]=(S.caps[k]||0)+1;return S.caps[k]<=n;}"
+                    + "function api(u){try{return new URL(u,location.href).hostname==='api.matchu.app';}catch(e){return false;}}"
+                    + "function pth(u){try{var p=new URL(u,location.href).pathname;return p.length>60?p.substring(0,60):p;}catch(e){return '?';}}"
+                    + "function clean(s){try{return String(s).replace(/[^\\x20-\\x7e]/g,'?').replace(/[0-9a-fA-F]{16,}/g,'<hex>').substring(0,60);}catch(e){return '?';}}"
+                    + "function tlog(ev){if(cap('time',30))console.log('Patch247Time seq='+(++S.seq)+' t='+now()+' ev='+ev);}"
+                    + "if(!again247){tlog('inject ready='+(document?document.readyState:'?'));"
+                    + " try{if(document&&document.readyState==='loading')document.addEventListener('DOMContentLoaded',function(){tlog('domcontentloaded');});else tlog('dom-already');}catch(e){}"
+                    + " try{window.addEventListener('load',function(){tlog('window-load');});}catch(e){}}"
+                    + "function desc(o,d){try{"
+                    + " if(o===null)return 'null';var t=typeof o;"
+                    + " if(t==='string')return 'str:'+o.length;"
+                    + " if(t!=='object')return t;"
+                    + " if(Array.isArray(o))return 'arr:'+o.length;"
+                    + " var ks=Object.keys(o).slice(0,20),out=[];"
+                    + " for(var i=0;i<ks.length;i++){var k=ks[i],v;"
+                    + "  try{v=o[k];}catch(e){out.push(k+'(err)');continue;}"
+                    + "  if(typeof v==='string')out.push(k+'(str:'+v.length+')');"
+                    + "  else if(Array.isArray(v))out.push(k+'(arr:'+v.length+')');"
+                    + "  else if(v&&typeof v==='object'&&d<1)out.push(k+'{'+desc(v,d+1)+'}');"
+                    + "  else out.push(k+'('+typeof v+')');}"
+                    + " return out.join(',');"
+                    + "}catch(e){return 'err';}}"
+                    + "function pick(o,re,d){try{"
+                    + " if(!o||typeof o!=='object')return null;"
+                    + " var ks=Object.keys(o);"
+                    + " for(var i=0;i<ks.length;i++){if(re.test(ks[i])&&typeof o[ks[i]]==='string'&&o[ks[i]].length>0)return o[ks[i]];}"
+                    + " if(d<1)for(var j=0;j<ks.length;j++){var v=o[ks[j]];if(v&&typeof v==='object'){var r=pick(v,re,d+1);if(r)return r;}}"
+                    + "}catch(e){}return null;}"
+                    + "function remember(o){try{"
+                    + " var t=pick(o,/token|auth|session/i,0);if(t)S.btok=t;"
+                    + " var dv=pick(o,/device|uid|uuid|android.?id/i,0);if(dv)S.bdev=dv;"
+                    + "}catch(e){}}"
+                    + "function logBridge(tag,r,t0){try{"
+                    + " S.calls++;"
+                    + " function done(v){try{"
+                    + "  var extra='';"
+                    + "  if(typeof v==='string'){try{var j=JSON.parse(v);extra=' json=ok '+desc(j,0);remember(j);}catch(e){extra=' json=err:'+(e&&e.name?e.name:'err');}}"
+                    + "  else remember(v);"
+                    + "  if(cap('bridge',30))console.log('Patch247Bridge '+tag+' call='+S.calls+' t='+t0+' dur='+(now()-t0)+' typeof='+(v===null?'null':typeof v)+' '+desc(v,0)+extra);"
+                    + " }catch(e){}}"
+                    + " if(r&&typeof r.then==='function'){r.then(done,function(e){if(cap('bridge',30))console.log('Patch247Bridge '+tag+' call='+S.calls+' rejected '+(e&&e.name?e.name:'err'));});}"
+                    + " else done(r);"
+                    + "}catch(e){}}"
+                    + "try{"
+                    + " var names=[];try{names=Object.getOwnPropertyNames(window);}catch(e){}"
+                    + " var wrapped=0;"
+                    + " for(var ni=0;ni<names.length&&wrapped<8;ni++){"
+                    + "  var nm=names[ni],obj=null;"
+                    + "  try{obj=window[nm];}catch(e){continue;}"
+                    + "  if(!obj||(typeof obj!=='object'&&typeof obj!=='function'))continue;"
+                    + "  var meths=['callHandler','callHander','getAppUser'];"
+                    + "  for(var mi=0;mi<meths.length;mi++){"
+                    + "   var mn=meths[mi],fn=null;"
+                    + "   try{fn=obj[mn];}catch(e){continue;}"
+                    + "   if(typeof fn!=='function'||fn.__cl247)continue;"
+                    + "   (function(o,m,orig,owner){"
+                    + "    var w=function(){"
+                    + "     var t0=now();"
+                    + "     var a0=arguments.length?String(arguments[0]):'';"
+                    + "     var isGU=(m==='getAppUser'||a0==='getAppUser');"
+                    + "     if(isGU)tlog('bridge-call '+owner+'.'+m);"
+                    + "     var r=orig.apply(this,arguments);"
+                    + "     try{if(isGU){logBridge(owner+'.'+m,r,t0);tlog('bridge-return');}}catch(e){}"
+                    + "     return r;};"
+                    + "    w.__cl247=1;"
+                    + "    try{o[m]=w;wrapped++;}catch(e){}"
+                    + "   })(obj,mn,fn,nm);"
+                    + "  }"
+                    + " }"
+                    + " if(cap('bridge',30))console.log('Patch247Bridge scan t='+now()+' wrapped='+wrapped+' calls='+S.calls);"
+                    + "}catch(e){}"
+                    + "function hdrPairs(h){var out=[];"
+                    + " try{"
+                    + "  if(!h)return out;"
+                    + "  if(typeof h.forEach==='function'&&typeof h.get==='function'){h.forEach(function(v,k){out.push([String(k),String(v)]);});}"
+                    + "  else if(Array.isArray(h)){for(var i=0;i<h.length;i++){if(h[i])out.push([String(h[i][0]),String(h[i][1])]);}}"
+                    + "  else{for(var k in h){out.push([String(k),String(h[k])]);}}"
+                    + " }catch(e){}"
+                    + " return out;}"
+                    + "function special(pairs){var out=[];"
+                    + " var res=[['auth',/auth|token|bearer|session/i],['device',/device|uid|uuid|android/i],['sign',/sign/i],['ts',/time|timestamp/i],['nonce',/nonce|random/i],['app',/app|version|channel|platform/i]];"
+                    + " for(var i=0;i<pairs.length;i++){for(var j=0;j<res.length;j++){if(res[j][1].test(pairs[i][0])){out.push(pairs[i][0]+'(len'+pairs[i][1].length+')');break;}}}"
+                    + " return out;}"
+                    + "function findHdr(pairs,re){for(var i=0;i<pairs.length;i++){if(re.test(pairs[i][0]))return pairs[i][1];}return null;}"
+                    + "function storageTok(){try{"
+                    + " var stores=[window.localStorage,window.sessionStorage];"
+                    + " for(var s=0;s<stores.length;s++){var st=stores[s];if(!st)continue;"
+                    + "  for(var i=0;i<st.length&&i<40;i++){var k=st.key(i);if(!k)continue;var v=st.getItem(k);if(!v)continue;"
+                    + "   try{var j=JSON.parse(v);var t=pick(j,/token|auth|session/i,0);if(t)return t;}catch(e){}"
+                    + "   if(/token|auth|session/i.test(k)&&v.length>10)return v;}}"
+                    + "}catch(e){}return null;}"
+                    + "function equalLog(tag,headerTok){try{"
+                    + " if(!cap('equal',30))return;"
+                    + " var st=storageTok();"
+                    + " console.log('Patch247Equal '+tag+' bridgeLen='+(S.btok?S.btok.length:0)+' storageLen='+(st?st.length:0)+' headerLen='+(headerTok?headerTok.length:0)"
+                    + "  +' bridgeEqStorage='+(S.btok&&st?(S.btok===st?1:0):-1)+' bridgeEqHeader='+(S.btok&&headerTok?(S.btok===headerTok?1:0):-1)"
+                    + "  +' storageEqHeader='+(st&&headerTok?(st===headerTok?1:0):-1)+' bridgeDevLen='+(S.bdev?S.bdev.length:0));"
+                    + "}catch(e){}}"
+                    + "function reqLog(m,u,pairs,cred,body){try{"
+                    + " if(!cap('req',60))return;"
+                    + " var names=pairs.map(function(p){return p[0].toLowerCase();}).sort();"
+                    + " var ts=findHdr(pairs,/time|timestamp/i),tsd='na';"
+                    + " if(ts){var n=Number(ts);if(!isNaN(n)&&n>0){if(n<1e12)n=n*1000;tsd=Math.round(Date.now()-n);}}"
+                    + " var nonce=findHdr(pairs,/nonce|random/i),reuse='na';"
+                    + " if(nonce){reuse=(S.nonces.indexOf(nonce)>=0)?1:0;if(S.nonces.length<40)S.nonces.push(nonce);}"
+                    + " var bl='na',bt='na';"
+                    + " try{if(body!=null){bt=(typeof body);bl=(typeof body==='string'?body.length:(body.length!==undefined?body.length:'?'));}}catch(e){}"
+                    + " if(!S.firstXhr){S.firstXhr=1;tlog('first-xhr');}"
+                    + " console.log('Patch247Req '+m+' '+pth(u)+' t='+now()+' hdrNames='+(names.length?names.join(','):'none')"
+                    + "  +' special='+((special(pairs).join(','))||'none')+' cred='+cred+' tsDelta='+tsd+' nonceLen='+(nonce?nonce.length:0)+' nonceReuse='+reuse+' body='+bt+':'+bl);"
+                    + " var ah=findHdr(pairs,/auth|token|bearer/i);if(ah)ah=ah.replace(/^Bearer\\s+/i,'');equalLog(pth(u),ah);"
+                    + "}catch(e){}}"
+                    + "function target(u){var p=pth(u);return /exchange_convert|withdraw\\/record|mine\\/income|user\\/info/.test(p);}"
+                    + "function respLog(u,st,txt,rh){try{"
+                    + " if(!cap('resp',60))return;"
+                    + " var code='?',msg='',shape='?';"
+                    + " try{"
+                    + "  var j=JSON.parse(txt);"
+                    + "  if(j&&typeof j==='object'){"
+                    + "   if(j.code!==undefined)code=clean(j.code);"
+                    + "   else if(j.status!==undefined)code=clean(j.status);"
+                    + "   if(j.msg!==undefined)msg=clean(j.msg);"
+                    + "   else if(j.message!==undefined)msg=clean(j.message);"
+                    + "   var d=j.data;"
+                    + "   shape=(d===null?'null':Array.isArray(d)?'arr:'+d.length:typeof d==='object'?'obj:'+Object.keys(d).length:typeof d);"
+                    + "  }else shape=typeof j;"
+                    + " }catch(e){shape='nonjson:'+(txt?txt.length:0);}"
+                    + " var extra='';"
+                    + " try{if(rh){"
+                    + "  var ct=rh('content-type'),dt=rh('date'),sc=rh('set-cookie'),ao=rh('access-control-allow-origin'),ac=rh('access-control-allow-credentials'),rid=rh('x-request-id')||rh('request-id');"
+                    + "  var dd='na';if(dt){var dn=Date.parse(dt);if(!isNaN(dn))dd=Math.round(Date.now()-dn);}"
+                    + "  var scn='none';if(sc){scn=sc.split(';')[0].split('=')[0]+'[samesite='+( /samesite/i.test(sc)?1:0)+' secure='+( /secure/i.test(sc)?1:0)+' httponly='+( /httponly/i.test(sc)?1:0)+' partitioned='+( /partitioned/i.test(sc)?1:0)+' domain='+( /domain=/i.test(sc)?1:0)+' path='+( /path=/i.test(sc)?1:0)+']';}"
+                    + "  extra=' ct='+clean(ct||'none')+' dateDelta='+dd+' setCookie='+scn+' corsOrigin='+(ao?1:0)+' corsCred='+(ac?1:0)+' reqIdLen='+(rid?rid.length:0);"
+                    + " }}catch(e){}"
+                    + " console.log('Patch247Resp '+pth(u)+' http='+st+' code='+code+' msg='+msg+' data='+shape+extra);"
+                    + "}catch(e){}}"
+                    + "var of=again247?null:window.fetch;"
+                    + "if(of){window.fetch=function(input,init){"
+                    + " var u=(input&&input.url)?input.url:input;"
+                    + " var m=(init&&init.method)||(input&&input.method)||'GET';"
+                    + " try{"
+                    + "  if(api(u)){"
+                    + "   var pairs=hdrPairs(init&&init.headers);"
+                    + "   if(!pairs.length&&input&&input.headers)pairs=hdrPairs(input.headers);"
+                    + "   var cred=(init&&init.credentials)||(input&&input.credentials)||'default';"
+                    + "   reqLog(m,u,pairs,cred,init?init.body:null);"
+                    + "  }"
+                    + " }catch(e){}"
+                    + " var pr=of.apply(this,arguments);"
+                    + " try{"
+                    + "  if(api(u)&&target(u)&&pr&&pr.then){"
+                    + "   pr.then(function(r){"
+                    + "    try{var c=r.clone();c.text().then(function(t){respLog(u,r.status,t,function(n){try{return r.headers.get(n);}catch(e){return null;}});},function(){});}catch(e){}"
+                    + "   },function(){});"
+                    + "  }"
+                    + " }catch(e){}"
+                    + " return pr;};}"
+                    + "var X=again247?null:window.XMLHttpRequest;"
+                    + "if(X&&X.prototype){"
+                    + " var oo=X.prototype.open,os=X.prototype.send,oh=X.prototype.setRequestHeader;"
+                    + " X.prototype.open=function(m,u){"
+                    + "  try{this.__cl247m=m;this.__cl247u=u;this.__cl247h=[];}catch(e){}"
+                    + "  return oo.apply(this,arguments);};"
+                    + " if(oh){X.prototype.setRequestHeader=function(n,v){"
+                    + "  try{if(!this.__cl247h)this.__cl247h=[];this.__cl247h.push([String(n),String(v)]);}catch(e){}"
+                    + "  return oh.apply(this,arguments);};}"
+                    + " X.prototype.send=function(body){"
+                    + "  var x=this;"
+                    + "  try{"
+                    + "   if(api(x.__cl247u)){"
+                    + "    reqLog(x.__cl247m||'?',x.__cl247u,x.__cl247h||[],'withCred='+(x.withCredentials?1:0),body);"
+                    + "    if(target(x.__cl247u)){"
+                    + "     x.addEventListener('loadend',function(){"
+                    + "      try{respLog(x.__cl247u,x.status,x.responseText||'',function(n){try{return x.getResponseHeader(n);}catch(e){return null;}});}catch(e){}"
+                    + "     });"
+                    + "    }"
+                    + "   }"
+                    + "  }catch(e){}"
+                    + "  return os.apply(this,arguments);};}"
+                    + "function storeProbe(tag){try{"
+                    + " if(!cap('store',20))return;"
+                    + " function dump(st,label){var out=[];"
+                    + "  try{for(var i=0;i<st.length&&i<40;i++){var k=st.key(i);if(!k)continue;var v=st.getItem(k)||'';"
+                    + "   var po='-';try{JSON.parse(v);po='ok';}catch(e){po='no';}"
+                    + "   out.push(k+'(len'+v.length+',json:'+po+')');}}catch(e){return label+'=err';}"
+                    + "  return label+'='+(out.length?out.join(','):'none');}"
+                    + " console.log('Patch247Store '+tag+' t='+now()+' '+dump(window.localStorage,'ls')+' '+dump(window.sessionStorage,'ss'));"
+                    + " equalLog(tag,null);"
+                    + " try{"
+                    + "  var ck=[];var raw=document.cookie||'';"
+                    + "  if(raw){var parts=raw.split(';');for(var i=0;i<parts.length;i++){var nm=parts[i].split('=')[0].trim();if(nm)ck.push(nm);}}"
+                    + "  console.log('Patch247Cookie '+tag+' docNames='+(ck.length?ck.join(','):'none'));"
+                    + " }catch(e){}"
+                    + " try{"
+                    + "  if(window.indexedDB&&indexedDB.databases){indexedDB.databases().then(function(ds){"
+                    + "   var out=ds.map(function(d){return (d.name||'?')+':v'+(d.version||0);});"
+                    + "   console.log('Patch247Store idbDbs='+(out.length?out.join(','):'none'));"
+                    + "  },function(e){console.log('Patch247Store idbDbs=err:'+(e&&e.name?e.name:'err'));});}"
+                    + "  else console.log('Patch247Store idbDbs=unsupported');"
+                    + " }catch(e){console.log('Patch247Store idbDbs=err');}"
+                    + " try{"
+                    + "  var lf=window.localforage;"
+                    + "  if(lf&&lf.driver){console.log('Patch247Store localForage driver='+clean(lf.driver()));"
+                    + "   if(lf.ready){lf.ready().then(function(){console.log('Patch247Store localForage ready=ok driver='+clean(lf.driver()));},"
+                    + "    function(e){console.log('Patch247Store localForage ready=err:'+(e&&e.name?e.name:'err'));});}}"
+                    + "  else console.log('Patch247Store localForage=absent');"
+                    + " }catch(e){console.log('Patch247Store localForage=err');}"
+                    + "}catch(e){}}"
+                    + "function lsProbe(tag){storeProbe(tag);}"
+                    + "storeProbe(again247?'again':'inject');"
+                    + "try{setTimeout(function(){storeProbe('plus5s');},5000);}catch(e){}"
+                    + "try{setTimeout(function(){storeProbe('plus20s');},20000);}catch(e){}"
+                    + "try{"
+                    + " if(cap('env',6)){"
+                    + "  var tz='?';try{tz=Intl.DateTimeFormat().resolvedOptions().timeZone||'?';}catch(e){}"
+                    + "  var swc=0;try{swc=(navigator.serviceWorker&&navigator.serviceWorker.controller)?1:0;}catch(e){}"
+                    + "  console.log('Patch247Env t='+now()+' origin='+clean(location.origin)+' top='+(window.top===window?1:0)"
+                    + "   +' iframes='+(document?document.getElementsByTagName('iframe').length:-1)+' vis='+(document?document.visibilityState:'?')"
+                    + "   +' lang='+clean(navigator.language||'?')+' langs='+clean((navigator.languages||[]).join('/'))"
+                    + "   +' tz='+clean(tz)+' tzOff='+(new Date().getTimezoneOffset())"
+                    + "   +' screen='+(window.screen?screen.width+'x'+screen.height:'?')+' dpr='+(window.devicePixelRatio||'?')"
+                    + "   +' cookieEnabled='+(navigator.cookieEnabled?1:0)+' online='+(navigator.onLine?1:0)+' swController='+swc);"
+                    + "  console.log('Patch247Env ua='+String(navigator.userAgent||'?').replace(/[^\\x20-\\x7e]/g,'?').substring(0,200));"
+                    + "  try{"
+                    + "   if(navigator.serviceWorker&&navigator.serviceWorker.getRegistration){"
+                    + "    navigator.serviceWorker.getRegistration().then(function(r){"
+                    + "     if(!r){console.log('Patch247Env swReg=none');return;}"
+                    + "     console.log('Patch247Env swReg scope='+clean(r.scope)+' active='+(r.active?1:0)+' waiting='+(r.waiting?1:0)+' installing='+(r.installing?1:0));"
+                    + "    },function(){console.log('Patch247Env swReg=err');});"
+                    + "   }"
+                    + "   if(window.caches&&caches.keys){caches.keys().then(function(ks){"
+                    + "    console.log('Patch247Env cacheNames='+(ks.length?ks.map(clean).join(','):'none'));"
+                    + "   },function(){});}"
+                    + "  }catch(e){}"
+                    + " }"
+                    + "}catch(e){}"
+                    + "return 'armed';}catch(e){return 'err';}})()",
+                    null);
+        } catch (Throwable ignored247) {
+        }
+    }
+
     private static volatile String sToken245 = null;
     private static volatile long sTokenFirstMs245 = 0L;
 
@@ -793,6 +1139,7 @@ public class WebViewClientWrapper extends WebViewClient {
         // Patch245: arm ApiStatus as early as the client
         // API allows (see injectApiStatus245 timing note).
         injectApiStatus245(view);
+        inject247(view);
     }
 
     @Override
@@ -800,6 +1147,8 @@ public class WebViewClientWrapper extends WebViewClient {
         markWebViewUsed225();
         mOriginal.onPageFinished(view, url);
         injectApiStatus245(view);
+        inject247(view);
+        native247(view);
         tokenAge245("pageFinished");
         // Patch221: flush cookies to disk after every page
         // finish; without flush a force-stop loses the login
@@ -972,6 +1321,11 @@ public class WebViewClientWrapper extends WebViewClient {
                                     + " webstorage-dir"
                                     + " intercept-timing"
                                     + " persist armed");
+                    HookAudit.recordPine(
+                            "Patch247.Build", "BY_DESIGN",
+                            "stage=summary20 bridge auth"
+                                    + " resp-code ls-keys"
+                                    + " quota-path armed");
                 } catch (Throwable ignored244) {
                 }
             }, 20000);

@@ -2070,6 +2070,54 @@ public class FileUtils {
                                             ? 1 : 0)
                                     + " idbBytes="
                                     + dirSize223(idb245));
+                    // Patch247: path equality + Default
+                    // subdir list. Log __28: quota missing
+                    // at correct path, profile may live
+                    // elsewhere; canonical tail shows
+                    // whether Java sees the tree Chromium
+                    // should use. Names only, capped.
+                    try {
+                        String[] subs247 = def245.list();
+                        java.util.Arrays.sort(
+                                subs247 == null
+                                        ? new String[0]
+                                        : subs247);
+                        StringBuilder sb247 =
+                                new StringBuilder();
+                        if (subs247 != null) {
+                            for (String n247 : subs247) {
+                                if (sb247.length() > 120) {
+                                    break;
+                                }
+                                if (sb247.length() > 0) {
+                                    sb247.append(',');
+                                }
+                                sb247.append(n247);
+                            }
+                        }
+                        String canon247 = def245
+                                .getCanonicalPath();
+                        int cut247 = canon247.lastIndexOf(
+                                '/', canon247.length() - 9);
+                        mark225("Patch247.QuotaPath",
+                                "BY_DESIGN", "tree=" + tree245
+                                        + " root=" + name245
+                                        + " defExists="
+                                        + (def245.isDirectory()
+                                                ? 1 : 0)
+                                        + " canonTail="
+                                        + (cut247 >= 0
+                                                ? canon247
+                                                        .substring(
+                                                                cut247)
+                                                : canon247)
+                                        + " subs="
+                                        + (sb247.length() == 0
+                                                ? "none"
+                                                : sb247
+                                                        .toString()));
+                    } catch (Throwable ignored247) {
+                    }
                     if (done245 || !def245.isDirectory()
                             || isSymlink(def245)) {
                         continue;

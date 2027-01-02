@@ -68,6 +68,8 @@ public class WebChromeClientWrapper extends WebChromeClient {
             new AtomicInteger();
     private static final AtomicInteger sApiStatus245 =
             new AtomicInteger();
+    private static final AtomicInteger s247 =
+            new AtomicInteger();
 
     public WebChromeClientWrapper(WebChromeClient original) {
         mOriginal = original != null ? original
@@ -114,6 +116,43 @@ public class WebChromeClientWrapper extends WebChromeClient {
             // Patch245: ApiStatus lines get their own
             // marker and cap; they must never be deduped
             // or crowded out by the generic keyword cap.
+            // Patch247: bridge/auth/resp/ls markers, own
+            // cap, values already length-only by design;
+            // redact247 still strips hex/long runs.
+            if ((low244.contains("patch247bridge")
+                    || low244.contains("patch247auth")
+                    || low244.contains("patch247resp")
+                    || low244.contains("patch247lskeys")
+                    || low244.contains("patch247time")
+                    || low244.contains("patch247store")
+                    || low244.contains("patch247env")
+                    || low244.contains("patch247req")
+                    || low244.contains("patch247equal")
+                    || low244.contains("patch247cookie"))
+                    && s247.incrementAndGet() <= 300) {
+                String api247 = low244.contains(
+                        "patch247bridge")
+                        ? "Patch247.Bridge"
+                        : low244.contains("patch247resp")
+                        ? "Patch247.Resp"
+                        : low244.contains("patch247time")
+                        ? "Patch247.Timeline"
+                        : low244.contains("patch247store")
+                        ? "Patch247.Store"
+                        : low244.contains("patch247env")
+                        ? "Patch247.Env"
+                        : low244.contains("patch247req")
+                        ? "Patch247.Req"
+                        : low244.contains("patch247equal")
+                        ? "Patch247.Equal"
+                        : low244.contains("patch247cookie")
+                        ? "Patch247.Cookie"
+                        : low244.contains("patch247lskeys")
+                        ? "Patch247.LsKeys"
+                        : "Patch247.Auth";
+                HookAudit.recordPine(api247, "BY_DESIGN",
+                        redact247(message243));
+            }
             if (low244.contains("patch245apistatus")
                     && sApiStatus245.incrementAndGet()
                             <= 80) {
@@ -212,10 +251,29 @@ public class WebChromeClientWrapper extends WebChromeClient {
     // Redact before HookAudit: the export does not redact
     // the HOOK AUDIT section. Order: flatten, URL collapse,
     // key=value secrets, long opaque runs, cap.
+    // Patch247: diary/console hex values (app prints a
+    // 32-hex value) must never reach the export.
+    static String redact247(String text247) {
+        if (text247 == null) return "null";
+        String out247 = text247.replace('\n', ' ')
+                .replace('\r', ' ');
+        out247 = java.util.regex.Pattern.compile(
+                "[0-9a-fA-F]{16,}").matcher(out247)
+                .replaceAll("<hex>");
+        out247 = java.util.regex.Pattern.compile(
+                "[A-Za-z0-9_\\-+/=]{32,}").matcher(out247)
+                .replaceAll("<redacted>");
+        return out247.length() > 400
+                ? out247.substring(0, 400) : out247;
+    }
+
     static String redact243(String text243) {
         if (text243 == null) return "null";
         String out243 = text243.replace('\n', ' ')
                 .replace('\r', ' ');
+        out243 = java.util.regex.Pattern.compile(
+                "[0-9a-fA-F]{16,}").matcher(out243)
+                .replaceAll("<hex>");
         out243 = java.util.regex.Pattern.compile(
                 "https?://[^\\s\"']+").matcher(out243)
                 .replaceAll("URL");

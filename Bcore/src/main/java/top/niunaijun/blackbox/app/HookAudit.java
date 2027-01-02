@@ -1344,7 +1344,21 @@ public class HookAudit {
                             || api.equals(
                                     "Patch244.InterceptReturn")
                             || api.equals(
-                                    "Patch244.ConsoleKey"))
+                                    "Patch244.ConsoleKey")
+                            || api.equals("Patch247.Bridge")
+                            || api.equals("Patch247.Auth")
+                            || api.equals("Patch247.Resp")
+                            || api.equals("Patch247.LsKeys")
+                            || api.equals(
+                                    "Patch247.Timeline")
+                            || api.equals("Patch247.Store")
+                            || api.equals("Patch247.Env")
+                            || api.equals("Patch247.Req")
+                            || api.equals("Patch247.Equal")
+                            || api.equals("Patch247.Cookie")
+                            || api.equals("Patch247.Native")
+                            || api.equals(
+                                    "Patch247.QuotaPath"))
                     && value != null
                     && !value.equals(entry.lastValue)) {
                 changed = true;
