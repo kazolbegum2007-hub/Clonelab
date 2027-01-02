@@ -181,6 +181,14 @@ public class WebChromeClientWrapper extends WebChromeClient {
                                 : "Patch249.Console",
                         "BY_DESIGN", redact247(message243));
             }
+            // Patch250: page mode marker (UA names,
+            // bridge presence, isNeedToken, ls/cookie
+            // names); length/name-only, redact247 applies.
+            if (low244.contains("patch250mode")
+                    && s249.incrementAndGet() <= 200) {
+                HookAudit.recordPine("Patch250.Mode",
+                        "BY_DESIGN", redact247(message243));
+            }
             if (low244.contains("patch245apistatus")
                     && sApiStatus245.incrementAndGet()
                             <= 80) {

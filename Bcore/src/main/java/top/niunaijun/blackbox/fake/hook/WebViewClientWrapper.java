@@ -1747,6 +1747,9 @@ public class WebViewClientWrapper extends WebViewClient {
                     "BY_DESIGN", "stage=" + stage248
                             + " probe-done prefs-prio"
                             + " gs-keys hydration armed");
+            HookAudit.recordPine("Patch250.Build",
+                    "BY_DESIGN", "stage=" + stage248
+                            + " ua-merge mode-marker armed");
         } catch (Throwable ignored248) {
         }
     }
@@ -1886,12 +1889,18 @@ public class WebViewClientWrapper extends WebViewClient {
                     + "  try{setTimeout(function(){if(!settled)emit('Patch249Flutter '+tag+' t='+now()+' pending3s=1');},3000);}catch(e){}"
                     + " }else{emit('Patch249Flutter '+tag+' t='+now()+' sync '+desc(r,0));}"
                     + "}catch(e){emit('Patch249Flutter '+tag+' t='+now()+' err='+(e&&e.name?clean(e.name):'err'));}}"
+                    + "function mode250(tag){try{var ua=navigator.userAgent||'';var toks=ua.split(/\s+/);var names=[];for(var i=0;i<toks.length&&names.length<10;i++){var tk=toks[i].replace(/^[();,]+|[();,]+$/g,'');var cut=tk.length;var sl=tk.indexOf('/');if(sl>0)cut=Math.min(cut,sl);var eq=tk.indexOf('=');if(eq>0)cut=Math.min(cut,eq);var nm=tk.substring(0,cut);if(nm&&!/^(Mozilla|AppleWebKit|Chrome|Safari|Version|Mobile|Linux|Android|Build|wv|KHTML|Gecko|like)$/.test(nm))names.push(clean(nm)+':'+(tk.length-cut));}"
+                    + " var br=[];var cand=['flutter_inappwebview','Android','JSBridge','JsBridge','webkit','callHander','getAppUser','isNeedToken'];for(var j=0;j<cand.length;j++){try{if(typeof window[cand[j]]!=='undefined')br.push(cand[j]+':'+typeof window[cand[j]]);}catch(e){}}"
+                    + " var ls=0;try{ls=localStorage.length;}catch(e){ls=-1;}"
+                    + " var ck='';try{ck=document.cookie.split(';').map(function(c){return clean(c.split('=')[0].trim());}).filter(function(x){return x;}).slice(0,10).join(',');}catch(e){ck='err';}"
+                    + " var need='na';try{if(typeof window.isNeedToken==='boolean')need=String(window.isNeedToken);}catch(e){}"
+                    + " emit('Patch250Mode '+tag+' t='+now()+' uaLen='+ua.length+' uaNames=['+names.join(',')+'] bridge=['+br.join(',')+'] isNeedToken='+need+' lsCount='+ls+' cookieNames=['+ck+']');}catch(e){emit('Patch250Mode '+tag+' err=1');}}"
                     + "window.__cl249scan=flutterCall;"
                     + "try{window.addEventListener('flutterInAppWebViewPlatformReady',function(){flutterCall('ready');});}catch(e){}"
                     + "emit('Patch249Console armed t=0 hooked='+hooked);"
-                    + "flutterCall('t0');"
+                    + "flutterCall('t0');mode250('t0');"
                     + "try{setTimeout(function(){flutterCall('plus2s');},2000);}catch(e){}"
-                    + "try{setTimeout(function(){flutterCall('plus5s');},5000);}catch(e){}"
+                    + "try{setTimeout(function(){flutterCall('plus5s');mode250('plus5s');},5000);}catch(e){}"
                     + "try{setTimeout(function(){flutterCall('plus10s');},10000);}catch(e){}"
                     + "return 'armed249';}catch(e){return 'err249';}})()",
                     null);
@@ -2805,6 +2814,10 @@ public class WebViewClientWrapper extends WebViewClient {
                                     + " gs-keys console-hook"
                                     + " flutter-call hydration"
                                     + " armed");
+                    HookAudit.recordPine(
+                            "Patch250.Build", "BY_DESIGN",
+                            "stage=summary20 ua-merge"
+                                    + " mode-marker armed");
                 } catch (Throwable ignored244) {
                 }
             }, 20000);

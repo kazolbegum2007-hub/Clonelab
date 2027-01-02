@@ -1369,7 +1369,10 @@ public class HookAudit {
                             // JS emit <=80/page, console cap
                             // 160); stage/value changes must
                             // not dedup away.
-                            || api.startsWith("Patch249."))
+                            || api.startsWith("Patch249.")
+                            // Patch250: UA merge/mode lines
+                            // must not dedup away.
+                            || api.startsWith("Patch250."))
                     && value != null
                     && !value.equals(entry.lastValue)) {
                 changed = true;

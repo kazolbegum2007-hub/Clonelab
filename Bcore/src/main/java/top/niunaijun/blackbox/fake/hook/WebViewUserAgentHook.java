@@ -1207,6 +1207,156 @@ public final class WebViewUserAgentHook {
         }
     }
 
+
+    // Patch250: UA merge. Log __31 proved the app sets a
+    // custom UA and the guard erased it wholesale, after
+    // which the page ran in browser mode (no bridge,
+    // default getAppUser object, empty login headers)
+    // while the token sat in base.gs. Merge keeps the
+    // profile UA as the device part and re-attaches only
+    // sanitized app tokens from the guest UA. Device-like
+    // tokens, host identifiers and long hex are dropped;
+    // a post-merge leak check falls back to profile-only.
+    private static final WeakHashMap<WebView, String>
+            sMergedUa250 = new WeakHashMap<>();
+    private static final WeakHashMap<WebView, String>
+            sLastFakeUa250 = new WeakHashMap<>();
+
+    private static String[] hostIds250() {
+        // Whole ids plus each word part: a model like
+        // "Pixel 8 Pro" appears in a UA as separate
+        // tokens, so whole-id substring checks alone
+        // would let "Pixel"/"Pro" through (audit fix).
+        String[] ids = new String[]{Build.MODEL, Build.ID,
+                Build.DEVICE, Build.PRODUCT, Build.BRAND,
+                Build.MANUFACTURER, Build.HARDWARE,
+                Build.BOARD, Build.DISPLAY};
+        java.util.ArrayList<String> out250 =
+                new java.util.ArrayList<>();
+        for (String id : ids) {
+            if (id == null) {
+                continue;
+            }
+            out250.add(id);
+            for (String part : id.split("[^A-Za-z0-9]+")) {
+                if (part.length() >= 3) {
+                    out250.add(part);
+                }
+            }
+        }
+        return out250.toArray(new String[0]);
+    }
+
+    private static boolean isDeviceToken250(String tok) {
+        String low = tok.toLowerCase(java.util.Locale.ROOT);
+        String[] deny = {"mozilla/", "applewebkit/",
+                "chrome/", "safari/", "version/", "build/",
+                "dalvik/", "okhttp/", "cfnetwork",
+                "android", "linux", "mobile", "wv",
+                "khtml", "gecko", "like", "(khtml,",
+                "armv", "aarch", "x86", "cpu"};
+        for (String d : deny) {
+            if (low.equals(d) || low.startsWith(d)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // Returns kept suffix; counts[0]=kept [1]=droppedDevice
+    // [2]=droppedHost [3]=droppedOther; names gets
+    // name:valueLen entries only, never values.
+    static String sanitizeSuffix250(String current,
+            String fake, String lastFake, int[] counts,
+            StringBuilder names) {
+        java.util.HashSet<String> fakeToks =
+                new java.util.HashSet<>();
+        for (String src : new String[]{fake, lastFake}) {
+            if (src != null) {
+                for (String t : src.split("\\s+")) {
+                    fakeToks.add(t);
+                }
+            }
+        }
+        StringBuilder out = new StringBuilder();
+        if (current == null) {
+            return "";
+        }
+        for (String raw : current.split("\\s+")) {
+            String tok = raw.replaceAll("^[();,]+|[();,]+$",
+                    "");
+            if (tok.isEmpty() || fakeToks.contains(raw)
+                    || fakeToks.contains(tok)) {
+                continue;
+            }
+            if (isDeviceToken250(tok)) {
+                counts[1]++;
+                continue;
+            }
+            boolean host = false;
+            String low = tok.toLowerCase(
+                    java.util.Locale.ROOT);
+            for (String h : hostIds250()) {
+                if (h != null && h.length() >= 3
+                        && low.contains(h.toLowerCase(
+                                java.util.Locale.ROOT))) {
+                    host = true;
+                    break;
+                }
+            }
+            if (host) {
+                counts[2]++;
+                continue;
+            }
+            if (tok.matches(".*[0-9a-fA-F]{24,}.*")
+                    || tok.contains("@")
+                    || tok.contains("://")
+                    || !tok.matches("[A-Za-z][A-Za-z0-9_.-]*"
+                            + "(/[A-Za-z0-9_.-]{1,64})?"
+                            + "(=[A-Za-z0-9_.-]{1,64})?")
+                    || counts[0] >= 8
+                    || out.length() + tok.length() > 200) {
+                counts[3]++;
+                continue;
+            }
+            if (out.length() > 0) {
+                out.append(' ');
+            }
+            out.append(tok);
+            counts[0]++;
+            String name = tok;
+            int cut = tok.length();
+            int slash = tok.indexOf('/');
+            int eq = tok.indexOf('=');
+            if (slash > 0) cut = Math.min(cut, slash);
+            if (eq > 0) cut = Math.min(cut, eq);
+            name = tok.substring(0, cut);
+            if (names.length() > 0) names.append(',');
+            names.append(name).append(':')
+                    .append(tok.length() - cut);
+        }
+        return out.toString();
+    }
+
+    private static boolean leak250(String merged,
+            String fake) {
+        String low = merged.toLowerCase(
+                java.util.Locale.ROOT);
+        String fakeLow = fake.toLowerCase(
+                java.util.Locale.ROOT);
+        for (String h : hostIds250()) {
+            if (h != null && h.length() >= 3) {
+                String hl = h.toLowerCase(
+                        java.util.Locale.ROOT);
+                if (low.contains(hl)
+                        && !fakeLow.contains(hl)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     static void ensureFakeUserAgentOrBlock(WebView webView,
             String where) {
         try {
@@ -1217,15 +1367,61 @@ public final class WebViewUserAgentHook {
                 return;
             }
             String current = settings.getUserAgentString();
-            if (fake.equals(current)) {
-                return;
+            synchronized (sMergedUa250) {
+                // Early return only for the same profile:
+                // if the profile changed, current may be
+                // the old merged UA and must be rebuilt
+                // with the new fake (audit fix).
+                if (fake.equals(current)
+                        || current != null && current.equals(
+                                sMergedUa250.get(webView))
+                                && fake.equals(sLastFakeUa250
+                                        .get(webView))) {
+                    sLastFakeUa250.put(webView, fake);
+                    return;
+                }
             }
-            // Guest reset (null/"") or custom UA: restore the
-            // profile value before any request is sent.
-            settings.setUserAgentString(fake);
-            if (fake.equals(settings.getUserAgentString())) {
+            // Patch250 merge: profile device part + sanitized
+            // app suffix from the guest UA (see above).
+            String lastFake;
+            synchronized (sMergedUa250) {
+                lastFake = sLastFakeUa250.get(webView);
+            }
+            int[] counts250 = new int[4];
+            StringBuilder names250 = new StringBuilder();
+            String suffix250 = sanitizeSuffix250(current,
+                    fake, lastFake, counts250, names250);
+            String merged250 = suffix250.isEmpty() ? fake
+                    : fake + " " + suffix250;
+            boolean leak250 = leak250(merged250, fake);
+            if (leak250) {
+                merged250 = fake;
+            }
+            settings.setUserAgentString(merged250);
+            if (merged250.equals(
+                    settings.getUserAgentString())) {
+                synchronized (sMergedUa250) {
+                    sMergedUa250.put(webView, merged250);
+                    sLastFakeUa250.put(webView, fake);
+                }
+                HookAudit.recordPine("Patch250.UaMerge",
+                        "BY_DESIGN", where
+                                + " appUaLen=" + (current == null
+                                        ? -1 : current.length())
+                                + " kept=" + counts250[0]
+                                + " names=[" + names250 + "]"
+                                + " dropDevice=" + counts250[1]
+                                + " dropHost=" + counts250[2]
+                                + " dropOther=" + counts250[3]
+                                + " mergedLen="
+                                + merged250.length()
+                                + " profilePart=1"
+                                + " leakHost=" + (leak250 ? 1 : 0)
+                                + " fallbackProfileOnly="
+                                + (leak250 ? 1 : 0));
                 HookAudit.recordPine("WebView.UaGuard", "PROFILE",
-                        where + ": UA restored to profile before load");
+                        where + ": UA merged profile+app suffix"
+                                + " before load");
                 return;
             }
             blockClone(where + ": UA mismatch could not be restored");
