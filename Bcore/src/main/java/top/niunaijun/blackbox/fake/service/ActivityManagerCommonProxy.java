@@ -118,6 +118,12 @@ public class ActivityManagerCommonProxy {
                         android.util.Log.e("Patch255", "Patch255.SignIn host-blocked");
                         top.niunaijun.blackbox.fake.hook.Patch126Marker.mark("Patch256.HostStop", "BY_DESIGN",
                                 "action=" + intent.getAction());
+                        // Patch261: log-only, why did resolution fail?
+                        top.niunaijun.blackbox.fake.hook.Patch126Marker.mark("Patch261.Unresolved", "BY_DESIGN",
+                                "gmsInstalled=" + BlackBoxCore.get().isInstalled(
+                                        "com.google.android.gms", BActivityThread.getUserId())
+                                        + " pkg=" + intent.getPackage()
+                                        + " component=" + (intent.getComponent() != null));
                         return -91; // ActivityManager.START_INTENT_NOT_RESOLVED
                     }
                     return method.invoke(who, args);

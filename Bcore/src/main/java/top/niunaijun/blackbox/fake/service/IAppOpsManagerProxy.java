@@ -14,7 +14,9 @@ import top.niunaijun.blackbox.fake.hook.BinderInvocationStub;
 import top.niunaijun.blackbox.fake.hook.MethodHook;
 import top.niunaijun.blackbox.fake.hook.ProxyMethod;
 import top.niunaijun.blackbox.fake.hook.ProxyMethods;
+import top.niunaijun.blackbox.app.BActivityThread;
 import top.niunaijun.blackbox.utils.MethodParameterUtils;
+import top.niunaijun.blackbox.utils.PackageOwnerCheck;
 
 /**
  * Created by Milk on 4/2/21.
@@ -50,8 +52,12 @@ public class IAppOpsManagerProxy extends BinderInvocationStub {
 
     @Override
     public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
-        MethodParameterUtils.replaceFirstAppPkg(args);
-        MethodParameterUtils.replaceLastUid(args);
+        // Patch261: checkPackage must see the caller's own uid and
+        // package; the host rewrite below would destroy the pair.
+        if (!"checkPackage".equals(method.getName())) {
+            MethodParameterUtils.replaceFirstAppPkg(args);
+            MethodParameterUtils.replaceLastUid(args);
+        }
         return super.invoke(proxy, method, args);
     }
 
@@ -118,9 +124,27 @@ public class IAppOpsManagerProxy extends BinderInvocationStub {
     public static class CheckPackage extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            // todo
-            top.niunaijun.blackbox.fake.hook.Patch126Marker.mark("Patch203Fix14.AppOps","EMPTY","mode ignored");
-            return AppOpsManager.MODE_IGNORED;
+            // Patch261: this is an ownership check, not an op mode.
+            // AppOpsManager.checkPackage throws SecurityException for
+            // anything but MODE_ALLOWED, and GMS uses it to verify
+            // its callers ("Unknown calling package name").
+            if (args == null || args.length < 2
+                    || !(args[0] instanceof Integer)
+                    || !(args[1] instanceof String)) {
+                return method.invoke(who, args);
+            }
+            int uid = (Integer) args[0];
+            String pkg = (String) args[1];
+            if (!BlackBoxCore.get().isInstalled(pkg, BActivityThread.getUserId())) {
+                // Not a clone package: the real service decides.
+                return method.invoke(who, args);
+            }
+            boolean ok = PackageOwnerCheck.owns(uid, BlackBoxCore.getHostUid(), pkg,
+                    BlackBoxCore.getBPackageManager()
+                            .getPackagesForUid(PackageOwnerCheck.appId(uid)));
+            top.niunaijun.blackbox.fake.hook.Patch126Marker.mark("Patch261.CheckPackage",
+                    "BY_DESIGN", (ok ? "allow " : "deny ") + pkg + " uid=" + uid);
+            return ok ? AppOpsManager.MODE_ALLOWED : AppOpsManager.MODE_ERRORED;
         }
     }
 
