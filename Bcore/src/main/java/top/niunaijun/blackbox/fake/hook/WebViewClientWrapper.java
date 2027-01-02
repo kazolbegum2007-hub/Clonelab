@@ -1750,6 +1750,11 @@ public class WebViewClientWrapper extends WebViewClient {
             HookAudit.recordPine("Patch250.Build",
                     "BY_DESIGN", "stage=" + stage248
                             + " ua-merge mode-marker armed");
+            HookAudit.recordPine("Patch251.Build",
+                    "BY_DESIGN", "stage=" + stage248
+                            + " seq eval globals prompt"
+                            + " override gate ua-shape"
+                            + " armed");
         } catch (Throwable ignored248) {
         }
     }
@@ -1770,7 +1775,7 @@ public class WebViewClientWrapper extends WebViewClient {
                     + "if(window.__cl248&&window.__cl248scan){window.__cl248scan('reinject');return 'rearmed248';}"
                     + "window.__cl248=1;var t0=Date.now();"
                     + "function now(){return Date.now()-t0;}"
-                    + "function clean(s){try{return String(s).replace(/[^\\x20-\\x7e]/g,'?').replace(/[0-9a-fA-F]{16,}/g,'<hex>').substring(0,48);}catch(e){return '?';}}"
+                    + "function clean(s){try{return String(s).replace(/[^\\x20-\\x7e]/g,'?').replace(/[0-9a-fA-F]{16,}/g,'<hex>').substring(0,32);}catch(e){return '?';}}"
                     + "function desc(o,d){try{"
                     + " if(o===null)return 'null';var t=typeof o;"
                     + " if(t==='string'){try{var j=JSON.parse(o);return 'str:'+o.length+' json{'+desc(j,0)+'}';}catch(e){return 'str:'+o.length+' json:err';}}"
@@ -1843,7 +1848,7 @@ public class WebViewClientWrapper extends WebViewClient {
                     + "if(window.__cl249&&window.__cl249scan){window.__cl249scan('reinject');return 'rearmed249';}"
                     + "window.__cl249=1;var t0=Date.now();var capN=0;var seen={};var emitting=false;var hooked=0;"
                     + "function now(){return Date.now()-t0;}"
-                    + "function clean(s){try{return String(s).replace(/[^\\x20-\\x7e]/g,'?').replace(/[0-9a-fA-F]{16,}/g,'<hex>').substring(0,48);}catch(e){return '?';}}"
+                    + "function clean(s){try{return String(s).replace(/[^\\x20-\\x7e]/g,'?').replace(/[0-9a-fA-F]{16,}/g,'<hex>').substring(0,32);}catch(e){return '?';}}"
                     + "function desc(o,d){try{"
                     + " if(o===null)return 'null';var t=typeof o;"
                     + " if(t==='string'){try{var j=JSON.parse(o);return 'str:'+o.length+' json{'+desc(j,0)+'}';}catch(e){return 'str:'+o.length+' json:err';}}"
@@ -1863,7 +1868,7 @@ public class WebViewClientWrapper extends WebViewClient {
                     + "function inspect(args,level){try{"
                     + " if(emitting)return;var hit=false,parts=[];"
                     + " for(var i=0;i<args.length&&i<6;i++){var a=args[i];"
-                    + "  if(typeof a==='string'){if(/^Patch24[0-9]/.test(a))return;"
+                    + "  if(typeof a==='string'){if(/^Patch2[0-9][0-9]/.test(a))return;"
                     + "   if(/getAppUser|appUser/i.test(a)){hit=true;parts.push('str:'+a.length);}}"
                     + "  else if(a&&typeof a==='object'){var d=desc(a,0);"
                     + "   if(/token|deviceId|channel|appVersion|userId/i.test(d)){hit=true;parts.push(d);}}}"
@@ -1905,6 +1910,93 @@ public class WebViewClientWrapper extends WebViewClient {
                     + "return 'armed249';}catch(e){return 'err249';}})()",
                     null);
         } catch (Throwable ignored249) {
+        }
+    }
+
+
+    // Patch251 JS: full bridge-global census. Known
+    // bridge globals with typeof, own window keys
+    // matching bridge/postMessage/callHandler/flutter/
+    // dsbridge/wvjb/uni/plus/cordova (names only), and
+    // bridge-ready event listeners. Stages t0/+2s/+5s/
+    // +10s and reinject (same page) vs fresh t0 (new
+    // page / reload). No values are read or logged.
+    private static void inject251(WebView view251,
+            String stage251) {
+        try {
+            if (view251 == null) return;
+            view251.evaluateJavascript(
+                    "(function(){try{"
+                    + "if(window.__cl251&&window.__cl251scan){window.__cl251scan('reinject-" + stage251 + "');if(window.__cl251arm)window.__cl251arm();return 'rearmed251';}"
+                    + "window.__cl251=1;var t0=Date.now();"
+                    + "function now(){return Date.now()-t0;}"
+                    + "function clean(s){try{return String(s).replace(/[^\\x20-\\x7e]/g,'?').replace(/[0-9a-fA-F]{16,}/g,'<hex>').substring(0,24);}catch(e){return '?';}}"
+                    + "var known=['dsBridge','_dsbridge','_dsb','WebViewJavascriptBridge','WVJBCallbacks','uni','plus','__dcloud_weex_','__dcloud_weex_postMessage','UniAppJSBridge','cordova','_cordovaNative','flutter_inappwebview','flutter_webview','flutter_adeeinappwebview','Android','JSBridge','JsBridge','callHander','callHandler','getAppUser','isNeedToken','webkit'];"
+                    + "function scan251(tag){try{"
+                    + " var present=[];"
+                    + " for(var i=0;i<known.length;i++){try{var v=window[known[i]];if(typeof v!=='undefined')present.push(known[i]+':'+typeof v);}catch(e){}}"
+                    + " var hits=[];try{var names=Object.getOwnPropertyNames(window);"
+                    + "  for(var j=0;j<names.length&&hits.length<40;j++){var nm=names[j];"
+                    + "   if(/bridge|postmessage|callhandler|callhander|flutter|dsbridge|wvjb|uniapp|uni-app|cordova|dcloud|html5plus/i.test(nm))hits.push(clean(nm));}"
+                    + "  hits.sort(function(a,b){function p(x){return /dsbridge|wvjb|bridge/i.test(x)?0:/flutter|cordova/i.test(x)?1:2;}return p(a)-p(b);});hits=hits.slice(0,8);}catch(e){}"
+                    + " var mh='na';try{mh=(window.webkit&&window.webkit.messageHandlers)?Object.keys(window.webkit.messageHandlers).slice(0,12).map(clean).join(','):'none';}catch(e){mh='err';}"
+                    + " console.log('Patch251Globals '+tag+' t='+now()+' known=['+present.join(',')+'] msgHandlers=['+mh+'] hits=['+hits.join(',')+']');"
+                    + "}catch(e){try{console.log('Patch251Globals '+tag+' err='+(e&&e.name?clean(e.name):'err'));}catch(x){}}}"
+                    + "window.__cl251scan=scan251;"
+                    + "window.__cl251arm=function(){try{if(window.__cl251timers)return;window.__cl251timers=1;"
+                    + "try{setTimeout(function(){scan251('plus2s');},2000);}catch(e){}"
+                    + "try{setTimeout(function(){scan251('plus5s');},5000);}catch(e){}"
+                    + "try{setTimeout(function(){scan251('plus10s');},10000);}catch(e){}"
+                    + "var evs=['flutterInAppWebViewPlatformReady','UniAppJSBridgeReady','WebViewJavascriptBridgeReady','deviceready'];"
+                    + "for(var k=0;k<evs.length;k++){(function(ev){try{window.addEventListener(ev,function(){console.log('Patch251Globals ready:'+ev+' t='+now());scan251('ready:'+ev);});}catch(e){}})(evs[k]);}"
+                    + "}catch(e){}};"
+                    + "scan251('t0-" + stage251 + "');window.__cl251arm();"
+                    + "return 'armed251';}catch(e){return 'err251';}})()",
+                    null);
+        } catch (Throwable ignored251) {
+        }
+    }
+
+    private static final java.util.concurrent.atomic
+            .AtomicInteger sOverride251 =
+            new java.util.concurrent.atomic.AtomicInteger();
+    private static final java.util.concurrent.atomic
+            .AtomicInteger sOverridePrio251 =
+            new java.util.concurrent.atomic.AtomicInteger();
+
+    // shouldOverrideUrlLoading scheme census: scheme and
+    // length only (query may carry a token). Bridge
+    // schemes (wvjbscheme/dsbridge/gap) prove a URL-
+    // scheme bridge is firing.
+    private static void override251(String url251) {
+        try {
+            String scheme251 = WebViewUserAgentHook
+                    .scheme251(url251);
+            int len251 = url251 == null ? -1
+                    : url251.length();
+            String low251 = scheme251.toLowerCase(
+                    java.util.Locale.ROOT);
+            boolean bridge251 = low251.contains("wvjb")
+                    || low251.contains("dsbridge")
+                    || low251.equals("gap")
+                    || low251.contains("bridge");
+            // Bridge schemes must not be crowded out by
+            // ordinary link-click overrides.
+            if (bridge251) {
+                if (sOverridePrio251.incrementAndGet()
+                        > 40) {
+                    return;
+                }
+            } else if (sOverride251.incrementAndGet()
+                    > 60) {
+                return;
+            }
+            HookAudit.recordPine("Patch251.Override",
+                    "BY_DESIGN", "scheme=" + scheme251
+                    + " urlLen=" + len251
+                    + " bridgeScheme="
+                    + (bridge251 ? 1 : 0));
+        } catch (Throwable ignored251) {
         }
     }
 
@@ -2556,6 +2648,7 @@ public class WebViewClientWrapper extends WebViewClient {
     // ------------------------------------------------------------------
     @Override
     public boolean shouldOverrideUrlLoading(WebView view, String url) {
+        override251(url);
         // Fail-closed UA guard: internal link navigation does
         // not pass through loadUrl, so re-verify here too.
         WebViewUserAgentHook.ensureFakeUserAgentOrBlock(
@@ -2565,6 +2658,12 @@ public class WebViewClientWrapper extends WebViewClient {
 
     @Override
     public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+        try {
+            override251(request == null
+                    || request.getUrl() == null ? null
+                    : request.getUrl().toString());
+        } catch (Throwable ignored251) {
+        }
         WebViewUserAgentHook.ensureFakeUserAgentOrBlock(
                 view, "shouldOverrideUrlLoading");
         return mOriginal.shouldOverrideUrlLoading(view, request);
@@ -2573,7 +2672,13 @@ public class WebViewClientWrapper extends WebViewClient {
     @Override
     public void onPageStarted(WebView view, String url, Bitmap favicon) {
         sPageStartMs243 = System.currentTimeMillis();
-        mOriginal.onPageStarted(view, url, favicon);
+        WebViewUserAgentHook.seq251("pageStarted",
+                "host=" + hostAndPath(url));
+        try {
+            mOriginal.onPageStarted(view, url, favicon);
+        } finally {
+            inject251(view, "started");
+        }
         // Patch245: arm ApiStatus as early as the client
         // API allows (see injectApiStatus245 timing note).
         injectApiStatus245(view);
@@ -2585,7 +2690,13 @@ public class WebViewClientWrapper extends WebViewClient {
     @Override
     public void onPageFinished(WebView view, String url) {
         markWebViewUsed225();
-        mOriginal.onPageFinished(view, url);
+        WebViewUserAgentHook.seq251("pageFinished",
+                "host=" + hostAndPath(url));
+        try {
+            mOriginal.onPageFinished(view, url);
+        } finally {
+            inject251(view, "finished");
+        }
         injectApiStatus245(view);
         inject247(view);
         inject248(view);
@@ -2818,6 +2929,12 @@ public class WebViewClientWrapper extends WebViewClient {
                             "Patch250.Build", "BY_DESIGN",
                             "stage=summary20 ua-merge"
                                     + " mode-marker armed");
+                    HookAudit.recordPine(
+                            "Patch251.Build", "BY_DESIGN",
+                            "stage=summary20 seq eval"
+                                    + " globals prompt"
+                                    + " override gate"
+                                    + " ua-shape armed");
                 } catch (Throwable ignored244) {
                 }
             }, 20000);

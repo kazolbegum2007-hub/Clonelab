@@ -74,6 +74,16 @@ public class WebChromeClientWrapper extends WebChromeClient {
             new AtomicInteger();
     private static final AtomicInteger s249 =
             new AtomicInteger();
+    private static final AtomicInteger s251 =
+            new AtomicInteger();
+    private static final AtomicInteger sPlugin251 =
+            new AtomicInteger();
+    private static final AtomicInteger sPrompt251 =
+            new AtomicInteger();
+    private static final AtomicInteger sPromptPrio251 =
+            new AtomicInteger();
+    private static final AtomicInteger sPluginPrio251 =
+            new AtomicInteger();
 
     public WebChromeClientWrapper(WebChromeClient original) {
         mOriginal = original != null ? original
@@ -188,6 +198,54 @@ public class WebChromeClientWrapper extends WebChromeClient {
                     && s249.incrementAndGet() <= 200) {
                 HookAudit.recordPine("Patch250.Mode",
                         "BY_DESIGN", redact247(message243));
+            }
+            // Patch251: bridge-global census lines,
+            // own cap, name/typeof only by design.
+            if (low244.contains("patch251globals")
+                    && s251.incrementAndGet() <= 120) {
+                HookAudit.recordPine("Patch251.Globals",
+                        "BY_DESIGN", redact247(message243));
+            }
+            // Patch251: plugin/Dart error console lines.
+            // Absence proves nothing (Dart errors may
+            // never reach the JS console); presence is
+            // decisive for registrant/aux-plugin failure.
+            if (low244.contains("missingpluginexception")
+                    || low244.contains(
+                            "error registering plugin")
+                    || low244.contains("platformexception")
+                    || low244.contains(
+                            "generatedpluginregistrant")
+                    || low244.contains("fluttererror")) {
+                String kind251 = low244.contains(
+                        "missingpluginexception")
+                        ? "missingPlugin"
+                        : low244.contains(
+                                "error registering plugin")
+                        ? "registeringPlugin"
+                        : low244.contains(
+                                "platformexception")
+                        ? "platformException"
+                        : low244.contains(
+                                "generatedpluginregistrant")
+                        ? "registrant" : "flutterError";
+                boolean prio251 = kind251.equals(
+                        "missingPlugin")
+                        || kind251.equals(
+                                "registeringPlugin");
+                boolean under251 = prio251
+                        ? sPluginPrio251.incrementAndGet()
+                                <= 40
+                        : sPlugin251.incrementAndGet()
+                                <= 40;
+                if (under251) {
+                    HookAudit.recordPine(
+                            "Patch251.PluginErr",
+                            "BY_DESIGN", "kind=" + kind251
+                            + " level=" + level243
+                            + " msg=" + redact243(
+                                    message243));
+                }
             }
             if (low244.contains("patch245apistatus")
                     && sApiStatus245.incrementAndGet()
@@ -462,7 +520,67 @@ public class WebChromeClientWrapper extends WebChromeClient {
                               String message,
                               String defaultValue,
                               JsPromptResult result) {
-        captureDialog244("prompt", message);
+        // Patch251: prompt-bridge census. DsBridge
+        // prompt variant sends "_dsbridge=<method>";
+        // Cordova fallback sends "gap:...". Method name
+        // before '=' only when identifier-shaped;
+        // arguments (may carry a token) never logged.
+        try {
+            String msg251 = message == null ? ""
+                    : message;
+            boolean bridgePrompt251 = msg251.startsWith(
+                    "_dsbridge=")
+                    || msg251.startsWith("gap:");
+            boolean underPrompt251 = bridgePrompt251
+                    ? sPromptPrio251.incrementAndGet()
+                            <= 40
+                    : sPrompt251.incrementAndGet() <= 40;
+            if (underPrompt251) {
+                // Method name only for known bridge
+                // prefixes; a generic "x=y" prompt head
+                // could be a value, never log it.
+                String method251 = "na";
+                if (msg251.startsWith("_dsbridge=")) {
+                    String rest251 = msg251.substring(10);
+                    int end251 = 0;
+                    while (end251 < rest251.length()
+                            && end251 < 40
+                            && (Character.isLetterOrDigit(
+                                    rest251.charAt(end251))
+                            || rest251.charAt(end251) == '_'
+                            || rest251.charAt(end251) == '.'
+                            || rest251.charAt(end251)
+                                    == '-')) {
+                        end251++;
+                    }
+                    if (end251 > 0) {
+                        method251 = rest251.substring(
+                                0, end251);
+                    }
+                }
+                HookAudit.recordPine("Patch251.Prompt",
+                        "BY_DESIGN", "len="
+                        + msg251.length()
+                        + " dsbridge=" + (msg251.startsWith(
+                                "_dsbridge=") ? 1 : 0)
+                        + " gap=" + (msg251.startsWith(
+                                "gap:") ? 1 : 0)
+                        + " method=" + method251
+                        + " defaultLen=" + (defaultValue
+                                == null ? -1
+                                : defaultValue.length()));
+            }
+        } catch (Throwable ignored251) {
+        }
+        // Bridge prompt arguments may carry a token;
+        // the generic dialog marker must never see them.
+        captureDialog244("prompt",
+                message != null && (message.startsWith(
+                        "_dsbridge=")
+                        || message.startsWith("gap:"))
+                        ? "[bridge prompt len="
+                                + message.length() + "]"
+                        : message);
         return mOriginal.onJsPrompt(view, url, message,
                 defaultValue, result);
     }

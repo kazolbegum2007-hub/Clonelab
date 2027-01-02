@@ -311,6 +311,21 @@ public final class WebViewUserAgentHook {
                 try {
                     Object target = callFrame.thisObject;
                     if (target instanceof WebView) {
+                        seq251("ctor", "view="
+                                + webViewDesc(target)
+                                + " ctx=" + (((WebView) target)
+                                        .getContext() == null
+                                        ? "null"
+                                        : ((WebView) target)
+                                                .getContext()
+                                                .getClass()
+                                                .getName())
+                                + " activity=" + activity251(
+                                        ((WebView) target)
+                                                .getContext())
+                                + " caller=" + caller251());
+                        gate251((WebView) target);
+                        tryHookWml251((WebView) target);
                         // Patch225: arm pause/stop cookie flush.
                         WebViewClientWrapper.markWebViewUsed225();
                         if (!applyFakeUserAgent((WebView) target)) {
@@ -527,6 +542,7 @@ public final class WebViewUserAgentHook {
         }
         installRenderProcessGoneHook();
         installPatch243Hooks();
+        installPatch251Hooks();
         // Patch 100 (F1/F3): hook LoadedApk.forgetServiceDispatcher
         // (same install point, guest/BAppClient processes only) — the
         // exact crash site of Diagnostics #17.
@@ -563,6 +579,20 @@ public final class WebViewUserAgentHook {
                 @Override
                 public void beforeCall(Pine.CallFrame callFrame) {
                     try {
+                        seq251("setWebViewClient", "view="
+                                + webViewDesc(
+                                        callFrame.thisObject)
+                                + " client=" + (callFrame.args
+                                        != null
+                                        && callFrame.args.length
+                                                > 0
+                                        && callFrame.args[0]
+                                                != null
+                                        ? callFrame.args[0]
+                                                .getClass()
+                                                .getName()
+                                        : "null")
+                                + " caller=" + caller251());
                         Object[] args = callFrame.args;
                         if (args != null && args.length > 0
                                 && args[0] instanceof WebViewClient) {
@@ -649,6 +679,22 @@ public final class WebViewUserAgentHook {
                     public void beforeCall(
                             Pine.CallFrame callFrame) {
                         try {
+                            seq251("setWebChromeClient",
+                                    "view=" + webViewDesc(
+                                            callFrame
+                                                    .thisObject)
+                                    + " client=" + (callFrame
+                                            .args != null
+                                            && callFrame.args
+                                                    .length > 0
+                                            && callFrame.args[0]
+                                                    != null
+                                            ? callFrame.args[0]
+                                                    .getClass()
+                                                    .getName()
+                                            : "null")
+                                    + " caller="
+                                    + caller251());
                             Object[] args = callFrame.args;
                             if (args != null && args.length > 0
                                     && args[0] instanceof
@@ -729,6 +775,12 @@ public final class WebViewUserAgentHook {
                                 "Patch243.JsBridgeRegister",
                                 "BY_DESIGN", "name=" + name243
                                         + " class=" + cls243);
+                        seq251("addJavascriptInterface",
+                                "name=" + name243
+                                + " class=" + cls243
+                                + " view=" + webViewDesc(
+                                        callFrame.thisObject)
+                                + " caller=" + caller251());
                     } catch (Throwable ignored243) {
                     }
                 }
@@ -752,6 +804,9 @@ public final class WebViewUserAgentHook {
                                 "Patch243.JsBridgeRegister",
                                 "BY_DESIGN",
                                 "removed name=" + name243);
+                        seq251("removeJavascriptInterface",
+                                "name=" + name243
+                                + " caller=" + caller251());
                     } catch (Throwable ignored243) {
                     }
                 }
@@ -955,6 +1010,560 @@ public final class WebViewUserAgentHook {
                 + Integer.toHexString(System.identityHashCode(webView));
     }
 
+
+    // ---- Patch251: bridge-absent root-cause markers ----
+    // Log-only. Values are never logged: event order,
+    // class names, bridge names, script/UA categories,
+    // lengths and booleans only.
+    private static final java.util.concurrent.atomic
+            .AtomicInteger sSeq251 =
+            new java.util.concurrent.atomic.AtomicInteger();
+    private static final long sT0_251 =
+            System.currentTimeMillis();
+    private static final java.util.concurrent.atomic
+            .AtomicInteger sEval251 =
+            new java.util.concurrent.atomic.AtomicInteger();
+    private static final java.util.concurrent.atomic
+            .AtomicInteger sSeqPrio251 =
+            new java.util.concurrent.atomic.AtomicInteger();
+    private static final java.util.concurrent.atomic
+            .AtomicInteger sEvalPrio251 =
+            new java.util.concurrent.atomic.AtomicInteger();
+    private static final java.util.concurrent.atomic
+            .AtomicInteger sGate251 =
+            new java.util.concurrent.atomic.AtomicInteger();
+    private static final java.util.concurrent.atomic
+            .AtomicInteger sWml251 =
+            new java.util.concurrent.atomic.AtomicInteger();
+    private static final java.util.concurrent.atomic
+            .AtomicBoolean sWmlDone251 =
+            new java.util.concurrent.atomic.AtomicBoolean();
+
+    // Scheme only when it is a real scheme token;
+    // anything else could be a value fragment.
+    static String scheme251(String url251) {
+        try {
+            if (url251 == null) return "null";
+            int colon251 = url251.indexOf(':');
+            if (colon251 <= 0 || colon251 > 24) {
+                return "none";
+            }
+            String s251 = url251.substring(0, colon251);
+            for (int i251 = 0; i251 < s251.length();
+                    i251++) {
+                char ch251 = s251.charAt(i251);
+                boolean ok251 = i251 == 0
+                        ? Character.isLetter(ch251)
+                        : Character.isLetterOrDigit(ch251)
+                                || ch251 == '+'
+                                || ch251 == '-'
+                                || ch251 == '.';
+                if (!ok251) return "other";
+            }
+            return s251;
+        } catch (Throwable ignored251) {
+            return "other";
+        }
+    }
+
+    public static void seq251(String event251,
+            String detail251) {
+        try {
+            int n251 = sSeq251.incrementAndGet();
+            boolean prio251 = event251 != null
+                    && (event251.startsWith("add")
+                    || event251.startsWith("remove")
+                    || event251.startsWith("setWeb"));
+            if (prio251) {
+                if (sSeqPrio251.incrementAndGet() > 80) {
+                    return;
+                }
+            } else if (n251 > 160) {
+                return;
+            }
+            HookAudit.recordPine("Patch251.Seq",
+                    "BY_DESIGN", "seq=" + n251
+                    + " tMs=" + (System.currentTimeMillis()
+                            - sT0_251)
+                    + " ev=" + event251 + " "
+                    + detail251);
+        } catch (Throwable ignored251) {
+        }
+    }
+
+    private static String caller251() {
+        try {
+            for (StackTraceElement e251
+                    : new Throwable().getStackTrace()) {
+                String c251 = e251.getClassName();
+                if (c251.startsWith(
+                        "top.niunaijun.blackbox.")
+                        || c251.startsWith("top.canyie.pine")
+                        || c251.startsWith("java.lang.reflect")
+                        || c251.startsWith("dalvik.system")) {
+                    continue;
+                }
+                String out251 = c251 + "."
+                        + e251.getMethodName();
+                return out251.length() > 90
+                        ? out251.substring(0, 90) : out251;
+            }
+        } catch (Throwable ignored251) {
+        }
+        return "?";
+    }
+
+    private static String activity251(Context ctx251) {
+        try {
+            Context c251 = ctx251;
+            int hops251 = 0;
+            while (c251 instanceof
+                    android.content.ContextWrapper
+                    && hops251++ < 8) {
+                if (c251 instanceof android.app.Activity) {
+                    break;
+                }
+                c251 = ((android.content.ContextWrapper)
+                        c251).getBaseContext();
+            }
+            return c251 == null ? "null"
+                    : c251.getClass().getName()
+                    + (c251 instanceof android.app.Activity
+                            ? ":activity" : ":nonActivity");
+        } catch (Throwable t251) {
+            return "err:" + t251.getClass().getSimpleName();
+        }
+    }
+
+    // Gate inputs that could make app code skip bridge
+    // registration: installer category, meta-data key
+    // names (channel source), process, data-dir shape,
+    // split count. No values.
+    private static void gate251(WebView view251) {
+        if (sGate251.incrementAndGet() > 3) return;
+        try {
+            Context ctx251 = view251.getContext();
+            String pkg251 = ctx251 == null ? null
+                    : ctx251.getPackageName();
+            String installer251 = "na";
+            int metaKeys251 = -1;
+            String metaNames251 = "";
+            boolean channelKey251 = false;
+            int splits251 = -1;
+            String dataDir251 = "na";
+            try {
+                android.content.pm.PackageManager pm251 =
+                        ctx251.getPackageManager();
+                String inst251 = pm251
+                        .getInstallerPackageName(pkg251);
+                installer251 = inst251 == null ? "null"
+                        : inst251.contains("vending")
+                        ? "vending"
+                        : inst251.contains("clonelab")
+                                || inst251.contains(
+                                        "blackbox")
+                        ? "hostLike"
+                        : "other:len" + inst251.length();
+                android.content.pm.ApplicationInfo ai251 =
+                        pm251.getApplicationInfo(pkg251,
+                                android.content.pm
+                                        .PackageManager
+                                        .GET_META_DATA);
+                splits251 = Build.VERSION.SDK_INT < 26
+                        || ai251.splitSourceDirs == null
+                        ? 0 : ai251.splitSourceDirs.length;
+                dataDir251 = ai251.dataDir == null ? "null"
+                        : (ai251.dataDir.contains("virtual")
+                                ? "virtual" : "nonVirtual")
+                        + ":len" + ai251.dataDir.length();
+                if (ai251.metaData != null) {
+                    java.util.Set<String> keys251 =
+                            ai251.metaData.keySet();
+                    metaKeys251 = keys251.size();
+                    StringBuilder sb251 =
+                            new StringBuilder();
+                    int shown251 = 0;
+                    for (String k251 : keys251) {
+                        if (k251 != null && k251
+                                .toLowerCase(java.util
+                                        .Locale.ROOT)
+                                .contains("channel")) {
+                            channelKey251 = true;
+                        }
+                        if (shown251++ < 20 && k251 != null
+                                && k251.length() <= 48
+                                && sb251.length() < 300) {
+                            if (sb251.length() > 0) {
+                                sb251.append(',');
+                            }
+                            sb251.append(k251);
+                        }
+                    }
+                    metaNames251 = sb251.toString();
+                }
+            } catch (Throwable t251) {
+                installer251 = "err:"
+                        + t251.getClass().getSimpleName();
+            }
+            HookAudit.recordPine("Patch251.Gate",
+                    "BY_DESIGN", "installer=" + installer251
+                    + " metaKeys=" + metaKeys251
+                    + " channelKey=" + (channelKey251
+                            ? 1 : 0)
+                    + " metaNames=[" + metaNames251 + "]"
+                    + " splits=" + splits251
+                    + " dataDir=" + dataDir251
+                    + " proc=" + BActivityThread
+                            .getAppProcessName()
+                    + " uid=" + android.os.Process.myUid()
+                    + " sdk=" + Build.VERSION.SDK_INT
+                    + " activity=" + activity251(ctx251));
+        } catch (Throwable t251) {
+            try {
+                HookAudit.recordPine("Patch251.Gate",
+                        "ERROR", "err=" + t251.getClass()
+                                .getSimpleName());
+            } catch (Throwable ignored251) {
+            }
+        }
+    }
+
+    // Shape of UA tokens that differ from the profile UA:
+    // length, char-class pattern, segment lengths, deny
+    // category and known-marker booleans. Never the token.
+    private static String uaShape251(String current251,
+            String fake251, String lastFake251) {
+        try {
+            if (current251 == null) return "appUa=null";
+            java.util.HashSet<String> fakeToks251 =
+                    new java.util.HashSet<>();
+            for (String src251 : new String[]{fake251,
+                    lastFake251}) {
+                if (src251 != null) {
+                    for (String t251
+                            : src251.split("\\s+")) {
+                        fakeToks251.add(t251);
+                    }
+                }
+            }
+            StringBuilder out251 = new StringBuilder();
+            int diff251 = 0;
+            int shown251 = 0;
+            for (String raw251
+                    : current251.split("\\s+")) {
+                String tok251 = raw251.replaceAll(
+                        "^[();,]+|[();,]+$", "");
+                if (tok251.isEmpty()
+                        || fakeToks251.contains(raw251)
+                        || fakeToks251.contains(tok251)) {
+                    continue;
+                }
+                diff251++;
+                if (++shown251 > 6) continue;
+                String low251 = tok251.toLowerCase(
+                        java.util.Locale.ROOT);
+                StringBuilder pat251 = new StringBuilder();
+                char prev251 = 0;
+                int run251 = 0;
+                for (int i251 = 0; i251 < tok251.length()
+                        && pat251.length() < 60; i251++) {
+                    char ch251 = tok251.charAt(i251);
+                    char cls251 = Character.isLetter(ch251)
+                            ? 'A' : Character.isDigit(ch251)
+                            ? '9' : ch251;
+                    if (cls251 == prev251) {
+                        run251++;
+                    } else {
+                        if (prev251 != 0) {
+                            pat251.append(prev251)
+                                    .append(run251);
+                        }
+                        prev251 = cls251;
+                        run251 = 1;
+                    }
+                }
+                if (prev251 != 0) {
+                    pat251.append(prev251).append(run251);
+                }
+                String deny251 = "none";
+                String[] denyList251 = {"mozilla/",
+                        "applewebkit/", "chrome/",
+                        "safari/", "version/", "build/",
+                        "dalvik/", "okhttp/", "cfnetwork",
+                        "android", "linux", "mobile",
+                        "wv", "khtml", "gecko", "like",
+                        "armv", "aarch", "x86", "cpu"};
+                for (String d251 : denyList251) {
+                    if (low251.equals(d251)
+                            || low251.startsWith(d251)) {
+                        deny251 = d251;
+                        break;
+                    }
+                }
+                if (out251.length() > 0) {
+                    out251.append(" | ");
+                }
+                out251.append("tok len=")
+                        .append(tok251.length())
+                        .append(" pat=").append(pat251)
+                        .append(" deny=").append(deny251)
+                        .append(" dsbridge=")
+                        .append(low251.contains("dsbridge")
+                                ? 1 : 0)
+                        .append(" html5plus=")
+                        .append(low251.contains("html5plus")
+                                ? 1 : 0)
+                        .append(" uniapp=")
+                        .append(low251.contains("uni-app")
+                                || low251.contains("uniapp")
+                                ? 1 : 0)
+                        .append(" immersed=")
+                        .append(low251.contains("immersed")
+                                ? 1 : 0)
+                        .append(" cordova=")
+                        .append(low251.contains("cordova")
+                                ? 1 : 0)
+                        .append(" channel=")
+                        .append(low251.contains("channel")
+                                ? 1 : 0)
+                        .append(" slash=")
+                        .append(tok251.indexOf('/') >= 0
+                                ? 1 : 0)
+                        .append(" eq=")
+                        .append(tok251.indexOf('=') >= 0
+                                ? 1 : 0)
+                        .append(" under=")
+                        .append(tok251.indexOf('_') >= 0
+                                ? 1 : 0)
+                        .append(" paren=")
+                        .append(tok251.indexOf('(') >= 0
+                                ? 1 : 0);
+            }
+            return "diffToks=" + diff251
+                    + " shown=" + Math.min(shown251, 6) + " "
+                    + (out251.length() == 0 ? "none"
+                            : out251.toString());
+        } catch (Throwable t251) {
+            return "err:" + t251.getClass().getSimpleName();
+        }
+    }
+
+    // evaluateJavascript category: length + keyword
+    // booleans only. Script text may carry a token and
+    // is never logged.
+    private static String evalCat251(String script251) {
+        if (script251 == null) return "script=null";
+        String low251 = script251.toLowerCase(
+                java.util.Locale.ROOT);
+        return "len=" + script251.length()
+                + " getAppUser=" + (low251.contains(
+                        "getappuser") ? 1 : 0)
+                + " handleMsg=" + (low251.contains(
+                        "_handlemessagefromnative") ? 1 : 0)
+                + " dsbridge=" + (low251.contains(
+                        "dsbridge") ? 1 : 0)
+                + " wvjb=" + (low251.contains("wvjb")
+                        || low251.contains(
+                                "webviewjavascriptbridge")
+                        ? 1 : 0)
+                + " flutter=" + (low251.contains("flutter")
+                        ? 1 : 0)
+                + " postMessage=" + (low251.contains(
+                        "postmessage") ? 1 : 0)
+                + " tokenWord=" + (low251.contains("token")
+                        ? 1 : 0)
+                + " ours=" + (low251.contains(
+                        "patch251globals")
+                        || low251.contains("patch250mode")
+                        || low251.contains("__cl25")
+                        || low251.contains("__cl24")
+                        ? 1 : 0);
+    }
+
+    private static void installPatch251Hooks() {
+        try {
+            final Method eval251 = WebView.class.getMethod(
+                    "evaluateJavascript", String.class,
+                    android.webkit.ValueCallback.class);
+            Pine.hook(eval251, new MethodHook() {
+                @Override
+                public void beforeCall(
+                        Pine.CallFrame frame251) {
+                    try {
+                        Object[] args251 = frame251.args;
+                        String script251 = args251 != null
+                                && args251.length > 0
+                                && args251[0] instanceof
+                                        String
+                                ? (String) args251[0] : null;
+                        // Our own diagnostic injects must
+                        // not consume the app-eval cap.
+                        if (script251 != null
+                                && (script251.contains(
+                                        "Patch251Globals")
+                                || script251.contains(
+                                        "Patch250Mode")
+                                || script251.contains(
+                                        "Patch249Console")
+                                || script251.contains(
+                                        "Patch249Flutter")
+                                || script251.contains(
+                                        "Patch248Bridge")
+                                || script251.contains(
+                                        "Patch247")
+                                || script251.contains(
+                                        "Patch245ApiStatus")
+                                || script251.contains(
+                                        "__cl251")
+                                || script251.contains(
+                                        "__cl249")
+                                || script251.contains(
+                                        "__cl248")
+                                || script251.contains(
+                                        "__cl247"))) {
+                            return;
+                        }
+                        String cat251 =
+                                evalCat251(script251);
+                        boolean prio251 = cat251.contains(
+                                "getAppUser=1")
+                                || cat251.contains(
+                                        "handleMsg=1")
+                                || cat251.contains(
+                                        "dsbridge=1")
+                                || cat251.contains(
+                                        "wvjb=1");
+                        if (prio251) {
+                            if (sEvalPrio251
+                                    .incrementAndGet()
+                                    > 40) {
+                                return;
+                            }
+                        } else if (sEval251
+                                .incrementAndGet() > 120) {
+                            return;
+                        }
+                        HookAudit.recordPine(
+                                "Patch251.Eval",
+                                "BY_DESIGN",
+                                cat251
+                                + " caller=" + caller251()
+                                + " view=" + webViewDesc(
+                                        frame251.thisObject));
+                    } catch (Throwable ignored251) {
+                    }
+                }
+            });
+            HookAudit.recordPine("Patch251.Build",
+                    "BY_DESIGN", "stage=java-install"
+                    + " seq eval gate ua-shape armed");
+        } catch (Throwable t251) {
+            HookAudit.recordPine("Patch251.Build",
+                    "ERROR", "eval hook err=" + t251
+                            .getClass().getSimpleName());
+        }
+    }
+
+    // AndroidX addWebMessageListener lives in the guest
+    // app's androidx, not Bcore's classpath: resolve it
+    // through the guest classloaders once a WebView
+    // exists, hook by Method object if present.
+    private static void tryHookWml251(WebView view251) {
+        if (sWmlDone251.get()) return;
+        int attempt251 = sWml251.incrementAndGet();
+        if (attempt251 > 8) return;
+        try {
+            ClassLoader[] loaders251 = new ClassLoader[]{
+                    view251.getClass().getClassLoader(),
+                    Thread.currentThread()
+                            .getContextClassLoader(),
+                    view251.getContext() == null ? null
+                            : view251.getContext()
+                                    .getClass()
+                                    .getClassLoader()};
+            Class<?> compat251 = null;
+            for (ClassLoader l251 : loaders251) {
+                if (l251 == null) continue;
+                try {
+                    compat251 = Class.forName(
+                            "androidx.webkit.WebViewCompat",
+                            false, l251);
+                    break;
+                } catch (Throwable ignored251) {
+                }
+            }
+            if (compat251 == null) {
+                // First WebView may resolve through a
+                // classloader without guest androidx;
+                // retry on later WebViews (cap 8).
+                HookAudit.recordPine("Patch251.Wml",
+                        "BY_DESIGN", "classAbsent=1"
+                        + " attempt=" + attempt251);
+                return;
+            }
+            java.util.List<Method> targets251 =
+                    new java.util.ArrayList<>();
+            for (Method m251
+                    : compat251.getDeclaredMethods()) {
+                if ("addWebMessageListener".equals(
+                        m251.getName())) {
+                    targets251.add(m251);
+                }
+            }
+            if (targets251.isEmpty()) {
+                sWmlDone251.set(true);
+                HookAudit.recordPine("Patch251.Wml",
+                        "BY_DESIGN", "classPresent=1"
+                        + " methodAbsent=1");
+                return;
+            }
+            for (Method target251 : targets251) {
+            Pine.hook(target251, new MethodHook() {
+                @Override
+                public void beforeCall(
+                        Pine.CallFrame frame251) {
+                    try {
+                        Object[] a251 = frame251.args;
+                        String name251 = a251 != null
+                                && a251.length > 1
+                                && a251[1] instanceof String
+                                ? (String) a251[1] : "?";
+                        if (name251.length() > 64) {
+                            name251 = name251
+                                    .substring(0, 64);
+                        }
+                        int origins251 = -1;
+                        if (a251 != null && a251.length > 2
+                                && a251[2] instanceof
+                                        java.util.Collection) {
+                            origins251 = ((java.util
+                                    .Collection<?>) a251[2])
+                                    .size();
+                        }
+                        seq251("addWebMessageListener",
+                                "name=" + name251
+                                + " origins=" + origins251
+                                + " caller=" + caller251());
+                    } catch (Throwable ignored251) {
+                    }
+                }
+            });
+            }
+            sWmlDone251.set(true);
+            HookAudit.recordPine("Patch251.Wml",
+                    "BY_DESIGN", "hookInstalled=1"
+                    + " overloads=" + targets251.size()
+                    + " attempt=" + attempt251);
+        } catch (Throwable t251) {
+            try {
+                HookAudit.recordPine("Patch251.Wml",
+                        "ERROR", "err=" + t251.getClass()
+                                .getSimpleName());
+            } catch (Throwable ignored251) {
+            }
+        }
+    }
+
     private static String connDesc100(Object conn) {
         if (conn == null) {
             return "null";
@@ -1129,6 +1738,41 @@ public final class WebViewUserAgentHook {
                     @Override
                     public void beforeCall(Pine.CallFrame frame) {
                         Object self = frame.thisObject;
+                        try {
+                            String schemeNav251 = "na";
+                            int urlLen251 = -1;
+                            if (("loadUrl".equals(name)
+                                    || "postUrl".equals(name))
+                                    && frame.args != null
+                                    && frame.args.length > 0
+                                    && frame.args[0]
+                                            instanceof String) {
+                                String u251 = (String)
+                                        frame.args[0];
+                                urlLen251 = u251.length();
+                                schemeNav251 = scheme251(u251);
+                            } else if ("loadDataWithBaseURL"
+                                    .equals(name)
+                                    && frame.args != null
+                                    && frame.args.length > 3
+                                    && frame.args[3]
+                                            instanceof String) {
+                                String u251 = (String)
+                                        frame.args[3];
+                                urlLen251 = u251.length();
+                                schemeNav251 = scheme251(u251);
+                            } else if ("loadData"
+                                    .equals(name)) {
+                                schemeNav251 = "data";
+                            }
+                            seq251("nav:" + name, "view="
+                                    + webViewDesc(self)
+                                    + " scheme=" + schemeNav251
+                                    + " urlLen=" + urlLen251
+                                    + " caller="
+                                    + caller251());
+                        } catch (Throwable ignored251) {
+                        }
                         if (self instanceof WebView) {
                             WebView view = (WebView) self;
                             // Patch220Fix1: cookie/dom storage
@@ -1419,6 +2063,10 @@ public final class WebViewUserAgentHook {
                                 + " leakHost=" + (leak250 ? 1 : 0)
                                 + " fallbackProfileOnly="
                                 + (leak250 ? 1 : 0));
+                HookAudit.recordPine("Patch251.UaSuffix",
+                        "BY_DESIGN", where + " "
+                        + uaShape251(current, fake,
+                                lastFake));
                 HookAudit.recordPine("WebView.UaGuard", "PROFILE",
                         where + ": UA merged profile+app suffix"
                                 + " before load");

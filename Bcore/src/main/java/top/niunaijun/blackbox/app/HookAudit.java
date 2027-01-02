@@ -1372,7 +1372,12 @@ public class HookAudit {
                             || api.startsWith("Patch249.")
                             // Patch250: UA merge/mode lines
                             // must not dedup away.
-                            || api.startsWith("Patch250."))
+                            || api.startsWith("Patch250.")
+                            // Patch251: capped seq/eval/
+                            // globals lines; order and
+                            // stage changes must not
+                            // dedup away.
+                            || api.startsWith("Patch251."))
                     && value != null
                     && !value.equals(entry.lastValue)) {
                 changed = true;
