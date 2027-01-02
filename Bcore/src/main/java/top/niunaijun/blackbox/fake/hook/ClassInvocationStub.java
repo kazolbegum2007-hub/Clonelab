@@ -364,10 +364,19 @@ public abstract class ClassInvocationStub implements InvocationHandler, IInjectH
                 protected boolean onTransact(int code, Parcel data,
                         Parcel reply, int flags)
                         throws RemoteException {
+                    // Patch266: name the stub and interface
+                    // (anonymous getClass() had an empty name).
+                    String iface = descriptorRef == null
+                            || descriptorRef.length() == 0
+                            ? "unknown" : descriptorRef;
+                    String stubName = ClassInvocationStub.this
+                            .getClass().getSimpleName();
                     Patch132Marker.mark(
                             "Patch163BinderTransactBlocked", "FAKE",
-                            getClass().getSimpleName()
-                                    + " code=" + code);
+                            stubName + " code=" + code + " if=" + iface);
+                    Patch126Marker.mark(
+                            "Patch266.Binder." + iface + "." + code,
+                            "FAKE", "stub=" + stubName);
                     return false;
                 }
             };

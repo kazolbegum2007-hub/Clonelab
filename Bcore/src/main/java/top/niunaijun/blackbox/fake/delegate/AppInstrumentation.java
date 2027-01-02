@@ -235,6 +235,7 @@ public final class AppInstrumentation extends BaseInstrumentationDelegate implem
         checkActivity(activity);
         guardSignIn254(activity);
         probeApiActivity262(activity);
+        probeAddAccount266(activity, "in");
         super.callActivityOnCreate(activity, icicle, persistentState);
         Patch126Marker.mark("Patch209.Activity", "BY_DESIGN",
                 "create-done " + activity.getClass().getName());
@@ -247,6 +248,7 @@ public final class AppInstrumentation extends BaseInstrumentationDelegate implem
         checkActivity(activity);
         guardSignIn254(activity);
         probeApiActivity262(activity);
+        probeAddAccount266(activity, "in");
         super.callActivityOnCreate(activity, icicle);
         Patch126Marker.mark("Patch209.Activity", "BY_DESIGN",
                 "create-done " + activity.getClass().getName());
@@ -261,6 +263,97 @@ public final class AppInstrumentation extends BaseInstrumentationDelegate implem
                 "resume-done " + activity.getClass().getName());
     }
 
+    // Patch266: log-only. What the add-account screens were started
+    // with, and what they return when they finish. Never throws.
+    private static boolean isAddAccount266(Activity activity) {
+        return activity.getClass().getName()
+                .startsWith("com.google.android.gms.auth.uiflows.addaccount.");
+    }
+
+    private static void probeAddAccount266(Activity activity, String stage) {
+        try {
+            if (!isAddAccount266(activity)) {
+                return;
+            }
+            String name = activity.getClass().getSimpleName();
+            Intent intent;
+            String prefix = "Patch266." + name + "." + stage;
+            if ("in".equals(stage)) {
+                intent = activity.getIntent();
+            } else {
+                Field code = Activity.class.getDeclaredField("mResultCode");
+                code.setAccessible(true);
+                Field data = Activity.class.getDeclaredField("mResultData");
+                data.setAccessible(true);
+                Patch126Marker.mark(prefix + ".resultCode", "BY_DESIGN",
+                        "resultCode=" + code.get(activity));
+                intent = (Intent) data.get(activity);
+            }
+            if (intent == null) {
+                Patch126Marker.mark(prefix + ".intent", "BY_DESIGN", "null");
+                return;
+            }
+            Patch126Marker.mark(prefix + ".intent", "BY_DESIGN",
+                    "action=" + intent.getAction());
+            Bundle extras = intent.getExtras();
+            if (extras != null) {
+                extras.setClassLoader(activity.getClassLoader());
+                dumpExtras266(prefix, extras, 0);
+            }
+        } catch (Throwable e) {
+            Patch126Marker.mark("Patch266.ProbeFail." + stage, "ERROR",
+                    String.valueOf(e));
+        }
+    }
+
+    private static void dumpExtras266(String prefix, Bundle extras, int depth) {
+        int written = 0;
+        for (String key : extras.keySet()) {
+            if (++written > 30) {
+                return;
+            }
+            try {
+                Object value = extras.get(key);
+                if (value instanceof Bundle && depth < 2) {
+                    ((Bundle) value).setClassLoader(extras.getClassLoader());
+                    dumpExtras266(prefix + "." + key, (Bundle) value, depth + 1);
+                    continue;
+                }
+                Patch126Marker.mark(prefix + "." + key, "BY_DESIGN",
+                        describe266(key, value));
+            } catch (Throwable e) {
+                Patch126Marker.mark(prefix + "." + key, "BY_DESIGN",
+                        "unreadable " + e.getClass().getSimpleName());
+            }
+        }
+    }
+
+    // Numbers and booleans print. Text prints only for error-like
+    // keys; anything else (account, token, URL) is type+length.
+    private static String describe266(String key, Object value) {
+        if (value == null) {
+            return "null";
+        }
+        String lower = key.toLowerCase(java.util.Locale.US);
+        boolean secret = lower.contains("token") || lower.contains("password")
+                || lower.contains("cookie") || lower.contains("account")
+                || lower.contains("email");
+        if (!secret && (value instanceof Number || value instanceof Boolean)) {
+            return String.valueOf(value);
+        }
+        if (!secret && (value instanceof CharSequence || value instanceof Enum)) {
+            String text = String.valueOf(value);
+            boolean errorKey = lower.contains("error") || lower.contains("status")
+                    || lower.contains("reason") || lower.contains("code")
+                    || lower.contains("message");
+            if (errorKey && text.indexOf('@') < 0 && text.length() <= 100) {
+                return text;
+            }
+            return "text len=" + text.length();
+        }
+        return "type=" + value.getClass().getName();
+    }
+
     // Patch225: flush WebView cookies after the guest's
     // own onPause/onStop returns (its login writes for this
     // foreground session are done), before the process can
@@ -272,6 +365,9 @@ public final class AppInstrumentation extends BaseInstrumentationDelegate implem
     public void callActivityOnPause(Activity activity) {
         try {
             super.callActivityOnPause(activity);
+            if (activity.isFinishing()) {
+                probeAddAccount266(activity, "out");
+            }
         } finally {
             WebViewClientWrapper.flushCookies225("Pause");
         }

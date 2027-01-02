@@ -2,6 +2,8 @@ package top.niunaijun.blackbox.utils.compat;
 
 import android.content.Context;
 import android.content.ContextWrapper;
+import android.os.Parcel;
+import android.os.Parcelable;
 
 import black.android.app.BRContextImpl;
 import black.android.app.BRContextImplKitkat;
@@ -24,14 +26,38 @@ public class ContextCompat {
     public static final String TAG = "ContextCompat";
 
     public static void fixAttributionSourceState(Object obj, int uid) {
+        fixAttributionSourceState(obj, uid, BlackBoxCore.getHostPkg());
+    }
+
+    /** Patch266: package and uid are written as one matching pair. */
+    public static void fixAttributionSourceState(Object obj, int uid, String packageName) {
         Object mAttributionSourceState;
         if (obj != null && BRAttributionSource.get(obj)._check_mAttributionSourceState() != null) {
             mAttributionSourceState = BRAttributionSource.get(obj).mAttributionSourceState();
 
             AttributionSourceStateContext attributionSourceStateContext = BRAttributionSourceState.get(mAttributionSourceState);
-            attributionSourceStateContext._set_packageName(BlackBoxCore.getHostPkg());
+            attributionSourceStateContext._set_packageName(packageName);
             attributionSourceStateContext._set_uid(uid);
-            fixAttributionSourceState(BRAttributionSource.get(obj).getNext(), uid);
+            fixAttributionSourceState(BRAttributionSource.get(obj).getNext(), uid, packageName);
+        }
+    }
+
+    /**
+     * Patch266: private copy of an AttributionSource through a Parcel.
+     * The original is usually the Context's shared instance, so a
+     * clone identity must never be written into it: real system
+     * services would then see it.
+     */
+    public static Object copyAttributionSource(Object source) throws Exception {
+        Parcel parcel = Parcel.obtain();
+        try {
+            ((Parcelable) source).writeToParcel(parcel, 0);
+            parcel.setDataPosition(0);
+            Parcelable.Creator<?> creator = (Parcelable.Creator<?>)
+                    source.getClass().getField("CREATOR").get(null);
+            return creator.createFromParcel(parcel);
+        } finally {
+            parcel.recycle();
         }
     }
 

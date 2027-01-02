@@ -143,10 +143,15 @@ public class ContentProviderStub extends ClassInvocationStub implements BContent
         if (mediaResult != SHARED_PASS) {
             return mediaResult;
         }
-        fixProviderArgs(args);
+        boolean cloneIdentity = fixProviderArgs(args);
         try {
             Object result = method.invoke(mBase, args);
             traceProviderCall(method.getName(), args, true);
+            if (cloneIdentity) {
+                Patch126Marker.mark("Patch266.ProviderOk." + mAuthority,
+                        "BY_DESIGN", method.getName() + " pkg=" + mAppPkg
+                                + " uid=" + mCallerBUid);
+            }
             return result;
         } catch (Throwable e) {
             traceProviderCall(method.getName(), args, false);
@@ -159,6 +164,9 @@ public class ContentProviderStub extends ClassInvocationStub implements BContent
             Throwable cause = e.getCause() == null ? e : e.getCause();
             HookAudit.recordPine("ContentProviderStub." + method.getName(),
                     "ERROR", String.valueOf(cause));
+            Patch126Marker.mark("Patch266.ProviderFail." + mAuthority,
+                    "ERROR", method.getName() + " clone=" + cloneIdentity
+                            + " " + cause);
             return safeDefault(method);
         }
     }
@@ -1902,9 +1910,11 @@ public class ContentProviderStub extends ClassInvocationStub implements BContent
         return false;
     }
 
-    private void fixProviderArgs(Object[] args) {
+    /** @return true when a virtual-provider call got the clone's own package+uid. */
+    private boolean fixProviderArgs(Object[] args) {
+        boolean cloneIdentity = false;
         if (args == null || args.length == 0) {
-            return;
+            return cloneIdentity;
         }
         if (args[0] instanceof String) {
             args[0] = mAppPkg;
@@ -1942,14 +1952,38 @@ public class ContentProviderStub extends ClassInvocationStub implements BContent
             } else {
                 uid = BActivityThread.getBUid();
             }
-            for (Object arg : args) {
-                if (arg != null && arg.getClass().getName().equals(attributionSourceClassName)) {
-                    ContextCompat.fixAttributionSourceState(arg, uid);
+            // Patch266: on the virtual-provider path with the
+            // caller's virtual uid, the package must be the
+            // caller's clone package. Host package + virtual uid
+            // makes the provider's checkPackage throw "Package
+            // <host> does not belong to <uid>". Host uid keeps
+            // the host package, as before.
+            boolean virtualCaller = mCallerBUid > 0 && uid == mCallerBUid
+                    && uid != BlackBoxCore.getHostUid() && mAppPkg != null
+                    && !mAppPkg.equals(BlackBoxCore.getHostPkg());
+            for (int i = 0; i < args.length; i++) {
+                Object arg = args[i];
+                if (arg == null || !arg.getClass().getName().equals(attributionSourceClassName)) {
+                    continue;
                 }
+                if (virtualCaller) {
+                    try {
+                        Object copy = ContextCompat.copyAttributionSource(arg);
+                        ContextCompat.fixAttributionSourceState(copy, uid, mAppPkg);
+                        args[i] = copy;
+                        cloneIdentity = true;
+                        continue;
+                    } catch (Throwable e) {
+                        Patch126Marker.mark("Patch266.ProviderCopyFail." + mAuthority,
+                                "ERROR", String.valueOf(e));
+                    }
+                }
+                ContextCompat.fixAttributionSourceState(arg, uid);
             }
         } catch (Throwable ignored) {
             // Best effort only; see above.
         }
+        return cloneIdentity;
     }
 
     /**

@@ -31,6 +31,7 @@ import black.android.util.BRSingleton;
 import top.niunaijun.blackbox.BlackBoxCore;
 import top.niunaijun.blackbox.app.BActivityThread;
 import top.niunaijun.blackbox.app.VirtualUserSettings;
+import top.niunaijun.blackbox.core.GmsCore;
 import top.niunaijun.blackbox.core.env.AppSystemEnv;
 import top.niunaijun.blackbox.entity.AppConfig;
 import top.niunaijun.blackbox.entity.am.RunningAppProcessInfo;
@@ -349,6 +350,19 @@ public class IActivityManagerProxy extends ClassInvocationStub {
                     args[1] = BlackBoxCore.getHostPkg();
                 }
 
+                // Patch266: Google clone apps may acquire the CLONE's
+                // own gservices provider. The wrapping stub answers
+                // every GSF operation with profile/empty data, so
+                // neither real provider is ever queried.
+                if ("com.google.android.gsf.gservices".equals(auth)
+                        && GmsCore.isGoogleAppOrService(
+                                BActivityThread.getAppPackageName())) {
+                    Object served = acquireCloneGservices(who, method,
+                            args, authIndex, (String) auth);
+                    if (served != null) {
+                        return served;
+                    }
+                }
                 if (ContentProviderStub.isIdentityAuthority((String) auth)) {
                     // Patch136 audit fix: GAID/OAID/GSF provider
                     // never acquired, host pass-through included;
@@ -429,6 +443,65 @@ public class IActivityManagerProxy extends ClassInvocationStub {
                 return content;
             }
             return method.invoke(who, args);
+        }
+
+        /** Patch266: virtual gservices only; null keeps the old denial. */
+        private Object acquireCloneGservices(Object who, Method method,
+                Object[] args, int authIndex, String auth) {
+            Object originalAuth = args[authIndex];
+            Object originalUser = args[getUserIndex()];
+            String fail;
+            try {
+                ProviderInfo info = BlackBoxCore.getBPackageManager()
+                        .resolveContentProvider(auth, GET_META_DATA,
+                                BActivityThread.getUserId());
+                if (info == null) {
+                    fail = "not installed in clone";
+                } else if (AppSystemEnv.isHostPackage(info.packageName)) {
+                    fail = "host pass-through refused";
+                } else if (!providerAcquireAllowed(info, auth)) {
+                    fail = "permission";
+                } else if (BActivityThread.getAppPid() == -1) {
+                    fail = "no app pid";
+                } else {
+                    AppConfig appConfig = BlackBoxCore.getBActivityManager()
+                            .initProcess(info.packageName, info.processName,
+                                    BActivityThread.getUserId());
+                    IBinder binder = null;
+                    if (appConfig != null
+                            && appConfig.bpid != BActivityThread.getAppPid()) {
+                        binder = BlackBoxCore.getBActivityManager()
+                                .acquireContentProviderClient(info);
+                    }
+                    if (binder == null) {
+                        fail = "virtual binder null";
+                    } else {
+                        args[authIndex] = ProxyManifest.getProxyAuthorities(appConfig.bpid);
+                        args[getUserIndex()] = BlackBoxCore.getHostUserId();
+                        Object content = method.invoke(who, args);
+                        if (content == null) {
+                            fail = "proxy holder null";
+                        } else {
+                            Reflector.with(content).field("info").set(info);
+                            Reflector.with(content).field("provider")
+                                    .set(new ContentProviderStub().wrapper(
+                                            BRContentProviderNative.get().asInterface(binder),
+                                            BActivityThread.getAppPackageName(),
+                                            BActivityThread.getBUid(), auth));
+                            Patch126Marker.mark("Patch266.GservicesServed",
+                                    "BY_DESIGN", "clone provider, caller="
+                                            + BActivityThread.getAppPackageName());
+                            return content;
+                        }
+                    }
+                }
+            } catch (Throwable e) {
+                fail = String.valueOf(e);
+            }
+            args[authIndex] = originalAuth;
+            args[getUserIndex()] = originalUser;
+            Patch126Marker.mark("Patch266.GservicesFail", "EMPTY", fail);
+            return null;
         }
 
         private int getAuthIndex() {
