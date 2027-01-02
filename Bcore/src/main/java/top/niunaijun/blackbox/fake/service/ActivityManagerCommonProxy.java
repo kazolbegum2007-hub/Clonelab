@@ -1,5 +1,8 @@
 package top.niunaijun.blackbox.fake.service;
 
+import top.niunaijun.blackbox.utils.IntentSenderFlags;
+import top.niunaijun.blackbox.fake.hook.ProxyMethods;
+import top.niunaijun.blackbox.fake.hook.Patch126Marker;
 import android.content.ComponentName;
 import android.content.Intent;
 import android.content.pm.ResolveInfo;
@@ -225,14 +228,67 @@ public class ActivityManagerCommonProxy {
         }
     }
 
-    @ProxyMethod("startIntentSenderForResult")
-    public static class StartIntentSenderForResult extends MethodHook {
+    // Patch263: the old hook was named after the Activity method,
+    // which is no binder method, so the real one was blocked as
+    // unknown and GMS waited forever behind a dimmed screen. The
+    // intent is launched inside the container; it never reaches the
+    // real system, so a clone cannot open a host app this way.
+    @ProxyMethods({"startActivityIntentSender", "startIntentSender"})
+    public static class StartIntentSender extends MethodHook {
+        private static final int START_CANCELED = -96;
+
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            // Patch262: log-only.
-            top.niunaijun.blackbox.fake.hook.Patch126Marker.mark("Patch262.IntentSender",
-                    "BY_DESIGN", "for-result launch");
-            return method.invoke(who, args);
+            try {
+                return launch(who, args);
+            } catch (Throwable t) {
+                Patch126Marker.mark("Patch263.Resolve", "BY_DESIGN",
+                        "failed " + t.getClass().getSimpleName());
+                return START_CANCELED;
+            }
+        }
+
+        private int launch(Object who, Object[] args) {
+            // caller, sender, token, fillIn, type, resultTo, resultWho,
+            // requestCode, flagsMask, flagsValues, options
+            // IIntentSender is hidden from the SDK: use IInterface.
+            int s = 1;
+            Intent saved = args[s] instanceof android.os.IInterface
+                    ? BlackBoxCore.getBActivityManager().getIntentSenderTarget(
+                            ((android.os.IInterface) args[s]).asBinder())
+                    : null;
+            if (saved == null) {
+                Patch126Marker.mark("Patch263.Resolve", "BY_DESIGN", "no-target");
+                return START_CANCELED;
+            }
+            ClassLoader loader = BActivityThread.getAppClassLoader();
+            Intent intent = new Intent(saved);
+            intent.setExtrasClassLoader(loader);
+            Intent fillIn = (Intent) args[s + 2];
+            if (fillIn != null) {
+                fillIn.setExtrasClassLoader(loader);
+                intent.fillIn(fillIn, 0);
+            }
+            IBinder resultTo = (IBinder) args[s + 4];
+            int requestCode = (Integer) args[s + 6];
+            intent.setFlags(IntentSenderFlags.merge(intent.getFlags(), (Integer) args[s + 7],
+                    (Integer) args[s + 8], resultTo != null && requestCode >= 0));
+            String type = (String) args[s + 3];
+            ResolveInfo info = BlackBoxCore.getBPackageManager().resolveActivity(
+                    intent, GET_META_DATA, type, BActivityThread.getUserId());
+            if (info == null || info.activityInfo == null) {
+                Patch126Marker.mark("Patch263.Resolve", "BY_DESIGN",
+                        "unresolved act=" + intent.getAction());
+                return START_CANCELED;
+            }
+            intent.setComponent(new ComponentName(
+                    info.activityInfo.packageName, info.activityInfo.name));
+            Patch126Marker.mark("Patch263.Resolve", "BY_DESIGN",
+                    "launch " + info.activityInfo.name);
+            BlackBoxCore.getBActivityManager().startActivityAms(BActivityThread.getUserId(),
+                    intent, type, resultTo, (String) args[s + 5], requestCode, 0,
+                    (android.os.Bundle) args[s + 9]);
+            return 0;
         }
     }
 

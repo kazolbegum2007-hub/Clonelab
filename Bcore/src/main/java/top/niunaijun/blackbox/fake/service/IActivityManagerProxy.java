@@ -1003,6 +1003,8 @@ public class IActivityManagerProxy extends ClassInvocationStub {
             Intent[] intents = (Intent[]) args[getIntentsIndex(args)];
             MethodParameterUtils.replaceFirstAppPkg(args);
 
+            // Patch263: remember what the shadow hides.
+            Intent activityTarget = null;
             for (int i = 0; i < intents.length; i++) {
                 Intent intent = intents[i];
                 switch (type) {
@@ -1010,6 +1012,7 @@ public class IActivityManagerProxy extends ClassInvocationStub {
                         Intent shadow = new Intent();
                         shadow.setComponent(new ComponentName(BlackBoxCore.getHostPkg(), ProxyManifest.getProxyPendingActivity(BActivityThread.getAppPid())));
                         ProxyPendingRecord.saveStub(shadow, intent, BActivityThread.getUserId());
+                        activityTarget = intent;
                         intents[i] = shadow;
                         break;
                 }
@@ -1021,6 +1024,10 @@ public class IActivityManagerProxy extends ClassInvocationStub {
                     packagesForUid = new String[]{BlackBoxCore.getHostPkg()};
                 }
                 BlackBoxCore.getBActivityManager().getIntentSender(invoke.asBinder(), packagesForUid[0], BActivityThread.getCallingBUid());
+                if (activityTarget != null) {
+                    BlackBoxCore.getBActivityManager()
+                            .setIntentSenderTarget(invoke.asBinder(), activityTarget);
+                }
             }
             return invoke;
         }

@@ -8,6 +8,8 @@ import java.util.Objects;
 public class PendingIntentRecord {
     public int uid;
     public String packageName;
+    // Patch263: activity intent hidden behind the host shadow.
+    public android.content.Intent target;
 
     @Override
     public boolean equals(Object o) {

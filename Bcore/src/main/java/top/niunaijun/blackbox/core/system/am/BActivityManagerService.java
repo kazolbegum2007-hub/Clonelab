@@ -310,6 +310,30 @@ public class BActivityManagerService extends IBActivityManagerService.Stub imple
     }
 
     @Override
+    public void setIntentSenderTarget(IBinder target, Intent intent, int userId) {
+        userId = BProcessManagerService.get().effectiveCallerUserIdStrict(userId);
+        if (userId < 0) { return; }
+        UserSpace userSpace = getOrCreateSpaceLocked(userId);
+        synchronized (userSpace.mIntentSenderRecords) {
+            PendingIntentRecord record = userSpace.mIntentSenderRecords.get(target);
+            if (record != null) {
+                record.target = intent;
+            }
+        }
+    }
+
+    @Override
+    public Intent getIntentSenderTarget(IBinder target, int userId) {
+        userId = BProcessManagerService.get().effectiveCallerUserIdStrict(userId);
+        if (userId < 0) { return null; }
+        UserSpace userSpace = getOrCreateSpaceLocked(userId);
+        synchronized (userSpace.mIntentSenderRecords) {
+            PendingIntentRecord record = userSpace.mIntentSenderRecords.get(target);
+            return record == null ? null : record.target;
+        }
+    }
+
+    @Override
     public String getPackageForIntentSender(IBinder target, int userId) throws RemoteException {
         // Patch 163 step 1d: guest bound to own user.
         userId = BProcessManagerService.get().effectiveCallerUserIdStrict(userId);
