@@ -147,7 +147,7 @@ public final class AppInstrumentation extends BaseInstrumentationDelegate implem
             }
             intent.setExtrasClassLoader(activity.getClassLoader());
             boolean hasAction = intent.getAction() != null;
-            Log.e("Patch254", "Patch254.SignIn action=" + hasAction
+            Log.e("Patch254", "Patch254.SignIn action=" + intent.getAction()
                     + " config=" + intent.hasExtra("config")
                     + " caller=" + (activity.getCallingActivity() != null));
             if (!hasAction) {

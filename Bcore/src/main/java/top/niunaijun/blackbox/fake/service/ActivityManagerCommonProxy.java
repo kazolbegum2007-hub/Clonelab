@@ -79,6 +79,14 @@ public class ActivityManagerCommonProxy {
             // 不在容器内虚拟化，直接放行给真实系统，由系统拉起设备上真正安装的那个应用。
             // 典型场景：游戏内通过第三方客户端登录——容器里的客户端副本可能因自身
             // 多进程/插件架构而跑不起来。
+            // Patch255: Google sign-in intents.
+            boolean gmsAuth = intent.getAction() != null
+                    && intent.getAction().startsWith("com.google.android.gms.auth.");
+            if (gmsAuth) {
+                android.util.Log.e("Patch255", "Patch255.SignIn launch action="
+                        + intent.getAction() + " virtual=" + (resolveInfo != null));
+            }
+
             if (isHostPassThrough(intent, resolveInfo)) {
                 Slog.d(TAG, "HostPassThrough: " + intent);
                 // 注：这里试过把 callingPackage 换成 guest 包名，让宿主客户端按 callingPackage
@@ -102,6 +110,12 @@ public class ActivityManagerCommonProxy {
                         BActivityThread.getUserId());
                 if (resolveInfo == null) {
                     intent.setPackage(origPackage);
+                    if (gmsAuth) {
+                        // Patch255: fail closed. Never hand a clone's
+                        // sign-in to the host's real Play services.
+                        android.util.Log.e("Patch255", "Patch255.SignIn host-blocked");
+                        return -91; // ActivityManager.START_INTENT_NOT_RESOLVED
+                    }
                     return method.invoke(who, args);
                 }
             }

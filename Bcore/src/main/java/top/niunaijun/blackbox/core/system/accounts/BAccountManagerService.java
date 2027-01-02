@@ -121,7 +121,11 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
 
     @Override
     public void onPackageInstalled(String packageName, int userId) {
-        loadAuthenticatorCache(packageName);
+        // Patch255: loadAuthenticatorCache() clears the whole cache,
+        // so a one-package reload dropped every other authenticator.
+        loadAuthenticatorCache(null);
+        android.util.Log.e("Patch255", "Patch255.AuthCache after=" + packageName
+                + " google=" + (authenticatorFor(userId, "com.google") != null));
     }
 
     // Patch 28: accounts are stored per virtual user
