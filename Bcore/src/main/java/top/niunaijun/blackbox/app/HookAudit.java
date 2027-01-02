@@ -1363,7 +1363,13 @@ public class HookAudit {
                             // (<=3 runs/process, JS cap 120);
                             // value-change must not dedup
                             // stage=finish vs stage=late10.
-                            || api.startsWith("Patch248."))
+                            || api.startsWith("Patch248.")
+                            // Patch249: capped probe/JS lines
+                            // (probe <=6, hydration <=12,
+                            // JS emit <=80/page, console cap
+                            // 160); stage/value changes must
+                            // not dedup away.
+                            || api.startsWith("Patch249."))
                     && value != null
                     && !value.equals(entry.lastValue)) {
                 changed = true;

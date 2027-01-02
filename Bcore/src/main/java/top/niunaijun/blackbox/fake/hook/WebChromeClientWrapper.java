@@ -72,6 +72,8 @@ public class WebChromeClientWrapper extends WebChromeClient {
             new AtomicInteger();
     private static final AtomicInteger s248 =
             new AtomicInteger();
+    private static final AtomicInteger s249 =
+            new AtomicInteger();
 
     public WebChromeClientWrapper(WebChromeClient original) {
         mOriginal = original != null ? original
@@ -165,6 +167,18 @@ public class WebChromeClientWrapper extends WebChromeClient {
                         low244.contains("patch248win")
                                 ? "Patch248.Window"
                                 : "Patch248.Bridge",
+                        "BY_DESIGN", redact247(message243));
+            }
+            // Patch249: console-hook + flutter callHandler
+            // markers, own cap, length/name-only by
+            // design; redact247 still strips hex/long runs.
+            if ((low244.contains("patch249console")
+                    || low244.contains("patch249flutter"))
+                    && s249.incrementAndGet() <= 160) {
+                HookAudit.recordPine(
+                        low244.contains("patch249flutter")
+                                ? "Patch249.Flutter"
+                                : "Patch249.Console",
                         "BY_DESIGN", redact247(message243));
             }
             if (low244.contains("patch245apistatus")

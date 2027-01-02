@@ -652,13 +652,48 @@ public class WebViewClientWrapper extends WebViewClient {
             HookAudit.recordPine(marker248, "BY_DESIGN",
                     sb248.toString());
             if (withKeys248) {
-                for (int i248 = 0; i248 < kids248.length
-                        && i248 < 16; i248++) {
+                // Patch249: priority prefs first and never
+                // capped away. Log __30: the old first-16
+                // cap ate deviceId.sp.xml and
+                // com.matchu.machat_preferences.xml keys.
+                java.util.List<File> xml249 =
+                        new java.util.ArrayList<>();
+                for (int i248 = 0; i248 < kids248.length;
+                     i248++) {
                     File k248 = kids248[i248];
                     if (k248.isFile() && k248.getName()
                             .endsWith(".xml")) {
-                        prefsKeys248(k248);
+                        xml249.add(k248);
                     }
+                }
+                java.util.Collections.sort(xml249,
+                        new java.util.Comparator<File>() {
+                            @Override
+                            public int compare(File a249,
+                                               File b249) {
+                                int ra249 = prefsRank249(
+                                        a249.getName());
+                                int rb249 = prefsRank249(
+                                        b249.getName());
+                                if (ra249 != rb249) {
+                                    return ra249 - rb249;
+                                }
+                                return a249.getName()
+                                        .compareTo(
+                                                b249.getName());
+                            }
+                        });
+                int shown249 = 0;
+                for (int i248 = 0; i248 < xml249.size();
+                     i248++) {
+                    File k248 = xml249.get(i248);
+                    boolean prio249 = prefsRank249(
+                            k248.getName()) <= 1;
+                    if (!prio249 && shown249 >= 16) {
+                        continue;
+                    }
+                    prefsKeys248(k248, label248);
+                    shown249++;
                 }
             }
         } catch (Throwable t248) {
@@ -681,9 +716,47 @@ public class WebViewClientWrapper extends WebViewClient {
                 || low248.contains("flutter");
     }
 
+    // Patch249: deviceId.sp.xml first, then
+    // com.matchu.machat_preferences.xml, then other
+    // *.sp.xml / *preferences*, then the rest.
+    private static int prefsRank249(String name249) {
+        if (name249 == null) return 4;
+        if (name249.equals("deviceId.sp.xml")) return 0;
+        if (name249.equals(
+                "com.matchu.machat_preferences.xml")) {
+            return 1;
+        }
+        String low249 = name249.toLowerCase(
+                java.util.Locale.ROOT);
+        if (low249.endsWith(".sp.xml")) return 2;
+        if (low249.contains("preferences")) return 3;
+        return 4;
+    }
+
+    // Patch249: auth-like key names sort first so the
+    // shown-keys cap can never eat token/device keys.
+    private static boolean authLike249(String key249) {
+        if (key249 == null) return false;
+        String low249 = key249.toLowerCase(
+                java.util.Locale.ROOT);
+        return low249.contains("token")
+                || low249.contains("device")
+                || low249.contains("channel")
+                || low249.contains("version")
+                || low249.contains("user")
+                || low249.contains("login")
+                || low249.contains("auth")
+                || low249.contains("session")
+                || low249.contains("uid")
+                || low249.contains("account");
+    }
+
     // Virtual XML prefs only: key names + value-length
     // bucket. Encrypted prefs: key count only.
-    private static void prefsKeys248(File f248) {
+    // Patch249: label (stage) prefix, auth keys first,
+    // scan cap 500, shown cap 60, total reported.
+    private static void prefsKeys248(File f248,
+                                     String label248) {
         try {
             String name248 = f248.getName();
             String low248 = name248.toLowerCase(
@@ -698,11 +771,13 @@ public class WebViewClientWrapper extends WebViewClient {
                                     + "[^>]*(?:/>|>([^<]*)</\\1>)")
                             .matcher(xml248);
             StringBuilder sb248 = new StringBuilder();
-            sb248.append("file=").append(cleanName248(name248));
+            sb248.append(label248).append(" p249prio=1")
+                    .append(" file=")
+                    .append(cleanName248(name248));
             int count248 = 0;
-            java.util.List<String> entries248 =
+            java.util.List<String[]> pairs249 =
                     new java.util.ArrayList<>();
-            while (m248.find() && count248 < 60) {
+            while (m248.find() && count248 < 500) {
                 count248++;
                 String key248 = m248.group(2);
                 if (key248 != null && key248.startsWith(
@@ -710,10 +785,12 @@ public class WebViewClientWrapper extends WebViewClient {
                     enc248 = true;
                 }
                 String val248 = m248.group(3);
-                entries248.add(cleanName248(key248) + ":"
+                pairs249.add(new String[]{key248 == null
+                        ? "" : key248,
+                        cleanName248(key248) + ":"
                         + m248.group(1) + ":"
                         + bucket248(val248 == null ? -1
-                                : val248.length()));
+                                : val248.length())});
             }
             if (enc248) {
                 HookAudit.recordPine("Patch248.PrefsKeys",
@@ -722,7 +799,31 @@ public class WebViewClientWrapper extends WebViewClient {
                                 + count248);
                 return;
             }
-            sb248.append(" encrypted=0 keys=[");
+            java.util.Collections.sort(pairs249,
+                    new java.util.Comparator<String[]>() {
+                        @Override
+                        public int compare(String[] a249,
+                                           String[] b249) {
+                            boolean aa249 = authLike249(
+                                    a249[0]);
+                            boolean bb249 = authLike249(
+                                    b249[0]);
+                            if (aa249 != bb249) {
+                                return aa249 ? -1 : 1;
+                            }
+                            return a249[0].compareTo(b249[0]);
+                        }
+                    });
+            java.util.List<String> entries248 =
+                    new java.util.ArrayList<>();
+            for (int i248 = 0; i248 < pairs249.size()
+                    && i248 < 60; i248++) {
+                entries248.add(pairs249.get(i248)[1]);
+            }
+            sb248.append(" encrypted=0 total=")
+                    .append(count248).append(" shown=")
+                    .append(entries248.size())
+                    .append(" keys=[");
             for (int i248 = 0; i248 < entries248.size();
                  i248++) {
                 String e248 = entries248.get(i248);
@@ -746,6 +847,384 @@ public class WebViewClientWrapper extends WebViewClient {
                     "BY_DESIGN", sb248.toString());
         } catch (Throwable t248) {
             initErr248("prefsKeys", t248);
+        }
+    }
+
+    // --------------------------------------------------
+    // Patch249: GetStorage .gs parse + store hydration.
+    // Log-only, fail-open, background thread (probe body
+    // / hydration thread). Key names + length bucket /
+    // type / bool / exception class ONLY. Values and
+    // hashes are never logged. org.json is in the
+    // Android SDK since API 1 (compileSdk 28, minSdk 21
+    // safe; already used in BActivityThread).
+    // --------------------------------------------------
+
+    private static final java.util.concurrent
+            .ConcurrentHashMap<String, String>
+            sHydra249 = new java.util.concurrent
+                    .ConcurrentHashMap<>();
+    private static final java.util.concurrent.atomic
+            .AtomicInteger sHydraRuns249 =
+            new java.util.concurrent.atomic.AtomicInteger();
+
+    private static void initErr249(String section249,
+                                   Throwable t249) {
+        try {
+            HookAudit.recordPine("Patch249.InitErr",
+                    "BY_DESIGN", "section=" + section249
+                            + " ex=" + (t249 == null ? "?"
+                            : t249.getClass()
+                                    .getSimpleName()));
+        } catch (Throwable ignored249) {
+        }
+    }
+
+    // Value shape only: type + length bucket, nested
+    // object key names one level (two for a JSON string
+    // value, e.g. a stored user object). Never a value.
+    private static String gsDesc249(Object v249,
+                                    int depth249) {
+        try {
+            if (v249 == null
+                    || v249 == org.json.JSONObject.NULL) {
+                return "null";
+            }
+            if (v249 instanceof String) {
+                String s249 = (String) v249;
+                String out249 = "str:"
+                        + bucket248(s249.length());
+                String t249 = s249.trim();
+                if (depth249 < 2 && t249.startsWith("{")) {
+                    try {
+                        out249 += " json{"
+                                + gsObj249(
+                                        new org.json
+                                                .JSONObject(
+                                                        t249),
+                                        depth249 + 1)
+                                + "}";
+                    } catch (Throwable ignored249) {
+                        out249 += " json:err";
+                    }
+                }
+                return out249;
+            }
+            if (v249 instanceof org.json.JSONObject) {
+                if (depth249 >= 2) return "obj";
+                return "obj{" + gsObj249(
+                        (org.json.JSONObject) v249,
+                        depth249 + 1) + "}";
+            }
+            if (v249 instanceof org.json.JSONArray) {
+                return "arr:" + ((org.json.JSONArray)
+                        v249).length();
+            }
+            if (v249 instanceof Boolean) return "bool";
+            if (v249 instanceof Number) return "num";
+            return cleanName248(v249.getClass()
+                    .getSimpleName());
+        } catch (Throwable t249) {
+            return "err:" + t249.getClass()
+                    .getSimpleName();
+        }
+    }
+
+    private static String gsObj249(
+            org.json.JSONObject obj249, int depth249) {
+        java.util.List<String> keys249 =
+                new java.util.ArrayList<>();
+        java.util.Iterator<String> it249 = obj249.keys();
+        while (it249.hasNext() && keys249.size() < 500) {
+            keys249.add(it249.next());
+        }
+        java.util.Collections.sort(keys249,
+                new java.util.Comparator<String>() {
+                    @Override
+                    public int compare(String a249,
+                                       String b249) {
+                        boolean aa249 = authLike249(a249);
+                        boolean bb249 = authLike249(b249);
+                        if (aa249 != bb249) {
+                            return aa249 ? -1 : 1;
+                        }
+                        return a249.compareTo(b249);
+                    }
+                });
+        StringBuilder sb249 = new StringBuilder();
+        int cap249 = depth249 == 0 ? 60 : 12;
+        for (int i249 = 0; i249 < keys249.size()
+                && i249 < cap249; i249++) {
+            if (i249 > 0) sb249.append(',');
+            String k249 = keys249.get(i249);
+            Object v249 = null;
+            try {
+                v249 = obj249.opt(k249);
+            } catch (Throwable ignored249) {
+            }
+            sb249.append(cleanName248(k249)).append('(')
+                    .append(gsDesc249(v249, depth249))
+                    .append(')');
+        }
+        if (keys249.size() > cap249) {
+            sb249.append(",+")
+                    .append(keys249.size() - cap249)
+                    .append("more");
+        }
+        return sb249.toString();
+    }
+
+    // One .gs file: GetStorage container, normally a
+    // plain JSON map. Parse failure reports exception
+    // class + first-char category only (brace/bracket/
+    // quote/other/empty), never content.
+    private static void gsKeys249(String stage249,
+                                  File f249) {
+        try {
+            long size249 = f249.length();
+            String text249 = readSmall248(f249, 524288);
+            boolean trunc249 = size249 > 524288;
+            String t249 = text249 == null ? ""
+                    : text249.trim();
+            String first249 = t249.isEmpty() ? "empty"
+                    : t249.startsWith("{") ? "brace"
+                    : t249.startsWith("[") ? "bracket"
+                    : t249.startsWith("\"") ? "quote"
+                    : "other";
+            String head249 = "stage=" + stage249
+                    + " file=" + cleanName248(f249.getName())
+                    + " size=" + size249
+                    + " trunc=" + (trunc249 ? 1 : 0)
+                    + " first=" + first249;
+            org.json.JSONObject obj249 = null;
+            try {
+                obj249 = new org.json.JSONObject(t249);
+            } catch (Throwable e249) {
+                String top249 = "parseErr=" + e249
+                        .getClass().getSimpleName();
+                try {
+                    org.json.JSONArray arr249 =
+                            new org.json.JSONArray(t249);
+                    top249 = "topArr=" + arr249.length();
+                } catch (Throwable ignored249) {
+                }
+                HookAudit.recordPine("Patch249.GsKeys",
+                        "BY_DESIGN", head249 + " " + top249);
+                return;
+            }
+            String body249 = gsObj249(obj249, 0);
+            String prefix249 = head249 + " keys=[";
+            while (true) {
+                if (prefix249.length() + body249.length()
+                        + 1 <= 380) {
+                    HookAudit.recordPine("Patch249.GsKeys",
+                            "BY_DESIGN", prefix249 + body249
+                                    + "]");
+                    break;
+                }
+                int cut249 = body249.lastIndexOf(',',
+                        380 - prefix249.length() - 1);
+                if (cut249 <= 0) {
+                    HookAudit.recordPine("Patch249.GsKeys",
+                            "BY_DESIGN", prefix249
+                                    + cap248(body249, 300)
+                                    + "]");
+                    break;
+                }
+                HookAudit.recordPine("Patch249.GsKeys",
+                        "BY_DESIGN", prefix249
+                                + body249.substring(0,
+                                        cut249) + "]");
+                body249 = body249.substring(cut249 + 1);
+                prefix249 = head249 + " cont keys=[";
+            }
+        } catch (Throwable t249) {
+            initErr249("gsKeys", t249);
+        }
+    }
+
+    // Virtual tree only (host store stays name+size
+    // only, isolation preserved). base.gs first, then
+    // other .gs in app_flutter/ and files/, cap 8.
+    private static void scanGs249(String stage249,
+                                  File vData249) {
+        try {
+            if (vData249 == null) {
+                HookAudit.recordPine("Patch249.GsKeys",
+                        "BY_DESIGN", "stage=" + stage249
+                                + " vData=null");
+                return;
+            }
+            java.util.List<File> gs249 =
+                    new java.util.ArrayList<>();
+            String[] dirs249 = new String[]{
+                    "app_flutter", "files"};
+            StringBuilder dirInfo249 = new StringBuilder();
+            for (int d249 = 0; d249 < dirs249.length;
+                 d249++) {
+                File dir249 = new File(vData249,
+                        dirs249[d249]);
+                File[] kids249 = dir249.isDirectory()
+                        ? dir249.listFiles() : null;
+                if (dirInfo249.length() > 0) {
+                    dirInfo249.append(' ');
+                }
+                dirInfo249.append(dirs249[d249])
+                        .append('=')
+                        .append(kids249 == null ? "absent"
+                                : String.valueOf(
+                                        kids249.length));
+                if (kids249 == null) continue;
+                for (int i249 = 0; i249 < kids249.length;
+                     i249++) {
+                    File k249 = kids249[i249];
+                    if (k249.isFile() && k249.getName()
+                            .toLowerCase(
+                                    java.util.Locale.ROOT)
+                            .endsWith(".gs")) {
+                        gs249.add(k249);
+                    }
+                }
+            }
+            if (gs249.isEmpty()) {
+                HookAudit.recordPine("Patch249.GsKeys",
+                        "BY_DESIGN", "stage=" + stage249
+                                + " none=1 " + dirInfo249);
+                return;
+            }
+            java.util.Collections.sort(gs249,
+                    new java.util.Comparator<File>() {
+                        @Override
+                        public int compare(File a249,
+                                           File b249) {
+                            boolean ab249 = a249.getName()
+                                    .equals("base.gs");
+                            boolean bb249 = b249.getName()
+                                    .equals("base.gs");
+                            if (ab249 != bb249) {
+                                return ab249 ? -1 : 1;
+                            }
+                            return a249.getName().compareTo(
+                                    b249.getName());
+                        }
+                    });
+            for (int i249 = 0; i249 < gs249.size()
+                    && i249 < 8; i249++) {
+                gsKeys249(stage249, gs249.get(i249));
+            }
+        } catch (Throwable t249) {
+            initErr249("scanGs", t249);
+        }
+    }
+
+    // Hydration: size + mtime age of the three store
+    // files per stage, chg=1 when size/mtime moved
+    // since the previous stage in this process.
+    private static String hydraOne249(String label249,
+                                      File f249,
+                                      long now249) {
+        try {
+            if (f249 == null || !f249.isFile()) {
+                String prev249 = sHydra249.put(label249,
+                        "absent");
+                return label249 + "[exists=0 chg="
+                        + (prev249 == null ? "first"
+                                : "absent".equals(prev249)
+                                        ? "0" : "1")
+                        + "]";
+            }
+            long size249 = f249.length();
+            long mtime249 = f249.lastModified();
+            long age249 = mtime249 > 0
+                    ? (now249 - mtime249) / 1000L : -1L;
+            String snap249 = size249 + ":" + mtime249;
+            String prev249 = sHydra249.put(label249,
+                    snap249);
+            return label249 + "[exists=1 size=" + size249
+                    + " ageSec=" + age249 + " chg="
+                    + (prev249 == null ? "first"
+                            : snap249.equals(prev249)
+                                    ? "0" : "1")
+                    + "]";
+        } catch (Throwable t249) {
+            return label249 + "[err=" + t249.getClass()
+                    .getSimpleName() + "]";
+        }
+    }
+
+    private static void hydration249(String stage249,
+                                     File vData249) {
+        try {
+            if (vData249 == null) {
+                HookAudit.recordPine("Patch249.Hydration",
+                        "BY_DESIGN", "stage=" + stage249
+                                + " vData=null");
+                return;
+            }
+            long now249 = System.currentTimeMillis();
+            HookAudit.recordPine("Patch249.Hydration",
+                    "BY_DESIGN", "stage=" + stage249 + " "
+                            + hydraOne249("base.gs",
+                                    new File(vData249,
+                                            "app_flutter"
+                                                    + "/base.gs"),
+                                    now249)
+                            + " " + hydraOne249(
+                                    "machat_preferences",
+                                    new File(vData249,
+                                            "shared_prefs/com"
+                                                    + ".matchu"
+                                                    + ".machat"
+                                                    + "_preferences"
+                                                    + ".xml"),
+                                    now249)
+                            + " " + hydraOne249(
+                                    "deviceId.sp",
+                                    new File(vData249,
+                                            "shared_prefs"
+                                                    + "/deviceId"
+                                                    + ".sp.xml"),
+                                    now249));
+        } catch (Throwable t249) {
+            initErr249("hydration", t249);
+        }
+    }
+
+    // Lightweight hydration-only stages (+2s/+10s/+25s
+    // after page finish), capped 12/process, own
+    // background thread, independent of probe budget.
+    private static void hydrationOnly249(
+            final String stage249) {
+        try {
+            if (sHydraRuns249.incrementAndGet() > 12) {
+                return;
+            }
+            Thread th249 = new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        String guest249 = top.niunaijun
+                                .blackbox.app.BActivityThread
+                                .getAppPackageName();
+                        int user249 = top.niunaijun.blackbox
+                                .app.BActivityThread
+                                .getUserId();
+                        File vData249 = guest249 == null
+                                ? null : top.niunaijun
+                                        .blackbox.core.env
+                                        .BEnvironment
+                                        .getDataDir(guest249,
+                                                user249);
+                        hydration249(stage249, vData249);
+                    } catch (Throwable t249) {
+                        initErr249("hydraOnly", t249);
+                    }
+                }
+            }, "cl249-hydra");
+            th249.setDaemon(true);
+            th249.start();
+        } catch (Throwable t249) {
+            initErr249("hydraStart", t249);
         }
     }
 
@@ -987,6 +1466,10 @@ public class WebViewClientWrapper extends WebViewClient {
                         "BY_DESIGN", "stage=" + stage248
                                 + " vData=null");
             }
+            // Patch249: .gs contents (key names only)
+            // + hydration snapshot, virtual tree only.
+            scanGs249(stage248, vData248);
+            hydration249(stage248, vData248);
             if (hostData248 != null) {
                 for (int i248 = 0; i248 < subs248.length;
                      i248++) {
@@ -1260,6 +1743,10 @@ public class WebViewClientWrapper extends WebViewClient {
                     "BY_DESIGN", "stage=" + stage248
                             + " probe-done store pm ids"
                             + " keystore armed");
+            HookAudit.recordPine("Patch249.Build",
+                    "BY_DESIGN", "stage=" + stage248
+                            + " probe-done prefs-prio"
+                            + " gs-keys hydration armed");
         } catch (Throwable ignored248) {
         }
     }
@@ -1332,6 +1819,83 @@ public class WebViewClientWrapper extends WebViewClient {
                     + "return 'armed248';}catch(e){return 'err248';}})()",
                     null);
         } catch (Throwable ignored248) {
+        }
+    }
+
+    // Patch249 JS: (a) console hook catching
+    // getAppUser-related objects the page itself logs
+    // (bridge lives in a closure, not on window, log
+    // __30) -- field lengths only, original console
+    // call forwarded unchanged; (b) direct read-only
+    // window.flutter_inappwebview.callHandler(
+    // 'getAppUser') at t0/+2s/+5s/+10s, on
+    // flutterInAppWebViewPlatformReady and on reinject.
+    // Secret values are never logged: key names +
+    // string lengths only.
+    private static void inject249(WebView view249) {
+        try {
+            if (view249 == null) return;
+            view249.evaluateJavascript(
+                    "(function(){try{"
+                    + "if(window.__cl249&&window.__cl249scan){window.__cl249scan('reinject');return 'rearmed249';}"
+                    + "window.__cl249=1;var t0=Date.now();var capN=0;var seen={};var emitting=false;var hooked=0;"
+                    + "function now(){return Date.now()-t0;}"
+                    + "function clean(s){try{return String(s).replace(/[^\\x20-\\x7e]/g,'?').replace(/[0-9a-fA-F]{16,}/g,'<hex>').substring(0,48);}catch(e){return '?';}}"
+                    + "function desc(o,d){try{"
+                    + " if(o===null)return 'null';var t=typeof o;"
+                    + " if(t==='string'){try{var j=JSON.parse(o);return 'str:'+o.length+' json{'+desc(j,0)+'}';}catch(e){return 'str:'+o.length+' json:err';}}"
+                    + " if(t!=='object')return t;"
+                    + " if(Array.isArray(o))return 'arr:'+o.length;"
+                    + " var ks=Object.keys(o).slice(0,20),out=[];"
+                    + " for(var i=0;i<ks.length;i++){var k=ks[i],v;"
+                    + "  try{v=o[k];}catch(e){out.push(clean(k)+'(err)');continue;}"
+                    + "  if(typeof v==='string')out.push(clean(k)+'(str:'+v.length+')');"
+                    + "  else if(Array.isArray(v))out.push(clean(k)+'(arr:'+v.length+')');"
+                    + "  else if(v&&typeof v==='object'&&d<1)out.push(clean(k)+'{'+desc(v,d+1)+'}');"
+                    + "  else out.push(clean(k)+'('+typeof v+')');}"
+                    + " return out.join(',');"
+                    + "}catch(e){return 'err';}}"
+                    + "var origLog=console.log;"
+                    + "function emit(line){if(emitting||capN>=80)return;capN++;emitting=true;try{origLog.call(console,line);}catch(e){}emitting=false;}"
+                    + "function inspect(args,level){try{"
+                    + " if(emitting)return;var hit=false,parts=[];"
+                    + " for(var i=0;i<args.length&&i<6;i++){var a=args[i];"
+                    + "  if(typeof a==='string'){if(/^Patch24[0-9]/.test(a))return;"
+                    + "   if(/getAppUser|appUser/i.test(a)){hit=true;parts.push('str:'+a.length);}}"
+                    + "  else if(a&&typeof a==='object'){var d=desc(a,0);"
+                    + "   if(/token|deviceId|channel|appVersion|userId/i.test(d)){hit=true;parts.push(d);}}}"
+                    + " if(!hit)return;"
+                    + " var sig=level+'|'+parts.join('|');if(seen[sig])return;seen[sig]=1;"
+                    + " emit('Patch249Console '+level+' t='+now()+' '+parts.join(' '));"
+                    + "}catch(e){}}"
+                    + "var levels=['log','info','warn','error','debug'];"
+                    + "for(var li=0;li<levels.length;li++){(function(lv){try{"
+                    + " var orig=console[lv];if(typeof orig!=='function')return;"
+                    + " console[lv]=function(){try{inspect(arguments,lv);}catch(e){}return orig.apply(console,arguments);};"
+                    + " if(console[lv]!==orig)hooked++;"
+                    + "}catch(e){}})(levels[li]);}"
+                    + "var calls=0;"
+                    + "function flutterCall(tag){try{"
+                    + " var f=window.flutter_inappwebview;"
+                    + " if(!f||typeof f.callHandler!=='function'){emit('Patch249Flutter '+tag+' t='+now()+' absent=1');return;}"
+                    + " if(calls>=12)return;calls++;"
+                    + " var settled=false;var r=f.callHandler('getAppUser');"
+                    + " if(r&&typeof r.then==='function'){"
+                    + "  r.then(function(v){settled=true;emit('Patch249Flutter '+tag+' t='+now()+' '+desc(v,0));},"
+                    + "   function(e){settled=true;emit('Patch249Flutter '+tag+' t='+now()+' rejected='+(e&&e.name?clean(e.name):'err'));});"
+                    + "  try{setTimeout(function(){if(!settled)emit('Patch249Flutter '+tag+' t='+now()+' pending3s=1');},3000);}catch(e){}"
+                    + " }else{emit('Patch249Flutter '+tag+' t='+now()+' sync '+desc(r,0));}"
+                    + "}catch(e){emit('Patch249Flutter '+tag+' t='+now()+' err='+(e&&e.name?clean(e.name):'err'));}}"
+                    + "window.__cl249scan=flutterCall;"
+                    + "try{window.addEventListener('flutterInAppWebViewPlatformReady',function(){flutterCall('ready');});}catch(e){}"
+                    + "emit('Patch249Console armed t=0 hooked='+hooked);"
+                    + "flutterCall('t0');"
+                    + "try{setTimeout(function(){flutterCall('plus2s');},2000);}catch(e){}"
+                    + "try{setTimeout(function(){flutterCall('plus5s');},5000);}catch(e){}"
+                    + "try{setTimeout(function(){flutterCall('plus10s');},10000);}catch(e){}"
+                    + "return 'armed249';}catch(e){return 'err249';}})()",
+                    null);
+        } catch (Throwable ignored249) {
         }
     }
 
@@ -2006,6 +2570,7 @@ public class WebViewClientWrapper extends WebViewClient {
         injectApiStatus245(view);
         inject247(view);
         inject248(view);
+        inject249(view);
     }
 
     @Override
@@ -2015,17 +2580,41 @@ public class WebViewClientWrapper extends WebViewClient {
         injectApiStatus245(view);
         inject247(view);
         inject248(view);
+        inject249(view);
         native247(view);
         probe248(view, "finish");
         try {
             final WebView view248f = view;
-            new android.os.Handler(android.os.Looper.getMainLooper())
-                    .postDelayed(new Runnable() {
-                        @Override
-                        public void run() {
-                            probe248(view248f, "late10");
-                        }
-                    }, 10000);
+            android.os.Handler handler249 =
+                    new android.os.Handler(
+                            android.os.Looper
+                                    .getMainLooper());
+            handler249.postDelayed(new Runnable() {
+                @Override
+                public void run() {
+                    probe248(view248f, "late10");
+                }
+            }, 10000);
+            // Patch249 hydration stages: store file
+            // size/mtime movement after page finish.
+            handler249.postDelayed(new Runnable() {
+                @Override
+                public void run() {
+                    hydrationOnly249("plus2s");
+                }
+            }, 2000);
+            handler249.postDelayed(new Runnable() {
+                @Override
+                public void run() {
+                    hydrationOnly249("plus10s");
+                }
+            }, 10000);
+            handler249.postDelayed(new Runnable() {
+                @Override
+                public void run() {
+                    hydrationOnly249("plus25s");
+                }
+            }, 25000);
         } catch (Throwable ignored248) {
         }
         tokenAge245("pageFinished");
@@ -2210,6 +2799,12 @@ public class WebViewClientWrapper extends WebViewClient {
                             "stage=summary20 late-rescan"
                                     + " store-inventory pm ids"
                                     + " keystore armed");
+                    HookAudit.recordPine(
+                            "Patch249.Build", "BY_DESIGN",
+                            "stage=summary20 prefs-prio"
+                                    + " gs-keys console-hook"
+                                    + " flutter-call hydration"
+                                    + " armed");
                 } catch (Throwable ignored244) {
                 }
             }, 20000);
