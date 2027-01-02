@@ -78,6 +78,7 @@ public final class Patch126IdentityHook {
         installEsim();
         installCarrierConfig();
         installTelephonyStrings();
+        installPendingIntentCreator();
         installServiceManagerGuard();
     }
 
@@ -1788,6 +1789,38 @@ public final class Patch126IdentityHook {
     // untouched; only the summary string stops carrying raw
     // cell and signal detail.
     // ------------------------------------------------------------------
+
+    // Log __6: GMS lowpool NPE in PendingIntent
+    // .getCreatorPackage() because virtual AMS returns null
+    // PendingIntentInfo. Answer own package / fake uid.
+    private static void installPendingIntentCreator() {
+        Class<?> clazz = classOrNull("android.app.PendingIntent");
+        if (clazz == null) return;
+        hook(clazz, "PendingIntentCreator", "getCreatorPackage",
+                new Class<?>[0], new Body() {
+                    @Override
+                    public boolean before(Pine.CallFrame frame) {
+                        String pkg = top.niunaijun.blackbox.app
+                                .BActivityThread.getAppPackageName();
+                        frame.setResult(pkg == null ? "" : pkg);
+                        Patch126Marker.mark("PendingIntentCreator",
+                                "PROFILE", "getCreatorPackage");
+                        return true;
+                    }
+                });
+        hook(clazz, "PendingIntentCreator", "getCreatorUid",
+                new Class<?>[0], new Body() {
+                    @Override
+                    public boolean before(Pine.CallFrame frame) {
+                        int fakeUid = top.niunaijun.blackbox.app
+                                .BActivityThread.getFakeUid();
+                        frame.setResult(Integer.valueOf(fakeUid));
+                        Patch126Marker.mark("PendingIntentCreator",
+                                "PROFILE", "getCreatorUid");
+                        return true;
+                    }
+                });
+    }
 
     private static void installTelephonyStrings() {
         // Patch207Fix10 baseband: Build.getRadioVersion()

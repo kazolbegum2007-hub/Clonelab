@@ -1057,6 +1057,40 @@ public class IActivityManagerProxy extends ClassInvocationStub {
         }
     }
 
+    // AuditFix GMS-PI: Android 14+ PendingIntent creator
+    // reads go through getInfoForIntentSender, which was
+    // not proxied: real AMS returns null for virtual
+    // tokens and PendingIntent NPEs (log __6 GMS crash).
+    // Answer from the recorded virtual creator; never
+    // null, never host identity.
+    @ProxyMethod("getInfoForIntentSender")
+    public static class getInfoForIntentSender extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            IInterface invoke = (IInterface) args[0];
+            String pkg = BlackBoxCore.getBActivityManager()
+                    .getPackageForIntentSender(invoke.asBinder());
+            int uid = BlackBoxCore.getBActivityManager()
+                    .getUidForIntentSender(invoke.asBinder());
+            if (pkg == null) {
+                pkg = top.niunaijun.blackbox.app.BActivityThread
+                        .getAppPackageName();
+            }
+            if (uid < 0) {
+                uid = top.niunaijun.blackbox.app.BActivityThread
+                        .getFakeUid();
+            }
+            Class<?> infoClass = Class.forName(
+                    "android.app.ActivityManager$PendingIntentInfo");
+            java.lang.reflect.Constructor<?> ctor = infoClass
+                    .getDeclaredConstructor(String.class, int.class,
+                            boolean.class, int.class);
+            ctor.setAccessible(true);
+            return ctor.newInstance(pkg, Integer.valueOf(uid),
+                    Boolean.TRUE, Integer.valueOf(2));
+        }
+    }
+
     @ProxyMethod("getIntentSenderWithSourceToken")
     public static class GetIntentSenderWithSourceToken extends GetIntentSender {
     }

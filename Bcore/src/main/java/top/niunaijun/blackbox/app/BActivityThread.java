@@ -3045,7 +3045,10 @@ public class BActivityThread extends IBActivityThread.Stub {
                             + "(FID resolves at call time from the loaded profile, Firebase never called)");
             LiveTrace.record("Patch72.FirebaseIid", "UNVERIFIED",
                     "installed (call-time resolution, install UNVERIFIED until first serve)", true, "ok");
-        } catch (ClassNotFoundException e) {
+        } catch (ClassNotFoundException | NoSuchMethodException e) {
+            // Absent getId cannot be called; other FID paths
+            // (Patch110 token hooks) still guard. Not a gate
+            // failure (log __6 vending blocked).
             HookHealth.recordSkipped("fake.FirebaseIidHook",
                     "FirebaseInstanceId not found in this app (no legacy firebase-iid bundled): "
                             + e.getMessage());
