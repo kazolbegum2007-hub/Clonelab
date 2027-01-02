@@ -1392,6 +1392,14 @@ public class IActivityManagerProxy extends ClassInvocationStub {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             MethodParameterUtils.replaceAppUid(args);
+            // Patch265: same ACCOUNT_MANAGER grant as checkPermission above.
+            // Newer Android asks here instead, so a guest authenticator
+            // refused addAccount and never answered (black screen).
+            if (args != null && args.length > 0
+                    && Manifest.permission.ACCOUNT_MANAGER.equals(args[0])) {
+                android.util.Log.e("Patch265", "Patch265.AccountPermission granted");
+                return PackageManager.PERMISSION_GRANTED;
+            }
             return method.invoke(who, args);
         }
     }
