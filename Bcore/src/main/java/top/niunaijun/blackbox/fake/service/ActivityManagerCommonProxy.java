@@ -229,6 +229,9 @@ public class ActivityManagerCommonProxy {
     public static class StartIntentSenderForResult extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            // Patch262: log-only.
+            top.niunaijun.blackbox.fake.hook.Patch126Marker.mark("Patch262.IntentSender",
+                    "BY_DESIGN", "for-result launch");
             return method.invoke(who, args);
         }
     }

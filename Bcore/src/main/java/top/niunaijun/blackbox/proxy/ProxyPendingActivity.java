@@ -24,9 +24,17 @@ public class ProxyPendingActivity extends Activity {
     @Override
     protected void onCreate(@Nullable Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        // Patch262: log-only, read before finish().
+        boolean forResult = getCallingActivity() != null;
         finish();
         ProxyPendingRecord pendingActivityRecord = ProxyPendingRecord.create(getIntent());
         Slog.d(TAG, "ProxyPendingActivity: " + pendingActivityRecord);
+        Intent seen = pendingActivityRecord.mTarget;
+        top.niunaijun.blackbox.fake.hook.Patch126Marker.mark("Patch262.Pending", "BY_DESIGN",
+                "forResult=" + forResult + (seen == null ? " target=null"
+                        : " cmp=" + (seen.getComponent() == null ? "-"
+                                : seen.getComponent().getShortClassName())
+                                + " act=" + seen.getAction()));
         if (pendingActivityRecord.mTarget == null)
             return;
         pendingActivityRecord.mTarget.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);

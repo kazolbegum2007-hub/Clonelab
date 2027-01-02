@@ -130,6 +130,34 @@ public final class AppInstrumentation extends BaseInstrumentationDelegate implem
         return super.newApplication(cl, className, context);
     }
 
+    // Patch262: log-only. Why does the GMS screen stay empty?
+    private static void probeApiActivity262(Activity activity) {
+        String name = activity.getClass().getName();
+        if (!name.endsWith(".GoogleApiActivity") && !name.endsWith(".SignInActivity")) {
+            return;
+        }
+        try {
+            Intent intent = activity.getIntent();
+            Bundle extras = intent == null ? null : intent.getExtras();
+            StringBuilder out = new StringBuilder(name.substring(name.lastIndexOf('.') + 1));
+            if (extras != null) {
+                extras.setClassLoader(activity.getClassLoader());
+                for (String key : extras.keySet()) {
+                    Object value = extras.get(key);
+                    out.append(' ').append(key);
+                    // Numbers and flags only: no account data.
+                    if (value instanceof Number || value instanceof Boolean) {
+                        out.append('=').append(value);
+                    }
+                }
+            }
+            Patch126Marker.mark("Patch262.Screen", "BY_DESIGN", out.toString());
+        } catch (Throwable t) {
+            Patch126Marker.mark("Patch262.Screen", "BY_DESIGN",
+                    "probe failed " + t.getClass().getSimpleName());
+        }
+    }
+
     // Patch254: SignInHubActivity.onCreate throws NPE when its launch
     // Intent has no action. Log what arrived, and if the action is
     // missing hand it the library's own NO_IMPL action so that it
@@ -206,6 +234,7 @@ public final class AppInstrumentation extends BaseInstrumentationDelegate implem
                 "create-start " + activity.getClass().getName());
         checkActivity(activity);
         guardSignIn254(activity);
+        probeApiActivity262(activity);
         super.callActivityOnCreate(activity, icicle, persistentState);
         Patch126Marker.mark("Patch209.Activity", "BY_DESIGN",
                 "create-done " + activity.getClass().getName());
@@ -217,6 +246,7 @@ public final class AppInstrumentation extends BaseInstrumentationDelegate implem
                 "create-start " + activity.getClass().getName());
         checkActivity(activity);
         guardSignIn254(activity);
+        probeApiActivity262(activity);
         super.callActivityOnCreate(activity, icicle);
         Patch126Marker.mark("Patch209.Activity", "BY_DESIGN",
                 "create-done " + activity.getClass().getName());
