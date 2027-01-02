@@ -436,20 +436,20 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
 
     @Override
     public AuthenticatorDescription[] getAuthenticatorTypes(int userId) throws RemoteException {
-        // Only allow the system process to read accounts of other users
-        BUserAccounts userAccounts = getUserAccounts(userId);
+        // Patch264: like AOSP, list every installed authenticator of this
+        // virtual user. Listing only the types of existing accounts made a
+        // clone with zero accounts report none, so "add account" closed.
         List<AuthenticatorDescription> authenticatorDescriptions = new ArrayList<>();
-        synchronized (userAccounts.lock) {
-            for (BAccount account : userAccounts.accounts) {
-                if (!callerMayAccessAccount(account.account, userId)) {
-                    continue;
-                }
-                AuthenticatorInfo authenticatorInfo = authenticatorFor(userId, account.account.type);
-                if (authenticatorInfo != null) {
-                    authenticatorDescriptions.add(authenticatorInfo.desc);
-                }
+        String prefix = authenticatorKey(userId, "");
+        for (Map.Entry<String, AuthenticatorInfo> entry
+                : new ArrayList<>(mAuthenticatorCache.authenticators.entrySet())) {
+            if (entry.getKey().startsWith(prefix)) {
+                authenticatorDescriptions.add(entry.getValue().desc);
             }
         }
+        android.util.Log.e("Patch264", "Patch264.Types user=" + userId
+                + " count=" + authenticatorDescriptions.size()
+                + " google=" + (authenticatorFor(userId, "com.google") != null));
         return authenticatorDescriptions.toArray(new AuthenticatorDescription[]{});
     }
 
@@ -1969,7 +1969,9 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
             if (Log.isLoggable(TAG, Log.VERBOSE)) {
                 Log.v(TAG, "initiating bind to authenticator type " + mAccountType);
             }
+            android.util.Log.e("Patch264", "Patch264.Bind type=" + mAccountType);
             if (!bindToAuthenticator(mAccountType)) {
+                android.util.Log.e("Patch264", "Patch264.BindFailed type=" + mAccountType);
                 Log.d(TAG, "bind attempt failed for " + toDebugString());
                 onError(AccountManager.ERROR_CODE_REMOTE_EXCEPTION, "bind failure");
             }
@@ -1989,6 +1991,7 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
         @Override
         public void onServiceConnected(ComponentName name, IBinder service) {
             mAuthenticator = IAccountAuthenticator.Stub.asInterface(service);
+            android.util.Log.e("Patch264", "Patch264.Connected type=" + mAccountType);
             try {
                 run();
             } catch (RemoteException e) {
@@ -2033,6 +2036,8 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
 
         @Override
         public void onResult(Bundle result) {
+            android.util.Log.e("Patch264", "Patch264.Result type=" + mAccountType
+                    + " keys=" + (result == null ? "null" : result.keySet().toString()));
             mNumResults++;
             Intent intent = null;
             if (result != null) {
@@ -2132,6 +2137,8 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
 
         @Override
         public void onError(int errorCode, String errorMessage) {
+            android.util.Log.e("Patch264", "Patch264.Error type=" + mAccountType
+                    + " code=" + errorCode);
             mNumErrors++;
             IAccountManagerResponse response = getResponseAndClose();
             if (response != null) {
