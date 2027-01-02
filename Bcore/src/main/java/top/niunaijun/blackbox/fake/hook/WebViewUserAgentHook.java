@@ -224,7 +224,21 @@ public final class WebViewUserAgentHook {
      * {@code fake*()} calls). Never throws into the caller.
      */
     public static synchronized void install() {
+        install(null);
+    }
+
+    // Patch252: guest loader passed from
+    // handleBindApplication (packageContext loader) so
+    // webview_flutter pigeon classes resolve before any
+    // Dart code can call addJavaScriptChannel. Marker
+    // hooks only; behaviour unchanged.
+    public static synchronized void install(
+            ClassLoader guestLoader252) {
+        if (guestLoader252 != null) {
+            sGuestLoader252 = guestLoader252;
+        }
         if (sInstalled) {
+            tryInstall252Hooks("late-install", null);
             return;
         }
         sInstalled = true;
@@ -357,6 +371,27 @@ public final class WebViewUserAgentHook {
                         // WebViewClient, install a wrapper now so a
                         // renderer death is still handled (see step 4).
                         ensureWrappedClient((WebView) target);
+                        // Patch252 audit: marker calls run
+                        // only AFTER UA apply/block and
+                        // client wrapping, each isolated,
+                        // so a marker failure/delay can
+                        // never precede or break them.
+                        try {
+                            route252((WebView) target, null,
+                                    "ctor");
+                        } catch (Throwable ignored252) {
+                        }
+                        try {
+                            tryInstall252Hooks("ctor",
+                                    (WebView) target);
+                        } catch (Throwable ignored252) {
+                        }
+                        try {
+                            WebViewClientWrapper
+                                    .storeStage252Async(
+                                            "ctor");
+                        } catch (Throwable ignored252) {
+                        }
                     }
                 } catch (Throwable ignored) {
                     // Metadata/proxy/client failures must not break
@@ -515,6 +550,7 @@ public final class WebViewUserAgentHook {
             Pine.hook(suffix223, new MethodHook() {
                 @Override
                 public void beforeCall(Pine.CallFrame frame) {
+                    sSuffixSwallow252.incrementAndGet();
                     HookAudit.recordPine(
                             "Patch223.DataDirSuffix", "BY_DESIGN",
                             "guest suffix call swallowed");
@@ -543,6 +579,7 @@ public final class WebViewUserAgentHook {
         installRenderProcessGoneHook();
         installPatch243Hooks();
         installPatch251Hooks();
+        installPatch252Hooks();
         // Patch 100 (F1/F3): hook LoadedApk.forgetServiceDispatcher
         // (same install point, guest/BAppClient processes only) — the
         // exact crash site of Diagnostics #17.
@@ -615,6 +652,23 @@ public final class WebViewUserAgentHook {
                                         "OK", "Patch 100: client wrapped at set-time webView="
                                         + webViewId);
                             }
+                        }
+                        // Patch252 census after the wrap,
+                        // isolated from it.
+                        try {
+                            if (callFrame.thisObject
+                                    instanceof WebView) {
+                                int[] info252 = viewInfo252(
+                                        (WebView) callFrame
+                                                .thisObject,
+                                        true);
+                                if (info252 != null) {
+                                    synchronized (sViews252) {
+                                        info252[4]++;
+                                    }
+                                }
+                            }
+                        } catch (Throwable ignored252) {
                         }
                         // null passes through unwrapped (Patch 29
                         // rule): setWebViewClient(null) stays null.
@@ -715,6 +769,26 @@ public final class WebViewUserAgentHook {
                                                     + "armed");
                                 }
                             }
+                            // Patch252 census after wrap,
+                            // isolated from it.
+                            try {
+                                if (callFrame.thisObject
+                                        instanceof WebView) {
+                                    int[] info252 =
+                                            viewInfo252(
+                                                    (WebView)
+                                                            callFrame
+                                                                    .thisObject,
+                                                    true);
+                                    if (info252 != null) {
+                                        synchronized (
+                                                sViews252) {
+                                            info252[5]++;
+                                        }
+                                    }
+                                }
+                            } catch (Throwable ignored252) {
+                            }
                         } catch (Throwable ignored243) {
                         }
                     }
@@ -781,7 +855,41 @@ public final class WebViewUserAgentHook {
                                 + " view=" + webViewDesc(
                                         callFrame.thisObject)
                                 + " caller=" + caller251());
+                        if (callFrame.thisObject
+                                instanceof WebView) {
+                            channelAttempt252((WebView)
+                                    callFrame.thisObject,
+                                    name243, true,
+                                    "addJavascriptInterface:"
+                                            + cls243);
+                        }
                     } catch (Throwable ignored243) {
+                    }
+                }
+
+                @Override
+                public void afterCall(Pine.CallFrame frame252) {
+                    try {
+                        Object[] args252 = frame252.args;
+                        String name252 = args252 != null
+                                && args252.length > 1
+                                && args252[1] instanceof String
+                                ? (String) args252[1] : "?";
+                        String cls252 = args252 != null
+                                && args252.length > 0
+                                && args252[0] != null
+                                ? args252[0].getClass()
+                                        .getName() : "null";
+                        if (frame252.thisObject
+                                instanceof WebView) {
+                            channelAfter252((WebView)
+                                    frame252.thisObject,
+                                    name252, true,
+                                    "addJavascriptInterface:"
+                                            + cls252,
+                                    frame252.getThrowable());
+                        }
+                    } catch (Throwable ignored252) {
                     }
                 }
             });
@@ -807,7 +915,34 @@ public final class WebViewUserAgentHook {
                         seq251("removeJavascriptInterface",
                                 "name=" + name243
                                 + " caller=" + caller251());
+                        if (callFrame.thisObject
+                                instanceof WebView) {
+                            channelAttempt252((WebView)
+                                    callFrame.thisObject,
+                                    name243, false,
+                                    "removeJavascriptInterface");
+                        }
                     } catch (Throwable ignored243) {
+                    }
+                }
+
+                @Override
+                public void afterCall(Pine.CallFrame frame252) {
+                    try {
+                        Object[] args252 = frame252.args;
+                        String name252 = args252 != null
+                                && args252.length > 0
+                                && args252[0] instanceof String
+                                ? (String) args252[0] : "?";
+                        if (frame252.thisObject
+                                instanceof WebView) {
+                            channelAfter252((WebView)
+                                    frame252.thisObject,
+                                    name252, false,
+                                    "removeJavascriptInterface",
+                                    frame252.getThrowable());
+                        }
+                    } catch (Throwable ignored252) {
                     }
                 }
             });
@@ -1400,6 +1535,8 @@ public final class WebViewUserAgentHook {
                         // not consume the app-eval cap.
                         if (script251 != null
                                 && (script251.contains(
+                                        "Patch252JsErr")
+                                || script251.contains(
                                         "Patch251Globals")
                                 || script251.contains(
                                         "Patch250Mode")
@@ -1433,6 +1570,33 @@ public final class WebViewUserAgentHook {
                                         "dsbridge=1")
                                 || cat251.contains(
                                         "wvjb=1");
+                        // Patch252 audit: decisive Eval
+                        // emits BEFORE the Patch251 cap
+                        // gate, so 251 flood can never
+                        // starve the 252 timeline (252 has
+                        // its own caps in emit252).
+                        String low252 = script251 == null
+                                ? "" : script251
+                                        .toLowerCase(
+                                                java.util
+                                                        .Locale
+                                                        .ROOT);
+                        emit252("Patch252.Eval", prio251
+                                || low252.contains(
+                                        "addjavascriptchannel")
+                                || low252.contains(
+                                        "flutter_inappwebview"),
+                                cat251 + " channelWord="
+                                + (low252.contains(
+                                        "addjavascriptchannel")
+                                        ? 1 : 0)
+                                + " inapp=" + (low252
+                                        .contains(
+                                                "flutter_inappwebview")
+                                        ? 1 : 0)
+                                + " viewId=" + viewId252(
+                                        frame251.thisObject)
+                                + " caller=" + caller251());
                         if (prio251) {
                             if (sEvalPrio251
                                     .incrementAndGet()
@@ -1544,6 +1708,36 @@ public final class WebViewUserAgentHook {
                                 "name=" + name251
                                 + " origins=" + origins251
                                 + " caller=" + caller251());
+                        if (a251 != null && a251.length > 0
+                                && a251[0] instanceof
+                                        WebView) {
+                            channelAttempt252(
+                                    (WebView) a251[0],
+                                    name251, true,
+                                    "addWebMessageListener");
+                        }
+                    } catch (Throwable ignored251) {
+                    }
+                }
+
+                @Override
+                public void afterCall(
+                        Pine.CallFrame frame251) {
+                    try {
+                        Object[] a251 = frame251.args;
+                        String name251 = a251 != null
+                                && a251.length > 1
+                                && a251[1] instanceof String
+                                ? (String) a251[1] : "?";
+                        if (a251 != null && a251.length > 0
+                                && a251[0] instanceof
+                                        WebView) {
+                            channelAfter252(
+                                    (WebView) a251[0],
+                                    name251, true,
+                                    "addWebMessageListener",
+                                    frame251.getThrowable());
+                        }
                     } catch (Throwable ignored251) {
                     }
                 }
@@ -1561,6 +1755,2107 @@ public final class WebViewUserAgentHook {
                                 .getSimpleName());
             } catch (Throwable ignored251) {
             }
+        }
+    }
+
+
+    // ---- Patch252: webview_flutter channel root cause ----
+    // Marker-only, fail-open, no workaround. Designed to
+    // avoid logging secret values: class/method/channel
+    // names (validated), categories, lengths/buckets,
+    // booleans, known-position instance ids and exception
+    // classes. String arguments are length-only unless
+    // they are a validated channel name or a URL reduced
+    // to scheme/host/purpose/query keys. Caps can drop
+    // lines, so absence of a marker proves little.
+    private static volatile ClassLoader sGuestLoader252;
+    private static final java.util.concurrent
+            .ConcurrentHashMap<String,
+            java.util.concurrent.atomic.AtomicInteger>
+            sCap252 = new java.util.concurrent
+                    .ConcurrentHashMap<>();
+    private static final java.util.concurrent
+            .ConcurrentHashMap<String, String>
+            sInstallStatus252 = new java.util.concurrent
+                    .ConcurrentHashMap<>();
+    private static final java.util.Set<String>
+            sHooked252 = java.util.Collections
+                    .newSetFromMap(new java.util.concurrent
+                            .ConcurrentHashMap<String,
+                            Boolean>());
+    private static final java.util.concurrent.atomic
+            .AtomicInteger sInstallTry252 =
+            new java.util.concurrent.atomic.AtomicInteger();
+    private static final java.util.concurrent.atomic
+            .AtomicInteger sViewSeq252 =
+            new java.util.concurrent.atomic.AtomicInteger();
+    private static final java.util.concurrent.atomic
+            .AtomicInteger sSuffixSwallow252 =
+            new java.util.concurrent.atomic.AtomicInteger();
+    private static final java.util.concurrent.atomic
+            .AtomicInteger sHintsBlock252 =
+            new java.util.concurrent.atomic.AtomicInteger();
+    private static final ThreadLocal<Boolean> sInLog252 =
+            new ThreadLocal<>();
+    private static final ThreadLocal<Boolean>
+            sInPluginList252 = new ThreadLocal<>();
+    private static final java.util.concurrent
+            .ConcurrentHashMap<String,
+            java.lang.reflect.Field> sFieldCache252 =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    private static final WeakHashMap<Object,
+            java.util.Set<String>> sPluginListed252 =
+            new WeakHashMap<>();
+    // Per-view channel census for comparison across views.
+    // int[] = {viewId, addCount, removeCount, loadCount,
+    // clientSet, chromeSet, namesOverflow}; names
+    // validated and capped, overflow counted so the
+    // summary trunc flag is honest.
+    private static final WeakHashMap<WebView, int[]>
+            sViews252 = new WeakHashMap<>();
+    private static final WeakHashMap<WebView,
+            java.util.List<String>> sViewNames252 =
+            new WeakHashMap<>();
+    // First-per-view priority tracking (Settings /
+    // ViewChannels) and Log-hook partial-install state.
+    private static final java.util.Set<Integer>
+            sSettingsSeen252 = java.util.Collections
+                    .newSetFromMap(new java.util.concurrent
+                            .ConcurrentHashMap<Integer,
+                            Boolean>());
+    private static final java.util.Set<Integer>
+            sViewChanSeen252 = java.util.Collections
+                    .newSetFromMap(new java.util.concurrent
+                            .ConcurrentHashMap<Integer,
+                            Boolean>());
+    private static final java.util.Set<String>
+            sLogHooked252 = java.util.Collections
+                    .newSetFromMap(new java.util.concurrent
+                            .ConcurrentHashMap<String,
+                            Boolean>());
+
+    private static int capLimit252(String api252,
+            boolean prio252) {
+        if ("Patch252.ChannelAdd".equals(api252)) {
+            return prio252 ? 80 : 40;
+        }
+        if ("Patch252.HookInstall".equals(api252)) {
+            return 80;
+        }
+        if ("Patch252.PigeonCall".equals(api252)) {
+            return prio252 ? 80 : 160;
+        }
+        if ("Patch252.ChannelName".equals(api252)) {
+            return prio252 ? 60 : 160;
+        }
+        if ("Patch252.PluginList".equals(api252)) {
+            return 40;
+        }
+        if ("Patch252.DartErr".equals(api252)) {
+            return prio252 ? 60 : 60;
+        }
+        if ("Patch252.Route".equals(api252)) {
+            return prio252 ? 60 : 80;
+        }
+        if ("Patch252.Settings".equals(api252)) {
+            return prio252 ? 40 : 60;
+        }
+        if ("Patch252.Eval".equals(api252)) {
+            return prio252 ? 40 : 120;
+        }
+        if ("Patch252.ViewChannels".equals(api252)) {
+            return 80;
+        }
+        if ("Patch252.BlockedSummary".equals(api252)) {
+            return 24;
+        }
+        return prio252 ? 60 : 80;
+    }
+
+    // Decisive events get their own counter, so ordinary
+    // flood does not share their budget (Patch251 rule).
+    // Returns true only when the line passed its cap and
+    // was handed to HookAudit; callers that track
+    // first-seen state mark it only after a true return
+    // (seen-before-success fix, Patch252 re-audit).
+    private static boolean emit252(String api252,
+            boolean prio252, String detail252) {
+        try {
+            String d252 = detail252 == null ? ""
+                    : detail252;
+            // postMessage flood (attempt ChannelAdd,
+            // after-call PigeonCall, ChannelName call)
+            // gets its own cap per api so it cannot burn
+            // the decisive add/register budget.
+            boolean post252 = d252.contains(
+                            "method=postMessage")
+                    || d252.contains("via=postMessage")
+                    || d252.contains(
+                            "callMethod=postMessage");
+            // Remove flood likewise: remove attempts /
+            // afters must not burn the add budget.
+            boolean remove252 = !post252
+                    && ("Patch252.ChannelAdd"
+                            .equals(api252)
+                            || "Patch252.PigeonCall"
+                                    .equals(api252))
+                    && (d252.contains(" add=0")
+                            || d252.contains(
+                                    "method=removeJavaScriptChannel")
+                            || d252.contains(
+                                    "method=removeJavascriptChannels")
+                            || d252.contains(
+                                    "method=removeJavaScriptChannels")
+                            || d252.contains(
+                                    "via=removeJavascriptInterface"));
+            // MissingPlugin keeps a reserved DartErr
+            // budget other error kinds cannot burn.
+            boolean missing252 = !post252 && !remove252
+                    && "Patch252.DartErr".equals(api252)
+                    && d252.startsWith("kind=missingPlugin");
+            String key252 = api252 + (post252 ? ":post"
+                    : remove252 ? ":remove"
+                    : missing252 ? ":missing"
+                    : prio252 ? ":p" : ":o");
+            java.util.concurrent.atomic.AtomicInteger c252 =
+                    sCap252.get(key252);
+            if (c252 == null) {
+                java.util.concurrent.atomic.AtomicInteger
+                        fresh252 = new java.util.concurrent
+                                .atomic.AtomicInteger();
+                c252 = sCap252.putIfAbsent(key252, fresh252);
+                if (c252 == null) c252 = fresh252;
+            }
+            int limit252 = post252 || remove252 ? 40
+                    : missing252 ? 20
+                    : capLimit252(api252, prio252);
+            if (c252.incrementAndGet() > limit252) {
+                return false;
+            }
+            String out252 = d252.replace('\n', ' ')
+                    .replace('\r', ' ');
+            if (out252.length() > 380) {
+                out252 = out252.substring(0, 380);
+            }
+            HookAudit.recordPine(api252, "BY_DESIGN",
+                    "tMs=" + (System.currentTimeMillis()
+                            - sT0_251) + " " + out252);
+            return true;
+        } catch (Throwable ignored252) {
+            return false;
+        }
+    }
+
+    // Channel/bridge/plugin names only when they are plain
+    // name tokens; anything else could be a value fragment.
+    static String safeName252(String s252) {
+        try {
+            if (s252 == null) return "null";
+            int len252 = s252.length();
+            // Stricter (Patch252 audit): ASCII name token
+            // only, starts with a letter/underscore,
+            // contains a letter, no empty/dot segments,
+            // no long digit run (a numeric token is not a
+            // name), bounded length.
+            if (len252 == 0 || len252 > 80) {
+                return "len" + len252 + ":invalid";
+            }
+            char first252 = s252.charAt(0);
+            if (!((first252 >= 'A' && first252 <= 'Z')
+                    || (first252 >= 'a' && first252 <= 'z')
+                    || first252 == '_')) {
+                return "len" + len252 + ":invalid";
+            }
+            boolean hasLetter252 = false;
+            int digitRun252 = 0;
+            for (int i252 = 0; i252 < len252; i252++) {
+                char ch252 = s252.charAt(i252);
+                boolean letter252 = (ch252 >= 'A'
+                        && ch252 <= 'Z') || (ch252 >= 'a'
+                        && ch252 <= 'z');
+                boolean digit252 = ch252 >= '0'
+                        && ch252 <= '9';
+                if (letter252) hasLetter252 = true;
+                digitRun252 = digit252 ? digitRun252 + 1 : 0;
+                if (digitRun252 > 8) {
+                    return "len" + len252 + ":invalid";
+                }
+                boolean ok252 = letter252 || digit252
+                        || ch252 == '_' || ch252 == '.'
+                        || ch252 == '-' || ch252 == '/'
+                        || ch252 == '$';
+                if (!ok252) {
+                    return "len" + len252 + ":invalid";
+                }
+                if ((ch252 == '.' || ch252 == '/'
+                        || ch252 == '-')
+                        && (i252 == len252 - 1
+                                || s252.charAt(i252 + 1)
+                                        == '.'
+                                || s252.charAt(i252 + 1)
+                                        == '/')) {
+                    return "len" + len252 + ":invalid";
+                }
+            }
+            if (!hasLetter252) {
+                return "len" + len252 + ":invalid";
+            }
+            return s252;
+        } catch (Throwable ignored252) {
+            return "invalid";
+        }
+    }
+
+    // Dart error names/flags: explicitly extracted,
+    // validated method/channel names only -- message
+    // text itself is never logged (it could carry a
+    // secret fragment and truncation could cut the
+    // decisive tail).
+    static String dartNames252(String msg252) {
+        try {
+            if (msg252 == null) return "method=none"
+                    + " channel=none flags=none";
+            String scan252 = msg252.length() > 4000
+                    ? msg252.substring(0, 4000) : msg252;
+            String method252 = null;
+            String channel252 = null;
+            java.util.regex.Matcher m252 =
+                    java.util.regex.Pattern.compile(
+                            "(?i)method\\s+"
+                                    + "([A-Za-z_][A-Za-z0-9_"
+                                    + ".\\-/]{0,79})\\s+on"
+                                    + "\\s+channel\\s+"
+                                    + "([A-Za-z_][A-Za-z0-9_"
+                                    + ".\\-/]{0,79})")
+                            .matcher(scan252);
+            if (m252.find()) {
+                method252 = m252.group(1);
+                channel252 = m252.group(2);
+            }
+            if (method252 == null) {
+                m252 = java.util.regex.Pattern.compile(
+                        "(?i)\\bmethod\\s*[:=]\\s*[\"']?"
+                                + "([A-Za-z_][A-Za-z0-9_"
+                                + ".\\-/]{0,79})")
+                        .matcher(scan252);
+                if (m252.find()) method252 = m252.group(1);
+            }
+            if (channel252 == null) {
+                m252 = java.util.regex.Pattern.compile(
+                        "(?i)\\bchannel\\s*[:=]\\s*[\"']?"
+                                + "([A-Za-z_][A-Za-z0-9_"
+                                + ".\\-/]{0,79})")
+                        .matcher(scan252);
+                if (m252.find()) {
+                    channel252 = m252.group(1);
+                }
+            }
+            String low252 = scan252.toLowerCase(
+                    java.util.Locale.ROOT);
+            StringBuilder flags252 = new StringBuilder();
+            String[][] words252 = {
+                    {"webview", "webview"},
+                    {"javascriptchannel", "jsChannel"},
+                    {"addjavascriptchannel", "addJsChannel"},
+                    {"missingplugin", "missingPlugin"},
+                    {"registrant", "registrant"},
+                    {"platformexception", "platformEx"},
+                    {"fluttererror", "flutterError"},
+                    {"unhandled", "unhandled"},
+                    {"zone", "zone"},
+                    {"token", "tokenWord"},
+                    {"channel", "channelWord"}};
+            for (String[] w252 : words252) {
+                if (low252.contains(w252[0])) {
+                    if (flags252.length() > 0) {
+                        flags252.append(',');
+                    }
+                    flags252.append(w252[1]);
+                }
+            }
+            return "method=" + (method252 == null ? "none"
+                    : safeName252(method252))
+                    + " channel=" + (channel252 == null
+                            ? "none"
+                            : safeName252(channel252))
+                    + " flags=" + (flags252.length() == 0
+                            ? "none" : flags252.toString());
+        } catch (Throwable ignored252) {
+            return "method=err channel=err flags=err";
+        }
+    }
+
+    private static String purpose252(String low252) {
+        if (low252 == null) return "other";
+        String[] words252 = {"task", "income", "login",
+                "recharge", "withdraw", "customer", "wallet",
+                "profile", "setting", "help", "about",
+                "privacy", "terms", "home", "invite",
+                "share", "pay", "order", "game", "live"};
+        for (String w252 : words252) {
+            if (low252.contains(w252)) return w252;
+        }
+        return "other";
+    }
+
+    // URL reduced to scheme + host + purpose + segment
+    // count + query key names. Path segments and query
+    // values (may carry a token) are never logged.
+    static String urlCat252(String url252) {
+        try {
+            if (url252 == null) return "url=null";
+            String scheme252 = scheme251(url252);
+            String host252 = "none";
+            String path252 = "";
+            int seg252 = -1;
+            String queryKeys252 = "none";
+            try {
+                android.net.Uri uri252 =
+                        android.net.Uri.parse(url252);
+                String h252 = uri252.getHost();
+                host252 = h252 == null ? "none"
+                        : safeName252(h252);
+                path252 = uri252.getPath() == null ? ""
+                        : uri252.getPath();
+                java.util.List<String> segs252 =
+                        uri252.getPathSegments();
+                seg252 = segs252 == null ? -1
+                        : segs252.size();
+                java.util.Set<String> q252 =
+                        uri252.getQueryParameterNames();
+                if (q252 != null && !q252.isEmpty()) {
+                    StringBuilder sb252 = new StringBuilder();
+                    int shown252 = 0;
+                    for (String k252 : q252) {
+                        if (shown252++ >= 8) break;
+                        if (sb252.length() > 0) {
+                            sb252.append(',');
+                        }
+                        sb252.append(safeName252(k252));
+                    }
+                    queryKeys252 = sb252.toString();
+                }
+            } catch (Throwable ignored252) {
+                host252 = "unparseable";
+            }
+            return "scheme=" + scheme252 + " host=" + host252
+                    // Purpose from host+path ONLY: a
+                    // query value/key must never drive
+                    // (or leak through) the category.
+                    + " purpose=" + purpose252((host252
+                            + path252).toLowerCase(
+                                    java.util.Locale.ROOT))
+                    + " seg=" + seg252 + " urlLen="
+                    + url252.length() + " queryKeys=["
+                    + queryKeys252 + "]";
+        } catch (Throwable t252) {
+            return "urlErr=" + t252.getClass().getSimpleName();
+        }
+    }
+
+    private static int[] viewInfo252(WebView view252,
+            boolean create252) {
+        if (view252 == null) return null;
+        synchronized (sViews252) {
+            int[] info252 = sViews252.get(view252);
+            if (info252 == null && create252) {
+                info252 = new int[]{sViewSeq252
+                        .incrementAndGet(), 0, 0, 0, 0, 0,
+                        0};
+                sViews252.put(view252, info252);
+                sViewNames252.put(view252,
+                        new ArrayList<String>());
+            }
+            return info252;
+        }
+    }
+
+    static int viewId252(Object view252) {
+        try {
+            if (view252 instanceof WebView) {
+                int[] info252 = viewInfo252(
+                        (WebView) view252, true);
+                return info252 == null ? -1 : info252[0];
+            }
+        } catch (Throwable ignored252) {
+        }
+        return -1;
+    }
+
+    // Attempt (beforeCall): marker only, NO census
+    // mutation -- the call has not executed yet and
+    // may throw. Census mutates in channelAfter252
+    // on success only.
+    private static void channelAttempt252(WebView view252,
+            String name252, boolean add252, String via252) {
+        try {
+            if (view252 == null) return;
+            int[] info252 = viewInfo252(view252, true);
+            emit252("Patch252.ChannelAdd", true,
+                    "phase=attempt via=" + via252
+                    + " name=" + safeName252(name252)
+                    + " add=" + (add252 ? 1 : 0)
+                    + " viewId=" + (info252 == null ? -1
+                            : info252[0])
+                    + " caller=" + caller251());
+        } catch (Throwable ignored252) {
+        }
+    }
+
+    private static void channelAfter252(WebView view252,
+            String name252, boolean add252, String via252,
+            Throwable thrown252) {
+        try {
+            if (view252 == null) return;
+            int[] info252 = viewInfo252(view252, true);
+            if (thrown252 == null) {
+                synchronized (sViews252) {
+                    if (info252 != null) {
+                        if (add252) {
+                            info252[1]++;
+                        } else {
+                            info252[2]++;
+                        }
+                    }
+                    java.util.List<String> names252 =
+                            sViewNames252.get(view252);
+                    String safe252 = safeName252(name252);
+                    if (names252 != null && add252
+                            && !names252.contains(safe252)) {
+                        if (names252.size() < 12) {
+                            names252.add(safe252);
+                        } else if (info252 != null
+                                && info252.length > 6) {
+                            info252[6]++;
+                        }
+                    }
+                    if (names252 != null && !add252) {
+                        names252.remove(safe252);
+                    }
+                }
+            }
+            emit252("Patch252.ChannelAdd", true,
+                    "phase=after via=" + via252
+                    + " name=" + safeName252(name252)
+                    + " add=" + (add252 ? 1 : 0)
+                    + " viewId=" + (info252 == null ? -1
+                            : info252[0])
+                    + " viewAdds=" + (info252 == null ? -1
+                            : info252[1])
+                    + " " + (thrown252 == null ? "ok"
+                            : "ex=" + thrown252.getClass()
+                                    .getName()));
+        } catch (Throwable ignored252) {
+        }
+    }
+
+    public static void route252(WebView view252,
+            String url252, String stage252) {
+        try {
+            if (view252 == null) return;
+            int[] info252 = viewInfo252(view252, true);
+            String cat252 = urlCat252(url252);
+            boolean prio252 = !cat252.contains(
+                    "purpose=other");
+            emit252("Patch252.Route", prio252,
+                    "stage=" + stage252 + " viewId="
+                    + (info252 == null ? -1 : info252[0])
+                    + " view=" + webViewDesc(view252)
+                    + " activity=" + activity251(
+                            view252.getContext())
+                    + " " + cat252);
+        } catch (Throwable ignored252) {
+        }
+    }
+
+    // Settings snapshot at load. Note honestly in the
+    // marker: CloneLab already forced dom/database on at
+    // construction, so dom=1 here is not proof the app
+    // set it; js/mixed/uaLen are the app's own choices.
+    public static void settings252(WebView view252,
+            String stage252) {
+        boolean first252 = false;
+        int id252 = -1;
+        try {
+            if (view252 == null) return;
+            int[] info252 = viewInfo252(view252, true);
+            id252 = info252 == null ? -1 : info252[0];
+            // First snapshot per view is priority;
+            // repeats use the ordinary cap. Settings can
+            // change between loads, so no dedup. Seen is
+            // marked only after a successful emit
+            // (re-audit): a capped-out or throwing first
+            // snapshot must not demote every later one.
+            first252 = id252 >= 0 && !sSettingsSeen252
+                    .contains(Integer.valueOf(id252));
+            android.webkit.WebSettings ws252 =
+                    view252.getSettings();
+            if (ws252 == null) {
+                String line252 = "stage=" + stage252
+                        + " viewId=" + id252
+                        + " settings=null";
+                boolean sent252 = emit252(
+                        "Patch252.Settings", first252,
+                        line252);
+                if (!sent252 && first252) {
+                    sent252 = emit252(
+                            "Patch252.Settings", false,
+                            line252);
+                }
+                if (sent252 && first252) {
+                    sSettingsSeen252.add(
+                            Integer.valueOf(id252));
+                }
+                return;
+            }
+            String ua252 = null;
+            try {
+                ua252 = ws252.getUserAgentString();
+            } catch (Throwable ignored252) {
+            }
+            String low252 = ua252 == null ? ""
+                    : ua252.toLowerCase(java.util.Locale.ROOT);
+            String line252 = "stage=" + stage252
+                    + " viewId=" + id252
+                    + " js=" + (ws252.getJavaScriptEnabled()
+                            ? 1 : 0)
+                    + " dom=" + (ws252.getDomStorageEnabled()
+                            ? 1 : 0) + "(cl-forced)"
+                    + " db=" + (ws252.getDatabaseEnabled()
+                            ? 1 : 0) + "(cl-forced)"
+                    + " uaLen=" + (ua252 == null ? -1
+                            : ua252.length())
+                    + " uaSafari=" + (low252.contains(
+                            "safari/") ? 1 : 0)
+                    + " uaWv=" + (low252.contains("; wv)")
+                            ? 1 : 0)
+                    + " mixed=" + ws252.getMixedContentMode()
+                    + " cache=" + ws252.getCacheMode()
+                    + " blockNet=" + (ws252
+                            .getBlockNetworkLoads() ? 1 : 0)
+                    + " blockImg=" + (ws252
+                            .getBlockNetworkImage() ? 1 : 0)
+                    + " loadsImg=" + (ws252
+                            .getLoadsImagesAutomatically()
+                            ? 1 : 0)
+                    + " mediaGesture=" + (ws252
+                            .getMediaPlaybackRequiresUserGesture()
+                            ? 1 : 0)
+                    + " fileAccess=" + (ws252
+                            .getAllowFileAccess() ? 1 : 0)
+                    + " contentAccess=" + (ws252
+                            .getAllowContentAccess() ? 1 : 0)
+                    + " jsWindows=" + (ws252
+                            .getJavaScriptCanOpenWindowsAutomatically()
+                            ? 1 : 0)
+                    + " multiWin=" + (ws252
+                            .getSupportMultipleWindows() ? 1 : 0)
+                    + " zoom=" + (ws252.getSupportZoom()
+                            ? 1 : 0)
+                    + " textZoom=" + ws252.getTextZoom()
+                    + " safeBrowsing=" + (Build.VERSION
+                            .SDK_INT >= 26 ? String.valueOf(
+                                    ws252.getSafeBrowsingEnabled())
+                            : "na")
+                    + " offscreen=" + (Build.VERSION
+                            .SDK_INT >= 23 ? String.valueOf(
+                                    view252.getOffscreenPreRaster())
+                            : "na");
+            boolean sent252 = emit252(
+                    "Patch252.Settings", first252,
+                    line252);
+            if (!sent252 && first252) {
+                // Priority cap full: fall back to the
+                // ordinary cap instead of losing the
+                // first snapshot for this view.
+                sent252 = emit252("Patch252.Settings",
+                        false, line252);
+            }
+            if (sent252 && first252) {
+                sSettingsSeen252.add(
+                        Integer.valueOf(id252));
+            }
+        } catch (Throwable t252) {
+            // Not marked seen: a later load retries as
+            // first (priority) for this view.
+            emit252("Patch252.Settings", first252,
+                    "stage=" + stage252 + " viewId="
+                    + id252 + " err="
+                    + t252.getClass().getSimpleName());
+        }
+    }
+
+    public static void summary252(String stage252) {
+        try {
+            java.util.List<String> lines252 =
+                    new ArrayList<>();
+            int viewsTotal252 = 0;
+            synchronized (sViews252) {
+                viewsTotal252 = sViews252.size();
+                for (java.util.Map.Entry<WebView, int[]>
+                        e252 : sViews252.entrySet()) {
+                    if (lines252.size() >= 12) break;
+                    int[] info252 = e252.getValue();
+                    java.util.List<String> names252 =
+                            sViewNames252.get(e252.getKey());
+                    int namesOverflow252 =
+                            info252.length > 6
+                                    ? info252[6] : 0;
+                    lines252.add("viewId=" + info252[0]
+                            + " adds=" + info252[1]
+                            + " removes=" + info252[2]
+                            + " loads=" + info252[3]
+                            + " client=" + info252[4]
+                            + " chrome=" + info252[5]
+                            + " namesShown=" + (names252
+                                    == null ? 0
+                                    : names252.size())
+                            + " namesOverflow="
+                            + namesOverflow252
+                            + " namesTrunc="
+                            + (namesOverflow252 > 0
+                                    ? 1 : 0)
+                            + " names=[" + (names252 == null
+                                    || names252.isEmpty()
+                                    ? "none" : join252(names252))
+                            + "]");
+                }
+            }
+            int viewsShown252 = lines252.size();
+            int viewsTrunc252 = viewsTotal252
+                    > viewsShown252 ? 1 : 0;
+            String total252 = " viewsTotal="
+                    + viewsTotal252 + " viewsShown="
+                    + viewsShown252 + " trunc="
+                    + viewsTrunc252;
+            if (lines252.isEmpty()) {
+                emit252("Patch252.ViewChannels", false,
+                        "stage=" + stage252 + " views=0"
+                        + total252);
+            } else {
+                for (String line252 : lines252) {
+                    // First summary per view is
+                    // priority; repeats ordinary. Seen
+                    // is marked only after a successful
+                    // emit, with ordinary fallback when
+                    // the priority cap is full.
+                    int id252 = -1;
+                    try {
+                        int eq252 = line252.indexOf('=');
+                        int sp252 = line252.indexOf(' ');
+                        id252 = Integer.parseInt(
+                                line252.substring(eq252 + 1,
+                                        sp252));
+                    } catch (Throwable ignored252) {
+                    }
+                    boolean first252 = id252 >= 0
+                            && !sViewChanSeen252.contains(
+                                    Integer.valueOf(id252));
+                    String out252 = "stage=" + stage252
+                            + total252 + " " + line252;
+                    boolean sent252 = emit252(
+                            "Patch252.ViewChannels",
+                            first252, out252);
+                    if (!sent252 && first252) {
+                        sent252 = emit252(
+                                "Patch252.ViewChannels",
+                                false, out252);
+                    }
+                    if (sent252 && first252) {
+                        sViewChanSeen252.add(
+                                Integer.valueOf(id252));
+                    }
+                }
+            }
+            int hooked252 = 0;
+            int absent252 = 0;
+            int abstract252 = 0;
+            int noWanted252 = 0;
+            int err252 = 0;
+            for (String st252 : sInstallStatus252.values()) {
+                if (st252.startsWith("hooked")) hooked252++;
+                else if (st252.startsWith("absent")) {
+                    absent252++;
+                } else if (st252.startsWith(
+                        "present-abstract")) {
+                    abstract252++;
+                } else if (st252.startsWith(
+                        "present-no-wanted")) {
+                    noWanted252++;
+                } else {
+                    err252++;
+                }
+            }
+            emit252("Patch252.BlockedSummary", false,
+                    "stage=" + stage252
+                    + " hookClassesHooked=" + hooked252
+                    + " hookClassesAbsent=" + absent252
+                    + " hookClassesAbstract=" + abstract252
+                    + " hookClassesNoWanted=" + noWanted252
+                    + " hookClassesErr=" + err252
+                    + " hookedMethods=" + sHooked252.size()
+                    + total252
+                    + " installFailures=" + HookAudit
+                            .installFailureCount()
+                    + " suffixSwallowed="
+                    + sSuffixSwallow252.get()
+                    + " hintsNavBlocked="
+                    + sHintsBlock252.get()
+                    + " note=blocked/skipped detail in"
+                    + " Patch223/207/243/251 markers");
+            emit252("Patch252.Build", false,
+                    "stage=" + stage252
+                    + " pigeon channel plugin dart-err"
+                    + " route settings store-stage armed");
+        } catch (Throwable ignored252) {
+        }
+    }
+
+    private static String join252(
+            java.util.List<String> list252) {
+        StringBuilder sb252 = new StringBuilder();
+        for (String item252 : list252) {
+            if (sb252.length() > 0) sb252.append(',');
+            sb252.append(item252);
+        }
+        return sb252.toString();
+    }
+
+    private static Object reflectField252(Object obj252,
+            String name252) {
+        try {
+            String cacheKey252 = obj252.getClass().getName()
+                    + "#" + name252;
+            java.lang.reflect.Field cached252 =
+                    sFieldCache252.get(cacheKey252);
+            if (cached252 != null) {
+                return cached252.get(obj252);
+            }
+            Class<?> cls252 = obj252.getClass();
+            while (cls252 != null) {
+                try {
+                    java.lang.reflect.Field f252 =
+                            cls252.getDeclaredField(name252);
+                    f252.setAccessible(true);
+                    sFieldCache252.put(cacheKey252, f252);
+                    return f252.get(obj252);
+                } catch (NoSuchFieldException ignored252) {
+                    cls252 = cls252.getSuperclass();
+                }
+            }
+        } catch (Throwable ignored252) {
+        }
+        return null;
+    }
+
+    // Argument category. The method name decides whether
+    // a String may be a validated name; everything else
+    // is length/category only. Numbers are bucketed
+    // except known instanceId positions (correlation,
+    // allowlist below); map keys are count + known-key
+    // booleans only (a key could itself be a value);
+    // collection strings are length-only except known
+    // channel-name methods; only known JDK
+    // collections/maps are iterated (custom ones could
+    // run app code); recursion is depth-capped.
+    private static String numBucket252(Number n252) {
+        try {
+            double d252 = n252.doubleValue();
+            if (d252 == 0) return "num=0";
+            if (d252 == 1) return "num=1";
+            double a252 = Math.abs(d252);
+            String b252 = a252 < 10 ? "2-9"
+                    : a252 < 100 ? "10-99"
+                    : a252 < 1000 ? "100-999" : "1000+";
+            return "num=" + (d252 < 0 ? "-" : "") + b252;
+        } catch (Throwable ignored252) {
+            return "num";
+        }
+    }
+
+    private static boolean knownColl252(Object o252) {
+        return o252 instanceof java.util.ArrayList
+                || o252 instanceof java.util.LinkedList
+                || o252 instanceof java.util.HashSet
+                || o252 instanceof java.util.LinkedHashSet
+                || o252 instanceof java.util.TreeSet
+                || "java.util.Arrays$ArrayList".equals(
+                        o252.getClass().getName())
+                || o252.getClass().getName().startsWith(
+                        "java.util.Collections$");
+    }
+
+    private static boolean knownMap252(Object o252) {
+        return o252 instanceof java.util.HashMap
+                || o252 instanceof java.util.TreeMap
+                || o252 instanceof java.util.Hashtable
+                || o252 instanceof java.util.concurrent
+                        .ConcurrentHashMap
+                || o252.getClass().getName().startsWith(
+                        "java.util.Collections$");
+    }
+
+    // Known instanceId positions only (re-audit): a
+    // method merely containing "instance", or any first
+    // numeric argument of a host-api / channel class,
+    // is not enough -- zoom, colour, scroll and code
+    // values must stay bucketed. Allowlist is the
+    // webview_flutter pigeon shape: instance methods
+    // take the instance id first; a few take a second
+    // instance id (channel / delegate / web view).
+    // Unknown or future methods bucket, by design.
+    private static boolean instancePos252(String cls252,
+            String method252, int index252) {
+        if (cls252 == null || method252 == null) {
+            return false;
+        }
+        if (index252 == 2
+                && "channelCtor".equals(method252)
+                && cls252.endsWith(".FlutterWebView")) {
+            // Old plugin ctor: (context, messenger, id,
+            // params, client).
+            return true;
+        }
+        if (!cls252.endsWith("HostApiImpl")) {
+            return false;
+        }
+        if (index252 == 1) {
+            return (("addJavaScriptChannel"
+                            .equals(method252)
+                    || "removeJavaScriptChannel"
+                            .equals(method252)
+                    || "setPlatformNavigationDelegate"
+                            .equals(method252)
+                    || "setPlatformWebViewClient"
+                            .equals(method252)
+                    || "setWebViewClient"
+                            .equals(method252))
+                    && cls252.endsWith(
+                            "WebViewHostApiImpl"))
+                    || ("create".equals(method252)
+                            && (cls252.endsWith(
+                                    "WebSettingsHostApiImpl")
+                            || cls252.endsWith(
+                                    "WebViewClientHostApiImpl")
+                            || cls252.endsWith(
+                                    "WebChromeClientHostApiImpl")));
+        }
+        if (index252 != 0) return false;
+        return "create".equals(method252)
+                || "loadUrl".equals(method252)
+                || "loadRequest".equals(method252)
+                || "loadFile".equals(method252)
+                || "loadFlutterAsset".equals(method252)
+                || "loadHtmlString".equals(method252)
+                || "canGoBack".equals(method252)
+                || "canGoForward".equals(method252)
+                || "goBack".equals(method252)
+                || "goForward".equals(method252)
+                || "reload".equals(method252)
+                || "clearCache".equals(method252)
+                || "clearLocalStorage".equals(method252)
+                || "runJavaScript".equals(method252)
+                || "runJavaScriptReturningResult"
+                        .equals(method252)
+                || "addJavaScriptChannel".equals(method252)
+                || "removeJavaScriptChannel"
+                        .equals(method252)
+                || "getTitle".equals(method252)
+                || "scrollTo".equals(method252)
+                || "scrollBy".equals(method252)
+                || "getScrollPosition".equals(method252)
+                || "setBackgroundColor".equals(method252)
+                || "setPlatformNavigationDelegate"
+                        .equals(method252)
+                || "setPlatformWebViewClient"
+                        .equals(method252)
+                || "setWebViewClient".equals(method252)
+                || "setUserAgent".equals(method252)
+                || "getUserAgent".equals(method252)
+                || "setZoomEnabled".equals(method252)
+                || "enableZoom".equals(method252)
+                || "setJavaScriptMode".equals(method252)
+                || "setJavaScriptCanOpenWindowsAutomatically"
+                        .equals(method252)
+                || "setMediaPlaybackRequiresUserGesture"
+                        .equals(method252)
+                || "setSupportMultipleWindows"
+                        .equals(method252)
+                || "setGeolocationEnabled"
+                        .equals(method252)
+                || "setAllowFileAccess".equals(method252)
+                || "setAllowContentAccess"
+                        .equals(method252)
+                || "setAllowFileAccessFromFileURLs"
+                        .equals(method252)
+                || "setAllowUniversalAccessFromFileURLs"
+                        .equals(method252)
+                || "setSynchronousReturnValueForShouldOverrideUrlLoading"
+                        .equals(method252)
+                || "setSynchronousReturnValueForOnShowFileChooser"
+                        .equals(method252);
+    }
+
+    private static String argCat252(String cls252,
+            String method252, int index252,
+            Object arg252) {
+        return argCat252(cls252, method252, index252,
+                arg252, 0);
+    }
+
+    private static String argCat252(String cls252,
+            String method252, int index252,
+            Object arg252, int depth252) {
+        try {
+            if (arg252 == null) return "null";
+            if (depth252 > 2) {
+                return "obj=" + arg252.getClass()
+                        .getSimpleName() + ":depth";
+            }
+            String m252 = method252 == null ? ""
+                    : method252.toLowerCase(
+                            java.util.Locale.ROOT);
+            if (arg252 instanceof Boolean) {
+                return "bool=" + arg252;
+            }
+            if (arg252 instanceof Number) {
+                // Raw only at a known instanceId
+                // position (allowlist, top level only --
+                // a nested MethodCall argument or a
+                // result is not that position). Every
+                // other number (zoom, sizes, ids, codes
+                // that could be values) is bucketed.
+                boolean instancePos252 = depth252 == 0
+                        && instancePos252(cls252,
+                                method252, index252);
+                return instancePos252
+                        ? "instanceId=" + arg252
+                        : numBucket252((Number) arg252);
+            }
+            if (arg252 instanceof String) {
+                String s252 = (String) arg252;
+                // Only a known name position may log a
+                // validated name; every other String is
+                // length-only (it could be a token).
+                boolean namePos252 =
+                        (index252 == 0
+                                && (m252.startsWith(
+                                        "invokemethod")
+                                || ("send".equals(m252)
+                                        && cls252 != null
+                                        && cls252.endsWith(
+                                                "DartMessenger"))
+                                || ("setmessagehandler"
+                                        .equals(m252)
+                                        && cls252 != null
+                                        && cls252.endsWith(
+                                                "DartMessenger"))))
+                        || (index252 == 1
+                                && "channelctor".equals(m252))
+                        || (index252 == 1
+                                && "create".equals(m252)
+                                && cls252 != null
+                                && cls252.contains(
+                                        "JavaScriptChannel"))
+                        || (index252 == 1
+                                && m252.contains(
+                                        "javascriptinterface"));
+                if (namePos252) {
+                    return "name=" + safeName252(s252);
+                }
+                if (m252.contains("url")
+                        || m252.contains("load")) {
+                    return urlCat252(s252);
+                }
+                if (m252.contains("script")
+                        || m252.contains("javascript")
+                        || m252.contains("evaluate")
+                        || m252.contains("runjava")) {
+                    return evalCat251(s252);
+                }
+                return "strLen=" + s252.length();
+            }
+            if (arg252 instanceof java.util.Collection) {
+                if (!knownColl252(arg252)) {
+                    return "collCustom=" + arg252.getClass()
+                            .getSimpleName();
+                }
+                java.util.Collection<?> col252 =
+                        (java.util.Collection<?>) arg252;
+                // Channel names only for the known
+                // channel-collection methods.
+                boolean chanNames252 =
+                        "addjavascriptchannels".equals(m252)
+                        || "removejavascriptchannels"
+                                .equals(m252)
+                        || "setjavascriptchannels"
+                                .equals(m252);
+                StringBuilder sb252 = new StringBuilder();
+                int shown252 = 0;
+                for (Object el252 : col252) {
+                    if (shown252++ >= 6) break;
+                    if (sb252.length() > 0) sb252.append(',');
+                    sb252.append(el252 instanceof String
+                            && chanNames252
+                            ? safeName252((String) el252)
+                            : argCat252(cls252, "",
+                                    -1, el252,
+                                    depth252 + 1));
+                }
+                return "coll=" + col252.size() + "["
+                        + sb252 + "]";
+            }
+            if (arg252 instanceof java.util.Map) {
+                if (!knownMap252(arg252)) {
+                    return "mapCustom=" + arg252.getClass()
+                            .getSimpleName();
+                }
+                java.util.Map<?, ?> map252 =
+                        (java.util.Map<?, ?>) arg252;
+                boolean hasToken252 = false;
+                boolean hasChannel252 = false;
+                boolean hasMethod252 = false;
+                boolean hasUrl252 = false;
+                boolean hasName252 = false;
+                boolean hasInstance252 = false;
+                int seen252 = 0;
+                for (Object k252 : map252.keySet()) {
+                    if (seen252++ >= 64) break;
+                    if (!(k252 instanceof String)) continue;
+                    String low252 = ((String) k252)
+                            .toLowerCase(
+                                    java.util.Locale.ROOT);
+                    if (low252.contains("token")
+                            || low252.contains("auth")) {
+                        hasToken252 = true;
+                    }
+                    if (low252.contains("channel")) {
+                        hasChannel252 = true;
+                    }
+                    if (low252.contains("method")) {
+                        hasMethod252 = true;
+                    }
+                    if (low252.contains("url")) {
+                        hasUrl252 = true;
+                    }
+                    if (low252.equals("name")) {
+                        hasName252 = true;
+                    }
+                    if (low252.contains("instance")) {
+                        hasInstance252 = true;
+                    }
+                }
+                return "map=" + map252.size()
+                        + " hasTokenKey=" + (hasToken252
+                                ? 1 : 0)
+                        + " hasChannelKey=" + (hasChannel252
+                                ? 1 : 0)
+                        + " hasMethodKey=" + (hasMethod252
+                                ? 1 : 0)
+                        + " hasUrlKey=" + (hasUrl252 ? 1 : 0)
+                        + " hasNameKey=" + (hasName252
+                                ? 1 : 0)
+                        + " hasInstanceKey="
+                        + (hasInstance252 ? 1 : 0);
+            }
+            if (arg252 instanceof byte[]) {
+                return "bytes=" + ((byte[]) arg252).length;
+            }
+            if (arg252 instanceof java.nio.ByteBuffer) {
+                return "byteBufferRemain="
+                        + ((java.nio.ByteBuffer) arg252)
+                                .remaining();
+            }
+            if ("MethodCall".equals(arg252.getClass()
+                    .getSimpleName())) {
+                String call252 = fieldString252(arg252,
+                        "method");
+                Object callArgs252 = reflectField252(
+                        arg252, "arguments");
+                return "methodCall=" + safeName252(call252)
+                        + " callArgs=" + argCat252(cls252,
+                                call252, 0, callArgs252,
+                                depth252 + 1);
+            }
+            if (arg252 instanceof WebView) {
+                return "viewId=" + viewId252(arg252);
+            }
+            return "obj=" + arg252.getClass().getName();
+        } catch (Throwable t252) {
+            return "argErr=" + t252.getClass()
+                    .getSimpleName();
+        }
+    }
+
+    private static String argsCat252(String cls252,
+            String method252, Object[] args252) {
+        if (args252 == null || args252.length == 0) {
+            return "args=none";
+        }
+        StringBuilder sb252 = new StringBuilder("args=[");
+        for (int i252 = 0; i252 < args252.length
+                && i252 < 6; i252++) {
+            if (i252 > 0) sb252.append(' ');
+            sb252.append(argCat252(cls252, method252,
+                    i252, args252[i252]));
+        }
+        if (args252.length > 6) {
+            sb252.append(" +").append(args252.length - 6);
+        }
+        return sb252.append(']').toString();
+    }
+
+    private static boolean decisive252(String method252) {
+        String m252 = method252 == null ? ""
+                : method252.toLowerCase(java.util.Locale.ROOT);
+        return m252.contains("addjavascriptchannel")
+                || m252.contains("addjavascriptchannels")
+                || m252.contains("removejavascriptchannel")
+                || m252.contains("registerjavascript")
+                || m252.contains("javascriptchannel")
+                || m252.contains("addjavascriptinterface")
+                || m252.contains("onattachedtoengine")
+                || m252.contains("registerwith")
+                || m252.contains("postmessage");
+    }
+
+    private static boolean webviewName252(String name252) {
+        if (name252 == null) return false;
+        String low252 = name252.toLowerCase(
+                java.util.Locale.ROOT);
+        return low252.contains("webview")
+                || low252.contains("javascriptchannel")
+                || low252.contains("pigeon")
+                && low252.contains("web");
+    }
+
+    // Plugin list, if obtainable: reflect the registry
+    // object's map/collection fields and report entry
+    // class names. Field values are not logged. Entry
+    // counts cover every reflected field, so the same
+    // plugin held in two fields counts twice -- the
+    // marker says entries, not a plugin total.
+    private static void pluginList252(Object engine252,
+            String via252) {
+        // Guard: listing invokes getPlugins(), which is
+        // itself hooked and would re-enter here forever.
+        if (Boolean.TRUE.equals(sInPluginList252.get())) {
+            return;
+        }
+        sInPluginList252.set(Boolean.TRUE);
+        try {
+            if (engine252 != null) {
+                synchronized (sPluginListed252) {
+                    java.util.Set<String> vias252 =
+                            sPluginListed252.get(engine252);
+                    // Mark only below, when entries were
+                    // actually found and the line was
+                    // emitted: a failed or empty listing
+                    // must be retryable via the same
+                    // path (plugins may register later).
+                    if (vias252 != null
+                            && vias252.contains(via252)) {
+                        return;
+                    }
+                }
+            }
+            if (engine252 == null) {
+                emit252("Patch252.PluginList", false,
+                        "via=" + via252 + " engine=null");
+                return;
+            }
+            Object registry252 = null;
+            try {
+                Method get252 = engine252.getClass()
+                        .getMethod("getPlugins");
+                registry252 = get252.invoke(engine252);
+            } catch (Throwable t252) {
+                emit252("Patch252.PluginList", false,
+                        "via=" + via252 + " getPluginsErr="
+                        + t252.getClass().getSimpleName()
+                        + " engine=" + engine252.getClass()
+                                .getName());
+                return;
+            }
+            if (registry252 == null) {
+                emit252("Patch252.PluginList", false,
+                        "via=" + via252 + " registry=null");
+                return;
+            }
+            StringBuilder sb252 = new StringBuilder();
+            int total252 = 0;
+            int shown252 = 0;
+            Class<?> cls252 = registry252.getClass();
+            while (cls252 != null) {
+                java.lang.reflect.Field[] fields252;
+                try {
+                    fields252 = cls252.getDeclaredFields();
+                } catch (Throwable ignored252) {
+                    break;
+                }
+                for (java.lang.reflect.Field f252
+                        : fields252) {
+                    try {
+                        f252.setAccessible(true);
+                        Object v252 = f252.get(registry252);
+                        if (v252 instanceof java.util.Map) {
+                            java.util.Map<?, ?> map252 =
+                                    (java.util.Map<?, ?>) v252;
+                            for (java.util.Map.Entry<?, ?>
+                                    e252 : map252.entrySet()) {
+                                total252++;
+                                if (shown252 >= 40) {
+                                    continue;
+                                }
+                                shown252++;
+                                Object k252 = e252.getKey();
+                                Object val252 = e252.getValue();
+                                if (sb252.length() > 0) {
+                                    sb252.append(',');
+                                }
+                                sb252.append(k252 instanceof
+                                        Class ? ((Class<?>)
+                                                k252).getName()
+                                        : k252 instanceof String
+                                        ? safeName252(
+                                                (String) k252)
+                                        : k252 == null ? "null"
+                                        : k252.getClass()
+                                                .getName());
+                                if (val252 != null
+                                        && !(k252 instanceof
+                                                Class)) {
+                                    sb252.append(':').append(
+                                            val252.getClass()
+                                                    .getName());
+                                }
+                            }
+                        } else if (v252 instanceof
+                                java.util.Collection) {
+                            for (Object el252
+                                    : (java.util.Collection<?>)
+                                            v252) {
+                                total252++;
+                                if (shown252 >= 40) {
+                                    continue;
+                                }
+                                shown252++;
+                                if (sb252.length() > 0) {
+                                    sb252.append(',');
+                                }
+                                sb252.append(el252 == null
+                                        ? "null" : el252
+                                                .getClass()
+                                                .getName());
+                            }
+                        }
+                    } catch (Throwable ignored252) {
+                    }
+                }
+                cls252 = cls252.getSuperclass();
+            }
+            boolean found252 = total252 > 0;
+            boolean sent252 = emit252(
+                    "Patch252.PluginList", false,
+                    "via=" + via252 + " registry="
+                    + registry252.getClass().getName()
+                    + " found=" + (found252 ? 1 : 0)
+                    + " entriesTotal=" + total252
+                    + " entriesShown=" + shown252
+                    + " trunc=" + (total252 > shown252
+                            ? 1 : 0)
+                    + " [" + (sb252.length() == 0
+                            ? "none-found"
+                            : sb252.toString()) + "]");
+            // Mark this via listed only when entries
+            // were found and the line passed its cap;
+            // an empty registry (plugins not yet
+            // registered) stays retryable.
+            if (found252 && sent252) {
+                synchronized (sPluginListed252) {
+                    java.util.Set<String> vias252 =
+                            sPluginListed252.get(engine252);
+                    if (vias252 == null) {
+                        vias252 = new java.util.HashSet<>();
+                        sPluginListed252.put(engine252,
+                                vias252);
+                    }
+                    vias252.add(via252);
+                }
+            }
+        } catch (Throwable t252) {
+            emit252("Patch252.PluginList", false,
+                    "via=" + via252 + " err=" + t252
+                            .getClass().getSimpleName());
+        } finally {
+            sInPluginList252.set(Boolean.FALSE);
+        }
+    }
+
+    private static Object reflectGetter252(Object obj252,
+            String name252) {
+        try {
+            if (obj252 == null) return null;
+            Method m252 = obj252.getClass()
+                    .getMethod(name252);
+            return m252.invoke(obj252);
+        } catch (Throwable ignored252) {
+            return null;
+        }
+    }
+
+    private static String fieldString252(Object obj252,
+            String name252) {
+        Object v252 = obj252 == null ? null
+                : reflectField252(obj252, name252);
+        return v252 instanceof String ? (String) v252
+                : null;
+    }
+
+    // Channel name field: "name" first, then the
+    // "channelName" fallback some Flutter versions use.
+    private static String channelField252(Object obj252) {
+        String v252 = fieldString252(obj252, "name");
+        if (v252 == null) {
+            v252 = fieldString252(obj252, "channelName");
+        }
+        return v252;
+    }
+
+    // Hook identity includes parameter types, so
+    // same-arity overloads are distinct hooks.
+    private static String hookSig252(String cls252,
+            String name252, Class<?>[] params252) {
+        StringBuilder sb252 = new StringBuilder();
+        sb252.append(cls252).append('.').append(name252)
+                .append('(');
+        for (int i252 = 0; i252 < params252.length;
+                i252++) {
+            if (i252 > 0) sb252.append(',');
+            sb252.append(params252[i252].getName());
+        }
+        return sb252.append(')').toString();
+    }
+
+    private static int hookMethod252(final String cls252,
+            final Method method252) {
+        final String name252 = method252.getName();
+        String sig252 = hookSig252(cls252, name252,
+                method252.getParameterTypes());
+        if (!sHooked252.add(sig252)) return 1;
+        try {
+            Pine.hook(method252, new MethodHook() {
+                @Override
+                public void beforeCall(
+                        Pine.CallFrame frame252) {
+                    try {
+                        if (decisive252(name252)) {
+                            emit252("Patch252.ChannelAdd",
+                                    true, "phase=attempt cls="
+                                    + cls252 + " method="
+                                    + name252 + " "
+                                    + argsCat252(cls252,
+                                            name252,
+                                            frame252.args)
+                                    + " caller="
+                                    + caller251());
+                            WebViewClientWrapper
+                                    .storeStage252Async(
+                                            "channelAdd:"
+                                            + name252);
+                        }
+                    } catch (Throwable ignored252) {
+                    }
+                }
+
+                @Override
+                public void afterCall(
+                        Pine.CallFrame frame252) {
+                    try {
+                        Throwable thrown252 =
+                                frame252.getThrowable();
+                        String ex252 = thrown252 == null
+                                ? "ok" : "ex=" + thrown252
+                                        .getClass().getName();
+                        boolean prio252 =
+                                decisive252(name252)
+                                || thrown252 != null;
+                        // Channel-name surfaces get their
+                        // own marker; filter send/invoke
+                        // flood to webview-related names.
+                        if ("setMessageHandler".equals(name252)
+                                || "setMethodCallHandler"
+                                        .equals(name252)
+                                || "setStreamHandler"
+                                        .equals(name252)) {
+                            String chan252 = frame252.args
+                                    != null
+                                    && frame252.args.length > 0
+                                    && frame252.args[0]
+                                            instanceof String
+                                    ? (String) frame252.args[0]
+                                    : channelField252(
+                                            frame252.thisObject);
+                            Object handler252 = frame252.args
+                                    != null
+                                    && frame252.args.length > 0
+                                    ? frame252.args[
+                                            frame252.args.length
+                                                    - 1] : null;
+                            emit252("Patch252.ChannelName",
+                                    webviewName252(chan252),
+                                    "kind=handler cls=" + cls252
+                                    + " method=" + name252
+                                    + " channel="
+                                    + safeName252(chan252)
+                                    + " handler="
+                                    + (handler252 == null
+                                            ? "null-unregister"
+                                            : handler252
+                                                    .getClass()
+                                                    .getName())
+                                    + " " + ex252);
+                            return;
+                        }
+                        if ("send".equals(name252)
+                                || name252.startsWith(
+                                        "invokeMethod")) {
+                            // MethodChannel.invokeMethod:
+                            // channel is the object's name
+                            // field, method is args[0].
+                            // DartMessenger.send: channel
+                            // is args[0]. BasicMessage-
+                            // Channel.send: channel field,
+                            // args[0] is the message.
+                            boolean invoke252 = name252
+                                    .startsWith(
+                                            "invokeMethod");
+                            boolean dart252 = cls252
+                                    .endsWith("DartMessenger");
+                            String chan252 = dart252
+                                    ? (frame252.args != null
+                                            && frame252.args
+                                                    .length > 0
+                                            && frame252.args[0]
+                                                    instanceof
+                                                            String
+                                            ? (String) frame252
+                                                    .args[0]
+                                            : null)
+                                    : channelField252(
+                                            frame252.thisObject);
+                            String meth252 = invoke252
+                                    && frame252.args != null
+                                    && frame252.args.length > 0
+                                    && frame252.args[0]
+                                            instanceof String
+                                    ? (String) frame252.args[0]
+                                    : null;
+                            boolean relevant252 =
+                                    webviewName252(chan252)
+                                    || webviewName252(meth252)
+                                    || decisive252(meth252)
+                                    || (meth252 != null
+                                            && meth252
+                                                    .toLowerCase(
+                                                            java.util
+                                                                    .Locale
+                                                                    .ROOT)
+                                                    .contains(
+                                                            "javascript"));
+                            if (!relevant252) return;
+                            emit252("Patch252.ChannelName",
+                                    true, "kind=call cls="
+                                    + cls252 + " method="
+                                    + name252 + " channel="
+                                    + safeName252(chan252)
+                                    + " callMethod="
+                                    + safeName252(meth252)
+                                    + " " + ex252 + " "
+                                    + argsCat252(cls252,
+                                            name252,
+                                            frame252.args));
+                            return;
+                        }
+                        emit252("Patch252.PigeonCall",
+                                prio252, "cls=" + cls252
+                                + " method=" + name252
+                                + " " + ex252 + " result="
+                                + (thrown252 != null ? "ex"
+                                        : argCat252(cls252,
+                                                "result", 0,
+                                                frame252
+                                                        .getResult()))
+                                + " " + argsCat252(cls252,
+                                        name252, frame252.args)
+                                + " caller=" + caller251());
+                        if ("registerWith".equals(name252)
+                                && frame252.args != null
+                                && frame252.args.length > 0) {
+                            pluginList252(frame252.args[0],
+                                    "registerWith");
+                        }
+                        if ("onAttachedToEngine"
+                                .equals(name252)
+                                && frame252.args != null
+                                && frame252.args.length > 0) {
+                            Object engine252 =
+                                    reflectGetter252(
+                                            frame252.args[0],
+                                            "getFlutterEngine");
+                            pluginList252(engine252,
+                                    "onAttachedToEngine");
+                        }
+                        if ("getPlugins".equals(name252)
+                                && thrown252 == null) {
+                            pluginList252(frame252.thisObject,
+                                    "getPlugins");
+                        }
+                    } catch (Throwable ignored252) {
+                    }
+                }
+            });
+            return 1;
+        } catch (Throwable t252) {
+            sHooked252.remove(sig252);
+            emit252("Patch252.HookInstall", true,
+                    "cls=" + cls252 + " method=" + name252
+                    + " hookErr=" + t252.getClass()
+                            .getSimpleName());
+            return -1;
+        }
+    }
+
+    private static int hookCtor252(final String cls252,
+            java.lang.reflect.Constructor<?> ctor252) {
+        String sig252 = hookSig252(cls252, "<init>",
+                ctor252.getParameterTypes());
+        if (!sHooked252.add(sig252)) return 1;
+        try {
+            Pine.hook(ctor252, new MethodHook() {
+                @Override
+                public void afterCall(
+                        Pine.CallFrame frame252) {
+                    try {
+                        Throwable thrown252 =
+                                frame252.getThrowable();
+                        // Channel name: name/channelName
+                        // field first; else the known
+                        // ctor position (index 1 for
+                        // Method/Basic/Event/JavaScript
+                        // channel ctors) -- never the
+                        // first arbitrary String.
+                        String chan252 = channelField252(
+                                frame252.thisObject);
+                        if (chan252 == null
+                                && frame252.args != null
+                                && frame252.args.length > 1
+                                && frame252.args[1]
+                                        instanceof String
+                                && (cls252.endsWith(
+                                        "MethodChannel")
+                                        || cls252.endsWith(
+                                                "BasicMessageChannel")
+                                        || cls252.endsWith(
+                                                "EventChannel")
+                                        || cls252.endsWith(
+                                                ".JavaScriptChannel"))) {
+                            chan252 = (String)
+                                    frame252.args[1];
+                        }
+                        emit252("Patch252.ChannelName",
+                                webviewName252(chan252),
+                                "kind=ctor cls=" + cls252
+                                + " channel="
+                                + safeName252(chan252)
+                                + " " + argsCat252(cls252,
+                                        "channelCtor",
+                                        frame252.args)
+                                + " " + (thrown252 == null
+                                        ? "ok" : "ex="
+                                                + thrown252
+                                                        .getClass()
+                                                        .getName()));
+                    } catch (Throwable ignored252) {
+                    }
+                }
+            });
+            return 1;
+        } catch (Throwable t252) {
+            sHooked252.remove(sig252);
+            emit252("Patch252.HookInstall", true,
+                    "cls=" + cls252 + " ctor hookErr="
+                    + t252.getClass().getSimpleName());
+            return -1;
+        }
+    }
+
+    private static boolean wantedMethod252(String cls252,
+            Method method252) {
+        String name252 = method252.getName();
+        int mod252 = method252.getModifiers();
+        if (Modifier.isAbstract(mod252)
+                || method252.isSynthetic()
+                || method252.isBridge()) {
+            return false;
+        }
+        if (cls252.endsWith("HostApiImpl")
+                || cls252.endsWith("FlutterWebView")
+                || cls252.endsWith(".JavaScriptChannel")) {
+            return Modifier.isPublic(mod252)
+                    || decisive252(name252)
+                    || "onMethodCall".equals(name252);
+        }
+        if (cls252.endsWith("MethodChannel")) {
+            return name252.startsWith("invokeMethod")
+                    || "setMethodCallHandler".equals(name252);
+        }
+        if (cls252.endsWith("BasicMessageChannel")) {
+            return "setMessageHandler".equals(name252)
+                    || "send".equals(name252);
+        }
+        if (cls252.endsWith("EventChannel")) {
+            return "setStreamHandler".equals(name252);
+        }
+        if (cls252.endsWith("DartMessenger")) {
+            return "setMessageHandler".equals(name252)
+                    || "send".equals(name252);
+        }
+        if (cls252.endsWith("GeneratedPluginRegistrant")) {
+            return "registerWith".equals(name252);
+        }
+        if (cls252.endsWith("WebViewFlutterPlugin")) {
+            return "onAttachedToEngine".equals(name252)
+                    || "onDetachedFromEngine".equals(name252)
+                    || "registerWith".equals(name252);
+        }
+        if (cls252.endsWith("FlutterEngine")) {
+            return "getPlugins".equals(name252);
+        }
+        return false;
+    }
+
+    // Resolve; errOut252[0] receives the non-absent
+    // error class (linkage/init) so status can tell
+    // "absent" from "present but unresolvable".
+    private static Class<?> resolve252(String cls252,
+            java.util.List<ClassLoader> loaders252,
+            String[] errOut252) {
+        for (ClassLoader loader252 : loaders252) {
+            if (loader252 == null) continue;
+            try {
+                return Class.forName(cls252, false,
+                        loader252);
+            } catch (ClassNotFoundException ignored252) {
+                // Genuinely absent in this loader.
+            } catch (Throwable t252) {
+                if (errOut252 != null) {
+                    errOut252[0] = t252.getClass()
+                            .getSimpleName();
+                }
+            }
+        }
+        return null;
+    }
+
+    private static int statusRank252(String status252) {
+        if (status252 == null) return 0;
+        if (status252.startsWith("hooked")
+                && status252.contains("full=1")) return 5;
+        if (status252.startsWith("hooked")) return 4;
+        if (status252.startsWith("present-abstract")
+                || status252.startsWith(
+                        "present-no-wanted")) return 3;
+        if (status252.startsWith("err=")) return 2;
+        if (status252.startsWith("absent")) return 1;
+        return 0;
+    }
+
+    private static void installStatus252(String cls252,
+            String status252, String stage252) {
+        String prev252 = sInstallStatus252.get(cls252);
+        // Never downgrade: a later absent/err (different
+        // loader) must not erase a hooked/present state.
+        if (statusRank252(status252)
+                < statusRank252(prev252)) {
+            return;
+        }
+        sInstallStatus252.put(cls252, status252);
+        if (!status252.equals(prev252)) {
+            emit252("Patch252.HookInstall",
+                    !status252.startsWith("absent"),
+                    "stage=" + stage252 + " cls=" + cls252
+                    + " status=" + status252);
+        }
+    }
+
+    // Retry at WebView construction: the guest loader is
+    // passed in at bind time, but a class absent then may
+    // resolve through the view/activity loader later.
+    static synchronized void tryInstall252Hooks(
+            String stage252, WebView view252) {
+        try {
+            // Flutter engine / Dart errors live in the
+            // main guest process; do not load guest
+            // Flutter classes into renderer stubs.
+            if (!isMainGuestProcess()) {
+                return;
+            }
+            // Partial Log-hook installs retry here too.
+            installLog252Hooks();
+            int attempt252 = sInstallTry252
+                    .incrementAndGet();
+            if (attempt252 > 10
+                    && !"install".equals(stage252)) {
+                return;
+            }
+            java.util.List<ClassLoader> loaders252 =
+                    new ArrayList<>();
+            loaders252.add(sGuestLoader252);
+            try {
+                loaders252.add(BActivityThread
+                        .getAppClassLoader());
+            } catch (Throwable ignored252) {
+            }
+            loaders252.add(Thread.currentThread()
+                    .getContextClassLoader());
+            if (view252 != null) {
+                loaders252.add(view252.getClass()
+                        .getClassLoader());
+                try {
+                    if (view252.getContext() != null) {
+                        loaders252.add(view252.getContext()
+                                .getClass()
+                                .getClassLoader());
+                    }
+                } catch (Throwable ignored252) {
+                }
+            }
+            loaders252.add(WebViewUserAgentHook.class
+                    .getClassLoader());
+            String[] targets252 = {
+                    "io.flutter.plugins.webviewflutter"
+                            + ".WebViewHostApiImpl",
+                    "io.flutter.plugins.webviewflutter"
+                            + ".JavaScriptChannelHostApiImpl",
+                    "io.flutter.plugins.webviewflutter"
+                            + ".WebSettingsHostApiImpl",
+                    "io.flutter.plugins.webviewflutter"
+                            + ".WebViewClientHostApiImpl",
+                    "io.flutter.plugins.webviewflutter"
+                            + ".WebChromeClientHostApiImpl",
+                    "io.flutter.plugins.webviewflutter"
+                            + ".CookieManagerHostApiImpl",
+                    "io.flutter.plugins.webviewflutter"
+                            + ".InstanceManagerHostApiImpl",
+                    "io.flutter.plugins.webviewflutter"
+                            + ".JavaScriptChannel",
+                    "io.flutter.plugins.webviewflutter"
+                            + ".FlutterWebView",
+                    "io.flutter.plugins.webviewflutter"
+                            + ".WebViewFlutterPlugin",
+                    "io.flutter.plugins.webviewflutter"
+                            + ".GeneratedAndroidWebView"
+                            + "$WebViewHostApi",
+                    "io.flutter.plugins.webviewflutter"
+                            + ".GeneratedAndroidWebView"
+                            + "$JavaScriptChannelHostApi",
+                    "io.flutter.plugin.common.MethodChannel",
+                    "io.flutter.plugin.common"
+                            + ".BasicMessageChannel",
+                    "io.flutter.plugin.common.EventChannel",
+                    "io.flutter.embedding.engine.dart"
+                            + ".DartMessenger",
+                    "io.flutter.plugins"
+                            + ".GeneratedPluginRegistrant",
+                    "io.flutter.embedding.engine"
+                            + ".FlutterEngine",
+                    "io.flutter.embedding.engine.plugins"
+                            + ".PluginRegistry"};
+            for (String cls252 : targets252) {
+                try {
+                    String prev252 = sInstallStatus252
+                            .get(cls252);
+                    // Skip only a FULL install; partial
+                    // installs retry the failed methods.
+                    if (prev252 != null && prev252
+                            .startsWith("hooked")
+                            && prev252.contains("full=1")) {
+                        continue;
+                    }
+                    String[] resolveErr252 =
+                            new String[]{null};
+                    Class<?> target252 = resolve252(cls252,
+                            loaders252, resolveErr252);
+                    if (target252 == null) {
+                        installStatus252(cls252,
+                                resolveErr252[0] == null
+                                        ? "absent"
+                                        : "err=resolve:"
+                                                + resolveErr252[0],
+                                stage252);
+                        continue;
+                    }
+                    if (target252.isInterface()
+                            || Modifier.isAbstract(
+                                    target252.getModifiers())) {
+                        installStatus252(cls252,
+                                "present-abstract-unhookable",
+                                stage252);
+                        continue;
+                    }
+                    int hooked252 = 0;
+                    int wanted252 = 0;
+                    StringBuilder names252 =
+                            new StringBuilder();
+                    StringBuilder failed252 =
+                            new StringBuilder();
+                    for (Method m252 : target252
+                            .getDeclaredMethods()) {
+                        if (!wantedMethod252(cls252, m252)) {
+                            continue;
+                        }
+                        wanted252++;
+                        if (hookMethod252(cls252, m252)
+                                > 0) {
+                            hooked252++;
+                            if (names252.length() < 180) {
+                                if (names252.length() > 0) {
+                                    names252.append(',');
+                                }
+                                names252.append(
+                                        m252.getName());
+                            }
+                        } else if (failed252.length()
+                                < 120) {
+                            if (failed252.length() > 0) {
+                                failed252.append(',');
+                            }
+                            failed252.append(
+                                    m252.getName());
+                        }
+                    }
+                    if (cls252.endsWith("MethodChannel")
+                            || cls252.endsWith(
+                                    "BasicMessageChannel")
+                            || cls252.endsWith("EventChannel")
+                            || cls252.endsWith(
+                                    "JavaScriptChannel")
+                            || cls252.endsWith(
+                                    "FlutterWebView")) {
+                        for (java.lang.reflect.Constructor<?>
+                                ctor252 : target252
+                                        .getDeclaredConstructors()) {
+                            wanted252++;
+                            if (hookCtor252(cls252, ctor252)
+                                    > 0) {
+                                hooked252++;
+                            } else if (failed252.length()
+                                    < 120) {
+                                if (failed252.length()
+                                        > 0) {
+                                    failed252.append(',');
+                                }
+                                failed252.append("<init>");
+                            }
+                        }
+                    }
+                    installStatus252(cls252, wanted252 == 0
+                            ? "present-no-wanted-method"
+                            : "hooked=" + hooked252 + "/"
+                                    + wanted252 + " full="
+                                    + (hooked252 == wanted252
+                                            ? 1 : 0)
+                                    + " methods=[" + names252
+                                    + "] failed=[" + failed252
+                                    + "]",
+                            stage252);
+                } catch (Throwable t252) {
+                    installStatus252(cls252, "err="
+                            + t252.getClass().getSimpleName(),
+                            stage252);
+                }
+            }
+        } catch (Throwable ignored252) {
+        }
+    }
+
+    // Dart/Flutter errors reach Java as Log lines with
+    // tag "flutter" (print / FlutterError / zone errors).
+    // Category + redacted line only; original Log call is
+    // untouched (beforeCall, no setResult).
+    private static volatile String sLogStatus252;
+
+    private static void installLog252Hooks() {
+        if (sLogHooked252.size() >= 6) return;
+        String[] levels252 = {"e", "w", "i"};
+        StringBuilder failed252 = new StringBuilder();
+        for (final String level252 : levels252) {
+            for (int arity252 = 2; arity252 <= 3;
+                    arity252++) {
+                final int ar252 = arity252;
+                String key252 = level252 + "/" + ar252;
+                if (sLogHooked252.contains(key252)) {
+                    continue;
+                }
+                try {
+                    Method m252 = ar252 == 2
+                            ? android.util.Log.class
+                                    .getMethod(level252,
+                                            String.class,
+                                            String.class)
+                            : android.util.Log.class
+                                    .getMethod(level252,
+                                            String.class,
+                                            String.class,
+                                            Throwable.class);
+                    Pine.hook(m252, new MethodHook() {
+                        @Override
+                        public void beforeCall(
+                                Pine.CallFrame frame252) {
+                            Throwable thrown252 = ar252 == 3
+                                    && frame252.args != null
+                                    && frame252.args.length
+                                            > 2
+                                    && frame252.args[2]
+                                            instanceof Throwable
+                                    ? (Throwable) frame252
+                                            .args[2] : null;
+                            dartLog252(level252,
+                                    frame252.args,
+                                    thrown252);
+                        }
+                    });
+                    sLogHooked252.add(key252);
+                } catch (Throwable t252) {
+                    if (failed252.length() > 0) {
+                        failed252.append(',');
+                    }
+                    failed252.append(key252).append(':')
+                            .append(t252.getClass()
+                                    .getSimpleName());
+                }
+            }
+        }
+        String status252 = "hooked=" + sLogHooked252.size()
+                + "/6 full=" + (sLogHooked252.size() == 6
+                        ? 1 : 0)
+                + " failed=[" + failed252 + "]";
+        if (!status252.equals(sLogStatus252)) {
+            sLogStatus252 = status252;
+            sInstallStatus252.put("android.util.Log",
+                    status252);
+            emit252("Patch252.HookInstall",
+                    sLogHooked252.size() < 6,
+                    "cls=android.util.Log status="
+                    + status252);
+        }
+    }
+
+    private static void dartLog252(String level252,
+            Object[] args252, Throwable thrown252) {
+        try {
+            if (Boolean.TRUE.equals(sInLog252.get())) {
+                return;
+            }
+            if (args252 == null || args252.length < 2
+                    || !(args252[1] instanceof String)) {
+                return;
+            }
+            String tag252 = args252[0] instanceof String
+                    ? (String) args252[0] : "null";
+            String msg252 = (String) args252[1];
+            String scan252 = msg252.length() > 2000
+                    ? msg252.substring(0, 2000) : msg252;
+            String low252 = scan252.toLowerCase(
+                    java.util.Locale.ROOT);
+            boolean flutterTag252 = "flutter".equals(tag252);
+            String kind252 = null;
+            if (low252.contains("missingpluginexception")) {
+                kind252 = "missingPlugin";
+            } else if (low252.contains(
+                    "error registering plugin")) {
+                kind252 = "registeringPlugin";
+            } else if (low252.contains(
+                    "generatedpluginregistrant")) {
+                kind252 = "registrant";
+            } else if (low252.contains("platformexception")) {
+                kind252 = "platformException";
+            } else if (low252.contains("fluttererror")) {
+                kind252 = "flutterError";
+            } else if (low252.contains(
+                    "unhandled exception")) {
+                kind252 = "unhandled";
+            } else if (low252.contains(
+                    "lateinitializationerror")) {
+                kind252 = "lateInit";
+            } else if (low252.contains(
+                    "null check operator")) {
+                kind252 = "nullCheck";
+            } else if (low252.contains("is not a subtype")
+                    || low252.contains("typeerror")) {
+                kind252 = "typeError";
+            } else if (low252.contains(
+                    "failed assertion")) {
+                kind252 = "assertion";
+            } else if (low252.contains(
+                    "addjavascriptchannel")
+                    || low252.contains(
+                            "javascriptchannel")) {
+                kind252 = "jsChannel";
+            } else if (low252.contains("webview")) {
+                kind252 = "webview";
+            } else if (flutterTag252
+                    && ("e".equals(level252)
+                            || low252.contains("error")
+                            || low252.contains("exception"))) {
+                kind252 = "flutterLogError";
+            }
+            if (kind252 == null) return;
+            // Decisive kinds are priority; the generic
+            // webview kind is ordinary so a webview log
+            // flood cannot burn the decisive budget
+            // (missingPlugin also has its own reserve
+            // in emit252). Message text is not logged:
+            // extracted validated method/channel names
+            // + flags only.
+            boolean prio252 = !"webview".equals(kind252);
+            sInLog252.set(Boolean.TRUE);
+            try {
+                emit252("Patch252.DartErr", prio252,
+                        "kind=" + kind252 + " level="
+                        + level252 + " tag="
+                        + safeName252(tag252)
+                        + " msgLen=" + msg252.length()
+                        + " thrown=" + (thrown252 == null
+                                ? "none" : thrown252
+                                        .getClass().getName())
+                        + " " + dartNames252(msg252));
+            } finally {
+                sInLog252.set(Boolean.FALSE);
+            }
+        } catch (Throwable ignored252) {
+        }
+    }
+
+    private static void installPatch252Hooks() {
+        try {
+            if (!isMainGuestProcess()) {
+                emit252("Patch252.Build", false,
+                        "stage=non-main-skip pigeon/log"
+                        + " hooks main-process only");
+                return;
+            }
+            installLog252Hooks();
+            tryInstall252Hooks("install", null);
+            emit252("Patch252.Build", true,
+                    "stage=java-install pigeon channel"
+                    + " plugin dart-err route settings"
+                    + " store-stage armed");
+        } catch (Throwable t252) {
+            emit252("Patch252.Build", true,
+                    "stage=java-install err=" + t252
+                            .getClass().getSimpleName());
         }
     }
 
@@ -1771,6 +4066,36 @@ public final class WebViewUserAgentHook {
                                     + " urlLen=" + urlLen251
                                     + " caller="
                                     + caller251());
+                            if (self instanceof WebView) {
+                                String url252 = null;
+                                if (frame.args != null
+                                        && frame.args.length > 0
+                                        && frame.args[0]
+                                                instanceof
+                                                        String
+                                        && ("loadUrl".equals(
+                                                name)
+                                                || "postUrl"
+                                                        .equals(
+                                                                name))) {
+                                    url252 = (String)
+                                            frame.args[0];
+                                }
+                                int[] info252 = viewInfo252(
+                                        (WebView) self, true);
+                                if (info252 != null) {
+                                    synchronized (sViews252) {
+                                        info252[3]++;
+                                    }
+                                }
+                                route252((WebView) self,
+                                        url252, "nav:" + name);
+                                settings252((WebView) self,
+                                        "nav:" + name);
+                                WebViewClientWrapper
+                                        .storeStage252Async(
+                                                "load:" + name);
+                            }
                         } catch (Throwable ignored251) {
                         }
                         if (self instanceof WebView) {
@@ -1810,6 +4135,8 @@ public final class WebViewUserAgentHook {
                             // ensureFakeUserAgentOrBlock above
                             // already made the one re-apply attempt.
                             if (!clientHintsVerified207(view)) {
+                                sHintsBlock252
+                                        .incrementAndGet();
                                 try {
                                     view.stopLoading();
                                 } catch (Throwable ignored) {

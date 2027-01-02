@@ -1285,7 +1285,6 @@ public class HookAudit {
                 + "|snap=" + VirtualUserSettings.isSnapshotSeeded()
                 + "|" + (context == null ? "" : context);
 
-        boolean shouldWrite;
         DedupEntry entry = sSeen.get(key);
         if (entry == null) {
             if (sSeen.size() >= MAX_DEDUP_ENTRIES) {
@@ -1294,16 +1293,35 @@ public class HookAudit {
             DedupEntry fresh = new DedupEntry(System.currentTimeMillis(), source, value);
             DedupEntry existing = sSeen.putIfAbsent(key, fresh);
             if (existing == null) {
-                shouldWrite = true;
-            } else {
-                shouldWrite = updateEntry240(existing, source, value, api);
+                // Patch252 audit: dedup commits only on
+                // write success -- a failed first write
+                // removes the entry so the next call
+                // retries instead of being deduped away.
+                if (!writeLine(userId, pkg, api, source, value)) {
+                    synchronized (sSeen) {
+                        if (sSeen.get(key) == fresh) {
+                            sSeen.remove(key);
+                        }
+                    }
+                }
+                return;
             }
-        } else {
-            shouldWrite = updateEntry240(entry, source, value, api);
+            entry = existing;
         }
-
-        if (shouldWrite) {
-            writeLine(userId, pkg, api, source, value);
+        synchronized (entry) {
+            entry.count++;
+            boolean changed = changed240(entry, source, value, api);
+            if (!changed) {
+                entry.lastSource = source;
+                entry.lastValue = value;
+                return;
+            }
+            // Commit lastSource/lastValue only after the
+            // line actually lands.
+            if (writeLine(userId, pkg, api, source, value)) {
+                entry.lastSource = source;
+                entry.lastValue = value;
+            }
         }
     }
 
@@ -1320,10 +1338,8 @@ public class HookAudit {
         return updateEntry240(entry, source, value, null);
     }
 
-    private static boolean updateEntry240(DedupEntry entry, String source,
+    private static boolean changed240(DedupEntry entry, String source,
                                           String value, String api) {
-        synchronized (entry) {
-            entry.count++;
             boolean changed = !source.equals(entry.lastSource);
             if (!changed && api != null
                     && (api.equals("Patch223.CookieNames")
@@ -1377,11 +1393,24 @@ public class HookAudit {
                             // globals lines; order and
                             // stage changes must not
                             // dedup away.
-                            || api.startsWith("Patch251."))
+                            || api.startsWith("Patch251.")
+                            // Patch252: capped pigeon/
+                            // channel/route/store lines;
+                            // order and stage changes
+                            // must not dedup away.
+                            || api.startsWith("Patch252."))
                     && value != null
                     && !value.equals(entry.lastValue)) {
                 changed = true;
             }
+            return changed;
+    }
+
+    private static boolean updateEntry240(DedupEntry entry, String source,
+                                          String value, String api) {
+        synchronized (entry) {
+            entry.count++;
+            boolean changed = changed240(entry, source, value, api);
             entry.lastSource = source;
             entry.lastValue = value;
             return changed;
@@ -1406,15 +1435,15 @@ public class HookAudit {
     }
 
     /** One line: HH:MM:SS | user=<id> | pkg=<package> | api=<proxy>.<method> | source=<SOURCE> | value=<preview> */
-    private static void writeLine(String userId, String pkg, String api, String source, String value) {
+    private static synchronized boolean writeLine(String userId, String pkg, String api, String source, String value) {
         Context ctx = null;
         try {
             ctx = BlackBoxCore.getContext();
         } catch (Throwable ignored) {
-            return;
+            return false;
         }
         if (ctx == null) {
-            return;
+            return false;
         }
         try {
             File dir = new File(ctx.getFilesDir(), "diagnostics");
@@ -1425,10 +1454,18 @@ public class HookAudit {
             boolean isNew = !file.exists();
             if (file.exists() && file.length() > MAX_BYTES) {
                 File old = new File(dir, ROTATED_NAME);
-                if (old.exists()) {
-                    old.delete();
+                // Rotation failure must not fall through
+                // to appending (plus a fresh header) to
+                // the oversized file and reporting
+                // success: return false so dedup state
+                // is not committed and a later record
+                // retries the rotation.
+                if (old.exists() && !old.delete()) {
+                    return false;
                 }
-                file.renameTo(old);
+                if (!file.renameTo(old)) {
+                    return false;
+                }
                 isNew = true;
             }
             String time = new SimpleDateFormat("HH:mm:ss", Locale.US).format(new Date());
@@ -1443,6 +1480,9 @@ public class HookAudit {
                 }
                 writer.write(line);
                 writer.newLine();
+                writer.close();
+                writer = null;
+                return true;
             } finally {
                 if (writer != null) {
                     try {
@@ -1460,6 +1500,7 @@ public class HookAudit {
                         + " failed: "
                         + ignored.getClass().getSimpleName());
             }
+            return false;
         }
     }
 }

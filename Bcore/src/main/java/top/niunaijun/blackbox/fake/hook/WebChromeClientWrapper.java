@@ -84,6 +84,26 @@ public class WebChromeClientWrapper extends WebChromeClient {
             new AtomicInteger();
     private static final AtomicInteger sPluginPrio251 =
             new AtomicInteger();
+    private static final AtomicInteger sDart252 =
+            new AtomicInteger();
+    private static final AtomicInteger sDartPrio252 =
+            new AtomicInteger();
+    // MissingPlugin reserve: other Dart kinds cannot
+    // burn its console-channel budget.
+    private static final AtomicInteger sDartMissing252 =
+            new AtomicInteger();
+    private static final AtomicInteger sJsErr252 =
+            new AtomicInteger();
+    // Patch252 audit: armed lines get their own cap so
+    // page-load re-arms cannot burn the error cap, and
+    // every JsErr line carries seq/tMs so HookAudit
+    // value-dedup cannot swallow a repeat.
+    private static final AtomicInteger sJsErrArmed252 =
+            new AtomicInteger();
+    private static final AtomicInteger sJsErrSeq252 =
+            new AtomicInteger();
+    private static final long sT0_252 =
+            System.currentTimeMillis();
 
     public WebChromeClientWrapper(WebChromeClient original) {
         mOriginal = original != null ? original
@@ -206,17 +226,109 @@ public class WebChromeClientWrapper extends WebChromeClient {
                 HookAudit.recordPine("Patch251.Globals",
                         "BY_DESIGN", redact247(message243));
             }
+            // Patch252: JS window error / unhandled
+            // rejection census (category/length only by
+            // design in the injected script). Armed lines
+            // use a separate cap; seq/tMs defeat dedup.
+            boolean isJsErr252 = low244.contains(
+                    "patch252jserr");
+            if (isJsErr252) {
+                boolean armed252 = low244.contains(
+                        "patch252jserr armed");
+                boolean underJs252 = armed252
+                        ? sJsErrArmed252.incrementAndGet()
+                                <= 20
+                        : sJsErr252.incrementAndGet() <= 60;
+                if (underJs252) {
+                    HookAudit.recordPine("Patch252.JsErr",
+                            "BY_DESIGN", "seq="
+                            + sJsErrSeq252.incrementAndGet()
+                            + " tMs=" + (System
+                                    .currentTimeMillis()
+                                    - sT0_252)
+                            + " " + redact247(message243));
+                }
+            }
+            // Patch252: Dart/Flutter error categories on
+            // the JS console channel. Kinds here are
+            // priority-capped, missingPlugin on its own
+            // reserve, and carry kind flags plus
+            // explicitly extracted, validated
+            // method/channel names. Message text is
+            // NOT logged: redact+truncate could leak a
+            // fragment and cut the decisive
+            // method/channel tail. Our own JsErr lines
+            // are excluded from DartErr.
+            if (!isJsErr252) {
+                String kind252 = null;
+                if (low244.contains(
+                        "missingpluginexception")) {
+                    kind252 = "missingPlugin";
+                } else if (low244.contains(
+                        "error registering plugin")) {
+                    kind252 = "registeringPlugin";
+                } else if (low244.contains(
+                        "generatedpluginregistrant")) {
+                    kind252 = "registrant";
+                } else if (low244.contains(
+                        "platformexception")) {
+                    kind252 = "platformException";
+                } else if (low244.contains("fluttererror")) {
+                    kind252 = "flutterError";
+                } else if (low244.contains(
+                        "unhandled exception")) {
+                    kind252 = "unhandled";
+                } else if (low244.contains(
+                        "lateinitializationerror")) {
+                    kind252 = "lateInit";
+                } else if (low244.contains(
+                        "null check operator")) {
+                    kind252 = "nullCheck";
+                } else if (low244.contains("is not a subtype")
+                        || low244.contains("typeerror")) {
+                    kind252 = "typeError";
+                } else if (low244.contains(
+                        "failed assertion")) {
+                    kind252 = "assertion";
+                } else if (low244.contains(
+                        "addjavascriptchannel")
+                        || low244.contains(
+                                "javascriptchannel")) {
+                    kind252 = "jsChannel";
+                } else if (low244.contains("zone")
+                        && low244.contains("error")) {
+                    kind252 = "zoneError";
+                }
+                boolean dartUnder252 = kind252 != null
+                        && ("missingPlugin".equals(kind252)
+                                ? sDartMissing252
+                                        .incrementAndGet()
+                                        <= 20
+                                : sDartPrio252
+                                        .incrementAndGet()
+                                        <= 60);
+                if (dartUnder252) {
+                    HookAudit.recordPine(
+                            "Patch252.DartErr", "BY_DESIGN",
+                            "kind=" + kind252
+                            + " via=console level=" + level243
+                            + " msgLen=" + message243.length()
+                            + " " + WebViewUserAgentHook
+                                    .dartNames252(message243));
+                }
+            }
             // Patch251: plugin/Dart error console lines.
             // Absence proves nothing (Dart errors may
             // never reach the JS console); presence is
             // decisive for registrant/aux-plugin failure.
-            if (low244.contains("missingpluginexception")
+            if (!isJsErr252
+                    && (low244.contains("missingpluginexception")
                     || low244.contains(
                             "error registering plugin")
                     || low244.contains("platformexception")
                     || low244.contains(
                             "generatedpluginregistrant")
-                    || low244.contains("fluttererror")) {
+                    || low244.contains("fluttererror"))) {
                 String kind251 = low244.contains(
                         "missingpluginexception")
                         ? "missingPlugin"
@@ -243,8 +355,9 @@ public class WebChromeClientWrapper extends WebChromeClient {
                             "Patch251.PluginErr",
                             "BY_DESIGN", "kind=" + kind251
                             + " level=" + level243
-                            + " msg=" + redact243(
-                                    message243));
+                            + " msgLen=" + message243.length()
+                            + " " + WebViewUserAgentHook
+                                    .dartNames252(message243));
                 }
             }
             if (low244.contains("patch245apistatus")
@@ -347,13 +460,217 @@ public class WebChromeClientWrapper extends WebChromeClient {
     // key=value secrets, long opaque runs, cap.
     // Patch247: diary/console hex values (app prints a
     // 32-hex value) must never reach the export.
+    // Shared redaction passes (Patch252 re-audit).
+    // Heuristic, not a guarantee: an unquoted secret
+    // under an unknown key, a spaced phrase value, or
+    // cookie segments past the pair limit below can
+    // still survive generic console lines, and prose
+    // after a secret key can be over-redacted. Order:
+    // flatten, hex, URL collapse (http/ws/ftp/file/
+    // data/blob/content/javascript and protocol-
+    // relative incl. IP/localhost), XML-ish secret
+    // elements, Bearer/Basic, quoted secret values
+    // (escaped quotes honoured), cookie (bounded
+    // segment count), exact code=, other secret
+    // key=value, then no-separator key-space-value.
+    // Digit whitelist is narrow: exact code= keeps
+    // 1-6 digits (API code 100005); token= and other
+    // secret keys keep only 0/1-style flags and
+    // bounded str: length buckets (token=str:0), so
+    // verificationCode/authCode/otp digits redact.
+    // A whitelist value followed by a suffix tail
+    // (1-SECRET, trueSECRET, 100005-SECRET) is not
+    // whitelisted: the whole value redacts. Secret
+    // values consume , ; } ] tails instead of
+    // stopping at them. Suffix keys (tokenValue,
+    // passwordHash, secretKey, privateKey,
+    // credential, jwt, authCode) match via a bounded
+    // suffix list, so cookieNames/tokenPresent-style
+    // diagnostic keys are not treated as secrets.
+    private static String redactCore252(String text252) {
+        String out252 = text252.replace('\n', ' ')
+                .replace('\r', ' ');
+        String suffix252 = "(?:[_-]?(?:value|hash|key"
+                + "|code|id|string|text|data|secret"
+                + "|token|credential|auth|signature"
+                + "|session|cookie|password|jwt|otp))"
+                + "{0,3}[0-9]*";
+        String stem252 = "(?:token|authorization|cookie"
+                + "|password|passwd|secret|session"
+                + "|api[_-]?key|auth|signature|sign|otp"
+                + "|credential|jwt|private)";
+        String key252 = "[A-Za-z0-9_-]*" + stem252
+                + "s?" + suffix252;
+        String codeKey252 = "(?:[A-Za-z0-9_-]+code"
+                + suffix252 + "|[A-Za-z0-9_-]*code"
+                + "(?:[_-]?(?:value|hash|key|code|id"
+                + "|string|text|data|secret|token"
+                + "|credential|auth|signature|session"
+                + "|cookie|password|jwt|otp)){1,3}"
+                + "[0-9]*)";
+        String secretKey252 = "(?:" + key252 + "|"
+                + codeKey252 + ")";
+        String flag252 = "(?:0|1|true|false|null|none)";
+        String str252 = "str:(?:0|[0-9]{1,6}"
+                + "|[0-9]{1,3}-[0-9]{1,4}"
+                + "|[0-9]{1,4}\\+)";
+        String term252 = "(?:$|[\\s\"',;}\\]\\)])";
+        String white252 = "(?!(?:" + flag252 + "|"
+                + str252 + ")" + term252 + ")";
+        out252 = java.util.regex.Pattern.compile(
+                "[0-9a-fA-F]{16,}").matcher(out252)
+                .replaceAll("<hex>");
+        out252 = java.util.regex.Pattern.compile(
+                "(?i)\\b(?:https?|wss?|ftp|file|data"
+                        + "|blob|content|javascript)"
+                        + ":[^\\s\\\"'<>]+")
+                .matcher(out252).replaceAll("URL");
+        out252 = java.util.regex.Pattern.compile(
+                "(?<![\\w:/])//(?:localhost"
+                        + "|(?:[0-9]{1,3}\\.){3}[0-9]{1,3}"
+                        + "|\\[[0-9a-fA-F:]+\\]"
+                        + "|[A-Za-z0-9.-]+\\.[A-Za-z]{2,})"
+                        + "(?::[0-9]+)?"
+                        + "(?:[/?#][^\\s\\\"'<>]*)?")
+                .matcher(out252).replaceAll("URL");
+        // XML-ish: <code>100005</code> keeps its digits;
+        // <verificationCode>123456</...> does not.
+        out252 = java.util.regex.Pattern.compile(
+                "(?i)(<code(?:\\s[^>]*)?>)"
+                        + "(?![0-9]{1,6}</)[^<]+")
+                .matcher(out252)
+                .replaceAll("$1[REDACTED]");
+        out252 = java.util.regex.Pattern.compile(
+                "(?i)(<(?![Cc]ode>)"
+                        + "[A-Za-z0-9_.-]*"
+                        + "(?:token|authorization|cookie"
+                        + "|password|passwd|secret|session"
+                        + "|api[_-]?key|auth|signature"
+                        + "|sign|otp|credential|jwt|private"
+                        + "|code)s?" + suffix252 + ">)"
+                        + "(?!(?:" + flag252 + "|" + str252
+                        + ")</)[^<]+")
+                .matcher(out252)
+                .replaceAll("$1[REDACTED]");
+        // Bearer/Basic, quoted or as short as 3 chars.
+        out252 = java.util.regex.Pattern.compile(
+                "(?i)\\b(Bearer|Basic)"
+                        + "(?:\\s*[:=]\\s*|\\s+)"
+                        + "(?:\"(?:\\\\.|[^\"\\\\])*\""
+                        + "|'(?:\\\\.|[^'\\\\])*'"
+                        + "|[A-Za-z0-9._\\-+/=%:]{3,})")
+                .matcher(out252)
+                .replaceAll("$1 [REDACTED]");
+        // Quoted secret values may contain spaces and
+        // escaped quotes: "token":"a\"tail" redacts
+        // through the real closing quote.
+        out252 = java.util.regex.Pattern.compile(
+                "(?i)([\\\"']?" + secretKey252
+                        + "[\\\"']?\\s*[:=]\\s*\\\")"
+                        + "(?!(?:" + flag252 + "|" + str252
+                        + ")\\\")(?:\\\\.|[^\"\\\\])*"
+                        + "(\\\")")
+                .matcher(out252)
+                .replaceAll("$1[REDACTED]$2");
+        out252 = java.util.regex.Pattern.compile(
+                "(?i)([\\\"']?" + secretKey252
+                        + "[\\\"']?\\s*[:=]\\s*')"
+                        + "(?!(?:" + flag252 + "|" + str252
+                        + ")')(?:\\\\.|[^'\\\\])*(')")
+                .matcher(out252)
+                .replaceAll("$1[REDACTED]$2");
+        // Cookie: first segment plus at most 8 further
+        // ';' segments, so a long cookie line cannot
+        // eat every following diagnostic field. Later
+        // segments can survive -- see header note.
+        out252 = java.util.regex.Pattern.compile(
+                "(?i)([A-Za-z0-9_-]*cookies?" + suffix252
+                        + ")([\\\"']?\\s*[:=]\\s*[\\\"']?)"
+                        + "(?!(?:" + flag252 + "|" + str252
+                        + ")(?:$|[\\s\"',}\\]\\)]))"
+                        + "(?!\\[REDACTED\\])"
+                        + "[^\\s;\\\"'<>]+"
+                        + "(?:\\s*;\\s*[^\\s;\\\"'<>]+)"
+                        + "{0,8}")
+                .matcher(out252)
+                .replaceAll("$1$2[REDACTED]");
+        // Exact code= only: bounded API-status digits.
+        out252 = java.util.regex.Pattern.compile(
+                "(?i)((?<![A-Za-z0-9_-])code"
+                        + "[\\\"']?\\s*[:=]\\s*[\\\"']?)"
+                        + "(?!(?:[0-9]{1,6}|" + str252 + ")"
+                        + term252 + ")"
+                        + "(?!\\[REDACTED\\])"
+                        + "[^\\s\\\"'<>]+")
+                .matcher(out252)
+                .replaceAll("$1[REDACTED]");
+        // Other secret keys, separator form. Value
+        // consumes , ; } ] tails whole.
+        out252 = java.util.regex.Pattern.compile(
+                "(?i)(" + secretKey252 + ")"
+                        + "([\\\"']?\\s*[:=]\\s*[\\\"']?)"
+                        + white252
+                        + "(?!\\[REDACTED\\])"
+                        + "[^\\s\\\"'<>]+")
+                .matcher(out252)
+                .replaceAll("$1$2[REDACTED]");
+        // No-separator form: key space value (an
+        // optional "is" may intervene). Bare sign/auth
+        // prose ("sign in", "auth failed") is left
+        // alone; authCode/authToken still match via
+        // the code/token key shapes.
+        String noSepKey252 = "(?:[A-Za-z0-9_-]*"
+                + "(?:token|authorization|cookie"
+                + "|password|passwd|secret|session"
+                + "|api[_-]?key|otp|credential|jwt"
+                + "|signature)s?" + suffix252 + "|"
+                + codeKey252
+                + "|[A-Za-z0-9_-]*private"
+                + "(?:[_-]?(?:key|value|token|secret"
+                + "|credential|auth|code|id|string"
+                + "|text|data|hash|password|jwt|otp"
+                + "|session|cookie|signature)){1,3}"
+                + "[0-9]*)";
+        out252 = java.util.regex.Pattern.compile(
+                "(?i)((?<![A-Za-z0-9_-])code[\\\"']?"
+                        + "\\s+(?:is\\s+)?)"
+                        + "(?!(?:[0-9]{1,6}|" + str252 + ")"
+                        + term252 + ")"
+                        + "(?!\\[REDACTED\\]|[:=])"
+                        + "[^\\s\\\"'<>]+")
+                .matcher(out252)
+                .replaceAll("$1[REDACTED]");
+        out252 = java.util.regex.Pattern.compile(
+                "(?i)(" + noSepKey252 + "[\\\"']?"
+                        + "\\s+(?:is\\s+)?\\\")"
+                        + "(?!(?:" + flag252 + "|" + str252
+                        + ")\\\")(?:\\\\.|[^\"\\\\])*"
+                        + "(\\\")")
+                .matcher(out252)
+                .replaceAll("$1[REDACTED]$2");
+        out252 = java.util.regex.Pattern.compile(
+                "(?i)(" + noSepKey252 + "[\\\"']?"
+                        + "\\s+(?:is\\s+)?')"
+                        + "(?!(?:" + flag252 + "|" + str252
+                        + ")')(?:\\\\.|[^'\\\\])*(')")
+                .matcher(out252)
+                .replaceAll("$1[REDACTED]$2");
+        out252 = java.util.regex.Pattern.compile(
+                "(?i)(" + noSepKey252 + "[\\\"']?"
+                        + "\\s+(?:is\\s+)?)"
+                        + white252
+                        + "(?!\\[REDACTED\\]|[:=]"
+                        + "|names?=|accept=|present="
+                        + "|count=|len=|found=|exists=)"
+                        + "[^\\s\\\"'<>]+")
+                .matcher(out252)
+                .replaceAll("$1[REDACTED]");
+        return out252;
+    }
+
     static String redact247(String text247) {
         if (text247 == null) return "null";
-        String out247 = text247.replace('\n', ' ')
-                .replace('\r', ' ');
-        out247 = java.util.regex.Pattern.compile(
-                "[0-9a-fA-F]{16,}").matcher(out247)
-                .replaceAll("<hex>");
+        String out247 = redactCore252(text247);
         out247 = java.util.regex.Pattern.compile(
                 "[A-Za-z0-9_\\-+/=]{32,}").matcher(out247)
                 .replaceAll("<redacted>");
@@ -363,19 +680,7 @@ public class WebChromeClientWrapper extends WebChromeClient {
 
     static String redact243(String text243) {
         if (text243 == null) return "null";
-        String out243 = text243.replace('\n', ' ')
-                .replace('\r', ' ');
-        out243 = java.util.regex.Pattern.compile(
-                "[0-9a-fA-F]{16,}").matcher(out243)
-                .replaceAll("<hex>");
-        out243 = java.util.regex.Pattern.compile(
-                "https?://[^\\s\"']+").matcher(out243)
-                .replaceAll("URL");
-        out243 = java.util.regex.Pattern.compile(
-                "(?i)(token|authorization|cookie|password"
-                        + "|secret|session|api[_-]?key|bearer"
-                        + "|basic)\\s*[:=]?\\s*\\S+")
-                .matcher(out243).replaceAll("$1=[REDACTED]");
+        String out243 = redactCore252(text243);
         java.util.regex.Matcher m243 =
                 java.util.regex.Pattern.compile(
                         "[A-Za-z0-9_\\-+/=.]{24,}")

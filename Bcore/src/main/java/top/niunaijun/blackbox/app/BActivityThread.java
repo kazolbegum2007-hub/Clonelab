@@ -1289,7 +1289,20 @@ public class BActivityThread extends IBActivityThread.Stub {
         }
         try {
             int innerBefore = innerFailureSnapshot();
-            WebViewUserAgentHook.install();
+            // Patch252: pass the guest loader so
+            // webview_flutter pigeon marker hooks resolve
+            // before Dart can add a JavaScript channel.
+            // Nested try: a loader failure must fall back
+            // to install(null), never skip install.
+            ClassLoader guestLoader252 = null;
+            try {
+                guestLoader252 = packageContext == null
+                        ? null : packageContext
+                                .getClassLoader();
+            } catch (Throwable ignored252) {
+                guestLoader252 = null;
+            }
+            WebViewUserAgentHook.install(guestLoader252);
             recordWrapperInstallResult("pine.WebViewUserAgentHook.install", innerBefore);
         } catch (Throwable e) {
             HookHealth.recordFailed("pine.WebViewUserAgentHook.install", e);

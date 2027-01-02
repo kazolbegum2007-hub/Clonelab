@@ -1216,6 +1216,7 @@ public class WebViewClientWrapper extends WebViewClient {
                                         .getDataDir(guest249,
                                                 user249);
                         hydration249(stage249, vData249);
+                        storeStage252(stage249, vData249);
                     } catch (Throwable t249) {
                         initErr249("hydraOnly", t249);
                     }
@@ -1470,6 +1471,7 @@ public class WebViewClientWrapper extends WebViewClient {
             // + hydration snapshot, virtual tree only.
             scanGs249(stage248, vData248);
             hydration249(stage248, vData248);
+            storeStage252(stage248, vData248);
             if (hostData248 != null) {
                 for (int i248 = 0; i248 < subs248.length;
                      i248++) {
@@ -1755,6 +1757,13 @@ public class WebViewClientWrapper extends WebViewClient {
                             + " seq eval globals prompt"
                             + " override gate ua-shape"
                             + " armed");
+            HookAudit.recordPine("Patch252.Build",
+                    "BY_DESIGN", "stage=" + stage248
+                            + " pigeon channel plugin"
+                            + " dart-err route settings"
+                            + " store-stage armed");
+            WebViewUserAgentHook.summary252(
+                    "probe:" + stage248);
         } catch (Throwable ignored248) {
         }
     }
@@ -1913,6 +1922,649 @@ public class WebViewClientWrapper extends WebViewClient {
         }
     }
 
+
+
+    // ---- Patch252: channel-add condition clues ----
+    // Login-state / GetStorage token presence per stage
+    // (ctor, load, channel-add attempt, probe, hydration)
+    // plus channel/appVersion source summary. Length
+    // bucket / bool / key name / exception class only;
+    // values and hashes are never logged. Virtual tree
+    // only, host prefs isolation unchanged.
+    private static final java.util.concurrent.atomic
+            .AtomicInteger sStore252 =
+            new java.util.concurrent.atomic.AtomicInteger();
+    private static final java.util.concurrent.atomic
+            .AtomicInteger sStorePrio252 =
+            new java.util.concurrent.atomic.AtomicInteger();
+    // channelAdd stages have a RESERVED cap: load/ctor
+    // flood can never starve the decisive stage.
+    private static final java.util.concurrent.atomic
+            .AtomicInteger sStoreChannel252 =
+            new java.util.concurrent.atomic.AtomicInteger();
+    private static final java.util.concurrent.atomic
+            .AtomicInteger sStoreSuppressed252 =
+            new java.util.concurrent.atomic.AtomicInteger();
+    // Suppressed lines are themselves capped, and
+    // postMessage store stages keep only the first
+    // few so a message flood cannot burn the whole
+    // channelAdd reserve before a real add arrives.
+    private static final java.util.concurrent.atomic
+            .AtomicInteger sStoreSuppressedLines252 =
+            new java.util.concurrent.atomic.AtomicInteger();
+    private static final java.util.concurrent.atomic
+            .AtomicInteger sStorePost252 =
+            new java.util.concurrent.atomic.AtomicInteger();
+    private static final long sT0_252 =
+            System.currentTimeMillis();
+
+    // Exception simple name, whitelist-validated.
+    private static String errName252(Throwable t252) {
+        try {
+            String n252 = t252 == null ? "null"
+                    : t252.getClass().getSimpleName();
+            if (n252.length() == 0 || n252.length() > 48) {
+                return "err";
+            }
+            for (int i252 = 0; i252 < n252.length();
+                    i252++) {
+                char c252 = n252.charAt(i252);
+                boolean ok252 = (c252 >= 'A' && c252 <= 'Z')
+                        || (c252 >= 'a' && c252 <= 'z')
+                        || (c252 >= '0' && c252 <= '9')
+                        || c252 == '_' || c252 == '$';
+                if (!ok252) return "err";
+            }
+            return n252;
+        } catch (Throwable ignored252) {
+            return "err";
+        }
+    }
+
+    // Store key name: LAST segment only, validated as a
+    // plain key token, else length/invalid. A key could
+    // itself be a secret value used as a map key, and
+    // parent path segments are never logged.
+    private static String safeKey252(String key252) {
+        try {
+            if (key252 == null) return "null";
+            String seg252 = key252;
+            int cut252 = Math.max(seg252.lastIndexOf('.'),
+                    seg252.lastIndexOf('/'));
+            if (cut252 >= 0 && cut252 < seg252.length()
+                    - 1) {
+                seg252 = seg252.substring(cut252 + 1);
+            }
+            int len252 = seg252.length();
+            if (len252 == 0 || len252 > 48) {
+                return "len" + len252 + ":invalid";
+            }
+            char f252 = seg252.charAt(0);
+            if (!((f252 >= 'A' && f252 <= 'Z')
+                    || (f252 >= 'a' && f252 <= 'z')
+                    || f252 == '_')) {
+                return "len" + len252 + ":invalid";
+            }
+            int digitRun252 = 0;
+            for (int i252 = 0; i252 < len252; i252++) {
+                char c252 = seg252.charAt(i252);
+                boolean digit252 = c252 >= '0'
+                        && c252 <= '9';
+                digitRun252 = digit252 ? digitRun252 + 1
+                        : 0;
+                if (digitRun252 > 8) {
+                    return "len" + len252 + ":invalid";
+                }
+                boolean ok252 = digit252
+                        || (c252 >= 'A' && c252 <= 'Z')
+                        || (c252 >= 'a' && c252 <= 'z')
+                        || c252 == '_' || c252 == '-';
+                if (!ok252) {
+                    return "len" + len252 + ":invalid";
+                }
+            }
+            return seg252;
+        } catch (Throwable ignored252) {
+            return "invalid";
+        }
+    }
+
+    private static void storeSuppressed252(
+            String bucket252) {
+        try {
+            int n252 = sStoreSuppressed252
+                    .incrementAndGet();
+            // First suppressed line plus every 20th,
+            // at most 10 such lines in total, so
+            // suppression itself is visible without
+            // flooding the export.
+            if ((n252 == 1 || n252 % 20 == 0)
+                    && sStoreSuppressedLines252
+                            .incrementAndGet() <= 10) {
+                HookAudit.recordPine(
+                        "Patch252.StoreStage", "BY_DESIGN",
+                        "stage=suppressed bucket="
+                        + bucket252 + " suppressedCount="
+                        + n252 + " tMs=" + (System
+                                .currentTimeMillis()
+                                - sT0_252));
+            }
+        } catch (Throwable ignored252) {
+        }
+    }
+
+    public static void storeStage252Async(
+            final String stage252) {
+        try {
+            boolean channel252 = stage252 != null
+                    && stage252.startsWith("channelAdd");
+            boolean prio252 = stage252 != null
+                    && stage252.startsWith("load:");
+            boolean post252 = "channelAdd:postMessage"
+                    .equals(stage252);
+            if (post252) {
+                if (sStorePost252.incrementAndGet() > 2) {
+                    storeSuppressed252("postMessage");
+                    return;
+                }
+            } else if (channel252) {
+                if (sStoreChannel252.incrementAndGet()
+                        > 8) {
+                    storeSuppressed252("channelAdd");
+                    return;
+                }
+            } else if (prio252) {
+                if (sStorePrio252.incrementAndGet() > 8) {
+                    storeSuppressed252("load");
+                    return;
+                }
+            } else if (sStore252.incrementAndGet() > 12) {
+                storeSuppressed252("ordinary");
+                return;
+            }
+            Thread th252 = new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        String guest252 = top.niunaijun
+                                .blackbox.app.BActivityThread
+                                .getAppPackageName();
+                        int user252 = top.niunaijun
+                                .blackbox.app.BActivityThread
+                                .getUserId();
+                        File vData252 = guest252 == null
+                                ? null : top.niunaijun
+                                        .blackbox.core.env
+                                        .BEnvironment
+                                        .getDataDir(guest252,
+                                                user252);
+                        storeStage252(stage252, vData252);
+                    } catch (Throwable t252) {
+                        HookAudit.recordPine(
+                                "Patch252.StoreStage",
+                                "BY_DESIGN", "stage="
+                                + stage252 + " err="
+                                + errName252(t252));
+                    }
+                }
+            }, "cl252-store");
+            th252.setDaemon(true);
+            th252.start();
+        } catch (Throwable ignored252) {
+        }
+    }
+
+    // flags252: [found, token, user,
+    // loginBool(-1 unknown/0/1/2 conflict), channel,
+    // appVersion, device, trunc, loginConflict]
+    private static void collect252(Object value252,
+            String path252, int depth252,
+            StringBuilder entries252, int[] flags252) {
+        try {
+            if (depth252 > 3 || flags252[0] > 200) {
+                flags252[7] = 1;
+                return;
+            }
+            if (value252 instanceof org.json.JSONObject) {
+                org.json.JSONObject obj252 =
+                        (org.json.JSONObject) value252;
+                java.util.Iterator<String> it252 =
+                        obj252.keys();
+                int seen252 = 0;
+                while (it252.hasNext()) {
+                    if (seen252++ >= 200) {
+                        flags252[7] = 1;
+                        break;
+                    }
+                    String key252 = it252.next();
+                    Object child252 = obj252.opt(key252);
+                    String low252 = key252 == null ? ""
+                            : key252.toLowerCase(
+                                    java.util.Locale.ROOT);
+                    // FCM/push/CSRF tokens are not the
+                    // login token.
+                    boolean isToken252 = low252
+                            .contains("token")
+                            && !low252.contains("fcm")
+                            && !low252.contains("push")
+                            && !low252.contains("csrf")
+                            && !low252.contains("firebase");
+                    boolean isUser252 = low252
+                            .contains("userid")
+                            || low252.equals("uid")
+                            || low252.contains("user_id");
+                    boolean isLogin252 = low252
+                            .contains("login")
+                            || low252.contains("logged");
+                    boolean isChannel252 = low252
+                            .contains("channel");
+                    boolean isVersion252 = low252
+                            .contains("appversion")
+                            || low252.contains("app_version")
+                            || low252.equals("version");
+                    boolean isDevice252 = low252
+                            .contains("deviceid")
+                            || low252.contains("device_id");
+                    if (isToken252 || isUser252
+                            || isLogin252 || isChannel252
+                            || isVersion252 || isDevice252) {
+                        flags252[0]++;
+                        String shape252;
+                        if (child252 == null
+                                || child252 == org.json
+                                        .JSONObject.NULL) {
+                            shape252 = "null";
+                        } else if (child252 instanceof
+                                String) {
+                            shape252 = "str:" + bucket248(
+                                    ((String) child252)
+                                            .length());
+                            String trimmed252 =
+                                    ((String) child252)
+                                            .trim();
+                            // Blank / "null" / "undefined"
+                            // strings are absent, not
+                            // present.
+                            if (trimmed252.length() > 0
+                                    && !"null".equalsIgnoreCase(
+                                            trimmed252)
+                                    && !"undefined"
+                                            .equalsIgnoreCase(
+                                                    trimmed252)) {
+                                // tokenType/expire/count
+                                // keys are not the token.
+                                if (isToken252
+                                        && !low252.contains(
+                                                "type")
+                                        && !low252.contains(
+                                                "expire")
+                                        && !low252.contains(
+                                                "count")
+                                        && !low252.contains(
+                                                "time")) {
+                                    flags252[1] = 1;
+                                }
+                                if (isUser252) {
+                                    flags252[2] = 1;
+                                }
+                                if (isChannel252) {
+                                    flags252[4] = 1;
+                                }
+                                if (isVersion252) {
+                                    flags252[5] = 1;
+                                }
+                                if (isDevice252) {
+                                    flags252[6] = 1;
+                                }
+                            }
+                        } else if (child252 instanceof
+                                Boolean) {
+                            // Login state bool only;
+                            // other bools stay shape-only.
+                            shape252 = isLogin252
+                                    ? "bool=" + (((Boolean)
+                                            child252)
+                                            .booleanValue()
+                                            ? 1 : 0)
+                                    : "bool";
+                            if (isLogin252) {
+                                int v252 = ((Boolean)
+                                        child252)
+                                        .booleanValue()
+                                        ? 1 : 0;
+                                if (flags252[3] == -1) {
+                                    flags252[3] = v252;
+                                } else if (flags252[3]
+                                        != v252) {
+                                    // Conflicting login
+                                    // bools: say so
+                                    // (2), never silently
+                                    // keep the last.
+                                    flags252[3] = 2;
+                                    flags252[8] = 1;
+                                }
+                            }
+                        } else if (child252 instanceof
+                                Number) {
+                            shape252 = "num";
+                            if (isUser252) flags252[2] = 1;
+                        } else if (child252 instanceof
+                                org.json.JSONObject) {
+                            shape252 = "obj";
+                        } else if (child252 instanceof
+                                org.json.JSONArray) {
+                            shape252 = "arr:"
+                                    + ((org.json.JSONArray)
+                                            child252).length();
+                        } else {
+                            shape252 = safeKey252(
+                                    child252.getClass()
+                                            .getSimpleName());
+                        }
+                        // Entries cap is small (120) and
+                        // entries go LAST in the line, so
+                        // decisive fields survive
+                        // truncation; overflow sets trunc.
+                        if (entries252.length() < 120) {
+                            if (entries252.length() > 0) {
+                                entries252.append(',');
+                            }
+                            entries252.append(
+                                    safeKey252(key252))
+                                    .append("@d")
+                                    .append(depth252)
+                                    .append(':')
+                                    .append(shape252);
+                        } else {
+                            flags252[7] = 1;
+                        }
+                    }
+                    collect252(child252, path252,
+                            depth252 + 1, entries252,
+                            flags252);
+                }
+                return;
+            }
+            if (value252 instanceof org.json.JSONArray) {
+                org.json.JSONArray arr252 =
+                        (org.json.JSONArray) value252;
+                if (arr252.length() > 20) {
+                    flags252[7] = 1;
+                }
+                for (int i252 = 0; i252 < arr252.length()
+                        && i252 < 20; i252++) {
+                    collect252(arr252.opt(i252), path252,
+                            depth252 + 1, entries252,
+                            flags252);
+                }
+                return;
+            }
+            if (value252 instanceof String
+                    && depth252 < 3) {
+                String text252 = ((String) value252)
+                        .trim();
+                if (text252.startsWith("{")) {
+                    try {
+                        collect252(new org.json.JSONObject(
+                                text252), path252,
+                                depth252 + 1, entries252,
+                                flags252);
+                    } catch (Throwable ignored252) {
+                        flags252[7] = 1;
+                    }
+                }
+            }
+        } catch (Throwable ignored252) {
+            try {
+                flags252[7] = 1;
+            } catch (Throwable ignored252b) {
+            }
+        }
+    }
+
+    private static void storeStage252(String stage252,
+            File vData252) {
+        try {
+            String base252 = "absent";
+            int[] flags252 = new int[]{0, 0, 0, -1, 0, 0,
+                    0, 0, 0};
+            int parsePartial252 = 0;
+            StringBuilder entries252 = new StringBuilder();
+            String parse252 = "na";
+            if (vData252 != null) {
+                File gs252 = new File(vData252,
+                        "app_flutter/base.gs");
+                if (gs252.isFile()) {
+                    long age252 = gs252.lastModified() > 0
+                            ? (System.currentTimeMillis()
+                                    - gs252.lastModified())
+                                    / 1000L : -1L;
+                    base252 = "exists=1 size="
+                            + gs252.length() + " ageSec="
+                            + age252;
+                    try {
+                        String text252 = readSmall248(
+                                gs252, 524288);
+                        String trimmed252 = text252 == null
+                                ? "{}" : text252.trim();
+                        // Partial read (file larger than
+                        // the cap) or a truncated tail:
+                        // presence flags may under-report.
+                        if (gs252.length() > 524288
+                                || (trimmed252.length() > 0
+                                        && !trimmed252
+                                                .endsWith(
+                                                        "}"))) {
+                            parsePartial252 = 1;
+                        }
+                        collect252(new org.json.JSONObject(
+                                trimmed252),
+                                "", 0, entries252,
+                                flags252);
+                        parse252 = "ok";
+                    } catch (Throwable t252) {
+                        parse252 = "err=" + errName252(t252);
+                        parsePartial252 = 1;
+                    }
+                } else {
+                    base252 = "exists=0";
+                }
+            } else {
+                base252 = "vData=null";
+            }
+            // Channel/appVersion source summary (see also
+            // Patch251.Gate meta names + Patch248.Pm).
+            String meta252 = "na";
+            String version252 = "na";
+            String installer252 = "na";
+            try {
+                android.app.Application app252 = top
+                        .niunaijun.blackbox.app
+                        .BActivityThread.getApplication();
+                String guest252 = top.niunaijun.blackbox
+                        .app.BActivityThread
+                        .getAppPackageName();
+                if (app252 != null && guest252 != null) {
+                    android.content.pm.PackageManager
+                            pm252 = app252
+                                    .getPackageManager();
+                    android.content.pm.PackageInfo pi252 =
+                            pm252.getPackageInfo(guest252,
+                                    android.content.pm
+                                            .PackageManager
+                                            .GET_META_DATA);
+                    if (pi252 != null) {
+                        version252 = pi252.versionName
+                                == null ? "null" : "len"
+                                        + pi252.versionName
+                                                .length();
+                        if (pi252.applicationInfo != null
+                                && pi252.applicationInfo
+                                        .metaData != null) {
+                            StringBuilder mb252 =
+                                    new StringBuilder();
+                            for (String k252 : pi252
+                                    .applicationInfo
+                                    .metaData.keySet()) {
+                                if (k252 != null && k252
+                                        .toLowerCase(
+                                                java.util
+                                                        .Locale
+                                                        .ROOT)
+                                        .contains(
+                                                "channel")) {
+                                    Object v252 = pi252
+                                            .applicationInfo
+                                            .metaData.get(k252);
+                                    if (mb252.length() > 0) {
+                                        mb252.append(',');
+                                    }
+                                    mb252.append(
+                                            safeKey252(k252))
+                                            .append(':')
+                                            .append(v252
+                                                    instanceof
+                                                            String
+                                                    ? bucket248(
+                                                            ((String)
+                                                                    v252)
+                                                                    .length())
+                                                    : v252 == null
+                                                    ? "null"
+                                                    : "nonStr");
+                                }
+                            }
+                            meta252 = mb252.length() == 0
+                                    ? "none" : mb252
+                                            .toString();
+                        } else {
+                            meta252 = "null";
+                        }
+                    }
+                    String inst252 = pm252
+                            .getInstallerPackageName(
+                                    guest252);
+                    installer252 = inst252 == null ? "null"
+                            : inst252.contains("vending")
+                            ? "vending" : "other:len"
+                                    + inst252.length();
+                }
+            } catch (Throwable t252) {
+                meta252 = "err=" + errName252(t252);
+            }
+            // Decisive fields first (meta/version/
+            // installer before entries); entries last so
+            // truncation can only cut entries.
+            String line252 = "stage=" + stage252
+                    + " tMs=" + (System
+                            .currentTimeMillis() - sT0_252)
+                    + " baseGs[" + base252 + "] parse="
+                    + parse252
+                    + " parsePartial=" + parsePartial252
+                    + " tokenPresent=" + flags252[1]
+                    + " userPresent=" + flags252[2]
+                    + " loginBool=" + flags252[3]
+                    + " loginConflict=" + flags252[8]
+                    + " channelPresent=" + flags252[4]
+                    + " appVersionPresent=" + flags252[5]
+                    + " devicePresent=" + flags252[6]
+                    + " found=" + flags252[0]
+                    + " trunc=" + flags252[7]
+                    + " metaChannel=" + meta252
+                    + " versionName=" + version252
+                    + " installer=" + installer252
+                    + " entries=[" + (entries252.length()
+                            == 0 ? "none" : entries252
+                                    .toString()) + "]";
+            if (line252.length() > 380) {
+                line252 = line252.substring(0, 372)
+                        + " trunc=1]";
+            }
+            HookAudit.recordPine("Patch252.StoreStage",
+                    "BY_DESIGN", line252);
+        } catch (Throwable t252) {
+            try {
+                HookAudit.recordPine("Patch252.StoreStage",
+                        "BY_DESIGN", "stage=" + stage252
+                        + " err=" + errName252(t252));
+            } catch (Throwable ignored252) {
+            }
+        }
+    }
+
+    // Patch252 JS: window error + unhandled rejection
+    // census. Category, error name and message length /
+    // keyword booleans only; the script is designed
+    // not to send message text. Original handlers are
+    // untouched (plain addEventListener, no
+    // preventDefault). If installing the second
+    // listener (or the armed line) throws, the first
+    // listener is removed again, so a retry cannot
+    // double-register it.
+    private static final java.util.concurrent.atomic
+            .AtomicInteger sJsInject252 =
+            new java.util.concurrent.atomic.AtomicInteger();
+
+    private static void inject252(WebView view252) {
+        try {
+            if (view252 == null) return;
+            view252.evaluateJavascript(
+                    "(function(){try{"
+                    + "if(window.__cl252)return 'armed252';"
+                    + "var t0=Date.now();var n=0;var seq=0;"
+                    + "function clean(s){try{s=String(s);return /^[A-Za-z][A-Za-z0-9_.-]{0,31}$/.test(s)?s:'other:len'+s.length;}catch(e){return '?';}}"
+                    + "function kw(m){var s='';try{s=String(m||'').toLowerCase();}catch(e){}return 'token='+(s.indexOf('token')>=0?1:0)+' channel='+(s.indexOf('channel')>=0?1:0)+' bridge='+(s.indexOf('bridge')>=0?1:0)+' flutter='+(s.indexOf('flutter')>=0?1:0)+' undefined='+(s.indexOf('undefined')>=0?1:0)+' notFunction='+(s.indexOf('not a function')>=0?1:0);}"
+                    + "function emit(kind,err,msg){try{if(n++>=40)return;console.log('Patch252JsErr kind='+kind+' seq='+(++seq)+' t='+(Date.now()-t0)+' errName='+clean(err&&err.name?err.name:'none')+' msgLen='+(msg?String(msg).length:0)+' '+kw(msg));}catch(e){}}"
+                    + "var h1=function(e){try{emit('error',e&&e.error,e&&e.message);}catch(x){}};"
+                    + "var h2=function(e){try{var r=e&&e.reason;emit('rejection',r,r&&r.message?r.message:r);}catch(x){}};"
+                    + "window.addEventListener('error',h1);"
+                    + "window.addEventListener('unhandledrejection',h2);"
+                    // Flag set only AFTER listeners are
+                    // installed; a failure above leaves
+                    // the page re-armable.
+                    + "window.__cl252=1;"
+                    + "console.log('Patch252JsErr armed seq=0 t=0');"
+                    + "return 'armed252';}catch(e){try{window.removeEventListener('error',h1);}catch(x){}try{window.removeEventListener('unhandledrejection',h2);}catch(x){}try{delete window.__cl252;}catch(x){}return 'err252';}})()",
+                    new android.webkit
+                            .ValueCallback<String>() {
+                        @Override
+                        public void onReceiveValue(
+                                String value252) {
+                            try {
+                                if (sJsInject252
+                                        .incrementAndGet()
+                                        > 20) {
+                                    return;
+                                }
+                                String result252 =
+                                        value252 == null
+                                                ? "null"
+                                                : value252
+                                                        .contains(
+                                                                "armed252")
+                                                ? "armed"
+                                                : value252
+                                                        .contains(
+                                                                "err252")
+                                                ? "err"
+                                                : "other:len"
+                                                        + value252
+                                                                .length();
+                                HookAudit.recordPine(
+                                        "Patch252.JsErr",
+                                        "BY_DESIGN",
+                                        "kind=inject result="
+                                        + result252
+                                        + " tMs=" + (System
+                                                .currentTimeMillis()
+                                                - sT0_252));
+                            } catch (Throwable ignored252) {
+                            }
+                        }
+                    });
+        } catch (Throwable ignored252) {
+        }
+    }
 
     // Patch251 JS: full bridge-global census. Known
     // bridge globals with typeof, own window keys
@@ -2674,10 +3326,15 @@ public class WebViewClientWrapper extends WebViewClient {
         sPageStartMs243 = System.currentTimeMillis();
         WebViewUserAgentHook.seq251("pageStarted",
                 "host=" + hostAndPath(url));
+        WebViewUserAgentHook.route252(view, url,
+                "pageStarted");
+        WebViewUserAgentHook.settings252(view,
+                "pageStarted");
         try {
             mOriginal.onPageStarted(view, url, favicon);
         } finally {
             inject251(view, "started");
+            inject252(view);
         }
         // Patch245: arm ApiStatus as early as the client
         // API allows (see injectApiStatus245 timing note).
@@ -2692,10 +3349,14 @@ public class WebViewClientWrapper extends WebViewClient {
         markWebViewUsed225();
         WebViewUserAgentHook.seq251("pageFinished",
                 "host=" + hostAndPath(url));
+        WebViewUserAgentHook.route252(view, url,
+                "pageFinished");
+        WebViewUserAgentHook.summary252("pageFinished");
         try {
             mOriginal.onPageFinished(view, url);
         } finally {
             inject251(view, "finished");
+            inject252(view);
         }
         injectApiStatus245(view);
         inject247(view);
@@ -2935,6 +3596,14 @@ public class WebViewClientWrapper extends WebViewClient {
                                     + " globals prompt"
                                     + " override gate"
                                     + " ua-shape armed");
+                    HookAudit.recordPine(
+                            "Patch252.Build", "BY_DESIGN",
+                            "stage=summary20 pigeon"
+                            + " channel plugin dart-err"
+                            + " route settings"
+                            + " store-stage armed");
+                    WebViewUserAgentHook.summary252(
+                            "summary20");
                 } catch (Throwable ignored244) {
                 }
             }, 20000);
