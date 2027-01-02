@@ -1908,7 +1908,7 @@ public class WebViewClientWrapper extends WebViewClient {
                     + " var ls=0;try{ls=localStorage.length;}catch(e){ls=-1;}"
                     + " var ck='';try{ck=document.cookie.split(';').map(function(c){return clean(c.split('=')[0].trim());}).filter(function(x){return x;}).slice(0,10).join(',');}catch(e){ck='err';}"
                     + " var need='na';try{if(typeof window.isNeedToken==='boolean')need=String(window.isNeedToken);}catch(e){}"
-                    + " emit('Patch250Mode '+tag+' t='+now()+' uaLen='+ua.length+' uaNames=['+names.join(',')+'] bridge=['+br.join(',')+'] isNeedToken='+need+' lsCount='+ls+' cookieNames=['+ck+']');}catch(e){emit('Patch250Mode '+tag+' err=1');}}"
+                    + " emit('Patch250Mode '+tag+' t='+now()+' uaLen='+ua.length+' uaNames=['+names.join(',')+'] bridge=['+br.join(',')+'] needFlag='+need+' lsCount='+ls+' cookieNames=['+ck+']');}catch(e){emit('Patch250Mode '+tag+' err=1');}}"
                     + "window.__cl249scan=flutterCall;"
                     + "try{window.addEventListener('flutterInAppWebViewPlatformReady',function(){flutterCall('ready');});}catch(e){}"
                     + "emit('Patch249Console armed t=0 hooked='+hooked);"
@@ -2322,6 +2322,20 @@ public class WebViewClientWrapper extends WebViewClient {
         }
     }
 
+    // Patch253: names which key(s) fed loginBool.
+    // Only login bools are written as "key@dN:bool=0/1".
+    private static String loginKeys253(CharSequence entries) {
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("([^,\\[\\] ]+)@d[0-9]:bool=([01])")
+                .matcher(entries);
+        StringBuilder out = new StringBuilder();
+        while (m.find() && out.length() < 60) {
+            if (out.length() > 0) out.append(',');
+            out.append(m.group(1)).append('=').append(m.group(2));
+        }
+        return out.length() == 0 ? "none" : out.toString();
+    }
+
     private static void storeStage252(String stage252,
             File vData252) {
         try {
@@ -2464,6 +2478,7 @@ public class WebViewClientWrapper extends WebViewClient {
                     + " tokenPresent=" + flags252[1]
                     + " userPresent=" + flags252[2]
                     + " loginBool=" + flags252[3]
+                    + " loginKeys=[" + loginKeys253(entries252) + "]"
                     + " loginConflict=" + flags252[8]
                     + " channelPresent=" + flags252[4]
                     + " appVersionPresent=" + flags252[5]

@@ -1507,6 +1507,12 @@ public final class WebViewUserAgentHook {
                         "postmessage") ? 1 : 0)
                 + " tokenWord=" + (low251.contains("token")
                         ? 1 : 0)
+                + " needFlagWord=" + (low251.contains(
+                        "isneedtoken") ? 1 : 0)
+                + " lsWord=" + (low251.contains(
+                        "localstorage") ? 1 : 0)
+                + " setItem=" + (low251.contains(
+                        "setitem") ? 1 : 0)
                 + " ours=" + (low251.contains(
                         "patch251globals")
                         || low251.contains("patch250mode")
@@ -4243,6 +4249,31 @@ public final class WebViewUserAgentHook {
         return false;
     }
 
+    // Patch253: an app may append its suffix straight onto
+    // "Safari/537.36" with no space. Whitespace splitting
+    // then sees one "safari/..." device token and drops the
+    // app part with it. Returns only that glued tail (it
+    // starts with "/"), or "" when absent or unsafe.
+    static String gluedTail250(String current) {
+        if (current == null) {
+            return "";
+        }
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("(?:^|\\s)Safari/[0-9]+(?:\\.[0-9]+)*"
+                        + "((?:/[A-Za-z0-9_.-]{1,64}){1,6})"
+                        + "(?=\\s|$)")
+                .matcher(current);
+        if (!m.find()) {
+            return "";
+        }
+        String tail = m.group(1);
+        if (tail.length() > 100
+                || tail.matches(".*[0-9a-fA-F]{24,}.*")) {
+            return "";
+        }
+        return tail;
+    }
+
     // Returns kept suffix; counts[0]=kept [1]=droppedDevice
     // [2]=droppedHost [3]=droppedOther; names gets
     // name:valueLen entries only, never values.
@@ -4371,8 +4402,11 @@ public final class WebViewUserAgentHook {
             StringBuilder names250 = new StringBuilder();
             String suffix250 = sanitizeSuffix250(current,
                     fake, lastFake, counts250, names250);
-            String merged250 = suffix250.isEmpty() ? fake
-                    : fake + " " + suffix250;
+            String tail250 = gluedTail250(current);
+            String base250 = fake.endsWith(tail250)
+                    ? fake : fake + tail250;
+            String merged250 = suffix250.isEmpty() ? base250
+                    : base250 + " " + suffix250;
             boolean leak250 = leak250(merged250, fake);
             if (leak250) {
                 merged250 = fake;
@@ -4393,6 +4427,7 @@ public final class WebViewUserAgentHook {
                                 + " dropDevice=" + counts250[1]
                                 + " dropHost=" + counts250[2]
                                 + " dropOther=" + counts250[3]
+                                + " gluedLen=" + tail250.length()
                                 + " mergedLen="
                                 + merged250.length()
                                 + " profilePart=1"
