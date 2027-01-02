@@ -56,6 +56,45 @@ public class IActivityClientProxy extends ClassInvocationStub {
         super.onlyProxy(o);
     }
 
+    // Patch260: Android 12+ asks IActivityClientController who the caller
+    // is. Unhooked, it answered null, so Play services could not tell
+    // which clone asked to sign in. Only virtual answers are returned:
+    // the virtual stack falls back to the host package, which must never
+    // reach a clone, so that case stays null.
+    @ProxyMethod("getCallingPackage")
+    public static class GetCallingPackage extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            String pkg = BActivityManager.get().getCallingPackage((IBinder) args[0],
+                    top.niunaijun.blackbox.app.BActivityThread.getUserId());
+            if (pkg == null || pkg.equals(
+                    top.niunaijun.blackbox.BlackBoxCore.getHostPkg())) {
+                pkg = null;
+            }
+            top.niunaijun.blackbox.fake.hook.Patch126Marker.mark(
+                    "Patch260.CallingPackage", "PROFILE", "pkg=" + pkg);
+            return pkg;
+        }
+    }
+
+    @ProxyMethod("getCallingActivity")
+    public static class GetCallingActivity extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            android.content.ComponentName name = BActivityManager.get().getCallingActivity(
+                    (IBinder) args[0],
+                    top.niunaijun.blackbox.app.BActivityThread.getUserId());
+            if (name != null && name.getPackageName().equals(
+                    top.niunaijun.blackbox.BlackBoxCore.getHostPkg())) {
+                name = null;
+            }
+            top.niunaijun.blackbox.fake.hook.Patch126Marker.mark(
+                    "Patch260.CallingActivity", "PROFILE",
+                    "pkg=" + (name == null ? null : name.getPackageName()));
+            return name;
+        }
+    }
+
     @ProxyMethod("finishActivity")
     public static class FinishActivity extends MethodHook {
         @Override
