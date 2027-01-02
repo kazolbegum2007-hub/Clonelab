@@ -391,7 +391,45 @@ public class PackageManagerCompat {
                 }
             }
         }
+        applyRotatedSigner259(p, flags, pi);
         return pi;
+    }
+
+    private static final java.util.Set<String> sLogged259 =
+            java.util.Collections.synchronizedSet(new java.util.HashSet<String>());
+
+    // Patch259: for a key-rotated APK, BPackage.SigningDetails keeps the
+    // whole certificate history as if all were current signers. Android
+    // reports one signer, and Google's verifier rejects anything else.
+    // Only Google packages, and only when the host record has exactly the
+    // same history (same public certificates); otherwise nothing changes.
+    private static void applyRotatedSigner259(BPackage p, int flags, PackageInfo pi) {
+        int wanted = PackageManager.GET_SIGNATURES
+                | PackageManager.GET_SIGNING_CERTIFICATES;
+        if (!BuildCompat.isPie() || (flags & wanted) == 0
+                || p.mSignatures == null || p.mSignatures.length < 2
+                || !top.niunaijun.blackbox.core.GmsCore
+                        .isGoogleAppOrService(p.packageName)) {
+            return;
+        }
+        PackageInfo host = getHostPackageInfo(p.packageName, wanted);
+        boolean same = host != null && host.signingInfo != null
+                && !host.signingInfo.hasMultipleSigners()
+                && java.util.Arrays.equals(
+                        host.signingInfo.getSigningCertificateHistory(),
+                        p.mSignatures);
+        if (same) {
+            if ((flags & PackageManager.GET_SIGNATURES) != 0) {
+                pi.signatures = host.signatures;
+            }
+            if ((flags & PackageManager.GET_SIGNING_CERTIFICATES) != 0) {
+                pi.signingInfo = host.signingInfo;
+            }
+        }
+        if (sLogged259.add(p.packageName)) {
+            android.util.Log.e("Patch259", "Patch259.Signers pkg=" + p.packageName
+                    + " certs=" + p.mSignatures.length + " historyMatch=" + same);
+        }
     }
 
     public static ActivityInfo generateActivityInfo(BPackage.Activity a, int flags, BPackageUserState state, int userId) {
