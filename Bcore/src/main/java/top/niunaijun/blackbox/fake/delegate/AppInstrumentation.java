@@ -150,6 +150,9 @@ public final class AppInstrumentation extends BaseInstrumentationDelegate implem
             Log.e("Patch254", "Patch254.SignIn action=" + intent.getAction()
                     + " config=" + intent.hasExtra("config")
                     + " caller=" + (activity.getCallingActivity() != null));
+            // Patch256: logcat lines can be lost; the Hook audit is exported.
+            Patch126Marker.mark("Patch256.SignInHub", "BY_DESIGN",
+                    "action=" + intent.getAction());
             if (!hasAction) {
                 intent.setAction("com.google.android.gms.auth.NO_IMPL");
                 Log.e("Patch254", "Patch254.SignIn guarded");

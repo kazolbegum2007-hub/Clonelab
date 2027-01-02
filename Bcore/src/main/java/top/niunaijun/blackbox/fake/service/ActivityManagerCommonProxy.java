@@ -85,6 +85,8 @@ public class ActivityManagerCommonProxy {
             if (gmsAuth) {
                 android.util.Log.e("Patch255", "Patch255.SignIn launch action="
                         + intent.getAction() + " virtual=" + (resolveInfo != null));
+                top.niunaijun.blackbox.fake.hook.Patch126Marker.mark("Patch256.Launch", "BY_DESIGN",
+                        "virtual=" + (resolveInfo != null) + " action=" + intent.getAction());
             }
 
             if (isHostPassThrough(intent, resolveInfo)) {
@@ -114,6 +116,8 @@ public class ActivityManagerCommonProxy {
                         // Patch255: fail closed. Never hand a clone's
                         // sign-in to the host's real Play services.
                         android.util.Log.e("Patch255", "Patch255.SignIn host-blocked");
+                        top.niunaijun.blackbox.fake.hook.Patch126Marker.mark("Patch256.HostStop", "BY_DESIGN",
+                                "action=" + intent.getAction());
                         return -91; // ActivityManager.START_INTENT_NOT_RESOLVED
                     }
                     return method.invoke(who, args);
