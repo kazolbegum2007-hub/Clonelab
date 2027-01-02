@@ -283,6 +283,15 @@ public class IActivityManagerProxy extends ClassInvocationStub {
         String writePermission = info.writePermission != null
                 ? info.writePermission : basePermission;
         if (readPermission == null && writePermission == null) {
+            // Re-audit: <path-permission> alone still protects.
+            if (info.pathPermissions != null
+                    && info.pathPermissions.length > 0) {
+                Patch126Marker.mark("ProviderAcquire.blocked",
+                        "EMPTY", auth + " caller=" + caller
+                                + " owner=" + info.packageName
+                                + " pathPermission");
+                return false;
+            }
             return true;
         }
         try {

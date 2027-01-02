@@ -272,7 +272,9 @@ public final class Patch125TelephonyGetterHook {
             Class<?> clazz = Class.forName(className);
             Method method = findMethod(clazz, methodName);
             if (method == null) {
-                Patch125Marker.mark("TelephonyGetter.skip", "REAL",
+                // Absent method cannot be called on this
+                // Android; no real value can go through it.
+                Patch125Marker.mark("TelephonyGetter.skip", "EMPTY",
                         className + "." + methodName + " absent");
                 return;
             }

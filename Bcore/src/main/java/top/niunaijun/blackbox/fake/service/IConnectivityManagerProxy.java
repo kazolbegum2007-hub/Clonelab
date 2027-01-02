@@ -504,7 +504,18 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
             java.lang.reflect.Field field = LinkProperties.class
                     .getDeclaredField(name);
             field.setAccessible(true);
-            field.set(fake, value);
+            // Log __3: mStackedLinks set threw
+            // IllegalArgumentException (field type is not an
+            // ArrayList on this Android). Clear collection/map
+            // fields in place instead of replacing them.
+            Object current = field.get(fake);
+            if (current instanceof java.util.Collection) {
+                ((java.util.Collection<?>) current).clear();
+            } else if (current instanceof java.util.Map) {
+                ((java.util.Map<?, ?>) current).clear();
+            } else {
+                field.set(fake, value);
+            }
         } catch (Throwable e) {
             Patch125Marker.mark("LinkProperties.fieldSkip",
                     "REAL", name + " "

@@ -4617,6 +4617,12 @@ int my_statvfs64(const char *path, struct statvfs64 *buf) {
 // 没有被补丁；已被补丁的库再 dlopen 新库时会经过这里，立即对新库补丁。
 // 包装必须等 real 返回后才触发重扫，否则会在 linker 加载中途扫描半成品映射
 void *my_dlopen(const char *filename, int flags) {
+    // NAT-04 mitigation: patch every already-loaded guest lib
+    // BEFORE the new lib's constructors run, so constructor
+    // calls through already-loaded libs hit hooked GOT slots.
+    // The new lib's own GOT is patched right after load below;
+    // its constructor file reads remain a declared residual.
+    NativeIOHook::install();
     void *handle;
     if (real_loader_dlopen != nullptr) {
         handle = real_loader_dlopen(filename, flags, __builtin_return_address(0));
@@ -4641,6 +4647,7 @@ void *my_dlopen(const char *filename, int flags) {
 }
 
 void *my_android_dlopen_ext(const char *filename, int flags, const android_dlextinfo *info) {
+    NativeIOHook::install();
     void *handle;
     if (real_loader_android_dlopen_ext != nullptr) {
         handle = real_loader_android_dlopen_ext(filename, flags, info, __builtin_return_address(0));
@@ -4777,8 +4784,8 @@ static bool crashpadHandlerPath(const char *arg) {
             "/com.chrome.beta-",
             "/com.chrome.dev-",
             "/com.chrome.canary-",
-            "/com.google.android.trichromelibrary",
-            "/com.android.trichromelibrary",
+            "/com.google.android.trichromelibrary-",
+            "/com.android.trichromelibrary-",
     };
     for (const char *pkg : kKnownPackages) {
         if (strstr(arg, pkg) != nullptr) return true;
@@ -5198,7 +5205,7 @@ long my_syscall(long number, ...) {
     if (number == __NR_newfstatat) return my_fstatat((int) a1, (const char *) a2, (struct stat *) a3, (int) a4);
 #endif
 #ifdef __NR_faccessat
-    if (number == __NR_faccessat) return my_faccessat((int) a1, (const char *) a2, (int) a3, (int) a4);
+    if (number == __NR_faccessat) return my_faccessat((int) a1, (const char *) a2, (int) a3, 0); // kernel faccessat has no flags arg
 #endif
 #ifdef __NR_faccessat2
     if (number == __NR_faccessat2) return my_faccessat2((int) a1, (const char *) a2, (int) a3, (int) a4);
@@ -5208,8 +5215,11 @@ long my_syscall(long number, ...) {
 #endif
 #ifdef __NR_getcwd
     if (number == __NR_getcwd) {
+        if (a1 == 0 || a2 == 0) { errno = EINVAL; return -1; }
         char *r = my_getcwd((char *) a1, (size_t) a2);
-        return r == nullptr ? -1 : (long) strlen(r) + 1;
+        if (r == nullptr) return -1;
+        long len = (long) strlen(r) + 1;
+        return len > a2 ? a2 : len;
     }
 #endif
 #ifdef __NR_truncate
@@ -5246,7 +5256,12 @@ long my_syscall(long number, ...) {
     if (number == __NR_fstatat64) return my_fstatat64((int) a1, (const char *) a2, (struct stat64 *) a3, (int) a4);
 #endif
 #ifdef __NR_truncate64
-    if (number == __NR_truncate64) return my_truncate((const char *) a1, (off_t) a2);
+    if (number == __NR_truncate64) {
+#if defined(__arm__)
+        if (a3 != 0) { errno = EFBIG; return -1; }
+#endif
+        return my_truncate((const char *) a1, (off_t) a2);
+    }
 #endif
 
     // Blocked: file-open/exec/ptrace/mount/module/bpf/key

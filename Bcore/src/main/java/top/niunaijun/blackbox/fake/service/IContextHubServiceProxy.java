@@ -55,6 +55,10 @@ public class IContextHubServiceProxy extends BinderInvocationStub {
             }
         });
         addMethodHook(new ValueMethodProxy("getContextHubHandles",new int[]{}));
+        // Re-audit: getContextHubs() List was unhooked (real
+        // hub info on Android 16); empty list, fail-closed.
+        addMethodHook(new ValueMethodProxy("getContextHubs",
+                java.util.Collections.emptyList()));
     }
 
     @Override

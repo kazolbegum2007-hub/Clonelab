@@ -838,8 +838,7 @@ public final class Patch111NetworkCallbackHook {
                         // AuditFix VER-01: newer identity fields;
                         // setField is absent-field safe (catches).
                         setField(result, "mDhcpServerAddress", null);
-                        setField(result, "mStackedLinks",
-                                new ArrayList<LinkProperties>());
+                        clearStackedLinks(result);
                         // Read-back: scrub that did not take
                         // replaces the object with an empty
                         // LinkProperties, never the real one.
@@ -871,9 +870,7 @@ public final class Patch111NetworkCallbackHook {
                                         "mTcpBufferSizes", null)
                                 || !fieldEquals(result,
                                         "mDhcpServerAddress", null)
-                                || !fieldEquals(result,
-                                        "mStackedLinks",
-                                        new ArrayList<LinkProperties>())) {
+                                || !stackedLinksEmpty(result)) {
                             Patch126Marker.mark(
                                     "LinkCreator.scrubFail",
                                     "EMPTY",
@@ -1202,6 +1199,45 @@ public final class Patch111NetworkCallbackHook {
             return true;
         } catch (Throwable e) {
             return false;
+        }
+    }
+
+    // AuditFix VER-01 (log __3): mStackedLinks may be a
+    // collection or map depending on Android; empty either
+    // way (or absent/null) is the scrubbed state.
+    private static void clearStackedLinks(Object target) {
+        try {
+            java.lang.reflect.Field field = target.getClass()
+                    .getDeclaredField("mStackedLinks");
+            field.setAccessible(true);
+            Object value = field.get(target);
+            if (value instanceof java.util.Collection) {
+                ((java.util.Collection<?>) value).clear();
+            } else if (value instanceof java.util.Map) {
+                ((java.util.Map<?, ?>) value).clear();
+            } else if (value != null) {
+                field.set(target, null);
+            }
+        } catch (Throwable absent) {
+        }
+    }
+
+    private static boolean stackedLinksEmpty(Object target) {
+        try {
+            java.lang.reflect.Field field = target.getClass()
+                    .getDeclaredField("mStackedLinks");
+            field.setAccessible(true);
+            Object value = field.get(target);
+            if (value == null) return true;
+            if (value instanceof java.util.Collection) {
+                return ((java.util.Collection<?>) value).isEmpty();
+            }
+            if (value instanceof java.util.Map) {
+                return ((java.util.Map<?, ?>) value).isEmpty();
+            }
+            return false;
+        } catch (Throwable absent) {
+            return true;
         }
     }
 

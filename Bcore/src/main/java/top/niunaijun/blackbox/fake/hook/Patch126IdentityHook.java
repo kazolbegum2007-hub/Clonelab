@@ -1849,7 +1849,21 @@ public final class Patch126IdentityHook {
                 continue;
             }
             try {
-                Method toString = clazz.getDeclaredMethod("toString");
+                Method toString = null;
+                Class<?> walk = clazz;
+                while (walk != null && walk != Object.class) {
+                    try {
+                        toString = walk.getDeclaredMethod("toString");
+                        break;
+                    } catch (NoSuchMethodException e) {
+                        walk = walk.getSuperclass();
+                    }
+                }
+                if (toString == null) {
+                    Patch126Marker.mark("TelephonyToString.skipped",
+                            "EMPTY", className + " no toString");
+                    continue;
+                }
                 if (Modifier.isFinal(toString.getModifiers())) {
                     continue;
                 }

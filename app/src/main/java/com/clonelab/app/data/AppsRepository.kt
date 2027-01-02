@@ -570,13 +570,21 @@ class AppsRepository {
                     throw IOException(getString(R.string.hotfix_invalid))
                 }
                 if (!tmp.renameTo(patch)) {
-                    // renameTo may refuse to replace on some filesystems.
-                    if (patch.exists() && !patch.delete()) {
+                    // renameTo may refuse to replace on some
+                    // filesystems. Move old patch aside first;
+                    // restore it if the new one cannot land, so
+                    // a failed save never loses both (re-audit).
+                    val backup = File(parent, patch.name + ".bak")
+                    if (backup.exists()) backup.delete()
+                    val movedOld = patch.exists() && patch.renameTo(backup)
+                    if (patch.exists() && !movedOld) {
                         throw IOException(getString(R.string.hotfix_save_fail, "cannot replace the old patch"))
                     }
                     if (!tmp.renameTo(patch)) {
+                        if (movedOld) backup.renameTo(patch)
                         throw IOException(getString(R.string.hotfix_save_fail, "cannot save the patch"))
                     }
+                    if (backup.exists()) backup.delete()
                 }
             } finally {
                 if (tmp.exists()) tmp.delete()

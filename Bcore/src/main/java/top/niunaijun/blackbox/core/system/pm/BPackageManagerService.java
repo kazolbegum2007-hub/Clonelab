@@ -1049,6 +1049,25 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
                         && oldSigs.length > 0
                         && oldSigs.length == newSigs.length;
                 if (sigOk) {
+                    // Re-audit: true set equality, duplicates in
+                    // either array must not let a different
+                    // signer through.
+                    java.util.Set<String> oldSet =
+                            new java.util.HashSet<>();
+                    java.util.Set<String> newSet =
+                            new java.util.HashSet<>();
+                    for (android.content.pm.Signature sig : oldSigs) {
+                        oldSet.add(sig == null ? null
+                                : sig.toCharsString());
+                    }
+                    for (android.content.pm.Signature sig : newSigs) {
+                        newSet.add(sig == null ? null
+                                : sig.toCharsString());
+                    }
+                    sigOk = oldSet.equals(newSet)
+                            && !oldSet.contains(null);
+                }
+                if (false) {
                     for (android.content.pm.Signature oldSig : oldSigs) {
                         boolean found = false;
                         for (android.content.pm.Signature newSig : newSigs) {

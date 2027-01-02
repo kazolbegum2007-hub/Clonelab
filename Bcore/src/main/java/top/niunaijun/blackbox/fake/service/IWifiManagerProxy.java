@@ -641,7 +641,7 @@ public class IWifiManagerProxy extends BinderInvocationStub {
             } catch (Throwable ignored) {
             }
             Object slice = type.getDeclaredConstructor().newInstance();
-            Method append = type.getMethod("append", Object.class);
+            Method append = type.getMethod("append", android.os.Parcelable.class);
             for (Object item : list) {
                 append.invoke(slice, item);
             }
