@@ -153,6 +153,9 @@ public final class AppInstrumentation extends BaseInstrumentationDelegate implem
             // Patch256: logcat lines can be lost; the Hook audit is exported.
             Patch126Marker.mark("Patch256.SignInHub", "BY_DESIGN",
                     "action=" + intent.getAction());
+            if ("com.google.android.gms.auth.NO_IMPL".equals(intent.getAction())) {
+                probeGms258(activity);
+            }
             if (!hasAction) {
                 intent.setAction("com.google.android.gms.auth.NO_IMPL");
                 Log.e("Patch254", "Patch254.SignIn guarded");
@@ -160,6 +163,41 @@ public final class AppInstrumentation extends BaseInstrumentationDelegate implem
         } catch (Throwable t) {
             Log.e("Patch254", "Patch254.SignIn guard failed: " + t.getClass().getName());
         }
+    }
+
+    // Patch258: log-only. Why did the app's SDK reject the clone's GMS?
+    private static void probeGms258(Activity a) {
+        String avail;
+        try {
+            Class<?> c = a.getClassLoader().loadClass(
+                    "com.google.android.gms.common.GoogleApiAvailabilityLight");
+            Object api = c.getMethod("getInstance").invoke(null);
+            avail = String.valueOf(c.getMethod("isGooglePlayServicesAvailable",
+                    Context.class, int.class).invoke(api, a, 12451000));
+        } catch (Throwable t) {
+            avail = t.getClass().getSimpleName();
+        }
+        String gms;
+        try {
+            android.content.pm.PackageInfo pi = a.getPackageManager()
+                    .getPackageInfo("com.google.android.gms", 64);
+            gms = "en=" + (pi.applicationInfo != null && pi.applicationInfo.enabled)
+                    + " sig=" + (pi.signatures == null ? 0 : pi.signatures.length)
+                    + " ver=" + pi.versionCode;
+        } catch (Throwable t) {
+            gms = "gms=" + t.getClass().getSimpleName();
+        }
+        String meta;
+        try {
+            android.os.Bundle md = a.getPackageManager()
+                    .getApplicationInfo(a.getPackageName(), 128).metaData;
+            meta = String.valueOf(md != null
+                    && md.containsKey("com.google.android.gms.version"));
+        } catch (Throwable t) {
+            meta = t.getClass().getSimpleName();
+        }
+        Patch126Marker.mark("Patch258.Gms", "BY_DESIGN",
+                "avail=" + avail + " " + gms + " meta=" + meta);
     }
 
     @Override

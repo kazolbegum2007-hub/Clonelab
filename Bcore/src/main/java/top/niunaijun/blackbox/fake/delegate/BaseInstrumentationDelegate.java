@@ -365,69 +365,93 @@ public class BaseInstrumentationDelegate extends Instrumentation {
     }
 
     public ActivityResult execStartActivity(Context context, IBinder binder, IBinder binder1, Activity activity, Intent intent, int i, Bundle bundle) throws Throwable {
-        return invokeExecStartActivity(mBaseInstrumentation,
-                Context.class,
-                IBinder.class,
-                IBinder.class,
-                Activity.class,
-                Intent.class,
-                Integer.TYPE,
-                Bundle.class).callByCaller(mBaseInstrumentation, new Object[]{context, binder, binder1, activity, intent, i, bundle});
+        try {
+            return invokeExecStartActivity(mBaseInstrumentation,
+                    Context.class,
+                    IBinder.class,
+                    IBinder.class,
+                    Activity.class,
+                    Intent.class,
+                    Integer.TYPE,
+                    Bundle.class).callByCaller(mBaseInstrumentation, new Object[]{context, binder, binder1, activity, intent, i, bundle});
+        } catch (Exception e) {
+            throw unwrapNotFound(e);
+        }
     }
 
     public ActivityResult execStartActivity(Context context, IBinder binder, IBinder binder1, String str, Intent intent, int i, Bundle bundle) throws Throwable {
-        return invokeExecStartActivity(mBaseInstrumentation,
-                Context.class,
-                IBinder.class,
-                IBinder.class,
-                String.class,
-                Intent.class,
-                Integer.TYPE,
-                Bundle.class).callByCaller(mBaseInstrumentation, new Object[]{context, binder, binder1, str, intent, i, bundle});
+        try {
+            return invokeExecStartActivity(mBaseInstrumentation,
+                    Context.class,
+                    IBinder.class,
+                    IBinder.class,
+                    String.class,
+                    Intent.class,
+                    Integer.TYPE,
+                    Bundle.class).callByCaller(mBaseInstrumentation, new Object[]{context, binder, binder1, str, intent, i, bundle});
+        } catch (Exception e) {
+            throw unwrapNotFound(e);
+        }
     }
 
     public ActivityResult execStartActivity(Context context, IBinder binder, IBinder binder1, Fragment fragment, Intent intent, int i) throws Throwable {
-        return invokeExecStartActivity(mBaseInstrumentation,
-                Context.class,
-                IBinder.class,
-                IBinder.class,
-                Fragment.class,
-                Intent.class,
-                Integer.TYPE).callByCaller(mBaseInstrumentation, new Object[]{context, binder, binder1, fragment, intent, i});
+        try {
+            return invokeExecStartActivity(mBaseInstrumentation,
+                    Context.class,
+                    IBinder.class,
+                    IBinder.class,
+                    Fragment.class,
+                    Intent.class,
+                    Integer.TYPE).callByCaller(mBaseInstrumentation, new Object[]{context, binder, binder1, fragment, intent, i});
+        } catch (Exception e) {
+            throw unwrapNotFound(e);
+        }
     }
 
     public ActivityResult execStartActivity(Context context, IBinder binder, IBinder binder1, Activity activity, Intent intent, int i) throws Throwable {
-        return invokeExecStartActivity(mBaseInstrumentation,
-                Context.class,
-                IBinder.class,
-                IBinder.class,
-                Activity.class,
-                Intent.class,
-                Integer.TYPE).callByCaller(mBaseInstrumentation, new Object[]{context, binder, binder1, activity, intent, i});
+        try {
+            return invokeExecStartActivity(mBaseInstrumentation,
+                    Context.class,
+                    IBinder.class,
+                    IBinder.class,
+                    Activity.class,
+                    Intent.class,
+                    Integer.TYPE).callByCaller(mBaseInstrumentation, new Object[]{context, binder, binder1, activity, intent, i});
+        } catch (Exception e) {
+            throw unwrapNotFound(e);
+        }
     }
 
     public ActivityResult execStartActivity(Context context, IBinder binder, IBinder binder1, Fragment fragment, Intent intent, int i, Bundle bundle) throws Throwable {
-        return invokeExecStartActivity(mBaseInstrumentation,
-                Context.class,
-                IBinder.class,
-                IBinder.class,
-                Fragment.class,
-                Intent.class,
-                Integer.TYPE,
-                Bundle.class).callByCaller(mBaseInstrumentation, new Object[]{context, binder, binder1, fragment, intent, i, bundle});
+        try {
+            return invokeExecStartActivity(mBaseInstrumentation,
+                    Context.class,
+                    IBinder.class,
+                    IBinder.class,
+                    Fragment.class,
+                    Intent.class,
+                    Integer.TYPE,
+                    Bundle.class).callByCaller(mBaseInstrumentation, new Object[]{context, binder, binder1, fragment, intent, i, bundle});
+        } catch (Exception e) {
+            throw unwrapNotFound(e);
+        }
     }
 
     @TargetApi(Build.VERSION_CODES.JELLY_BEAN_MR1)
     public ActivityResult execStartActivity(Context context, IBinder iBinder, IBinder iBinder2, Activity activity, Intent intent, int i, Bundle bundle, UserHandle userHandle) throws Throwable {
-        return invokeExecStartActivity(mBaseInstrumentation,
-                Context.class,
-                IBinder.class,
-                IBinder.class,
-                Activity.class,
-                Intent.class,
-                Integer.TYPE,
-                Bundle.class,
-                UserHandle.class).callByCaller(mBaseInstrumentation, new Object[]{context, iBinder, iBinder2, activity, intent, i, bundle, userHandle});
+        try {
+            return invokeExecStartActivity(mBaseInstrumentation,
+                    Context.class,
+                    IBinder.class,
+                    IBinder.class,
+                    Activity.class,
+                    Intent.class,
+                    Integer.TYPE,
+                    Bundle.class,
+                    UserHandle.class).callByCaller(mBaseInstrumentation, new Object[]{context, iBinder, iBinder2, activity, intent, i, bundle, userHandle});
+        } catch (Exception e) {
+            throw unwrapNotFound(e);
+        }
     }
 
     private static Reflector invokeExecStartActivity(Object obj, Class<?>... args) throws NoSuchMethodException {
@@ -441,5 +465,16 @@ public class BaseInstrumentationDelegate extends Instrumentation {
             }
         }
         throw new NoSuchMethodException();
+    }
+
+    // Patch257: Reflector wraps every exception, so a caller's
+    // catch (ActivityNotFoundException) never matched and the clone died.
+    private static Exception unwrapNotFound(Exception e) {
+        if (e.getCause() instanceof android.content.ActivityNotFoundException) {
+            top.niunaijun.blackbox.fake.hook.Patch126Marker.mark(
+                    "Patch257.NoActivity", "BY_DESIGN", "unwrapped");
+            return (android.content.ActivityNotFoundException) e.getCause();
+        }
+        return e;
     }
 }
