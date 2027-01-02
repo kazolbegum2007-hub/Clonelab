@@ -1937,20 +1937,37 @@ public class FileUtils {
             // Flag lives in the virtual base (not inside a
             // webview root the sweep may replace).
             File flag245 = new File(virtualBase245,
-                    ".cl245-quota-quarantined");
-            boolean done245 = flag245.isFile();
-            int quarantined245 = 0;
-            quarantined245 += quotaTree245(hostDataDir,
-                    prefix245, "legacy", done245);
-            quarantined245 += quotaTree245(virtualBase245,
-                    prefix245, "virtual", done245);
+                    ".cl246-quota-quarantined");
+            boolean done245 = false;
+            try {
+                done245 = flag245.isFile()
+                        && !isSymlink(flag245)
+                        && !isSymlink(virtualBase245);
+            } catch (Throwable ignored246) {
+                done245 = false;
+            }
+            int[] counts246 = new int[2];
+            quotaTree245(hostDataDir, prefix245,
+                    "legacy", done245, counts246);
+            quotaTree245(virtualBase245, prefix245,
+                    "virtual", done245, counts246);
+            int quarantined245 = counts246[0];
+            boolean incomplete246 = counts246[1] > 0;
             // Flag is written after the first attempt
             // even when nothing was renamed (fresh install
             // with no quota file yet): otherwise the next
             // start would quarantine the healthy DB
             // Chromium just created.
-            if (!done245) {
+            if (!done245 && !incomplete246) {
                 try {
+                    // Patch246 audit: never follow a planted
+                    // symlink for the flag write.
+                    if (isSymlink(virtualBase245)
+                            || (flag245.exists()
+                            && isSymlink(flag245))) {
+                        throw new java.io.IOException(
+                                "flag symlink");
+                    }
                     virtualBase245.mkdirs();
                     java.io.FileOutputStream fos245 =
                             new java.io.FileOutputStream(
@@ -1965,30 +1982,35 @@ public class FileUtils {
                 } catch (Throwable ignored245) {
                 }
             }
-            mark225("Patch245.QuotaQuarantine", "BY_DESIGN",
+            mark225("Patch246.QuotaQuarantine", "BY_DESIGN",
                     "doneBefore=" + (done245 ? 1 : 0)
-                            + " renamed=" + quarantined245);
+                            + " renamed=" + quarantined245
+                    + " failed=" + counts246[1]
+                    + " incomplete="
+                    + (incomplete246 ? 1 : 0)
+                    + " flag=" + (flag245.isFile()
+                            ? 1 : 0));
         } catch (Throwable ignored245) {
         }
     }
 
-    private static int quotaTree245(File parent245,
+    private static void quotaTree245(File parent245,
             String prefix245, String tree245,
-            boolean done245) {
-        int renamed245 = 0;
+            boolean done245, int[] counts246) {
         try {
             if (parent245 == null
                     || !parent245.isDirectory()
                     || isSymlink(parent245)) {
-                mark225("Patch245.QuotaState", "BY_DESIGN",
+                mark225("Patch246.QuotaState", "BY_DESIGN",
                         "tree=" + tree245 + " root=absent");
-                return 0;
+                return;
             }
             String parentCanon245 =
                     parent245.getCanonicalPath();
             String[] children245 = parent245.list();
             if (children245 == null) {
-                return 0;
+                if (!done245) counts246[1]++;
+                return;
             }
             java.util.Arrays.sort(children245);
             for (String name245 : children245) {
@@ -2009,7 +2031,7 @@ public class FileUtils {
                             || !parentCanon245.equals(
                                     canonParent245
                                             .getCanonicalPath())) {
-                        mark225("Patch245.QuotaState",
+                        mark225("Patch246.QuotaState",
                                 "BY_DESIGN", "tree=" + tree245
                                         + " root=" + name245
                                         + " skipped=symlink"
@@ -2018,50 +2040,125 @@ public class FileUtils {
                     }
                     File def245 = new File(root245,
                             "Default");
-                    File quota245 = new File(def245,
+                    // Patch246: modern quota DB lives in
+                    // Default/WebStorage/QuotaManager
+                    // (Chromium M103+); legacy profile-root
+                    // Default/QuotaManager kept for old
+                    // WebView providers. Patch245 checked
+                    // only the legacy path.
+                    File wsDir246 = new File(def245,
+                            "WebStorage");
+                    File quota245 = new File(wsDir246,
+                            "QuotaManager");
+                    File quotaLegacy246 = new File(def245,
                             "QuotaManager");
                     File idb245 = new File(def245,
                             "IndexedDB");
-                    mark225("Patch245.QuotaState",
+                    mark225("Patch246.QuotaState",
                             "BY_DESIGN", "tree=" + tree245
                                     + " root=" + name245
-                                    + " quota=" + (quota245
+                                    + " wsQuota=" + (quota245
                                             .isFile()
                                             ? quota245.length()
                                             : -1)
+                                    + " legacyQuota="
+                                    + (quotaLegacy246.isFile()
+                                            ? quotaLegacy246
+                                            .length() : -1)
+                                    + " wsDir=" + (wsDir246
+                                            .isDirectory()
+                                            ? 1 : 0)
                                     + " idbBytes="
                                     + dirSize223(idb245));
                     if (done245 || !def245.isDirectory()
                             || isSymlink(def245)) {
                         continue;
                     }
-                    String stamp245 = ".cl245-quarantine-"
+                    String stamp245 = ".cl246-quarantine-"
                             + System.currentTimeMillis();
                     String[] suffixes245 = {"", "-journal",
                             "-wal", "-shm"};
-                    for (String suf245 : suffixes245) {
-                        File f245 = new File(def245,
-                                "QuotaManager" + suf245);
-                        if (!f245.isFile()
-                                || isSymlink(f245)) {
+                    // Patch246: quarantine BOTH the modern
+                    // WebStorage set and any legacy
+                    // profile-root set, rename only.
+                    File[] quotaDirs246 = {wsDir246, def245};
+                    for (File qDir246 : quotaDirs246) {
+                        if (!qDir246.isDirectory()
+                                || isSymlink(qDir246)) {
+                            if (!done245 && new File(
+                                    qDir246, "QuotaManager")
+                                    .exists()) {
+                                counts246[1]++;
+                            }
                             continue;
                         }
-                        File dst245 = new File(def245,
-                                "QuotaManager" + suf245
-                                        + stamp245);
-                        if (dst245.exists()) {
-                            continue;
+                        // Patch246 audit: stamp evidence
+                        // only skips a HEALTHY recreated
+                        // DB (main newer than stamp); older
+                        // leftovers from a partial rename
+                        // are retried.
+                        String[] names246 = qDir246.list();
+                        long stampMs246 = 0L;
+                        if (names246 != null) {
+                            for (String n246 : names246) {
+                                if (n246 == null) continue;
+                                int at246 = n246.indexOf(
+                                        ".cl246-quarantine-");
+                                if (at246 >= 0) {
+                                    try {
+                                        stampMs246 = Math.max(
+                                                stampMs246,
+                                                Long.parseLong(
+                                                n246.substring(
+                                                at246 + 18)));
+                                    } catch (Throwable ig246) {
+                                    }
+                                }
+                            }
                         }
-                        if (f245.renameTo(dst245)) {
-                            renamed245++;
+                        File main246 = new File(qDir246,
+                                "QuotaManager");
+                        boolean healthy246 = stampMs246 > 0
+                                && main246.isFile() && main246
+                                .lastModified() > stampMs246;
+                        for (String suf245 : suffixes245) {
+                            File f245 = new File(qDir246,
+                                    "QuotaManager" + suf245);
+                            if (healthy246 && (suf245
+                                    .isEmpty() || (f245
+                                    .isFile() && f245
+                                    .lastModified()
+                                    > stampMs246))) {
+                                continue;
+                            }
+                            if (!f245.isFile()
+                                    || isSymlink(f245)) {
+                                if (f245.exists()) {
+                                    counts246[1]++;
+                                }
+                                continue;
+                            }
+                            File dst245 = new File(qDir246,
+                                    "QuotaManager" + suf245
+                                            + stamp245);
+                            if (dst245.exists()) {
+                                counts246[1]++;
+                                continue;
+                            }
+                            if (f245.renameTo(dst245)) {
+                                counts246[0]++;
+                            } else {
+                                counts246[1]++;
+                            }
                         }
                     }
                 } catch (Throwable ignored245) {
+                    if (!done245) counts246[1]++;
                 }
             }
         } catch (Throwable ignored245) {
+            if (!done245) counts246[1]++;
         }
-        return renamed245;
     }
 
 }

@@ -131,7 +131,8 @@ public class WebChromeClientWrapper extends WebChromeClient {
                     || low244.contains("fail")
                     || low244.contains("error")
                     || low244.contains("patch244idb")
-                    || low244.contains("patch244ls"))
+                    || low244.contains("patch244ls")
+                    || low244.contains("patch246persist"))
                     && sKeyEmitted244.incrementAndGet()
                             <= 80) {
                 HookAudit.recordPine("Patch244.ConsoleKey",

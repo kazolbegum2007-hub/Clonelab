@@ -1329,7 +1329,22 @@ public class HookAudit {
                     && (api.equals("Patch223.CookieNames")
                             || api.equals("Patch223.LocalStorageKeys")
                             || api.startsWith("Patch240.CookieRecheck")
-                            || api.startsWith("Patch243."))
+                            || api.startsWith("Patch243.")
+                            // Patch246 audit: narrow list
+                            // only (broad prefix flooded via
+                            // DnsAnswer ms= values).
+                            || api.equals(
+                                    "Patch246.QuotaState")
+                            || api.equals(
+                                    "Patch246.QuotaQuarantine")
+                            || api.equals(
+                                    "Patch246.InterceptTiming")
+                            || api.equals(
+                                    "Patch246.InterceptEntry")
+                            || api.equals(
+                                    "Patch244.InterceptReturn")
+                            || api.equals(
+                                    "Patch244.ConsoleKey"))
                     && value != null
                     && !value.equals(entry.lastValue)) {
                 changed = true;

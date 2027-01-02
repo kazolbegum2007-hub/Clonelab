@@ -873,6 +873,48 @@ public class BActivityThread extends IBActivityThread.Stub {
             // prevented and page storage fail.
             new File(webViewDir,
                     "Default/IndexedDB").mkdirs();
+            // Patch246: research (Chromium source) puts the
+            // modern quota DB at Default/WebStorage/
+            // QuotaManager (M103+); Patch245 looked at
+            // Default/QuotaManager, so it never found it.
+            // Pre-create WebStorage like the other profile
+            // subdirs so Chromium's quota parent-create
+            // cannot fail on the redirected path.
+            File wsDir246 = new File(webViewDir,
+                    "Default/WebStorage");
+            boolean wsLink246 = false;
+            try {
+                File def246 = new File(webViewDir,
+                        "Default");
+                java.io.File[] check246 = {def246,
+                        wsDir246};
+                for (File c246 : check246) {
+                    if (!c246.exists()) continue;
+                    File canon246 = new File(c246
+                            .getParentFile()
+                            .getCanonicalFile(),
+                            c246.getName());
+                    if (!canon246.getCanonicalFile()
+                            .equals(canon246
+                            .getAbsoluteFile())) {
+                        wsLink246 = true;
+                    }
+                }
+            } catch (Throwable ignored246) {
+                wsLink246 = true;
+            }
+            boolean ws246 = !wsLink246
+                    && (wsDir246.mkdirs()
+                    || wsDir246.isDirectory());
+            HookAudit.recordPine("Patch246.DataDir",
+                    "BY_DESIGN",
+                    "suffix=" + webViewSuffix
+                    + " webStorageDir=" + (ws246 ? 1 : 0)
+                    + " defaultDir=" + (new File(webViewDir,
+                    "Default").isDirectory() ? 1 : 0)
+                    + " wsLink=" + (wsLink246 ? 1 : 0)
+                    + " writable=" + (wsDir246
+                    .canWrite() ? 1 : 0));
             new File(webViewDir,
                     "Default/Local Storage/leveldb")
                     .mkdirs();

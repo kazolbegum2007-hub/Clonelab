@@ -135,6 +135,71 @@ public class WebViewClientWrapper extends WebViewClient {
             java.util.Collections.newSetFromMap(
                     new java.util.concurrent.ConcurrentHashMap<>());
 
+    // Patch246: intercept callback duration (research:
+    // a blocking shouldInterceptRequest stalls the loader
+    // before network; entry-without-exit or slow exit is
+    // the signature). Api host only, first per key plus
+    // any slow (>1000ms) call. Log-only.
+    private static final java.util.Set<String> sInterceptMs246 =
+            java.util.Collections.newSetFromMap(
+                    new java.util.concurrent.ConcurrentHashMap<>());
+
+    private static final java.util.concurrent.atomic
+            .AtomicInteger sInterceptSlow246 =
+            new java.util.concurrent.atomic.AtomicInteger();
+
+    private static final java.util.Set<String>
+            sInterceptEntry246 =
+            java.util.Collections.newSetFromMap(
+                    new java.util.concurrent.ConcurrentHashMap<>());
+
+    private static void logInterceptEntry246(Uri uri246,
+            String method246) {
+        try {
+            if (uri246 == null || !"api.matchu.app".equals(
+                    uri246.getHost())) {
+                return;
+            }
+            String key246 = safePath243(uri246.getPath())
+                    + " " + (method246 == null ? "?"
+                    : method246);
+            if (sInterceptEntry246.size() < 50
+                    && sInterceptEntry246.add(key246)) {
+                HookAudit.recordPine(
+                        "Patch246.InterceptEntry",
+                        "BY_DESIGN", "api.matchu.app"
+                        + key246);
+            }
+        } catch (Throwable ignored246) {
+        }
+    }
+
+    private static void logInterceptMs246(Uri uri246,
+            String method246, long startNs246) {
+        try {
+            if (uri246 == null || !"api.matchu.app".equals(
+                    uri246.getHost())) {
+                return;
+            }
+            long dur246 = (System.nanoTime() - startNs246)
+                    / 1000000L;
+            String key246 = safePath243(uri246.getPath())
+                    + " " + (method246 == null ? "?"
+                    : method246);
+            if ((dur246 > 1000
+                    && sInterceptSlow246.incrementAndGet()
+                            <= 20)
+                    || (sInterceptMs246.size() < 50
+                    && sInterceptMs246.add(key246))) {
+                HookAudit.recordPine(
+                        "Patch246.InterceptTiming",
+                        "BY_DESIGN", "api.matchu.app"
+                        + key246 + " durMs=" + dur246);
+            }
+        } catch (Throwable ignored246) {
+        }
+    }
+
     private static void logInterceptReturn244(Uri uri244,
             String method244, WebResourceResponse resp244) {
         try {
@@ -855,9 +920,17 @@ public class WebViewClientWrapper extends WebViewClient {
                                 + "(r.error?r.error.name:'?'))};"
                                 + "}catch(e){console.log("
                                 + "'Patch244Idb throw '+e.name)}"
-                                + "try{localStorage.setItem("
-                                + "'__cl244','1');localStorage"
-                                + ".removeItem('__cl244');"
+                                + "try{if(location.hostname==="
+                                + "'web.matchu.app'){var prev246="
+                                + "localStorage.getItem('__cl246');"
+                                + "var age246=prev246?Math.round("
+                                + "(Date.now()-parseInt(prev246,"
+                                + "10))/1000):-1;console.log("
+                                + "'Patch246Persist lsPrevSec='"
+                                + "+(age246>=0?age246:'none'));"
+                                + "if(!(age246>=0))localStorage"
+                                + ".setItem('__cl246',String("
+                                + "Date.now()));}"
                                 + "console.log('Patch244Ls ok')}"
                                 + "catch(e){console.log("
                                 + "'Patch244Ls err '+e.name)}})()",
@@ -893,6 +966,12 @@ public class WebViewClientWrapper extends WebViewClient {
                             "Patch245.Build", "BY_DESIGN",
                             "stage=summary20 api-status"
                                     + " token-age quota armed");
+                    HookAudit.recordPine(
+                            "Patch246.Build", "BY_DESIGN",
+                            "stage=summary20 quota-path"
+                                    + " webstorage-dir"
+                                    + " intercept-timing"
+                                    + " persist armed");
                 } catch (Throwable ignored244) {
                 }
             }, 20000);
@@ -1012,10 +1091,16 @@ public class WebViewClientWrapper extends WebViewClient {
         }
         countIntercept243(uri244, null, false);
         trackApi244(uri244, null);
-        WebResourceResponse resp244 =
-                mOriginal.shouldInterceptRequest(view, url);
-        logInterceptReturn244(uri244, null, resp244);
-        return resp244;
+        logInterceptEntry246(uri244, null);
+        long start246 = System.nanoTime();
+        try {
+            WebResourceResponse resp244 =
+                    mOriginal.shouldInterceptRequest(view, url);
+            logInterceptReturn244(uri244, null, resp244);
+            return resp244;
+        } finally {
+            logInterceptMs246(uri244, null, start246);
+        }
     }
 
     @Override
@@ -1038,14 +1123,24 @@ public class WebViewClientWrapper extends WebViewClient {
             countIntercept243(request.getUrl(), method243,
                     main243);
             trackApi244(request.getUrl(), method243);
+            logInterceptEntry246(request.getUrl(),
+                    method243);
         }
-        WebResourceResponse resp244 =
-                mOriginal.shouldInterceptRequest(view, request);
-        if (request != null) {
-            logInterceptReturn244(request.getUrl(),
-                    method243, resp244);
+        long start246 = System.nanoTime();
+        Uri uri246 = request == null ? null
+                : request.getUrl();
+        try {
+            WebResourceResponse resp244 =
+                    mOriginal.shouldInterceptRequest(view,
+                            request);
+            if (request != null) {
+                logInterceptReturn244(request.getUrl(),
+                        method243, resp244);
+            }
+            return resp244;
+        } finally {
+            logInterceptMs246(uri246, method243, start246);
         }
-        return resp244;
     }
 
     @Override
