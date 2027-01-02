@@ -266,11 +266,22 @@ public class IActivityManagerProxy extends ClassInvocationStub {
             return false;
         }
         // Phase 10 repair: android:permission may surface only
-        // as info.permission, not split into read/write.
+        // as the hidden ProviderInfo.permission field, not split
+        // into read/write. compileSdk 28 has no such public
+        // field, so read it by reflection (build error fix).
+        String basePermission = null;
+        try {
+            Object value = ProviderInfo.class
+                    .getField("permission").get(info);
+            if (value instanceof String) {
+                basePermission = (String) value;
+            }
+        } catch (Throwable ignored) {
+        }
         String readPermission = info.readPermission != null
-                ? info.readPermission : info.permission;
+                ? info.readPermission : basePermission;
         String writePermission = info.writePermission != null
-                ? info.writePermission : info.permission;
+                ? info.writePermission : basePermission;
         if (readPermission == null && writePermission == null) {
             return true;
         }
