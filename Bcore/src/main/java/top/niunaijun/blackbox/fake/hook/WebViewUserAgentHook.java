@@ -1878,6 +1878,18 @@ public final class WebViewUserAgentHook {
     // was handed to HookAudit; callers that track
     // first-seen state mark it only after a true return
     // (seen-before-success fix, Patch252 re-audit).
+    private static String offscreen252(
+            android.webkit.WebView view252) {
+        try {
+            Object v252 = view252.getClass()
+                    .getMethod("getOffscreenPreRaster")
+                    .invoke(view252);
+            return String.valueOf(v252);
+        } catch (Throwable t252) {
+            return "na";
+        }
+    }
+
     private static boolean emit252(String api252,
             boolean prio252, String detail252) {
         try {
@@ -2349,18 +2361,15 @@ public final class WebViewUserAgentHook {
                             .getJavaScriptCanOpenWindowsAutomatically()
                             ? 1 : 0)
                     + " multiWin=" + (ws252
-                            .getSupportMultipleWindows() ? 1 : 0)
-                    + " zoom=" + (ws252.getSupportZoom()
+                            .supportMultipleWindows() ? 1 : 0)
+                    + " zoom=" + (ws252.supportZoom()
                             ? 1 : 0)
                     + " textZoom=" + ws252.getTextZoom()
                     + " safeBrowsing=" + (Build.VERSION
                             .SDK_INT >= 26 ? String.valueOf(
                                     ws252.getSafeBrowsingEnabled())
                             : "na")
-                    + " offscreen=" + (Build.VERSION
-                            .SDK_INT >= 23 ? String.valueOf(
-                                    view252.getOffscreenPreRaster())
-                            : "na");
+                    + " offscreen=" + offscreen252(view252);
             boolean sent252 = emit252(
                     "Patch252.Settings", first252,
                     line252);
