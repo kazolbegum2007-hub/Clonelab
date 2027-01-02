@@ -70,6 +70,8 @@ public class WebChromeClientWrapper extends WebChromeClient {
             new AtomicInteger();
     private static final AtomicInteger s247 =
             new AtomicInteger();
+    private static final AtomicInteger s248 =
+            new AtomicInteger();
 
     public WebChromeClientWrapper(WebChromeClient original) {
         mOriginal = original != null ? original
@@ -152,6 +154,18 @@ public class WebChromeClientWrapper extends WebChromeClient {
                         : "Patch247.Auth";
                 HookAudit.recordPine(api247, "BY_DESIGN",
                         redact247(message243));
+            }
+            // Patch248: late-rescan bridge/window markers,
+            // own cap, length/name-only by design;
+            // redact247 still strips hex/long runs.
+            if ((low244.contains("patch248bridge")
+                    || low244.contains("patch248win"))
+                    && s248.incrementAndGet() <= 120) {
+                HookAudit.recordPine(
+                        low244.contains("patch248win")
+                                ? "Patch248.Window"
+                                : "Patch248.Bridge",
+                        "BY_DESIGN", redact247(message243));
             }
             if (low244.contains("patch245apistatus")
                     && sApiStatus245.incrementAndGet()

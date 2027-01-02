@@ -1358,7 +1358,12 @@ public class HookAudit {
                             || api.equals("Patch247.Cookie")
                             || api.equals("Patch247.Native")
                             || api.equals(
-                                    "Patch247.QuotaPath"))
+                                    "Patch247.QuotaPath")
+                            // Patch248: capped probe lines
+                            // (<=3 runs/process, JS cap 120);
+                            // value-change must not dedup
+                            // stage=finish vs stage=late10.
+                            || api.startsWith("Patch248."))
                     && value != null
                     && !value.equals(entry.lastValue)) {
                 changed = true;

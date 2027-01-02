@@ -476,6 +476,865 @@ public class WebViewClientWrapper extends WebViewClient {
         }
     }
 
+    // Patch248: bridge-empty native store identification.
+    // Log-only, fail-open, background thread, values/hashes
+    // NEVER logged: only length/bool/key-name/exception
+    // class/file name+size+mtime-age. Host tree listing is
+    // name+size only (no content, no key names) and
+    // read-only; isolation unchanged. compileSdk 28 /
+    // minSdk 21 safe: no API>21 calls without reflection
+    // (GAID via reflection, no GMS dependency added).
+    private static final java.util.concurrent.atomic
+            .AtomicInteger sProbe248Runs =
+            new java.util.concurrent.atomic.AtomicInteger();
+    private static final java.util.concurrent.atomic
+            .AtomicBoolean sProbe248Busy =
+            new java.util.concurrent.atomic.AtomicBoolean();
+    private static volatile long sProbe248LastMs = 0L;
+
+    private static String cap248(String s248, int max248) {
+        if (s248 == null) return "null";
+        String out248 = s248.replace('\n', ' ')
+                .replace('\r', ' ');
+        return out248.length() > max248
+                ? out248.substring(0, max248) : out248;
+    }
+
+    private static String cleanName248(String s248) {
+        if (s248 == null) return "null";
+        return cap248(s248.replaceAll(
+                "[^A-Za-z0-9_.\\-]", "?"), 48);
+    }
+
+    private static String bucket248(long len248) {
+        if (len248 < 0) return "na";
+        if (len248 == 0) return "0";
+        if (len248 <= 10) return "1-10";
+        if (len248 <= 50) return "11-50";
+        if (len248 <= 200) return "51-200";
+        if (len248 <= 1000) return "201-1000";
+        return "1001+";
+    }
+
+    private static void initErr248(String section248,
+                                   Throwable t248) {
+        try {
+            HookAudit.recordPine("Patch248.InitErr",
+                    "BY_DESIGN", "section=" + section248
+                            + " ex=" + (t248 == null ? "?"
+                            : t248.getClass().getSimpleName()));
+        } catch (Throwable ignored248) {
+        }
+    }
+
+    private static String cat248(String path248,
+                                 String guest248,
+                                 String host248) {
+        if (path248 == null) return "null";
+        if (path248.contains("/blackbox/")) return "virtual";
+        if (host248 != null && path248.contains(host248)) {
+            return "host";
+        }
+        if (guest248 != null
+                && (path248.startsWith("/data/user/0/"
+                        + guest248)
+                || path248.startsWith("/data/data/"
+                        + guest248)
+                || path248.contains("/" + guest248 + "/"))) {
+            return "guest-physical-or-fake";
+        }
+        if (path248.startsWith("/data/app/")) return "apk";
+        return "other";
+    }
+
+    private static String tail248(String path248) {
+        if (path248 == null) return "null";
+        String[] parts248 = path248.split("/");
+        StringBuilder sb248 = new StringBuilder();
+        int from248 = Math.max(0, parts248.length - 2);
+        for (int i248 = from248; i248 < parts248.length;
+             i248++) {
+            if (parts248[i248].isEmpty()) continue;
+            if (sb248.length() > 0) sb248.append('/');
+            sb248.append(cleanName248(parts248[i248]));
+        }
+        return sb248.length() == 0 ? "root"
+                : sb248.toString();
+    }
+
+    private static String readSmall248(File f248,
+                                       int max248)
+            throws Exception {
+        java.io.FileInputStream in248 =
+                new java.io.FileInputStream(f248);
+        try {
+            byte[] buf248 = new byte[max248];
+            int off248 = 0;
+            int n248;
+            while (off248 < max248
+                    && (n248 = in248.read(buf248, off248,
+                            max248 - off248)) > 0) {
+                off248 += n248;
+            }
+            return new String(buf248, 0, off248, "UTF-8");
+        } finally {
+            try {
+                in248.close();
+            } catch (Throwable ignored248) {
+            }
+        }
+    }
+
+    // One marker line per dir chunk, capped ~380 chars.
+    // withKeys248=true only for the virtual tree XML prefs.
+    private static void listDir248(String marker248,
+                                   String label248,
+                                   File dir248,
+                                   boolean withKeys248) {
+        try {
+            if (dir248 == null || !dir248.isDirectory()) {
+                HookAudit.recordPine(marker248, "BY_DESIGN",
+                        label248 + " exists=0");
+                return;
+            }
+            File[] kids248 = dir248.listFiles();
+            if (kids248 == null) {
+                HookAudit.recordPine(marker248, "BY_DESIGN",
+                        label248 + " exists=1 list=null");
+                return;
+            }
+            java.util.Arrays.sort(kids248,
+                    new java.util.Comparator<File>() {
+                        @Override
+                        public int compare(File a248,
+                                           File b248) {
+                            int ia248 = interesting248(
+                                    a248.getName()) ? 0 : 1;
+                            int ib248 = interesting248(
+                                    b248.getName()) ? 0 : 1;
+                            if (ia248 != ib248) {
+                                return ia248 - ib248;
+                            }
+                            return a248.getName().compareTo(
+                                    b248.getName());
+                        }
+                    });
+            long now248 = System.currentTimeMillis();
+            StringBuilder sb248 = new StringBuilder();
+            sb248.append(label248).append(" count=")
+                    .append(kids248.length).append(" [");
+            int shown248 = 0;
+            for (int i248 = 0; i248 < kids248.length
+                    && shown248 < 24; i248++) {
+                File k248 = kids248[i248];
+                long age248 = k248.lastModified() > 0
+                        ? (now248 - k248.lastModified())
+                                / 1000L : -1L;
+                String entry248 = cleanName248(k248.getName())
+                        + (k248.isDirectory() ? "/d:" : ":")
+                        + k248.length() + ":age" + age248;
+                if (sb248.length() + entry248.length() > 360) {
+                    sb248.append("]");
+                    HookAudit.recordPine(marker248,
+                            "BY_DESIGN", sb248.toString());
+                    sb248 = new StringBuilder();
+                    sb248.append(label248).append(" cont [");
+                }
+                if (shown248 > 0
+                        && sb248.charAt(sb248.length() - 1)
+                                != '[') {
+                    sb248.append(',');
+                }
+                sb248.append(entry248);
+                shown248++;
+            }
+            sb248.append("]");
+            HookAudit.recordPine(marker248, "BY_DESIGN",
+                    sb248.toString());
+            if (withKeys248) {
+                for (int i248 = 0; i248 < kids248.length
+                        && i248 < 16; i248++) {
+                    File k248 = kids248[i248];
+                    if (k248.isFile() && k248.getName()
+                            .endsWith(".xml")) {
+                        prefsKeys248(k248);
+                    }
+                }
+            }
+        } catch (Throwable t248) {
+            initErr248("list:" + label248, t248);
+        }
+    }
+
+    private static boolean interesting248(String n248) {
+        if (n248 == null) return false;
+        String low248 = n248.toLowerCase(
+                java.util.Locale.ROOT);
+        return low248.endsWith(".hive")
+                || low248.endsWith(".gs")
+                || low248.endsWith(".preferences_pb")
+                || low248.endsWith(".xml")
+                || low248.contains("getstorage")
+                || low248.contains("mmkv")
+                || low248.contains("datastore")
+                || low248.contains("secure")
+                || low248.contains("flutter");
+    }
+
+    // Virtual XML prefs only: key names + value-length
+    // bucket. Encrypted prefs: key count only.
+    private static void prefsKeys248(File f248) {
+        try {
+            String name248 = f248.getName();
+            String low248 = name248.toLowerCase(
+                    java.util.Locale.ROOT);
+            boolean enc248 = low248.contains("secure")
+                    || low248.contains("encrypt");
+            String xml248 = readSmall248(f248, 262144);
+            java.util.regex.Matcher m248 =
+                    java.util.regex.Pattern.compile(
+                            "<(string|int|long|boolean|float"
+                                    + "|set)\\s+name=\"([^\"]+)\""
+                                    + "[^>]*(?:/>|>([^<]*)</\\1>)")
+                            .matcher(xml248);
+            StringBuilder sb248 = new StringBuilder();
+            sb248.append("file=").append(cleanName248(name248));
+            int count248 = 0;
+            java.util.List<String> entries248 =
+                    new java.util.ArrayList<>();
+            while (m248.find() && count248 < 60) {
+                count248++;
+                String key248 = m248.group(2);
+                if (key248 != null && key248.startsWith(
+                        "__androidx_security")) {
+                    enc248 = true;
+                }
+                String val248 = m248.group(3);
+                entries248.add(cleanName248(key248) + ":"
+                        + m248.group(1) + ":"
+                        + bucket248(val248 == null ? -1
+                                : val248.length()));
+            }
+            if (enc248) {
+                HookAudit.recordPine("Patch248.PrefsKeys",
+                        "BY_DESIGN", sb248.toString()
+                                + " encrypted=1 keyCount="
+                                + count248);
+                return;
+            }
+            sb248.append(" encrypted=0 keys=[");
+            for (int i248 = 0; i248 < entries248.size();
+                 i248++) {
+                String e248 = entries248.get(i248);
+                if (sb248.length() + e248.length() > 360) {
+                    sb248.append("]");
+                    HookAudit.recordPine("Patch248.PrefsKeys",
+                            "BY_DESIGN", sb248.toString());
+                    sb248 = new StringBuilder();
+                    sb248.append("file=")
+                            .append(cleanName248(name248))
+                            .append(" cont keys=[");
+                }
+                if (i248 > 0 && sb248.charAt(
+                        sb248.length() - 1) != '[') {
+                    sb248.append(',');
+                }
+                sb248.append(e248);
+            }
+            sb248.append("]");
+            HookAudit.recordPine("Patch248.PrefsKeys",
+                    "BY_DESIGN", sb248.toString());
+        } catch (Throwable t248) {
+            initErr248("prefsKeys", t248);
+        }
+    }
+
+    private static void probe248(final WebView view248,
+                                 final String stage248) {
+        try {
+            // Budget: max 6 runs/process, >=15s apart for
+            // page-finish runs so early pages cannot starve
+            // the Task page; late10 always allowed.
+            long nowMs248 = System.currentTimeMillis();
+            if (sProbe248Runs.get() >= 6) return;
+            if (!"late10".equals(stage248)
+                    && nowMs248 - sProbe248LastMs < 15000L) {
+                return;
+            }
+            if (!sProbe248Busy.compareAndSet(false, true)) {
+                return;
+            }
+            sProbe248LastMs = nowMs248;
+            sProbe248Runs.incrementAndGet();
+            // Capture UI-side facts on the calling thread.
+            final StringBuilder ctxChain248 =
+                    new StringBuilder();
+            String activity248 = "none";
+            try {
+                android.content.Context c248 = view248 == null
+                        ? null : view248.getContext();
+                int hops248 = 0;
+                while (c248 != null && hops248 < 5) {
+                    if (ctxChain248.length() > 0) {
+                        ctxChain248.append('>');
+                    }
+                    ctxChain248.append(cleanName248(
+                            c248.getClass().getSimpleName()));
+                    if (c248 instanceof android.app.Activity) {
+                        activity248 = cleanName248(c248
+                                .getClass().getName());
+                        break;
+                    }
+                    if (c248 instanceof
+                            android.content.ContextWrapper) {
+                        c248 = ((android.content
+                                .ContextWrapper) c248)
+                                .getBaseContext();
+                    } else {
+                        break;
+                    }
+                    hops248++;
+                }
+            } catch (Throwable t248) {
+                initErr248("ctxChain", t248);
+            }
+            final String activityF248 = activity248;
+            Thread th248 = new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        probe248Body(stage248, ctxChain248
+                                .toString(), activityF248);
+                    } catch (Throwable t248) {
+                        initErr248("body", t248);
+                    } finally {
+                        sProbe248Busy.set(false);
+                    }
+                }
+            }, "cl248-probe");
+            th248.setDaemon(true);
+            th248.start();
+        } catch (Throwable t248) {
+            sProbe248Busy.set(false);
+            initErr248("probeStart", t248);
+        }
+    }
+
+    private static void probe248Body(String stage248,
+                                     String ctxChain248,
+                                     String activity248) {
+        String guest248 = null;
+        String host248 = null;
+        int user248 = -1;
+        android.app.Application app248 = null;
+        try {
+            guest248 = top.niunaijun.blackbox.app
+                    .BActivityThread.getAppPackageName();
+            user248 = top.niunaijun.blackbox.app
+                    .BActivityThread.getUserId();
+            app248 = top.niunaijun.blackbox.app
+                    .BActivityThread.getApplication();
+            host248 = BlackBoxCore.getHostPkg();
+        } catch (Throwable t248) {
+            initErr248("identity", t248);
+        }
+        // --- process / engine / activity ---
+        try {
+            String procCat248 = "unknown";
+            String suffix248 = "none";
+            try {
+                String cmd248 = readSmall248(
+                        new File("/proc/self/cmdline"), 256);
+                int nul248 = cmd248.indexOf(0);
+                if (nul248 >= 0) {
+                    cmd248 = cmd248.substring(0, nul248);
+                }
+                cmd248 = cmd248.trim();
+                int colon248 = cmd248.lastIndexOf(':');
+                if (colon248 >= 0 && colon248 + 1
+                        < cmd248.length()) {
+                    String suf248 = cmd248.substring(
+                            colon248 + 1);
+                    suffix248 = suf248.matches(
+                            "[A-Za-z0-9_]{1,20}")
+                            ? suf248 : "other";
+                }
+                if (cmd248.contains("sandboxed_process")) {
+                    procCat248 = "webview-sandbox";
+                } else if (guest248 != null
+                        && cmd248.equals(guest248)) {
+                    procCat248 = "guest-main";
+                } else if (host248 != null
+                        && cmd248.equals(host248)) {
+                    procCat248 = "host-main";
+                } else if (colon248 >= 0) {
+                    procCat248 = "subprocess";
+                } else {
+                    procCat248 = "other-main";
+                }
+            } catch (Throwable t248) {
+                initErr248("cmdline", t248);
+            }
+            String appClass248 = app248 == null ? "null"
+                    : cleanName248(app248.getClass()
+                            .getSimpleName());
+            int flutter248 = (activity248 != null
+                    && activity248.toLowerCase(
+                            java.util.Locale.ROOT)
+                            .contains("flutter"))
+                    || ctxChain248.toLowerCase(
+                            java.util.Locale.ROOT)
+                            .contains("flutter") ? 1 : 0;
+            HookAudit.recordPine("Patch248.Proc", "BY_DESIGN",
+                    "stage=" + stage248
+                            + " pid=" + android.os.Process
+                                    .myPid()
+                            + " procCat=" + procCat248
+                            + " suffix=" + suffix248
+                            + " vUser=" + user248
+                            + " activity=" + cap248(
+                                    activity248, 80)
+                            + " ctx=" + cap248(ctxChain248, 120)
+                            + " appClass=" + appClass248
+                            + " flutter=" + flutter248);
+        } catch (Throwable t248) {
+            initErr248("proc", t248);
+        }
+        // --- paths category ---
+        File vData248 = null;
+        File hostData248 = null;
+        try {
+            if (guest248 != null) {
+                vData248 = top.niunaijun.blackbox.core.env
+                        .BEnvironment.getDataDir(guest248,
+                                user248);
+            }
+            android.content.Context hostCtx248 =
+                    BlackBoxCore.getContext();
+            if (hostCtx248 != null
+                    && hostCtx248.getCacheDir() != null) {
+                hostData248 = hostCtx248.getCacheDir()
+                        .getParentFile();
+            }
+            String filesCat248 = "na";
+            String filesTail248 = "na";
+            String dataDirCat248 = "na";
+            String dataDirTail248 = "na";
+            String sourceCat248 = "na";
+            if (app248 != null) {
+                try {
+                    File fd248 = app248.getFilesDir();
+                    if (fd248 != null) {
+                        filesCat248 = cat248(fd248
+                                .getAbsolutePath(), guest248,
+                                host248);
+                        filesTail248 = tail248(fd248
+                                .getAbsolutePath());
+                    }
+                } catch (Throwable t248) {
+                    initErr248("filesDir", t248);
+                }
+                try {
+                    android.content.pm.ApplicationInfo ai248 =
+                            app248.getApplicationInfo();
+                    if (ai248 != null) {
+                        dataDirCat248 = cat248(ai248.dataDir,
+                                guest248, host248);
+                        dataDirTail248 = tail248(ai248.dataDir);
+                        sourceCat248 = cat248(ai248.sourceDir,
+                                guest248, host248);
+                    }
+                } catch (Throwable t248) {
+                    initErr248("appInfoPath", t248);
+                }
+            }
+            HookAudit.recordPine("Patch248.Paths", "BY_DESIGN",
+                    "stage=" + stage248
+                            + " filesCat=" + filesCat248
+                            + " filesTail=" + filesTail248
+                            + " dataDirCat=" + dataDirCat248
+                            + " dataDirTail=" + dataDirTail248
+                            + " sourceCat=" + sourceCat248
+                            + " vDataExists=" + (vData248 != null
+                                    && vData248.isDirectory()
+                                    ? 1 : 0)
+                            + " hostDataExists="
+                            + (hostData248 != null
+                                    && hostData248.isDirectory()
+                                    ? 1 : 0));
+        } catch (Throwable t248) {
+            initErr248("paths", t248);
+        }
+        // --- store inventory: virtual (keys) + host
+        // (name/size only) + other virtual users ---
+        try {
+            String[] subs248 = new String[]{
+                    "shared_prefs", "files/datastore",
+                    "files/mmkv", "databases", "app_flutter",
+                    "files"};
+            if (vData248 != null) {
+                for (int i248 = 0; i248 < subs248.length;
+                     i248++) {
+                    listDir248("Patch248.StoreV",
+                            "stage=" + stage248 + " v/"
+                                    + subs248[i248],
+                            new File(vData248, subs248[i248]),
+                            "shared_prefs".equals(
+                                    subs248[i248]));
+                }
+            } else {
+                HookAudit.recordPine("Patch248.StoreV",
+                        "BY_DESIGN", "stage=" + stage248
+                                + " vData=null");
+            }
+            if (hostData248 != null) {
+                for (int i248 = 0; i248 < subs248.length;
+                     i248++) {
+                    listDir248("Patch248.StoreH",
+                            "stage=" + stage248 + " h/"
+                                    + subs248[i248],
+                            new File(hostData248, subs248[i248]),
+                            false);
+                }
+            }
+            if (guest248 != null) {
+                for (int u248 = 0; u248 <= 3; u248++) {
+                    if (u248 == user248) continue;
+                    File other248 = top.niunaijun.blackbox
+                            .core.env.BEnvironment
+                            .getDataDir(guest248, u248);
+                    if (other248 != null
+                            && other248.isDirectory()) {
+                        listDir248("Patch248.StoreOtherU",
+                                "stage=" + stage248 + " u"
+                                        + u248
+                                        + "/shared_prefs",
+                                new File(other248,
+                                        "shared_prefs"),
+                                false);
+                    }
+                }
+            }
+        } catch (Throwable t248) {
+            initErr248("store", t248);
+        }
+        // --- PackageManager (guest view) ---
+        try {
+            String pm248 = "na";
+            if (app248 != null && guest248 != null) {
+                android.content.pm.PackageManager mgr248 =
+                        app248.getPackageManager();
+                String vn248 = "na";
+                String vc248 = "na";
+                String sig248 = "na";
+                String meta248 = "na";
+                String chan248 = "none";
+                String inst248 = "na";
+                try {
+                    android.content.pm.PackageInfo pi248 =
+                            mgr248.getPackageInfo(guest248,
+                                    android.content.pm
+                                            .PackageManager
+                                            .GET_SIGNATURES
+                                            | android.content.pm
+                                                    .PackageManager
+                                                    .GET_META_DATA);
+                    if (pi248 != null) {
+                        vn248 = pi248.versionName == null
+                                ? "null" : "len"
+                                        + pi248.versionName
+                                                .length();
+                        vc248 = String.valueOf(
+                                pi248.versionCode);
+                        sig248 = pi248.signatures == null
+                                ? "null" : String.valueOf(
+                                        pi248.signatures.length);
+                    } else {
+                        vn248 = "pi-null";
+                    }
+                } catch (Throwable t248) {
+                    vn248 = "err:" + t248.getClass()
+                            .getSimpleName();
+                }
+                try {
+                    android.content.pm.ApplicationInfo ai248 =
+                            mgr248.getApplicationInfo(guest248,
+                                    android.content.pm
+                                            .PackageManager
+                                            .GET_META_DATA);
+                    if (ai248 == null) {
+                        meta248 = "ai-null";
+                    } else if (ai248.metaData == null) {
+                        meta248 = "null";
+                    } else {
+                        java.util.Set<String> keys248 =
+                                ai248.metaData.keySet();
+                        meta248 = String.valueOf(
+                                keys248.size());
+                        StringBuilder cb248 =
+                                new StringBuilder();
+                        for (String k248 : keys248) {
+                            if (k248 != null && k248
+                                    .toLowerCase(
+                                            java.util.Locale
+                                                    .ROOT)
+                                    .contains("channel")) {
+                                Object v248 = ai248.metaData
+                                        .get(k248);
+                                if (cb248.length() > 0) {
+                                    cb248.append(',');
+                                }
+                                cb248.append(cleanName248(k248))
+                                        .append(':')
+                                        .append(v248 == null
+                                                ? "null"
+                                                : v248 instanceof
+                                                        String
+                                                ? "len" + ((String)
+                                                        v248)
+                                                        .length()
+                                                : v248.getClass()
+                                                        .getSimpleName());
+                            }
+                        }
+                        if (cb248.length() > 0) {
+                            chan248 = cap248(cb248.toString(),
+                                    160);
+                        }
+                    }
+                } catch (Throwable t248) {
+                    meta248 = "err:" + t248.getClass()
+                            .getSimpleName();
+                }
+                try {
+                    String installer248 = mgr248
+                            .getInstallerPackageName(guest248);
+                    inst248 = installer248 == null ? "null"
+                            : "len" + installer248.length();
+                } catch (Throwable t248) {
+                    inst248 = "err:" + t248.getClass()
+                            .getSimpleName();
+                }
+                pm248 = "versionName=" + vn248
+                        + " versionCode=" + vc248
+                        + " sigCount=" + sig248
+                        + " metaKeys=" + meta248
+                        + " channelMeta=" + chan248
+                        + " installer=" + inst248;
+            }
+            HookAudit.recordPine("Patch248.Pm", "BY_DESIGN",
+                    "stage=" + stage248 + " " + pm248);
+        } catch (Throwable t248) {
+            initErr248("pm", t248);
+        }
+        // --- device id sources + Build lengths ---
+        try {
+            String aid248 = "na";
+            try {
+                if (app248 != null) {
+                    String v248 = android.provider.Settings
+                            .Secure.getString(app248
+                                    .getContentResolver(),
+                                    android.provider.Settings
+                                            .Secure.ANDROID_ID);
+                    if (v248 == null) {
+                        aid248 = "null";
+                    } else {
+                        boolean zero248 = v248.length() > 0;
+                        for (int i248 = 0; i248 < v248
+                                .length(); i248++) {
+                            if (v248.charAt(i248) != '0') {
+                                zero248 = false;
+                                break;
+                            }
+                        }
+                        aid248 = "len" + v248.length()
+                                + " zero=" + (zero248 ? 1 : 0);
+                    }
+                }
+            } catch (Throwable t248) {
+                aid248 = "err:" + t248.getClass()
+                        .getSimpleName();
+            }
+            String gaid248 = "unavailable";
+            try {
+                ClassLoader cl248 = app248 == null
+                        ? WebViewClientWrapper.class.getClassLoader()
+                        : app248.getClassLoader();
+                Class<?> client248 = Class.forName(
+                        "com.google.android.gms.ads.identifier"
+                                + ".AdvertisingIdClient",
+                        false, cl248);
+                java.lang.reflect.Method m248 = client248
+                        .getMethod("getAdvertisingIdInfo",
+                                android.content.Context.class);
+                Object info248 = m248.invoke(null, app248);
+                if (info248 == null) {
+                    gaid248 = "null";
+                } else {
+                    Object id248 = info248.getClass()
+                            .getMethod("getId")
+                            .invoke(info248);
+                    Object limit248 = info248.getClass()
+                            .getMethod(
+                                    "isLimitAdTrackingEnabled")
+                            .invoke(info248);
+                    String ids248 = id248 == null ? null
+                            : id248.toString();
+                    boolean zero248 = ids248 != null
+                            && ids248.replace("-", "")
+                                    .replace("0", "")
+                                    .isEmpty()
+                            && ids248.length() > 0;
+                    gaid248 = ids248 == null ? "null"
+                            : "len" + ids248.length()
+                                    + " zero=" + (zero248 ? 1 : 0)
+                                    + " limit=" + limit248;
+                }
+            } catch (Throwable t248) {
+                Throwable cause248 = t248 instanceof
+                        java.lang.reflect
+                                .InvocationTargetException
+                        && ((java.lang.reflect
+                                .InvocationTargetException)
+                                t248).getCause() != null
+                        ? ((java.lang.reflect
+                                .InvocationTargetException)
+                                t248).getCause() : t248;
+                gaid248 = "unavailable:" + cause248.getClass()
+                        .getSimpleName();
+            }
+            HookAudit.recordPine("Patch248.Ids", "BY_DESIGN",
+                    "stage=" + stage248
+                            + " androidId=" + aid248
+                            + " gaid=" + gaid248
+                            + " modelLen=" + len248(
+                                    android.os.Build.MODEL)
+                            + " brandLen=" + len248(
+                                    android.os.Build.BRAND)
+                            + " manufLen=" + len248(
+                                    android.os.Build
+                                            .MANUFACTURER));
+        } catch (Throwable t248) {
+            initErr248("ids", t248);
+        }
+        // --- KeyStore alias presence (counts only) ---
+        try {
+            java.security.KeyStore ks248 =
+                    java.security.KeyStore.getInstance(
+                            "AndroidKeyStore");
+            ks248.load(null);
+            int total248 = 0;
+            int secure248 = 0;
+            int master248 = 0;
+            int tink248 = 0;
+            java.util.Enumeration<String> aliases248 =
+                    ks248.aliases();
+            while (aliases248.hasMoreElements()) {
+                String a248 = aliases248.nextElement();
+                total248++;
+                if (a248 == null) continue;
+                String low248 = a248.toLowerCase(
+                        java.util.Locale.ROOT);
+                if (low248.contains("secure")
+                        || low248.contains("flutter")) {
+                    secure248++;
+                }
+                if (low248.contains("master")) master248++;
+                if (low248.contains("tink")
+                        || low248.contains("androidx")) {
+                    tink248++;
+                }
+            }
+            HookAudit.recordPine("Patch248.KeyStore",
+                    "BY_DESIGN", "stage=" + stage248
+                            + " aliasCount=" + total248
+                            + " secureLike=" + secure248
+                            + " masterLike=" + master248
+                            + " tinkLike=" + tink248);
+        } catch (Throwable t248) {
+            initErr248("keystore", t248);
+        }
+        try {
+            HookAudit.recordPine("Patch248.Build",
+                    "BY_DESIGN", "stage=" + stage248
+                            + " probe-done store pm ids"
+                            + " keystore armed");
+        } catch (Throwable ignored248) {
+        }
+    }
+
+    private static int len248(String s248) {
+        return s248 == null ? -1 : s248.length();
+    }
+
+    // Patch248 JS: late bridge rescan +2s/+5s/+10s and on
+    // reinject; window candidate names; direct getAppUser
+    // call per candidate, field lengths only. Log-only,
+    // fail-open; original bridge untouched (no wrapping).
+    private static void inject248(WebView view248) {
+        try {
+            if (view248 == null) return;
+            view248.evaluateJavascript(
+                    "(function(){try{"
+                    + "if(window.__cl248&&window.__cl248scan){window.__cl248scan('reinject');return 'rearmed248';}"
+                    + "window.__cl248=1;var t0=Date.now();"
+                    + "function now(){return Date.now()-t0;}"
+                    + "function clean(s){try{return String(s).replace(/[^\\x20-\\x7e]/g,'?').replace(/[0-9a-fA-F]{16,}/g,'<hex>').substring(0,48);}catch(e){return '?';}}"
+                    + "function desc(o,d){try{"
+                    + " if(o===null)return 'null';var t=typeof o;"
+                    + " if(t==='string'){try{var j=JSON.parse(o);return 'str:'+o.length+' json{'+desc(j,0)+'}';}catch(e){return 'str:'+o.length+' json:err';}}"
+                    + " if(t!=='object')return t;"
+                    + " if(Array.isArray(o))return 'arr:'+o.length;"
+                    + " var ks=Object.keys(o).slice(0,20),out=[];"
+                    + " for(var i=0;i<ks.length;i++){var k=ks[i],v;"
+                    + "  try{v=o[k];}catch(e){out.push(k+'(err)');continue;}"
+                    + "  if(typeof v==='string')out.push(k+'(str:'+v.length+')');"
+                    + "  else if(Array.isArray(v))out.push(k+'(arr:'+v.length+')');"
+                    + "  else if(v&&typeof v==='object'&&d<1)out.push(k+'{'+desc(v,d+1)+'}');"
+                    + "  else out.push(k+'('+typeof v+')');}"
+                    + " return out.join(',');"
+                    + "}catch(e){return 'err';}}"
+                    + "function cands(){var out=[];try{"
+                    + " var names=Object.getOwnPropertyNames(window);"
+                    + " for(var i=0;i<names.length&&out.length<12;i++){var nm=names[i],obj=null;"
+                    + "  try{obj=window[nm];}catch(e){continue;}"
+                    + "  if(!obj||(typeof obj!=='object'&&typeof obj!=='function'))continue;"
+                    + "  var has=false;try{has=('callHandler' in obj)||('callHander' in obj)||('getAppUser' in obj);}catch(e){}"
+                    + "  var nameHit=/flutter|bridge|native|android|webkit|handler|appuser/i.test(nm);"
+                    + "  if(has||nameHit)out.push({name:nm,obj:obj,has:has});}"
+                    + "}catch(e){}return out;}"
+                    + "function report(tag,via,v){try{console.log('Patch248Bridge '+tag+' via='+clean(via)+' t='+now()+' '+desc(v,0));}catch(e){}}"
+                    + "function scan(tag){try{"
+                    + " var cs=cands();var names=[];var called=0;"
+                    + " for(var i=0;i<cs.length;i++)names.push(clean(cs[i].name)+(cs[i].has?'*':''));"
+                    + " console.log('Patch248Win '+tag+' t='+now()+' cands='+(names.length?names.join(','):'none'));"
+                    + " for(var j=0;j<cs.length&&called<3;j++){var c=cs[j];if(!c.has)continue;"
+                    + "  try{var meth=null,r;"
+                    + "   if(typeof c.obj.getAppUser==='function'){meth='getAppUser';r=c.obj.getAppUser();}"
+                    + "   else if(typeof c.obj.callHandler==='function'){meth='callHandler';r=c.obj.callHandler('getAppUser');}"
+                    + "   else if(typeof c.obj.callHander==='function'){meth='callHander';r=c.obj.callHander('getAppUser');}"
+                    + "   else continue;"
+                    + "   called++;"
+                    + "   (function(via,rr){"
+                    + "    if(rr&&typeof rr.then==='function'){rr.then(function(v){report(tag,via,v);},function(e){try{console.log('Patch248Bridge '+tag+' via='+clean(via)+' rejected '+(e&&e.name?e.name:'err'));}catch(x){}});}"
+                    + "    else report(tag,via,rr);"
+                    + "   })(c.name+'.'+meth,r);"
+                    + "  }catch(e){try{console.log('Patch248Bridge '+tag+' via='+clean(c.name)+' err='+(e&&e.name?e.name:'err'));}catch(x){}}"
+                    + " }"
+                    + " if(!called)console.log('Patch248Bridge '+tag+' t='+now()+' none=1');"
+                    + "}catch(e){try{console.log('Patch248Bridge '+tag+' err='+(e&&e.name?e.name:'err'));}catch(x){}}}"
+                    + "window.__cl248scan=scan;"
+                    + "scan('t0');"
+                    + "try{setTimeout(function(){scan('plus2s');},2000);}catch(e){}"
+                    + "try{setTimeout(function(){scan('plus5s');},5000);}catch(e){}"
+                    + "try{setTimeout(function(){scan('plus10s');},10000);}catch(e){}"
+                    + "return 'armed248';}catch(e){return 'err248';}})()",
+                    null);
+        } catch (Throwable ignored248) {
+        }
+    }
+
     private static void inject247(WebView view247) {
         try {
             if (view247 == null) return;
@@ -1146,6 +2005,7 @@ public class WebViewClientWrapper extends WebViewClient {
         // API allows (see injectApiStatus245 timing note).
         injectApiStatus245(view);
         inject247(view);
+        inject248(view);
     }
 
     @Override
@@ -1154,7 +2014,20 @@ public class WebViewClientWrapper extends WebViewClient {
         mOriginal.onPageFinished(view, url);
         injectApiStatus245(view);
         inject247(view);
+        inject248(view);
         native247(view);
+        probe248(view, "finish");
+        try {
+            final WebView view248f = view;
+            new android.os.Handler(android.os.Looper.getMainLooper())
+                    .postDelayed(new Runnable() {
+                        @Override
+                        public void run() {
+                            probe248(view248f, "late10");
+                        }
+                    }, 10000);
+        } catch (Throwable ignored248) {
+        }
         tokenAge245("pageFinished");
         // Patch221: flush cookies to disk after every page
         // finish; without flush a force-stop loses the login
@@ -1332,6 +2205,11 @@ public class WebViewClientWrapper extends WebViewClient {
                             "stage=summary20 bridge auth"
                                     + " resp-code ls-keys"
                                     + " quota-path armed");
+                    HookAudit.recordPine(
+                            "Patch248.Build", "BY_DESIGN",
+                            "stage=summary20 late-rescan"
+                                    + " store-inventory pm ids"
+                                    + " keystore armed");
                 } catch (Throwable ignored244) {
                 }
             }, 20000);
